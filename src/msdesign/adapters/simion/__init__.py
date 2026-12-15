@@ -12,6 +12,7 @@ from shutil import copyfile
 
 import numpy as np
 
+from ...execution import fingerprint
 from ...physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ...tracing.observations import Observation
 from ...tracing.terminal import TerminalReason
@@ -58,22 +59,41 @@ def _command(executable, work, program, config):
             (work / program).as_posix(), (work / config).as_posix()]
 
 
+def native_inputs(seed_iob, carrier_pa, *, static_terms=(), regions=()):
+    """实际读取的响应分文件、碰撞表面和种子。缺失文件的出现也改变身份。"""
+    paths = {Path(seed_iob), Path(carrier_pa)}
+    paths.update(Path(p) for p,_ in static_terms)
+    for region in regions:
+        path = Path(region["path"])
+        paths.add(path)
+        if "boundary" in region:
+            paths.add(Path(region["boundary"]))
+        if path.suffix==".pa0":
+            paths.update(path.with_suffix(f".pa{i}") for i in range(1,len(region["volts"])+1))
+    paths.update(p.with_suffix(".pa-surf") for p in list(paths) if p.suffix in (".pa",".pa0"))
+    return {str(p.resolve()):fingerprint(p) if p.is_file() else None for p in sorted(paths)}
+
+
+def programs(regional=False):
+    names = ("flight.lua","launch.lua") + (("regional.lua",) if regional else ())
+    return {name:sha256(files(__package__).joinpath(name).read_bytes()).hexdigest() for name in names}
+
+
 def preparation_key(executable, gem_text, voltages, convergence):
     binary = _absolute(executable)
-    inputs = (str(binary), binary.stat().st_mtime_ns, gem_text, tuple(sorted(voltages.items())),
+    inputs = (str(binary), fingerprint(binary), gem_text, tuple(sorted(voltages.items())),
               convergence, files(__package__).joinpath("prepare.lua").read_bytes())
     return sha256(repr(inputs).encode()).hexdigest()
 
 
 def flight_key(executable, *, seed_iob, carrier_pa, source, planes, **conditions):
     binary = _absolute(executable)
-    if conditions.get("regional"):
-        conditions["regional_program"] = files(__package__).joinpath("regional.lua").read_bytes()
-    inputs = (str(binary), binary.stat().st_mtime_ns, _absolute(seed_iob).read_bytes(),
-              str(_absolute(carrier_pa)), source.species, source.particle_id.tobytes(),
-              source.weight.tobytes(), source.time_s.tobytes(), source.position_m.tobytes(),
-              source.velocity_m_s.tobytes(), tuple(planes), tuple(sorted(conditions.items())),
-              *(files(__package__).joinpath(name).read_bytes() for name in ("flight.lua", "launch.lua")))
+    paths = native_inputs(seed_iob,carrier_pa,static_terms=conditions.get("static_terms",()),
+                          regions=conditions.get("regions",()))
+    inputs = (str(binary),fingerprint(binary),paths,source.species,source.particle_id.tobytes(),
+              source.weight.tobytes(),source.time_s.tobytes(),source.position_m.tobytes(),
+              source.velocity_m_s.tobytes(),tuple(planes),tuple(sorted(conditions.items())),
+              programs(conditions.get("regional",False)))
     return sha256(repr(inputs).encode()).hexdigest()
 
 
@@ -281,3 +301,25 @@ def read_flight(work, source, planes):
                        np.array(crossings, dtype=np.int64),
                        tuple(track.terminal_reason for track in tracks),
                        method="simion_accepted_step_linear")
+
+
+def basis_request(run, gem, voltages, convergence):
+    def materialize(work):
+        return prepare_command(run.simion,work,gem,electrode_voltages=voltages,convergence=convergence)
+    def result(work):
+        path = work/"field.pa"
+        if not path.stat().st_size:
+            raise ValueError("原生求场未得到有效 PA")
+        return path
+    return preparation_key(run.simion,gem,voltages,convergence),materialize,result
+
+
+def flight_request(run, source, planes, *, namespace, regions=(), **options):
+    """原生准备与身份使用同一份参数。"""
+    key = flight_key(run.simion,source=source,planes=planes,regions=regions,**options)
+    def materialize(work):
+        if regions:
+            from .regional import stage_regions
+            stage_regions(work,regions)
+        return flight_command(run.simion,work,source=source,**options)
+    return f"{namespace}/{key}",materialize

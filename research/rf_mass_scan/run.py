@@ -127,11 +127,11 @@ def _check_case(work, source, observation, drive):
     assert max(speed_errors) < 20.0
     assert max(step_errors) < 0.1e-6
     assert transmission(source, selected) == 1.
-    first_step = max(track_by_particle[0].time_s[1:]-track_by_particle[0].time_s[:-1])
+    steps = [float(np.diff(t.time_s).max()) for t in track_by_particle]
     return dict(clock_error_v=clock, finite_to_ideal_field_ratio=ratio.tolist(),
                 time_error_s=float(max(time_errors)), position_error_m=float(max(position_errors)),
                 velocity_error_m_s=float(max(speed_errors)), reference_step_error_m=float(max(step_errors)),
-                observed_max_step_s=float(first_step), transmission=1.,
+                observed_max_step_s=max(steps), particle_max_step_s=steps, transmission=1.,
                 exit_position_m=selected.position_m.tolist(),
                 terminal=[str(reason) for reason in observation.terminal_reason])
 
@@ -152,16 +152,11 @@ def run_case(run, seed_iob, *, namespace="rf-quad"):
                               velocity_m_s=[[0., 0., speed], [0., 0., speed]])
     results = []
     for rf in DRIVES:
-        info = dict(seed_iob=seed_iob, carrier_pa=field, source=source,
-                    rf=rf, duration_s=DURATION_S, max_step_s=STEP_S, probes_m=PROBES, quality=8)
-
-        def materialize(work):
-            return simion.flight_command(run.simion, work, **info)
-
-        key = simion.flight_key(run.simion, planes=(EXIT,), **info)
         started = perf_counter()
-        work, observation = trace(source, run=run, key=f"{namespace}/fly/{key}",
-                                  prepare=materialize, tracer=simion, planes=(EXIT,), upstream=field.parent.name)
+        work, observation = trace(source, run=run, tracer=simion, planes=(EXIT,),
+            namespace=f"{namespace}/fly", upstream=field.parent.name,
+            seed_iob=seed_iob, carrier_pa=field, rf=rf, duration_s=DURATION_S,
+            max_step_s=STEP_S, probes_m=PROBES, quality=8)
         wall_s = perf_counter()-started
         results.append(dict(work=str(work), amplitude_v=rf.amplitude_v, phase_rad=rf.phase_rad,
                             time_zero_s=rf.time_zero_s, wall_s=wall_s,

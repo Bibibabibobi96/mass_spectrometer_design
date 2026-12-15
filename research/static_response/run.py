@@ -77,7 +77,7 @@ def _against_reference(source, observation, path, voltage):
                 terminal=[str(reason) for reason in observation.terminal_reason])
 
 
-def run_case(run, seed_iob, *, namespace="static-aba", compare_grid=True):
+def run_case(run, seed_iob, *, namespace="static-aba", compare_grid=True, fresh_a=False):
     started = perf_counter()
     fixed, unit = prepare(run, namespace=namespace)
     basis_elapsed = perf_counter()-started
@@ -88,18 +88,13 @@ def run_case(run, seed_iob, *, namespace="static-aba", compare_grid=True):
     results = []
     for label, voltage, independent in (("A", 40., False), ("B", 80., False),
                                         ("A", 40., False), ("A", 40., True)):
-        info = dict(seed_iob=seed_iob, carrier_pa=fixed, source=source,
-                    duration_s=DURATION_S, static_terms=((unit, voltage),),
-                    max_step_s=STEP_S, probes_m=SAMPLE_POINTS_M, quality=8)
-        def materialize(work):
-            return simion.flight_command(run.simion, work, **info)
-        key = simion.flight_key(run.simion, planes=PLANES, **info)
         tag = f"{label}-independent" if independent else label
-        case = f"{namespace}/{tag}/{key}"
         current = perf_counter()
-        work, observation = trace(source, run=run, key=case, prepare=materialize,
-                                  tracer=simion, planes=PLANES,
-                                  upstream=f"{fixed.parent.name},{unit.parent.name}")
+        work, observation = trace(source, run=run, tracer=simion, planes=PLANES,
+            namespace=f"{namespace}/{tag}", fresh=independent and fresh_a,
+            upstream=f"{fixed.parent.name},{unit.parent.name}", seed_iob=seed_iob,
+            carrier_pa=fixed, duration_s=DURATION_S, static_terms=((unit, voltage),),
+            max_step_s=STEP_S, probes_m=SAMPLE_POINTS_M, quality=8)
         elapsed = perf_counter()-current
         results.append((Path(work), observation, voltage, elapsed))
     a, b, reused, repeated = results

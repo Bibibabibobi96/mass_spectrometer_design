@@ -109,3 +109,21 @@ def test_rf_wire_holds_native_birth_zero_and_absolute_clock_config(tmp_path):
     assert working_pa.read_bytes() == b"ordinary PA"
     working_pa.write_bytes(b"private write")
     assert carrier.read_bytes() == b"ordinary PA"
+
+def test_flight_inputs_follow_all_bytes(tmp_path):
+    root = tmp_path
+    settings = dict(seed_iob=root/"one.iob",carrier_pa=root/"world.pa",
+                    source=source(),planes=[],static_terms=((root/"unit.pa",40.),))
+    paths = [root/name for name in ("one.iob","world.pa","world.pa-surf","unit.pa",
+                                   "region.pa0","region.pa1","region.pa2","mask.pa")]
+    for path in paths:
+        path.write_bytes(b"old")
+    settings.update(regions=[dict(path=paths[4],volts=[1.,2.],boundary=paths[-1])])
+    def key():
+        return simion.flight_key(sys.executable,**settings)
+    before = key()
+    for path in paths:
+        path.write_bytes(b"new")
+        assert key()!=before, path
+        path.write_bytes(b"old")
+        assert key()==before
