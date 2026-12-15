@@ -32,9 +32,11 @@ def reserve(root, kind, key, fresh, upstream):
     limit = LIMITS[kind]
     with transaction(root) as db:
         if not fresh:
-            hit = db.execute("SELECT id FROM attempts WHERE kind=? AND key=? AND status='published' ORDER BY rowid DESC LIMIT 1", (kind,key)).fetchone()
+            hit = db.execute("""SELECT id,status FROM attempts WHERE kind=? AND key=?
+                              AND status IN ('published','finished') ORDER BY rowid DESC LIMIT 1""",
+                             (kind,key)).fetchone()
             if hit:
-                return hit[0], False
+                return hit[0], hit[1]
         if db.execute("SELECT 1 FROM attempts WHERE status IN ('reserved','running','unknown','finished')").fetchone():
             raise RuntimeError("存在在途或待核试次，请先核对原生证据")
         if limit and db.execute("SELECT coalesce(sum(charge),0) FROM attempts WHERE kind=?", (kind,)).fetchone()[0] >= limit:
@@ -42,5 +44,5 @@ def reserve(root, kind, key, fresh, upstream):
         ident = uuid4().hex[:12]
         db.execute("INSERT INTO attempts(id,kind,key,status,charge,upstream) VALUES(?,?,?,'reserved',?,?)",
                    (ident,kind,key,int(bool(limit)),upstream))
-        return ident, True
+        return ident, "reserved"
 

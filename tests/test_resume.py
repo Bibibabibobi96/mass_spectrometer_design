@@ -3,7 +3,7 @@ import sys
 import pytest
 from msdesign.compute.multi_reflection_tof import operating_point, read_point
 from msdesign.execution import Run
-from msdesign.store.assets import asset, publish
+from msdesign.store.assets import asset
 from msdesign.store.index import reserve, transaction
 
 
@@ -62,5 +62,5 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
     (tmp_path/ident).mkdir()
     with transaction(tmp_path) as db:
         db.execute("UPDATE attempts SET status='finished' WHERE id=?",(ident,))
-    assert publish(tmp_path,ident)==tmp_path/ident
+    assert run.native("read","interrupted",None)==tmp_path/ident
     assert run.native("read","interrupted",None).name==ident

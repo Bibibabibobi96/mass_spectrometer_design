@@ -22,9 +22,11 @@ class Run:
         initialize(self.root)
 
     def native(self, kind, key, prepare, *, fresh=False, upstream=None, validate=None):
-        ident, new = reserve(self.root, kind, key, fresh, upstream)
-        if not new:
+        ident, status = reserve(self.root, kind, key, fresh, upstream)
+        if status == "published":
             return asset(self.root, ident)
+        if status == "finished":
+            return publish(self.root, ident)
         work = self.root / ("tmp-"+ident)
         start = perf_counter()
         try:
@@ -37,7 +39,6 @@ class Run:
             t = perf_counter()
             with (work / "process.log").open("wb") as stream:
                 proc = subprocess.Popen(argv,cwd=work,stdout=stream,stderr=subprocess.STDOUT,
-                    env=dict(os.environ,MSDESIGN_COMSOL_WORK=str(work)),
                     creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
         except Exception:
             with transaction(self.root) as db:
@@ -49,10 +50,16 @@ class Run:
         elapsed = perf_counter()-t
         state, cost = ('failed' if code else 'finished'), int(kind in ('fly','solve'))
         if kind == 'fly':
-            if not (work/'fly_started').exists():
+            if not (work/'fly_started').is_file() or (work/'fly_started').read_bytes()!=b"started\n":
                 state = 'unknown'
-            elif not (work/'fly_completed').exists():
+            elif not (work/'fly_completed').is_file() or (work/'fly_completed').read_bytes()!=b"completed\n":
                 state = 'failed'
+        if kind == "solve":
+            log = (work/"process.log").read_bytes()
+            if b"MSDESIGN_COMSOL_SOLVE_START" not in log:
+                state = "unknown"
+            elif b"MSDESIGN_COMSOL_COMPLETE" not in log:
+                state = "failed"
         if state == 'finished' and validate:
             try:
                 validate(work)
