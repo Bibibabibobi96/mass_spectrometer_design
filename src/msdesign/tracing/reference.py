@@ -112,3 +112,67 @@ def trace_reference(source, *, field, plane_z_m, direction, duration_s):
                        [0] * count, [direction] * count, [1] * count, terminal,
                        method="piecewise DOP853 event")
 
+
+
+def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32):
+    """以理想四极的固定横向孔径为损失界，追踪首次沿 +z 进入有效出口。"""
+    from scipy.integrate import solve_ivp
+
+    geometry = field.geometry
+    if plane.axis != "z" or not geometry.z_min_m < plane.z_m <= geometry.z_max_m:
+        raise ValueError("参考四极出口须为理想域内沿 z 的观测面")
+    if not isfinite(duration_s) or duration_s <= 0 or steps_per_period < 4:
+        raise ValueError("持续时间须为有限正值，且每周期至少四步")
+
+    def exit_plane(_, state):
+        return state[2] - plane.z_m
+
+    def aperture(_, state):
+        return field.clearance_m(state[:3])
+
+    exit_plane.terminal = aperture.terminal = True
+    exit_plane.direction, aperture.direction = 1, -1
+    charge_to_mass = source.species.charge_to_mass_c_kg
+    particle_ids, times, positions, velocities, terminal = [], [], [], [], []
+    for particle_id, time, position, velocity in zip(
+        source.particle_id, source.time_s, source.position_m, source.velocity_m_s, strict=True
+    ):
+        if not geometry.z_min_m <= position[2] < plane.z_m:
+            terminal.append(TerminalReason.DOMAIN_EXIT)
+            continue
+        if field.clearance_m(position) <= 0:
+            terminal.append(TerminalReason.LOST)
+            continue
+        if velocity[2] <= 0:
+            raise ValueError("参考四极追踪仅支持沿 +z 注入")
+
+        def derivative(elapsed_s, state):
+            acceleration = charge_to_mass * field.electric_v_m(state[:3], time + elapsed_s)
+            return (*state[3:], *acceleration)
+
+        result = solve_ivp(
+            derivative, (0.0, duration_s), np.concatenate((position, velocity)), method="DOP853",
+            events=(exit_plane, aperture), max_step=field.drive.period_s / steps_per_period,
+            rtol=2e-10, atol=(1e-13, 1e-13, 1e-13, 1e-7, 1e-7, 1e-7),
+        )
+        if not result.success:
+            raise RuntimeError(f"理想四极 DOP853 追踪失败：{result.message}")
+        if result.t_events[0].size:
+            state = result.y_events[0][0]
+            state[2] = plane.z_m
+            if plane.contains(state[:3]):
+                particle_ids.append(particle_id)
+                times.append(time + result.t_events[0][0])
+                positions.append(state[:3])
+                velocities.append(state[3:])
+                terminal.append(TerminalReason.OBSERVED)
+            else:
+                terminal.append(TerminalReason.LOST)
+        elif result.t_events[1].size:
+            terminal.append(TerminalReason.LOST)
+        else:
+            terminal.append(TerminalReason.DURATION)
+    count = len(times)
+    return Observation((plane,), (1,), True, particle_ids, times, positions, velocities,
+                       [0] * count, [1] * count, [1] * count, terminal,
+                       method="ideal quadrupole DOP853 event")
