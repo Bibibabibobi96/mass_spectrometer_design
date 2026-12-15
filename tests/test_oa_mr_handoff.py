@@ -57,3 +57,10 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     assert loaded_obs.planes == (plane,)
     assert transmission(loaded_source, loaded_obs) == 0.25
 
+
+def test_projected_focus_uses_outward_speed():
+    from msdesign.components.orthogonal_accelerator import focus_distance_m
+    # In a 2 mm drift both arrive at 3 us.
+    assert focus_distance_m([0, .001], [1e-6, 2e-6], [1000, 2000]) == pytest.approx(.002)
+    with pytest.raises(ValueError):
+        focus_distance_m([0, .001], [1e-6, 2e-6], [1000, 1000])
