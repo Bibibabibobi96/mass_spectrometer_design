@@ -1,0 +1,115 @@
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from msdesign.physics import ion
+from msdesign.components.multi_reflection_tof import drift, geometry, mirror, prism, stripe
+
+
+def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
+    species = ion(mass_u=100, charge_state=1)
+    speed = 18000.
+    initial = mirror.reflect(species, speed, [0, .1, .2], [0, -30, 600])
+    compact = mirror.reflect(species, speed, [0, .06, .12], [0, -30, 600])
+    assert compact.turn_m == pytest.approx(.6 * initial.turn_m)
+    assert compact.round_trip_s == pytest.approx(.6 * initial.round_trip_s)
+    assert compact.return_velocity_m_s == initial.return_velocity_m_s == -speed
+    assert compact.entrance_axial_energy_j == initial.entrance_axial_energy_j
+
+    edge = geometry.StripeEdge((0, 0, 0, 0, 1, 1, 1, 1),
+                               ((0, .03), (.1, .04), (.2, .08), (.3, .04)), 4)
+    compact_edge = edge.scaled(.6)
+    assert compact_edge.knots == edge.knots
+    assert compact_edge.z_m(.12) == pytest.approx(.6 * edge.z_m(.2))
+    assert geometry.scale_polynomial((1., 2., 3., 4.), factor=.6) == pytest.approx(
+        (.6, 2., 5., 4. / .36))
+    assert geometry.scale_points([[1, 2, 6]], factor=.6, origin_m=(1, 1, 1)) == pytest.approx(
+        np.array([[1., 1.6, 4.]]))
+
+
+def test_prism_preserves_spent_count_separately_from_field_fit():
+    target = prism.PrismTarget(0, 0, .0001, .01)
+    policy = prism.PrismPolicy((2., -2.), ((1., 3.), (-3., -1.)), max_flights=3)
+    old = prism.PrismTrial((1., -1.), "previous", "valid", .1, .1)
+    failure = prism.PrismTrial((2., -2.), "current", "not_started")
+    capped = replace(failure, status="truncated")
+    next_ = prism.choose_prism_trial(target, policy, [old, failure], field_id="current")
+    assert (next_.action, next_.flights, next_.fit_points, next_.voltages_v) == (
+        "fly", 1, 0, (2., -2.))
+    next_ = prism.choose_prism_trial(target, policy, [old, failure, capped], field_id="current")
+    assert (next_.action, next_.flights, next_.fit_points, next_.voltages_v) == (
+        "fly", 2, 0, (1.5, -1.5))
+    unknown = replace(capped, status="unknown")
+    assert prism.choose_prism_trial(target, policy, [old, capped, unknown],
+                                    field_id="current").reason == "execution_unknown"
+    flown = prism.PrismTrial(next_.voltages_v, "current", "flown")
+    recovery = prism.choose_prism_trial(target, policy, [old, capped, flown], field_id="current")
+    assert (recovery.action, recovery.flights) == ("analyze", 3)
+    analyzed = replace(flown, status="valid", position_m=.002, angle_rad=.03)
+    final = prism.choose_prism_trial(target, policy, [old, capped, analyzed], field_id="current")
+    assert (final.reason, final.flights, final.fit_points) == ("budget_exhausted", 3, 1)
+
+
+def test_drift_reports_multiple_no_and_incompatible_roots():
+    nodes = (.5, 1.5, 2.5, 3.5)
+    options = dict(target_k=2., energy_tolerance_v=1e-10, ratio_tolerance=1e-8)
+    multiple = drift.solve_slow_energy(lambda e: 2 + (e - 1) * (e - 3), nodes, **options)
+    assert multiple.status == "selection_required"
+    assert multiple.slow_energies_per_charge_v == pytest.approx((1., 3.))
+    assert drift.solve_slow_energy(lambda e: 2 + e, nodes, **options).status == "no_root"
+    assert drift.solve_slow_energy(lambda e: 1 if e < 2 else 3, nodes, **options).status == "constraint_conflict"
+
+
+def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
+    t = np.linspace(-.11, 3.19, 331)
+    z = np.cos(math.pi * t)
+    vz = -math.pi * np.sin(math.pi * t)
+    y = 4 - (t - 1.7) ** 2
+    vy = 2 * (1.7 - t)
+    pos = np.column_stack((np.zeros_like(t), y, z))
+    v = np.column_stack((np.zeros_like(t), vy, vz))
+    result = stripe.phase_from_track(t, pos, v, target_k=1.5)
+    assert result.fast_turn_numbers == (1, 2)
+    assert result.central_direction_z == 1
+    assert result.adjacent_slow_velocity_signs == (1, -1)
+    assert result.slow_turn_time_s == pytest.approx(1.7)
+    assert result.slow_turn_y_m == pytest.approx(4., abs=3e-5)
+    assert result.phase_y_m == pytest.approx(4 - 1.3 ** 2, abs=3e-5)
+    with pytest.raises(ValueError, match="complete Stripe fast phase"):
+        stripe.phase_from_track(t[:-50], pos[:-50], v[:-50], target_k=1.5)
+
+
+def test_sampled_axial_period_matches_constant_field_mirrors():
+    z = np.array([-.3, -.2, -.1, 0, .1, .2, .3])
+    electric = np.array([1000., 1000., 1000., 0, -1000., -1000., -1000.])
+    # Linear E on the central 0.1 m gives opposing V=5000*z**2.
+    # Beyond that point, V rises from 50 V at 1000 V/m.
+    energy = 200.
+    exact_each = math.asin(.1 * math.sqrt(5000 / energy)) / math.sqrt(5000)
+    exact_each += 2 * math.sqrt(energy - 50) / 1000
+    measured = mirror.sampled_period(z, electric, energy)
+    assert measured.turns_m == pytest.approx((-.25, .25))
+    assert measured.reduced_period_m_v == pytest.approx(2 * exact_each, abs=1e-14)
+
+def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
+    t = np.arange(10., dtype=float) * 1e-6
+    pos = np.column_stack((np.zeros(10), np.linspace(-.051, -.006, 10),
+                           np.array([3, -30, -101, -110, -250, -90, -20, 40, 250, 210]) * .001))
+    vel = np.column_stack((np.zeros(10), np.full(10, 1000.),
+                           np.array([-40, -40, -40, -40, -1, 40, 40, 40, 5, -40]) * 1000.))
+    options = dict(first_prism_exit_z_m=-.100, negative_mirror_entrance_z_m=-.102,
+                   second_prism_entry_z_m=-.026, second_entry_y_m=(-.026, 0.))
+    first = prism.measure_prism_handoff(t, pos, vel, **options)
+    assert first.position_m[2] == pytest.approx(-.026)
+    assert first.velocity_m_s[2] == 40000.
+    second = prism.measure_prism_handoff(
+        t, pos, vel, **options, stage="second_prism", p2_reference_z_m=.033,
+        p2_aperture_xy_m=((-0.002, 0.002), (-.032, .003)),
+        positive_mirror_bounds_z_m=(.102, .320))
+    assert second.time_s > first.time_s
+    assert second.angle_rad == pytest.approx(math.atan(1 / 40))
+    assert second.turn_time_s > second.time_s
+    with pytest.raises(ValueError, match="required signed"):
+        prism.measure_prism_handoff(t, pos, vel, **(options | {"second_entry_y_m": (-.004, 0.)}))

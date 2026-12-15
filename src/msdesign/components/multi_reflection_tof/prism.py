@@ -1,0 +1,289 @@
+"""Pure voltage selection and signed prism handoff measurements."""
+from dataclasses import dataclass
+from math import atan2, isfinite
+from typing import Literal
+
+import numpy as np
+from scipy.optimize import lsq_linear
+
+Pair = tuple[float, float]
+
+
+@dataclass(frozen=True)
+class PrismTarget:
+    position_m: float
+    angle_rad: float
+    position_tolerance_m: float | None = None
+    angle_tolerance_rad: float | None = None
+
+    def __post_init__(self):
+        if not all(map(isfinite, (self.position_m, self.angle_rad))):
+            raise ValueError("invalid prism targets")
+        for value in (self.position_tolerance_m, self.angle_tolerance_rad):
+            if value is not None and (not isfinite(value) or value <= 0):
+                raise ValueError("invalid prism tolerance")
+
+
+@dataclass(frozen=True)
+class PrismPolicy:
+    seed_v: Pair
+    bounds_v: tuple[Pair, Pair]
+    max_flights: int = 1
+    active_axes: tuple[int, ...] = (0, 1)
+    residual_scales: Pair = (1e-5, np.deg2rad(0.01))
+    relative_steps: tuple[float, float, float] = (0.01, 0.0025, 0.0005)
+    rank_tolerance: float = 1e-8
+
+    def __post_init__(self):
+        seed = np.asarray(self.seed_v)
+        bounds = np.asarray(self.bounds_v)
+        scales = np.asarray(self.residual_scales)
+        if (seed.shape != (2,) or bounds.shape != (2, 2)
+                or not np.isfinite(seed).all() or not np.isfinite(bounds).all()
+                or np.any(bounds[:, 0] > seed) or np.any(bounds[:, 1] < seed)
+                or np.any(bounds[:, 0] >= bounds[:, 1])):
+            raise ValueError("invalid prism voltage bounds or seed")
+        if (type(self.max_flights) is not int or self.max_flights < 1
+                or len(set(self.active_axes)) != len(self.active_axes)
+                or not set(self.active_axes) <= {0, 1} or scales.shape != (2,)
+                or not np.isfinite(scales).all() or np.any(scales <= 0)
+                or len(self.relative_steps) != 3
+                or not all(isfinite(step) and step > 0 for step in self.relative_steps)
+                or not isfinite(self.rank_tolerance) or not 0 < self.rank_tolerance < 1):
+            raise ValueError("invalid prism search controls")
+
+
+@dataclass(frozen=True)
+class PrismTrial:
+    voltages_v: Pair
+    field_id: str
+    status: Literal["valid", "truncated", "invalid", "flown", "not_started", "unknown"]
+    position_m: float | None = None
+    angle_rad: float | None = None
+
+    def __post_init__(self):
+        if (len(self.voltages_v) != 2 or not all(map(isfinite, self.voltages_v))
+                or not self.field_id or self.status not in
+                {"valid", "truncated", "invalid", "flown", "not_started", "unknown"}):
+            raise ValueError("invalid prism trial identity")
+        if self.status == "valid" and any(
+                value is None or not isfinite(value) for value in (self.position_m, self.angle_rad)):
+            raise ValueError("valid prism trial needs complete finite residual inputs")
+
+
+@dataclass(frozen=True)
+class PrismDecision:
+    action: Literal["fly", "analyze", "qualified", "measured", "stop"]
+    voltages_v: Pair | None
+    reason: str
+    flights: int
+    fit_points: int
+
+
+def forward_angle_rad(vy_m_s: float, vz_m_s: float) -> float:
+    """Signed orientation at an outward, positive-z reference crossing."""
+    if not isfinite(vy_m_s) or not isfinite(vz_m_s) or vz_m_s <= 0:
+        raise ValueError("prism reference requires positive finite axial velocity")
+    return atan2(vy_m_s, vz_m_s)
+
+
+def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
+                       *, field_id: str) -> PrismDecision:
+    """Reconstruct the bounded local response from the available flight prefix.
+
+    Earlier generations count and prevent duplicate trials. Their observations
+    never initialize the response fit. A spent point is avoided by returning
+    toward the last eligible anchor along the same voltage chord.
+    """
+    flights = sum(trial.status not in ("not_started", "unknown") for trial in trials)
+    fit_points = sum(trial.status == "valid" and trial.field_id == field_id for trial in trials)
+    def decision(action, pair, reason):
+        return PrismDecision(action, None if pair is None else tuple(map(float, pair)),
+                             reason, flights, fit_points)
+
+    if any(trial.status == "unknown" for trial in trials):
+        return decision("stop", None, "execution_unknown")
+    if flights > policy.max_flights:
+        return decision("stop", None, "budget_exceeded")
+
+    prefix = []
+    spent = set()
+    anchor = None
+    measurements = {}
+    for trial in trials:
+        if trial.status == "not_started":
+            continue
+        pair = tuple(trial.voltages_v)
+        if pair in spent or pair in measurements:
+            raise ValueError("duplicate prism trial voltage")
+        if trial.field_id != field_id or trial.status in ("truncated", "invalid"):
+            if prefix:
+                raise ValueError("spent history must precede the current fitted prefix")
+            spent.add(pair)
+            if trial.status == "valid":
+                anchor = np.asarray(pair)
+            continue
+        if trial.status == "flown":
+            return decision("analyze", pair, "recorded_fly")
+        prefix.append(trial)
+        measurements[pair] = np.asarray((trial.position_m, trial.angle_rad))
+
+    def unused(pair, reference):
+        while tuple(pair) in spent:
+            if reference is None:
+                return None
+            midpoint = (pair + reference) / 2
+            if np.array_equal(midpoint, pair) or np.array_equal(midpoint, reference):
+                return None
+            pair = midpoint
+        return pair
+
+    def result_for(pair):
+        if pair is None:
+            return decision("stop", None, "no_distinct_voltage")
+        if flights >= policy.max_flights:
+            return decision("stop", pair, "budget_exhausted")
+        return decision("fly", pair, "next_voltage")
+
+    baseline = unused(np.asarray(policy.seed_v, dtype=float), anchor)
+    if baseline is None or not prefix:
+        return result_for(baseline)
+    mean = np.asarray((target.position_m, target.angle_rad))
+    scales = np.asarray(policy.residual_scales)
+    tolerances = (target.position_tolerance_m, target.angle_tolerance_rad)
+    criteria = np.array([axis for axis, value in enumerate(tolerances) if value is not None], dtype=int)
+    limits = np.array([tolerances[axis] for axis in criteria])
+    def passes(observed):
+        return len(criteria) > 0 and np.all(np.abs((observed - mean)[criteria]) <= limits)
+
+    # Follow the same prefix at replay time even if native voltages were stored
+    # after rounding to float64. The equality marker identifies historical drift.
+    def recorded(expected, trial):
+        return np.allclose(expected, trial.voltages_v, rtol=0, atol=1e-7)
+
+    if not recorded(baseline, prefix[0]):
+        return decision("stop", baseline, "prefix_voltage_diverged")
+    center = np.asarray(prefix[0].voltages_v)
+    observed = measurements[tuple(center)]
+    if not len(criteria):
+        return decision("measured", center, "measurement_only")
+    if passes(observed):
+        return decision("qualified", center, "within_tolerances")
+    if not policy.active_axes:
+        return decision("stop", center, "voltage_fixed")
+
+    bounds = np.asarray(policy.bounds_v)
+    active = list(policy.active_axes)
+    columns = []
+    jacobian = None
+    cursor = 1
+    while True:
+        error = (observed - mean) / scales
+        magnitude = np.max(np.abs(error))
+        tier = 0 if magnitude > 10 else 1 if magnitude > 2 else 2
+        scale = np.maximum(np.abs(center), 1.0)
+        radius = policy.relative_steps[tier] * scale
+        lo = np.maximum(bounds[:, 0], center - radius)
+        hi = np.minimum(bounds[:, 1], center + radius)
+        if jacobian is None:
+            axis = active[len(columns)]
+            probe = center.copy()
+            probe[axis] = hi[axis] if center[axis] >= 0 else lo[axis]
+            if probe[axis] == center[axis]:
+                probe[axis] = lo[axis] if center[axis] >= 0 else hi[axis]
+            expected = unused(probe, center)
+        else:
+            singular = np.linalg.svd(jacobian * scale[active], compute_uv=False)
+            if singular[-1] <= singular[0] * policy.rank_tolerance:
+                return decision("stop", center, "rank_deficient")
+            solution = lsq_linear(jacobian, -error, bounds=((lo - center)[active], (hi - center)[active]))
+            if not solution.success:
+                return decision("stop", center, "no_bounded_solution")
+            candidate = center.copy()
+            candidate[active] = np.clip(center[active] + solution.x, lo[active], hi[active])
+            expected = unused(candidate, center)
+        if expected is None or tuple(expected) in {trial.voltages_v for trial in prefix[:cursor]}:
+            return decision("stop", center, "no_distinct_voltage")
+        if cursor == len(prefix):
+            return result_for(expected)
+        trial = prefix[cursor]
+        if not recorded(expected, trial):
+            return decision("stop", expected, "prefix_voltage_diverged")
+        cursor += 1
+        candidate = np.asarray(trial.voltages_v)
+        measured = measurements[tuple(candidate)]
+        if passes(measured):
+            return decision("qualified", candidate, "within_tolerances")
+        delta = (candidate - center)[active]
+        response = (measured - observed) / scales
+        if jacobian is None:
+            columns.append(response / delta[len(columns)])
+            if len(columns) == len(active):
+                jacobian = np.column_stack(columns)
+        else:
+            if np.linalg.norm((measured - mean) / scales) >= np.linalg.norm(error):
+                return decision("stop", center, "residual_not_improved")
+            jacobian += np.outer(response - jacobian @ delta, delta) / (delta @ delta)
+            center, observed = candidate, measured
+
+@dataclass(frozen=True)
+class PrismHandoff:
+    stage: str
+    time_s: float
+    position_m: tuple[float, float, float]
+    velocity_m_s: tuple[float, float, float]
+    turn_time_s: float | None = None
+    turn_y_m: float | None = None
+    angle_rad: float | None = None
+
+
+def measure_prism_handoff(time_s, position_m, velocity_m_s, *, first_prism_exit_z_m,
+                          negative_mirror_entrance_z_m, second_prism_entry_z_m,
+                          stage="first_prism", second_entry_y_m=None, p2_reference_z_m=None, p2_aperture_xy_m=None,
+                          positive_mirror_bounds_z_m=None, coverage_complete=True):
+    """Use ordered signed crossings of a centre-track at surveyed MR planes."""
+    t = np.asarray(time_s, dtype=float)
+    p = np.asarray(position_m, dtype=float)
+    v = np.asarray(velocity_m_s, dtype=float)
+    if (not coverage_complete or t.ndim != 1 or len(t) < 2 or p.shape != (len(t), 3)
+            or v.shape != p.shape or not np.all(np.diff(t) > 0) or not np.isfinite(t).all()
+            or not np.isfinite(p).all() or not np.isfinite(v).all()):
+        raise ValueError("prism handoff requires a complete ordered track")
+
+    def crossing(plane, direction, after, aperture=None):
+        d = direction * (p[:, 2] - plane)
+        candidates = np.flatnonzero((d[:-1] < 0) & (d[1:] >= 0))
+        for index in candidates:
+            # Touching the plane and reversing on the next recorded step is not a passage.
+            if d[index + 1] == 0 and (index + 2 == len(d) or d[index + 2] <= 0):
+                continue
+            fraction = -d[index] / (d[index + 1] - d[index])
+            time = t[index] + fraction * (t[index + 1] - t[index])
+            point = p[index] + fraction * (p[index + 1] - p[index])
+            velocity = v[index] + fraction * (v[index + 1] - v[index])
+            if time <= after or direction * velocity[2] <= 0:
+                continue
+            if aperture is None or all(lo <= x <= hi for x, (lo, hi) in zip(point[:2], aperture, strict=True)):
+                return float(time), tuple(map(float, point)), tuple(map(float, velocity))
+        raise ValueError("required signed prism crossing is absent")
+
+    exit_first = crossing(first_prism_exit_z_m, -1, -np.inf)
+    enter_mirror = crossing(negative_mirror_entrance_z_m, -1, exit_first[0])
+    leave_mirror = crossing(negative_mirror_entrance_z_m, 1, enter_mirror[0])
+    entry_aperture = None if second_entry_y_m is None else ((-np.inf, np.inf), second_entry_y_m)
+    enter_second = crossing(second_prism_entry_z_m, 1, leave_mirror[0], aperture=entry_aperture)
+    if stage == "first_prism":
+        return PrismHandoff(stage, *enter_second)
+    if stage != "second_prism" or p2_reference_z_m is None or positive_mirror_bounds_z_m is None:
+        raise ValueError("second prism requires reference and positive mirror geometry")
+    reference = crossing(p2_reference_z_m, 1, enter_second[0], aperture=p2_aperture_xy_m)
+    turns = np.flatnonzero((v[:-1, 2] > 0) & (v[1:, 2] <= 0) & (t[1:] > reference[0]))
+    lo, hi = positive_mirror_bounds_z_m
+    for index in turns:
+        fraction = v[index, 2] / (v[index, 2] - v[index + 1, 2])
+        time = t[index] + fraction * (t[index + 1] - t[index])
+        point = p[index] + fraction * (p[index + 1] - p[index])
+        if time > reference[0] and lo <= point[2] <= hi:
+            return PrismHandoff(stage, *reference, float(time), float(point[1]),
+                                forward_angle_rad(reference[2][1], reference[2][2]))
+    raise ValueError("positive mirror turn is absent after the P2 reference crossing")
