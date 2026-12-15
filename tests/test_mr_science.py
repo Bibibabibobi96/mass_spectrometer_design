@@ -113,3 +113,13 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
     assert second.turn_time_s > second.time_s
     with pytest.raises(ValueError, match="required signed"):
         prism.measure_prism_handoff(t, pos, vel, **(options | {"second_entry_y_m": (-.004, 0.)}))
+
+def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity():
+    from msdesign.components.multi_reflection_tof.detector import incident_crossing
+
+    time = np.arange(6.)
+    pos = np.column_stack((np.zeros(6), [7, 7, 7, 0, 0, 0], [1, -1, 0, 1, -1, -2]))
+    velocity = np.column_stack((np.zeros(6), np.zeros(6), [-1, -1, 1, -1, -1, -1]))
+    hit = incident_crossing(time, pos, velocity, plane_z_m=0, aperture_x_m=(-1, 1), aperture_y_m=(-1, 1))
+    assert hit.time_s == pytest.approx(3.5)
+    assert hit.velocity_m_s[2] < 0

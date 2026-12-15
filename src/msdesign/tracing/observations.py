@@ -64,6 +64,10 @@ class Observation:
                     if plane == item or plane == (item.instance, item.name) or plane == item.name]
         if len(matching) != 1:
             raise ValueError("无法唯一确定所选面，请指定实例和面名")
+        if (self.selected_plane is not None and matching[0] != self.selected_plane
+                or self.selected_direction is not None and direction != self.selected_direction
+                or self.selected_crossing is not None and crossing != self.selected_crossing):
+            raise ValueError("已选事件不能用于更换观测条件，请从原始结果重新选择")
         selected = replace(self, selected_plane=matching[0], selected_direction=direction,
                            selected_crossing=crossing)
         mask = selected.event_mask()
@@ -83,6 +87,7 @@ class Observation:
         mask = (self.plane_index == plane) & (self.direction == direction)
         if self.selected_crossing is not None:
             mask &= self.crossing == self.selected_crossing
+        mask[mask] = self.planes[plane].contains(self.position_m[mask])
         return mask
 
     def tof_s(self, source):

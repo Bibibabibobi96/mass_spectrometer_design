@@ -50,3 +50,35 @@ def detector_focus(source, arrivals, *, collision_ids, reference_ids, coverage_c
             raise ValueError("invalid detector slope tolerance")
         status = "qualified" if abs(slope) <= maximum_abs_slope_s_m else "outside_tolerance"
     return DetectorMeasurement(slope, ids, status)
+
+@dataclass(frozen=True)
+class DetectorIncident:
+    time_s: float
+    position_m: tuple[float, float, float]
+    velocity_m_s: tuple[float, float, float]
+
+
+def incident_crossing(time_s, position_m, velocity_m_s, *, plane_z_m,
+                      aperture_x_m, aperture_y_m, after_time_s=-np.inf, coverage_complete=True):
+    """First inward finite-aperture crossing of a +z-oriented reference plane."""
+    t, pos, vel = (np.asarray(column, dtype=float) for column in (time_s, position_m, velocity_m_s))
+    if (t.ndim != 1 or len(t) < 2 or pos.shape != (len(t), 3) or vel.shape != pos.shape
+            or not np.isfinite(t).all() or not np.all(np.diff(t) > 0) or not coverage_complete
+            or not isfinite(plane_z_m) or not np.isfinite(pos).all() or not np.isfinite(vel).all()
+            or np.isnan(after_time_s)):
+        raise ValueError("detector incident crossing requires a complete ordered track")
+    if any(len(bounds) != 2 or not all(map(isfinite, bounds)) or bounds[0] >= bounds[1]
+           for bounds in (aperture_x_m, aperture_y_m)):
+        raise ValueError("detector incident aperture must be a nonempty finite rectangle")
+    z = pos[:, 2] - plane_z_m
+    for i in np.flatnonzero((z[:-1] > 0) & (z[1:] <= 0)):
+        if z[i + 1] == 0 and (i + 2 == len(z) or z[i + 2] >= 0):
+            continue
+        fraction = z[i] / (z[i] - z[i + 1])
+        time = t[i] + fraction * (t[i + 1] - t[i])
+        point = pos[i] + fraction * (pos[i + 1] - pos[i])
+        velocity = vel[i] + fraction * (vel[i + 1] - vel[i])
+        if (time > after_time_s and velocity[2] < 0 and aperture_x_m[0] <= point[0] <= aperture_x_m[1]
+                and aperture_y_m[0] <= point[1] <= aperture_y_m[1]):
+            return DetectorIncident(float(time), tuple(map(float, point)), tuple(map(float, velocity)))
+    raise ValueError("no inward detector incident aperture crossing")

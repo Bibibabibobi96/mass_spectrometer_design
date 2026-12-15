@@ -1,0 +1,111 @@
+import csv
+import sys
+
+import numpy as np
+import pytest
+
+from msdesign.adapters import simion
+from msdesign.analysis.beam import transmission
+from msdesign.fields.drive import RFDrive
+from msdesign.geometry.shapes import ObservationPlane
+from msdesign.particles import particle_release
+from msdesign.physics import ion
+from msdesign.tracing.terminal import TerminalReason
+
+
+def source():
+    return particle_release(species=ion(100., 1), particle_id=[17, 83], weight=[1., 3.],
+                            time_s=[2e-6, 3e-6], position_m=[[.001, 0., 0.], [0., 0., 0.]],
+                            velocity_m_s=[[1000., 0., 0.], [0., 0., 0.]])
+
+
+def write_raw(work, rows):
+    (work / "fly_started").write_bytes(b"started\n")
+    (work / "fly_completed").write_bytes(b"completed\n")
+    with (work / "trajectory.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow("kind ion tof_us x_mm y_mm z_mm vx_mm_us vy_mm_us vz_mm_us instance splat".split())
+        for kind, ion, t, x, vx, *splat in rows:
+            writer.writerow([kind, ion, t, x, 0, 0, vx, 0, 0, 1, *(splat or [0])])
+
+
+def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
+    write_raw(tmp_path, [
+        ("birth", 1, 0, 1, 1),  # born on the plane
+        ("step", 1, 1, 2, 1), ("step", 1, 2, 1, 0), ("step", 1, 3, 2, 1),  # touch
+        ("step", 1, 4, 0, -1), ("step", 1, 5, 2, 3), ("duration", 1, 6, 3, 1),
+        ("birth", 2, 0, 0, 0), ("duration", 2, 6, 0, 0),
+    ])
+    plane = ObservationPlane("cross", .001, axis="x")
+    mother = source()
+    obs = simion.read_flight(tmp_path, mother, (plane,))
+    report = obs.select(plane=plane, direction=1)
+    assert transmission(mother, report) == .25
+    assert obs.terminal_reason == (TerminalReason.DURATION, TerminalReason.DURATION)
+    np.testing.assert_array_equal(report.particle_id, [17])
+    np.testing.assert_allclose(report.time_s, [6.5e-6], rtol=0., atol=1e-16)
+    assert obs.select(plane=plane, direction=-1).particle_id.size == 0
+
+
+def test_failed_contact_callback_does_not_replace_accepted_terminal_time(tmp_path):
+    write_raw(tmp_path, [
+        ("birth", 1, 0, 1, 1), ("step", 1, 2, 2, 1),
+        ("step", 1, 2.001, 2., 1, -1), ("terminal", 1, 2., 2., 1, -1),
+        ("birth", 2, 0, 0, 0), ("duration", 2, 2, 0, 0),
+    ])
+    track, _ = simion.read_trajectories(tmp_path, source())
+    assert track.terminal_reason == TerminalReason.COLLISION
+    np.testing.assert_array_equal(track.time_s, [2e-6, 4e-6])
+
+
+def test_duration_rollback_uses_native_accepted_state(tmp_path):
+    write_raw(tmp_path, [
+        ("birth", 1, 0, 1, 1), ("step", 1, 2, 2, 1),
+        ("step", 1, 2.001, 3., 1), ("duration", 1, 2., 2., 1),
+        ("birth", 2, 0, 0, 0), ("duration", 2, 2, 0, 0),
+    ])
+    track, _ = simion.read_trajectories(tmp_path, source())
+    assert track.terminal_reason == TerminalReason.DURATION
+    np.testing.assert_array_equal(track.time_s, [2e-6, 4e-6])
+    np.testing.assert_allclose(track.position_m[:, 0], [.001, .002])
+
+
+def test_native_rejects_conflicting_same_time_and_missing_completion(tmp_path):
+    write_raw(tmp_path, [
+        ("birth", 1, 0, 1, 1), ("step", 1, 2, 2, 1), ("duration", 1, 2, 3, 1),
+        ("birth", 2, 0, 0, 0), ("duration", 2, 2, 0, 0),
+    ])
+    with pytest.raises(ValueError, match="同一时刻"):
+        simion.read_trajectories(tmp_path, source())
+    (tmp_path / "fly_completed").unlink()
+    with pytest.raises(FileNotFoundError):
+        simion.read_trajectories(tmp_path, source())
+
+
+def test_rf_wire_holds_native_birth_zero_and_absolute_clock_config(tmp_path):
+    seed = tmp_path / "seed.iob"
+    seed.write_bytes(b"seed")
+    carrier = tmp_path / "basis.pa"
+    carrier.write_bytes(b"ordinary PA")
+    rf = RFDrive(70., 1.1e6, .25, .07e-6)
+    mother = source()
+    settings = dict(seed_iob=seed, carrier_pa=carrier, source=mother, duration_s=1e-5,
+                    max_step_s=2e-9, rf=rf)
+    cmd = simion.flight_command(sys.executable, tmp_path, **settings)
+    assert cmd[-2:] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
+    assert (tmp_path / "run.fly2").read_text().count("tob=0") == len(mother.particle_id)
+    config = (tmp_path / "config.lua").read_text()
+    assert '["births"]={2,3}' in config
+    assert '["waveform"]="sine"' in config
+    assert '["phase"]=0.25' in config
+    assert 'ion_dvoltsx_gu' in (tmp_path / "run.lua").read_text()
+    plane = ObservationPlane("cross", .001, axis="x")
+    initial_key = simion.flight_key(sys.executable, planes=(plane,), **settings)
+    shorter = dict(settings, max_step_s=1e-9)
+    assert simion.flight_key(sys.executable, planes=(plane,), **shorter) != initial_key
+    seed.write_bytes(b"different seed")
+    assert simion.flight_key(sys.executable, planes=(plane,), **settings) != initial_key
+    working_pa = tmp_path / "carrier" / "carrier.pa"
+    assert working_pa.read_bytes() == b"ordinary PA"
+    working_pa.write_bytes(b"private write")
+    assert carrier.read_bytes() == b"ordinary PA"

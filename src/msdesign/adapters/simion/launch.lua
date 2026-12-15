@@ -1,0 +1,53 @@
+-- Bind the run-local workbench and invoke exactly one Fly.
+local cfg = dofile(assert(arg[1]))
+local function bytes(path)
+  local f = assert(io.open(path, 'rb'))
+  local data = assert(f:read('*a'))
+  assert(f:close())
+  return data
+end
+local function write(path, data)
+  local f = assert(io.open(path, 'wb'))
+  assert(f:write(data))
+  assert(f:close())
+end
+
+simion.pas:close()
+simion.command(string.format('%q', cfg.seed))
+local wb = assert(simion.wb)
+assert(#wb.instances == #cfg.domains, 'workbench slots and domains differ')
+for slot, domain in ipairs(cfg.domains) do
+  local instance = wb.instances[slot]
+  instance.pa:load(domain.pa)
+  instance.pa.path = domain.pa
+  if cfg.regional then instance.pa.refinable = false end
+  instance:_debug_update_size()
+  instance.ox, instance.oy, instance.oz = 0,0,0
+  instance.az, instance.el, instance.rt, instance.scale = 0,0,0,domain.scale
+  instance.x, instance.y, instance.z = unpack(domain.origin)
+  local p = instance.pa
+  local pitch = {p.dx_mm,p.dy_mm,p.dz_mm}
+  for axis = 1,3 do
+    local basis = {0,0,0}
+    basis[axis] = 1
+    local actual = {instance:pa_to_wb_coords(unpack(basis))}
+    for i = 1,3 do
+      local expected = domain.origin[i] + (i == axis and pitch[axis]*domain.scale or 0)
+      assert(math.abs(actual[i]-expected) < 1e-8, 'workbench PA pose mismatch')
+    end
+  end
+  print('MSDESIGN_WORKBENCH_DOMAIN '..slot..' '..domain.pa)
+end
+local program, particles = bytes(cfg.program), bytes(cfg.particles)
+wb:load_particles(cfg.particles)
+wb:save(cfg.iob)
+write(cfg.program, program)
+write(cfg.particles, particles)
+print('MSDESIGN_FLY_REQUESTED')
+io.stdout:flush()
+local preload = cfg.regional and ' --remove-pas=0' or ''
+simion.command(string.format('fly --retain-trajectories=0%s --particles=%q %q', preload, cfg.particles, cfg.iob))
+assert(bytes(cfg.finished) == 'completed\n', 'missing native completion callback')
+print('MSDESIGN_COMMAND_COMPLETED')
+
+
