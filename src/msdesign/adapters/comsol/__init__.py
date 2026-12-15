@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import json
+from ...execution import fingerprint
 import math
 import re
 import shutil
@@ -57,18 +59,21 @@ class ParticleState:
 
 
 def compile_command(
-    bin_dir: Path | str, cache_root: Path | str, *, version: str
+    bin_dir: Path | str, cache_root: Path | str, *, version: str,
+    source_name: str = "ModelRun",
 ) -> tuple[Path, tuple[str, ...] | None]:
     """按源、安装版本和编译器复用；没有缓存时返回 COMSOL 编译命令。"""
     compiler = (Path(bin_dir) / "comsolcompile.exe").resolve(strict=True)
     identity = compiler.stat()
-    source = files(__package__).joinpath("ModelRun.java").read_bytes()
+    if source_name not in {"ModelRun", "GeometryRun"}:
+        raise ValueError("未知 COMSOL Java 入口。")
+    source = files(__package__).joinpath(f"{source_name}.java").read_bytes()
     signature = hashlib.sha256(source)
     signature.update(f"{version}\n{compiler}\n{identity.st_size}\n{identity.st_mtime_ns}".encode())
     directory = Path(cache_root).resolve() / signature.hexdigest()[:20]
     directory.mkdir(parents=True, exist_ok=True)
-    java = directory / "ModelRun.java"
-    bytecode = directory / "ModelRun.class"
+    java = directory / f"{source_name}.java"
+    bytecode = directory / f"{source_name}.class"
     if java.exists() and java.read_bytes() != source:
         raise ValueError(f"编译缓存源码已改变：{java}")
     if not java.exists():
@@ -76,6 +81,24 @@ def compile_command(
     if bytecode.is_file() and bytecode.stat().st_size:
         return bytecode, None
     return bytecode, (str(compiler), str(java))
+
+
+def compiled_class(run, bin_dir, cache, version, source_name="ModelRun"):
+    """在同一执行索引下复用本机版本的 Java 类。"""
+    bytecode,command = compile_command(bin_dir,cache,version=version,source_name=source_name)
+    if command:
+        def verify(_):
+            if not bytecode.is_file() or bytecode.stat().st_size==0:
+                raise ValueError("COMSOL 编译未产生可用类")
+        run.native("compile",bytecode.parent.name,lambda _:command,validate=verify)
+        verify(None)
+    return bytecode
+
+
+def batch_key(bin_dir, bytecode, version, operation, parameters, input_model=None):
+    parts = (operation,version,fingerprint(bytecode),fingerprint(bin_dir/"comsolbatch.exe"),
+             parameters,fingerprint(input_model) if input_model else None)
+    return hashlib.sha256(json.dumps(parts,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
 
 def _batch(
@@ -109,7 +132,8 @@ def _batch(
         "-prefsdir", str(preferences), "-migrateprefs", "off", "-inputfile", str(bytecode),
         "-outputfile", str(work / "batch-output.mph"), "-batchlog", str(log),
     )
-    model = work / "plate.mph" if settings["operation"] == "plate-solve" else None
+    model_name = {"plate-solve": "plate.mph", "geometry-build": "geometry.mph"}.get(settings["operation"])
+    model = work / model_name if model_name else None
     return Batch(argv, work, work / result, log, model)
 
 

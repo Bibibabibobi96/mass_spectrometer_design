@@ -8,15 +8,55 @@ from pathlib import Path
 from msdesign.adapters.comsol import read_particles
 
 
+def extract_candidate(run, bin_dir, cache, version, input_model):
+    """仅供已确认分块布局的 candidate_n100 只读副本。"""
+    from msdesign.adapters.comsol import compiled_class, batch_key, particle_read
+    bytecode = compiled_class(run,bin_dir,cache,version)
+    options = dict(solution="sol2",dataset="pdset1",physics_id="cpt",window=3484,stored_blocks=True)
+    key = batch_key(bin_dir,bytecode,version,"particle-read",options,input_model)
+    def prepare(work):
+        return particle_read(bin_dir,bytecode,work,input_model=input_model,**options).argv
+    def validate(work):
+        if not (work/"particles-info.csv").is_file() or not (work/"particles.csv").stat().st_size:
+            raise ValueError("旧模型粒子提取未完成")
+    return run.native("read",key,prepare,validate=validate)/"particles.csv"
+
+
 def audit(java_csv: Path, legacy: Path) -> dict:
     release_path = legacy / "comsol/ContractCandidate_release_from_data_file.txt"
     births = [tuple(map(float, s.split())) for s in release_path.read_text().splitlines() if s.strip()]
-    context_path = next(legacy.glob("comsol/*.mph.postprocess.json"))
+    if not births or any(len(row) != 6 or not all(map(math.isfinite, row)) for row in births):
+        raise ValueError("旧释放证据须包含有限的六维初态。")
+    contexts = tuple(legacy.glob("comsol/*.mph.postprocess.json"))
+    if len(contexts) != 1:
+        raise ValueError("旧证据须有唯一的后处理摘要。")
+    context_path, = contexts
     context = json.loads(context_path.read_text())
     times = context["solution_times_s"]
+    plane = float(context["detector_z_mm"]) * 1e-3
+    if (len(times) < 2 or not all(map(math.isfinite, (*times, plane)))
+            or any(a >= b for a, b in zip(times, times[1:]))):
+        raise ValueError("旧储存时刻或探测器位置无效。")
     legacy_csv = legacy / "results/comsol_detector_events_ContractCandidate.csv"
     with legacy_csv.open(newline="") as file:
-        events = {int(row["Ion"]): row for row in csv.DictReader(file)}
+        reader = csv.DictReader(file)
+        columns = {"Ion", "Event", "Hit", "TofUs", "XMm", "YMm"}
+        if not reader.fieldnames or not columns.issubset(reader.fieldnames) or (
+            len(reader.fieldnames) != len(set(reader.fieldnames))
+        ):
+            raise ValueError("旧事件列无效。")
+        events = {}
+        for row in reader:
+            if None in row or any(value is None for value in row.values()):
+                raise ValueError("旧事件样本列数错误。")
+            particle = int(row["Ion"])
+            if particle in events:
+                raise ValueError("旧事件粒子 ID 重复。")
+            for name in ("TofUs", "XMm", "YMm"):
+                row[name] = float(row[name])
+                if not math.isfinite(row[name]):
+                    raise ValueError("旧事件含非有限值。")
+            events[particle] = row
 
     if len(events) != len(births) or len(births) != context["particle_count"]:
         raise ValueError("旧证据的释放和事件母群不一致。")
@@ -30,12 +70,13 @@ def audit(java_csv: Path, legacy: Path) -> dict:
     count = 0
     previous = {}
     arrivals = {}
-    plane = context["detector_z_mm"] * 1e-3
     seen = set()
     for state in read_particles(java_csv):
         count += 1
         i = state.solution_index
         p = state.particle_id
+        if p != state.slot + 1:
+            raise ValueError("原生样本不符合该固定释放序号布局。")
         if not all(map(math.isfinite, (*state.position_m, *state.velocity_m_s))):
             raise ValueError(f"非有限粒子状态 {i}, {p}")
         if state.slot == 0:
@@ -71,7 +112,7 @@ def audit(java_csv: Path, legacy: Path) -> dict:
             if not all(math.isclose(a, b, rel_tol=0, abs_tol=1e-13)
                        for a, b in zip(previous[p].position_m, state.position_m)):
                 raise ValueError(f"粒子 {p} 的末端储存点未形成位置平台。")
-            if abs(z - context["detector_z_mm"] * 1e-3) > 1e-6:
+            if abs(z - plane) > 1e-6:
                 raise ValueError(f"粒子 {p} 未在旧检测器平面 1 µm 冻结邻域内。")
             # 旧 XY 是向探测面外推的事件位置。这里只核与冻结位置的空间一致性。
             terminal_xy_error = max(
@@ -96,12 +137,14 @@ def audit(java_csv: Path, legacy: Path) -> dict:
         "birth_velocity_error_m_s": (velocity_error, 1e-8),
         "terminal_xy_error_m": (terminal_xy_error, 1e-6),
     }
-    if any(error > tolerance for error, tolerance in checks.values()):
+    if any(not math.isfinite(error) or error > tolerance for error, tolerance in checks.values()):
         raise ValueError(f"旧输出对照超差：{checks}")
     return {
         "particles": len(births),
         "storage_times": len(times),
         "unique_particle_rows": count,
+        "identity_basis": "fixed release slots, release states and independent detector events",
+        "comparison_scope": "release, stored time grid, detector approach and frozen endpoint",
         **{name: error for name, (error, _) in checks.items()},
     }
 
