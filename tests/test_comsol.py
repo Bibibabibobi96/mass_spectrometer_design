@@ -95,3 +95,96 @@ def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
         csv.writer(file).writerows([header, *rows])
     with pytest.raises(ValueError, match="跨窗"):
         list(read_particles(path))
+
+@pytest.mark.parametrize("defect", [None, "nan", "conflict", "reorder", "delayed", "lost", "unknown"])
+def test_fixed_release_audit(tmp_path, defect):
+    from importlib.util import module_from_spec, spec_from_file_location
+    import json
+
+    source = Path(__file__).resolve().parents[1] / "research/comsol_particles/compare.py"
+    spec = spec_from_file_location("comsol_particle_audit", source)
+    compare = module_from_spec(spec)
+    spec.loader.exec_module(compare)
+    comsol = tmp_path / "comsol"
+    results = tmp_path / "results"
+    comsol.mkdir()
+    results.mkdir()
+    (comsol / "ContractCandidate_release_from_data_file.txt").write_text(
+        "1 0 2 0 0 -500\n2 0 2 0 0 -500\n"
+    )
+    times = [0, 1e-6, 2e-6, 3e-6, 4e-6]
+    (comsol / "model.mph.postprocess.json").write_text(json.dumps({
+        "solution_times_s": times, "detector_z_mm": 1, "particle_count": 2,
+    }))
+    events = [[1, "frozen_on_detector", 1, 2.5, 1, 0],
+              [2, "frozen_on_detector", 1, 2.5, 2, 0]]
+    if defect == "nan":
+        events[0][3] = "NaN"
+    if defect == "conflict":
+        events.append([1, "frozen_on_detector", 1, 4, 1, 0])
+    if defect == "unknown":
+        events[0][1] = "unknown"
+    with (results / "comsol_detector_events_ContractCandidate.csv").open("w", newline="") as stream:
+        csv.writer(stream).writerows([["Ion", "Event", "Hit", "TofUs", "XMm", "YMm"], *events])
+    (tmp_path / "particles-info.csv").write_text("time_rows,particle_slots,window_samples\n5,2,5\n")
+    data = [["window", "solution_index", "time_s", "slot", "particle_id",
+             "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s"]]
+    for index, (time, z) in enumerate(zip(times, [0.002, 0.0016, 0.0012, 0.001, 0.001]), 1):
+        for slot in range(2):
+            particle = slot + 1
+            if defect == "reorder" and index == 2:
+                particle = 3 - particle
+            if defect == "delayed" and index == 1 and slot == 0:
+                particle = "NaN"
+            if defect == "lost" and index == 4 and slot == 0:
+                continue
+            data.append([0, index, time, slot, particle, (slot + 1) * 0.001, 0, z, 0, 0, -500])
+    java = tmp_path / "particles.csv"
+    with java.open("w", newline="") as stream:
+        csv.writer(stream).writerows(data)
+    if defect is None:
+        assert compare.audit(java, tmp_path)["unique_particle_rows"] == 10
+    else:
+        with pytest.raises(ValueError):
+            compare.audit(java, tmp_path)
+
+def test_comsol_geometry_projection_matches_demonstration(tmp_path):
+    from msdesign.adapters.comsol.geometry import geometry_run, projection, verify_geometry
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+        from research.oa_single_reflection_tof.run import demonstration
+
+    instrument, _ = demonstration()
+    parameters, bounds = projection(instrument)
+    assert parameters["bodies"] == 10
+    assert bounds == pytest.approx((-.032, .032, -.032, .032, -.005, .232))
+    assert parameters["b1.shape"] == "Block"
+    assert parameters["b1.ix"] == .004
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "comsolcompile.exe").touch()
+    (bin_dir / "comsolbatch.exe").touch()
+    bytecode, command = compile_command(bin_dir, tmp_path / "cache",
+                                        version="6.4", source_name="GeometryRun")
+    assert Path(command[1]).name == "GeometryRun.java"
+    assert ".sol(" not in Path(command[1]).read_text()
+    bytecode.touch()
+    batch = geometry_run(bin_dir, bytecode, tmp_path / "build", instrument)
+    assert "operation=geometry-build" in (batch.cwd / "input.properties").read_text()
+    assert batch.model.name == "geometry.mph"
+    batch.model.write_bytes(b"fixture")
+    reopen = geometry_run(bin_dir, bytecode, tmp_path / "read", instrument, input_model=batch.model)
+    assert (reopen.cwd / "input.mph").read_bytes() == batch.model.read_bytes()
+    assert "operation=geometry-read" in (reopen.cwd / "input.properties").read_text()
+    with reopen.result.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["length_unit", "domains", "xmin", "xmax", "ymin", "ymax", "zmin", "zmax"])
+        writer.writerow(["m", 10, *bounds])
+        writer.writerow(["feature", "name", "group"])
+        for i in range(10):
+            writer.writerow([f"body{i}", parameters[f"b{i}.name"], parameters[f"b{i}.group"]])
+    assert verify_geometry(reopen.result, instrument)["domains"] == 10
+    reopen.result.write_text(reopen.result.read_text().replace("m,10", "m,9"))
+    with pytest.raises(ValueError, match="domain count"):
+        verify_geometry(reopen.result, instrument)

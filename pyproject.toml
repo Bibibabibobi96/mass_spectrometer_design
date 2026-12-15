@@ -12,6 +12,7 @@ readme = "README.md"
 
 [project.optional-dependencies]
 io = ["pyarrow>=14"]
+cad = ["cadquery>=2.6"]
 test = ["pytest>=8", "pyarrow>=14"]
 
 [tool.setuptools.packages.find]

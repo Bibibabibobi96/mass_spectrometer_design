@@ -1,0 +1,216 @@
+{
+  "source_commit": "3fe1abfe092779866507f704cfcc9dc56f2b899b",
+  "oa_geometry": {
+    "numerical_port_width_mm": 3.0,
+    "electrode_width_mm": 130.0,
+    "negative_x_face_mm": -88.01362184380704,
+    "intermediate2_z_mm": 41.170813196588995,
+    "shield_inner_width_mm": 140.0,
+    "ring_count": 20,
+    "port_center_y_mm": 0.0,
+    "grid1_z_mm": -14.929186803411028,
+    "shield_back_z_mm": -31.929186803411028,
+    "repeller_front_z_mm": -21.929186803411028,
+    "numerical_port_height_mm": 2.8,
+    "axis_y_mm": 0.0,
+    "bore_width_mm": 120.0,
+    "shield_center_z_mm": 123.070813196589,
+    "ring_thickness_mm": 1.0,
+    "ring_z_mm": [
+      -3.709186803411024,
+      7.51081319658898,
+      18.730813196588983,
+      29.95081319658899,
+      55.106107314236056,
+      69.04140143188312,
+      82.97669554953018,
+      96.91198966717724,
+      110.8472837848243,
+      124.78257790247136,
+      138.71787202011842,
+      152.65316613776548,
+      166.58846025541254,
+      180.5237543730596,
+      194.45904849070666,
+      208.39434260835372,
+      222.32963672600079,
+      236.26493084364785,
+      250.2002249612949,
+      264.13551907894197
+    ],
+    "shield_span_z_mm": 310.00000000000006,
+    "cross_section": "square",
+    "axis_x_mm": -14.013621843807044,
+    "repeller_thickness_mm": 1.0,
+    "grid2_z_mm": 278.07081319658903,
+    "port_center_z_mm": -18.429186803411028,
+    "shield_wall_mm": 4.0,
+    "shield_outer_width_mm": 148.0
+  },
+  "tof": {
+    "geometry_mm": {
+      "detector_radius": 40.0,
+      "L_stage2": 96.1563,
+      "flight_tube_wall": 10.0,
+      "shield_outer_z_min": -61.92918680341103,
+      "shield_endcap_thickness": 10.0,
+      "bore_r": 250.0,
+      "L_reflectron": 216.1563,
+      "L_stage1": 120.0,
+      "ring_outer_r": 300.0,
+      "flight_tube_r": 350.0,
+      "L_flight": 600.0,
+      "ring_thickness": 5.0,
+      "shield_axial_gap": 50.0,
+      "detector_thickness": 1.0,
+      "detector_z": 0.0
+    },
+    "coordinate_convention": {
+      "reflectron_axis": [
+        0,
+        0
+      ],
+      "detector_x": 69.01362184380704
+    },
+    "rings": {
+      "stage1_count": 10,
+      "stage2_count": 5
+    },
+    "electrodes_v": {
+      "entgrid": 0.0,
+      "midgrid": 1714.19374978549,
+      "backplate": 2552.0810422351415
+    }
+  },
+  "pulse": {
+    "mode": "timed",
+    "time_us": 80.0513730009902,
+    "width_us": 7.2727272727272725
+  },
+  "oa_groups": {
+    "grounded_shield": {
+      "kind": "static",
+      "voltage_v": 0.0
+    },
+    "repeller": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 2140.0
+    },
+    "intermediate_grid_1": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 1860.0
+    },
+    "intermediate_grid_2": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 372.96685170832035
+    },
+    "exit_grid": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 0.0
+    },
+    "ring_0001": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 1562.593370341664
+    },
+    "ring_0002": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 1265.186740683328
+    },
+    "ring_0003": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 967.7801110249923
+    },
+    "ring_0004": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 670.3734813666563
+    },
+    "ring_0005": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 351.0276251372427
+    },
+    "ring_0006": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 329.088398566165
+    },
+    "ring_0007": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 307.14917199508733
+    },
+    "ring_0008": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 285.2099454240097
+    },
+    "ring_0009": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 263.270718852932
+    },
+    "ring_0010": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 241.33149228185434
+    },
+    "ring_0011": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 219.39226571077668
+    },
+    "ring_0012": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 197.453039139699
+    },
+    "ring_0013": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 175.51381256862135
+    },
+    "ring_0014": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 153.57458599754366
+    },
+    "ring_0015": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 131.635359426466
+    },
+    "ring_0016": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 109.69613285538833
+    },
+    "ring_0017": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 87.75690628431067
+    },
+    "ring_0018": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 65.81767971323302
+    },
+    "ring_0019": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 43.878453142155365
+    },
+    "ring_0020": {
+      "kind": "pulse",
+      "off_voltage_v": 0.0,
+      "on_voltage_v": 21.939226571077654
+    }
+  }
+}
