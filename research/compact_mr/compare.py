@@ -85,3 +85,35 @@ def compare(original, compact, *, scale=.6):
     return dict(events=len(first),max_ratio_error=float(np.max(abs(ratios-scale))),
                 max_position_error_m=float(np.max(abs(y.position_m[j]/scale-x.position_m[i]))),
                 max_velocity_error_m_s=float(np.max(abs(y.velocity_m_s[j]-x.velocity_m_s[i]))))
+
+
+def seam_errors(base, flight, scale):
+    """0876 场在三粒子实飞穿缝处的邻区差。限定 x=0，y 线性内插，Ez 中心差分。"""
+    import pyarrow.csv as csv
+    from .run import GRID
+
+    table = csv.read_csv(flight/"trajectory.csv")
+    ids = table["ion"].to_numpy()
+    xyz = np.stack([table[name].to_numpy() for name in ("x_mm", "y_mm", "z_mm")], axis=1)/scale
+    assert set(ids)=={1,2,3} and np.max(abs(xyz[:,0])) < 1e-10
+    for i, z in enumerate((131.5,72,-72,-131.5), 1):
+        crossings = []
+        for pid in (1,2,3):
+            y, zz = xyz[ids==pid,1:].T
+            k = np.flatnonzero((zz[:-1]>z)!=(zz[1:]>z))
+            crossings.extend(y[k]+(z-zz[k])*(y[k+1]-y[k])/(zz[k+1]-zz[k]))
+        loc = np.asarray(crossings)
+        pairs = []
+        for j in (i,i+1):
+            origin, h, size, box = GRID[j]
+            assert np.all((loc>=box[1]) & (loc<=box[2]))
+            pa = np.memmap(base/"0876"/f"{j}.pa",mode="r",dtype="<f8",offset=56,shape=size[::-1])
+            iz = round((z-origin[2])/h[2])
+            v = (loc-origin[1])/h[1]
+            lo = v.astype(int)
+            r = v-lo
+            a = np.array([pa[m,lo,0]*(1-r)+pa[m,lo+1,0]*r for m in (iz-1,iz,iz+1)])
+            assert np.max(abs(a))<1e5
+            pairs.append([a[1],(a[0]-a[2])*500/h[2]/scale])
+        dv, de = np.abs(np.subtract(*pairs)).max(axis=1)
+        yield dict(z_mm=z*scale, crossings=len(loc), delta_v=float(dv), delta_ez_v_m=float(de))

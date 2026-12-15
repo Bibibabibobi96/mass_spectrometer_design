@@ -160,7 +160,8 @@ def measure(stage, inputs, parent, run):
     def prepare(work):
         stage_regions(work,field)
         return simion.flight_command(run.simion,work,**options)
-    path,obs = trace(source,run=run,key="mr/"+key,prepare=prepare,tracer=simion,planes=planes)
+    path,obs = trace(source,run=run,key="mr/"+key,prepare=prepare,tracer=simion,planes=planes,
+                     upstream=parent.ref)
     tracks = simion.read_trajectories(path,source)
     track = tracks[0]
     result.update(attempt=path.name,terminal=[item.value for item in obs.terminal_reason])

@@ -28,7 +28,9 @@ def audit(java_csv: Path, legacy: Path) -> dict:
 
     position_error = velocity_error = time_error = terminal_xy_error = 0.0
     count = 0
-    penultimate = {}
+    previous = {}
+    arrivals = {}
+    plane = context["detector_z_mm"] * 1e-3
     seen = set()
     for state in read_particles(java_csv):
         count += 1
@@ -56,12 +58,18 @@ def audit(java_csv: Path, legacy: Path) -> dict:
             if not all(map(math.isfinite, differences)):
                 raise ValueError("释放速度无法对应。")
             velocity_error = max(velocity_error, *differences)
-        if i == len(times) - 1:
-            penultimate[p] = state.position_m
+        # 独立重建旧例的入射段。首个进入 0.5 mm 窗口的下降段外推至检测面。
+        if i > 1 and p not in arrivals:
+            old = previous[p]
+            z0, z1 = old.position_m[2], state.position_m[2]
+            if z0 > plane + .0005 >= z1 > plane:
+                ratio = (plane - z0) / (z1 - z0)
+                arrivals[p] = tuple(a + ratio * (b - a) for a, b in zip(
+                    (old.time_s, *old.position_m[:2]), (state.time_s, *state.position_m[:2])))
         if i == len(times):
             x, y, z = state.position_m
             if not all(math.isclose(a, b, rel_tol=0, abs_tol=1e-13)
-                       for a, b in zip(penultimate[p], state.position_m)):
+                       for a, b in zip(previous[p].position_m, state.position_m)):
                 raise ValueError(f"粒子 {p} 的末端储存点未形成位置平台。")
             if abs(z - context["detector_z_mm"] * 1e-3) > 1e-6:
                 raise ValueError(f"粒子 {p} 未在旧检测器平面 1 µm 冻结邻域内。")
@@ -70,10 +78,19 @@ def audit(java_csv: Path, legacy: Path) -> dict:
                 terminal_xy_error, abs(x - float(events[p]["XMm"]) * 1e-3),
                 abs(y - float(events[p]["YMm"]) * 1e-3),
             )
+        previous[p] = state
 
     if count != len(times) * len(births):
         raise ValueError("旧时刻数或粒子结果覆盖不全。")
+    if arrivals.keys() != expected:
+        raise ValueError("缺少入射段")
+    # 旧 CSV 以微秒、毫米保留有效数字，容差远小于原生采样间隔及冻结容差。
     checks = {
+        "extrapolated_tof_error_s": (max(abs(t - float(events[p]["TofUs"])*1e-6)
+                                        for p, (t, _, _) in arrivals.items()), 1e-14),
+        "extrapolated_xy_error_m": (max(abs(v - float(events[p][name])*1e-3)
+                                       for p, (_, x, y) in arrivals.items()
+                                       for v, name in ((x, "XMm"), (y, "YMm"))), 1e-10),
         "time_error_s": (time_error, 1e-18),
         "birth_position_error_m": (position_error, 1e-11),
         "birth_velocity_error_m_s": (velocity_error, 1e-8),
