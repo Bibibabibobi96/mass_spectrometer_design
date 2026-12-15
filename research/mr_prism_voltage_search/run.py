@@ -203,8 +203,17 @@ def replay(old_store, snapshot):
             trials.append(observed)
         final = choose_prism_trial(target, policy, trials, field_id=GENERATION)
         first_divergence = next((row["ordinal"] for row in comparisons
-                                 if row["voltage_delta_v"] is None or max(map(abs, row["voltage_delta_v"])) > 1e-7),
-                                None)
+                                 if row["proposal"]["action"] != "fly"
+                                 or row["voltage_delta_v"] is None
+                                 or max(map(abs, row["voltage_delta_v"])) > 1e-7), None)
+        for result, flights, fitted in ((result_10, 10, 0), (result_no_fly, 10, 0),
+                                       (result_11, 11, 0), (final, 20, 9)):
+            if (result.flights, result.fit_points) != (flights, fitted):
+                raise ValueError("Historical flight accounting disagrees with raw callbacks")
+        last_angle = comparisons[-1]["angle_residual_deg"]
+        angle_limit = degrees(target.angle_tolerance_rad)
+        if abs(last_angle) <= angle_limit or final.action == "qualified":
+            raise ValueError("Historical stopping decision disagrees with the P2 qualification evidence")
         current_stripe_id = "2932af2c28504b38bba12f4df48c92b7"
         current_stripe_record = receipt(current_stripe_id, "stripe_focus.json")
         current_trace = json.loads(read_bound(root, current_stripe_record["trajectory"]["manifest"]))
@@ -232,6 +241,7 @@ def replay(old_store, snapshot):
             "after_truncation": asdict(result_11), "truncated_record_counts": caps,
             "unknown_execution_case": asdict(unknown), "recorded_native_comparisons": comparisons,
             "first_voltage_divergence": first_divergence, "final": asdict(final),
+            "last_angle_residual_deg": last_angle, "angle_tolerance_deg": angle_limit,
             "new_flights": 0, "new_p2": final.action == "qualified",
             "current_stripe_callback_crosscheck": {"workpoint": current_stripe_id,
                                                     "phase": asdict(stripe_phase),

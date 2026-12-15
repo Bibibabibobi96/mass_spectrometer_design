@@ -1,6 +1,6 @@
 """对同一冻结装配做无量纲网格相同的两次独立追踪。"""
 from dataclasses import asdict
-from hashlib import sha256
+from msdesign.store.assets import fingerprint
 from pathlib import Path
 import json
 import numpy as np
@@ -9,10 +9,9 @@ import pyarrow.parquet as pq
 from msdesign import physics, particles
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.components.multi_reflection_tof import geometry, mirror, drift, prism, stripe, detector
-from msdesign.compute.multi_reflection_tof import operating_point
+from msdesign.compute.multi_reflection_tof import operating_point, tune_prism
 from msdesign.compute.flight import trace
 from msdesign.adapters import simion
-from msdesign.adapters.simion.regional import stage_regions
 from msdesign.tracing.terminal import TerminalReason
 
 
@@ -49,7 +48,7 @@ def regions(base, stage, settings):
     return result
 
 
-def problem(base, scale, *, step_s=4e-9):
+def problem(base, scale, *, step_s=4e-9, tuning=None):
     base = Path(base).resolve()
     if scale not in (1.,.6):
         raise ValueError("本次只验证原版和 0.6 倍")
@@ -58,7 +57,10 @@ def problem(base, scale, *, step_s=4e-9):
     family = load(base/"0870/execution_request.json")["payload"]["regional_voltage_family"]
     if any(family[k]!=v for k,v in policy["reuse_family"].items()):
         raise ValueError("区域场代次不匹配")
-    # 大文件进入只读快照时逐一核对，此处只打开小型输入。
+    native = {}
+    for stage in ("first_prism","second_prism","stripe_focus"):
+        native.update(simion.native_inputs(base/"0870/1_instance_seed.iob",base/"world.pa",
+                      regions=regions(base,stage,family["settings_v"])))
     paths = ["asset-0211/physical_model.json","asset-0156/composition_plan.json",
              "run-0853/operating_request.json","run-0855/oa_focus.json","run-0858/mirror.json",
              "run-0860/drift_period.json","0870/tracing_protocol.json","0870/initial_states.parquet",
@@ -66,7 +68,8 @@ def problem(base, scale, *, step_s=4e-9):
              "0712/cache_manifest.json"]
     return dict(base=str(base),scale=float(scale),step_s=step_s,request=request["run_id"],slow_search_v=[4.,5.,6.,7.],
                 family=family,prism_v=policy["initial_voltages_v"],grid=GRID,
-                hashes={p:sha256((base/p).read_bytes()).hexdigest() for p in paths})
+                hashes={p:fingerprint(base/p) for p in paths},native=native,
+                programs=simion.programs(True),tuning=tuning)
 
 
 def release(base, scale):
@@ -81,7 +84,7 @@ def release(base, scale):
 
 def measure(stage, inputs, parent, run):
     base, s = Path(inputs["base"]),inputs["scale"]
-    if inputs != json.loads(json.dumps(problem(base,s,step_s=inputs["step_s"]))):
+    if inputs != json.loads(json.dumps(problem(base,s,step_s=inputs["step_s"],tuning=inputs["tuning"]))):
         raise ValueError("冻结输入已改变")
     model = load(base/"asset-0211/physical_model.json")
     g = geometry.from_physical_model(model).scaled(s)
@@ -138,47 +141,71 @@ def measure(stage, inputs, parent, run):
     seed = base/"0870/1_instance_seed.iob"
     carrier = base/"world.pa"
     settings = inputs["family"]["settings_v"]
-    field = regions(base,stage,settings)
     target_k = parent.result["target_k"]
-    result.update(target_k=target_k,mode="native",field=str(field[-1]["path"]),scale=s)
-    if stage=="first_prism":
-        result.update(target_angle_rad=parent.result["injection_angle_rad"])
-    if stage=="second_prism":
-        target = prism.PrismTarget(0,parent.result["target_angle_rad"])
-        polarity = model["prism_transport"]["two_prism_injection_l0"]["voltage_polarity_contract"]
-        window = polarity["current_initial_search_window_v"]
-        policy = prism.PrismPolicy(tuple(inputs["prism_v"]),(window["prism_1"],window["prism_2"]))
-        field_id = inputs["family"]["generation_sha256"]+f"/{s}"
-        decision = prism.choose_prism_trial(target,policy,[],field_id=field_id)
-        if decision.action!="fly" or list(decision.voltages_v)!=inputs["prism_v"]:
-            raise ValueError("缺少该电压的区域场")
-        result.update(prism_v=decision.voltages_v,settings_v=settings)
-    # S1/S2 与 TE1 坐标零使用同一场、母群及全程观测，冷读同一次 Fly。
-    options = dict(seed_iob=seed,carrier_pa=carrier,source=source,duration_s=1.6341655525637068e-3,
+    result.update(target_k=target_k,mode="native",scale=s)
+    if stage=="stripe_focus" and list(parent.result["prism_v"])!=inputs["prism_v"]:
+        raise ValueError("已调电压与固定条带场不符，需要相符的新场")
+    options = dict(seed_iob=seed,carrier_pa=carrier,duration_s=1.6341655525637068e-3,
                    origin_m=np.array(GRID[0][0])*.001*s,scale=s,max_step_s=inputs["step_s"],regional=True)
-    key = simion.flight_key(run.simion,planes=planes,**options,regions=field,hashes=inputs["hashes"])
-    def prepare(work):
-        stage_regions(work,field)
-        return simion.flight_command(run.simion,work,**options)
-    path,obs = trace(source,run=run,key="mr/"+key,prepare=prepare,tracer=simion,planes=planes,
-                     upstream=parent.ref)
-    tracks = simion.read_trajectories(path,source)
-    track = tracks[0]
-    result.update(attempt=path.name,terminal=[item.value for item in obs.terminal_reason])
-    if stage in ("first_prism","second_prism"):
+    def evidence(path, field, tracks):
+        deps = simion.native_inputs(seed,carrier,regions=field)
+        return dict(result,attempt=path.name,field=str(field[-1]["path"]),dependencies=deps,
+                    terminal=[item.terminal_reason.value for item in tracks])
+
+    def handoff(track):
         limits = arm["mirror_regions"]["positive"]
-        handoff = prism.measure_prism_handoff(track.time_s,track.position_m,track.velocity_m_s,
+        return prism.measure_prism_handoff(track.time_s,track.position_m,track.velocity_m_s,
             first_prism_exit_z_m=z["first_prism_exit"],negative_mirror_entrance_z_m=z["negative_mirror_entrance"],
             second_prism_entry_z_m=z["second_prism_entry"],stage=stage,
             second_entry_y_m=np.array(arm["entry_path"][-1]["y_bounds_mm"])*.001*s,
             p2_reference_z_m=z["p2_low_field_reference"],p2_aperture_xy_m=aperture,
             positive_mirror_bounds_z_m=np.array([limits["z_min_mm"],limits["z_max_mm"]])*.001*s)
-        if stage=="second_prism":
-            trial = prism.PrismTrial(decision.voltages_v,field_id,"valid",handoff.turn_y_m,handoff.angle_rad)
-            status = prism.choose_prism_trial(target,policy,[trial],field_id=field_id)
-            result.update(accepted=status.action in ("measured","qualified") and handoff.angle_rad>0,
-                          angle_error_rad=handoff.angle_rad-target.angle_rad)
-        return dict(result,**asdict(handoff))
+
+    if stage=="second_prism":
+        tuning = inputs["tuning"] or {}
+        target = prism.PrismTarget(0,parent.result["target_angle_rad"],
+            tuning.get("position_tolerance_m"),tuning.get("angle_tolerance_rad"))
+        polarity = model["prism_transport"]["two_prism_injection_l0"]["voltage_polarity_contract"]
+        window = polarity["current_initial_search_window_v"]
+        policy = prism.PrismPolicy(tuple(inputs["prism_v"]),(window["prism_1"],window["prism_2"]),
+            max_flights=tuning.get("max_flights",1),active_axes=tuple(tuning.get("active_axes",(0,1))))
+        field_id = inputs["family"]["generation_sha256"]+f"/{s}"
+        basis = load(base/"0712/cache_manifest.json")["identity"]["basis_namespace"]
+        def response(pair):
+            return prism.prism_response_settings(basis,pair,reference_charge_state=polarity["reference_charge_state_e"],
+                   settings_v=settings if pair==policy.seed_v else None)
+        response(policy.seed_v)
+        def args(pair):
+            return dict(namespace="mr/"+parent.ref,regions=regions(base,stage,response(pair)),**options)
+        def key(pair):
+            return simion.flight_request(run,source,planes,**args(pair))[0]
+        def fly(pair):
+            return trace(source,run=run,tracer=simion,planes=planes,upstream=parent.ref,**args(pair))[0]
+        def analyze(pair,path):
+            tracks = simion.read_trajectories(path,source)
+            data = evidence(path,args(pair)["regions"],tracks)
+            try:
+                state = handoff(tracks[0])
+            except ValueError as exc:
+                return prism.PrismTrial(pair,field_id,"invalid"), dict(data,valid=False,reason=str(exc))
+            trial = prism.PrismTrial(pair,field_id,"valid",state.turn_y_m,state.angle_rad)
+            return trial,dict(data,prism_v=pair,settings_v=response(pair),
+                              angle_error_rad=state.angle_rad-target.angle_rad,**asdict(state))
+        decision,data = tune_prism(target,policy,run=run,field_id=field_id,upstream=parent.ref,
+                                   key=key,fly=fly,analyze=analyze)
+        if data is None or decision.action not in ("measured","qualified"):
+            raise ValueError(f"P2 未取得可用测量 {decision}")
+        data.update(accepted=prism.accepts_handoff(decision,data["angle_rad"]), qualified=True if decision.action=="qualified" else None)
+        return data
+
+    field = regions(base,stage,settings)
+    path,obs = trace(source,run=run,tracer=simion,planes=planes,namespace="mr",
+                     upstream=parent.ref,regions=field,**options)
+    tracks = simion.read_trajectories(path,source)
+    track = tracks[0]
+    result = evidence(path,field,tracks)
+    if stage=="first_prism":
+        return dict(result,target_angle_rad=parent.result["injection_angle_rad"],**asdict(handoff(track)))
     if stage=="stripe_focus":
         phase = stripe.phase_from_track(track.time_s,track.position_m,track.velocity_m_s,
                                       target_k=target_k,after_time_s=parent.result["time_s"])
@@ -192,7 +219,7 @@ def measure(stage, inputs, parent, run):
     return dict(result,tof_s=arrivals.tof_s(source).tolist(),**asdict(detector_result))
 
 
-def study(run, base, scale, *, stop_after=None, resume=None, start_from=None, step_s=4e-9):
-    return operating_point(problem(base,scale,step_s=step_s),run=run,measure=measure,
+def study(run, base, scale, *, stop_after=None, resume=None, start_from=None, step_s=4e-9, tuning=None):
+    return operating_point(problem(base,scale,step_s=step_s,tuning=tuning),run=run,measure=measure,
                            stop_after=stop_after,resume=resume,start_from=start_from)
 

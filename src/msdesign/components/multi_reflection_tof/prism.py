@@ -1,6 +1,6 @@
 """Pure voltage selection and signed prism handoff measurements."""
 from dataclasses import dataclass
-from math import atan2, isfinite
+from math import atan2, fsum, isfinite
 from typing import Literal
 
 import numpy as np
@@ -87,6 +87,38 @@ def forward_angle_rad(vy_m_s: float, vz_m_s: float) -> float:
     return atan2(vy_m_s, vz_m_s)
 
 
+def prism_response_settings(basis, voltages_v, *, reference_charge_state, settings_v=None):
+    """Map physical P1/P2 electrode voltages to a steady 10 kV-normalized response."""
+    axes = ("15", "16")  # zero-based analyzer vector entries for electrodes 16 and 17
+    pair = np.asarray(voltages_v, dtype=np.float64)
+    if (reference_charge_state not in (-1, 1) or pair.shape != (2,)
+            or not np.isfinite(pair).all()
+            or pair[0] * reference_charge_state <= 0 or pair[1] * reference_charge_state >= 0):
+        raise ValueError("prism electrode polarity disagrees with the reference ion")
+    if basis.get("phase") != "steady" or tuple(basis.get("axes", ())) != axes:
+        raise ValueError("response basis disagrees with path-ordered prism electrodes")
+    baseline, *endpoints = basis["voltages"]
+    keys = set(map(str, range(len(baseline))))
+    if (not set(axes) <= keys or len(endpoints) != 2
+            or any(set(row) != keys or not all(map(isfinite, row.values()))
+                   for row in (baseline, *endpoints))):
+        raise ValueError("invalid electrode voltage vectors")
+    steps = []
+    for axis, endpoint in zip(axes, endpoints, strict=True):
+        if {key for key in keys if baseline[key] != endpoint[key]} != {axis}:
+            raise ValueError("response endpoint changes the wrong electrode")
+        steps.append(endpoint[axis] - baseline[axis])
+    weights = (pair - [baseline[axis] for axis in axes]) / np.asarray(steps, dtype=np.float64)
+    mapped = 10000.0 * np.array([fsum([1., *(-weights)]), *weights])
+    if not np.isfinite(mapped).all():
+        raise ValueError("prism response settings overflow")
+    if settings_v is not None:
+        supplied = np.asarray(settings_v, dtype=np.float64)
+        if supplied.shape != (3,) or not np.allclose(mapped, supplied, rtol=0, atol=1e-8):
+            raise ValueError("native response settings disagree with electrode voltages")
+    return tuple(map(float, mapped))
+
+
 def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
                        *, field_id: str) -> PrismDecision:
     """Reconstruct the bounded local response from the available flight prefix.
@@ -95,7 +127,8 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
     never initialize the response fit. A spent point is avoided by returning
     toward the last eligible anchor along the same voltage chord.
     """
-    flights = sum(trial.status not in ("not_started", "unknown") for trial in trials)
+    trials = tuple(trials)
+    flights = sum(trial.status != "not_started" for trial in trials)
     fit_points = sum(trial.status == "valid" and trial.field_id == field_id for trial in trials)
     def decision(action, pair, reason):
         return PrismDecision(action, None if pair is None else tuple(map(float, pair)),
@@ -103,8 +136,21 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
 
     if any(trial.status == "unknown" for trial in trials):
         return decision("stop", None, "execution_unknown")
+    pending = next((trial for trial in trials if trial.status == "flown"), None)
+    if pending is not None:
+        if pending.field_id != field_id:
+            return decision("stop", None, "previous_field_analysis_pending")
+        return decision("analyze", pending.voltages_v, "recorded_fly")
     if flights > policy.max_flights:
         return decision("stop", None, "budget_exceeded")
+
+    seed = np.asarray(policy.seed_v, dtype=np.float64)
+    bounds = np.asarray(policy.bounds_v, dtype=np.float64)
+    fixed = [axis for axis in range(2) if axis not in policy.active_axes]
+
+    def legal(pair):
+        return (np.isfinite(pair).all() and np.all(bounds[:, 0] <= pair)
+                and np.all(pair <= bounds[:, 1]) and np.array_equal(pair[fixed], seed[fixed]))
 
     prefix = []
     spent = set()
@@ -117,14 +163,12 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
         if pair in spent or pair in measurements:
             raise ValueError("duplicate prism trial voltage")
         if trial.field_id != field_id or trial.status in ("truncated", "invalid"):
-            if prefix:
-                raise ValueError("spent history must precede the current fitted prefix")
             spent.add(pair)
-            if trial.status == "valid":
-                anchor = np.asarray(pair)
+            if not prefix and trial.status == "valid":
+                previous = np.asarray(pair, dtype=np.float64)
+                if legal(previous):
+                    anchor = previous
             continue
-        if trial.status == "flown":
-            return decision("analyze", pair, "recorded_fly")
         prefix.append(trial)
         measurements[pair] = np.asarray((trial.position_m, trial.angle_rad))
 
@@ -132,20 +176,22 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
         while tuple(pair) in spent:
             if reference is None:
                 return None
-            midpoint = (pair + reference) / 2
+            midpoint = pair / 2 + reference / 2
             if np.array_equal(midpoint, pair) or np.array_equal(midpoint, reference):
                 return None
             pair = midpoint
         return pair
 
     def result_for(pair):
-        if pair is None:
+        if pair is None or tuple(pair) in spent or tuple(pair) in measurements:
             return decision("stop", None, "no_distinct_voltage")
+        if not legal(pair):
+            return decision("stop", None, "voltage_constraints")
         if flights >= policy.max_flights:
             return decision("stop", pair, "budget_exhausted")
         return decision("fly", pair, "next_voltage")
 
-    baseline = unused(np.asarray(policy.seed_v, dtype=float), anchor)
+    baseline = unused(seed, anchor)
     if baseline is None or not prefix:
         return result_for(baseline)
     mean = np.asarray((target.position_m, target.angle_rad))
@@ -159,11 +205,12 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
     # Follow the same prefix at replay time even if native voltages were stored
     # after rounding to float64. The equality marker identifies historical drift.
     def recorded(expected, trial):
-        return np.allclose(expected, trial.voltages_v, rtol=0, atol=1e-7)
+        pair = np.asarray(trial.voltages_v, dtype=np.float64)
+        return legal(pair) and np.allclose(expected, pair, rtol=0, atol=1e-7)
 
     if not recorded(baseline, prefix[0]):
         return decision("stop", baseline, "prefix_voltage_diverged")
-    center = np.asarray(prefix[0].voltages_v)
+    center = np.asarray(prefix[0].voltages_v, dtype=np.float64)
     observed = measurements[tuple(center)]
     if not len(criteria):
         return decision("measured", center, "measurement_only")
@@ -172,7 +219,6 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
     if not policy.active_axes:
         return decision("stop", center, "voltage_fixed")
 
-    bounds = np.asarray(policy.bounds_v)
     active = list(policy.active_axes)
     columns = []
     jacobian = None
@@ -210,13 +256,15 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
         if not recorded(expected, trial):
             return decision("stop", expected, "prefix_voltage_diverged")
         cursor += 1
-        candidate = np.asarray(trial.voltages_v)
+        candidate = np.asarray(trial.voltages_v, dtype=np.float64)
         measured = measurements[tuple(candidate)]
         if passes(measured):
             return decision("qualified", candidate, "within_tolerances")
         delta = (candidate - center)[active]
         response = (measured - observed) / scales
         if jacobian is None:
+            if delta[len(columns)] == 0:
+                return decision("stop", center, "no_distinct_voltage")
             columns.append(response / delta[len(columns)])
             if len(columns) == len(active):
                 jacobian = np.column_stack(columns)
@@ -235,6 +283,11 @@ class PrismHandoff:
     turn_time_s: float | None = None
     turn_y_m: float | None = None
     angle_rad: float | None = None
+
+
+def accepts_handoff(decision: PrismDecision, angle_rad: float) -> bool:
+    """A P2 reference must point toward positive drift, even for measurement only."""
+    return decision.action in ("measured", "qualified") and np.isfinite(angle_rad) and angle_rad > 0
 
 
 def measure_prism_handoff(time_s, position_m, velocity_m_s, *, first_prism_exit_z_m,

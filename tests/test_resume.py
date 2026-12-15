@@ -36,7 +36,7 @@ def test_window_and_rejection(tmp_path):
 def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
     # 仅运行下方 print(42) 子进程，不占用真实求解器。
     monkeypatch.setattr("msdesign.execution.check_idle",lambda: None)
-    run = Run(tmp_path)
+    run = Run(tmp_path, limits={"fly":1,"solve":3})
     def command(work):
         return [sys.executable,"-c","print(42)"]
     first = run.native("read","fixed",command)
@@ -64,3 +64,65 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
         db.execute("UPDATE attempts SET status='finished' WHERE id=?",(ident,))
     assert run.native("read","interrupted",None)==tmp_path/ident
     assert run.native("read","interrupted",None).name==ident
+
+@pytest.mark.parametrize("kind,n", [("read",1),("solve",2)])
+def test_wrong_number_of_starts_is_quarantined(tmp_path, monkeypatch, kind, n):
+    monkeypatch.setattr("msdesign.execution.check_idle",lambda: None)
+    run = Run(tmp_path,limits={"fly":0,"solve":3})
+    markers = "MSDESIGN_COMSOL_SOLVE_START\nMSDESIGN_COMSOL_COMPLETE\n"*n
+    command = lambda _: [sys.executable,"-c",f"print({markers!r})"]
+    with pytest.raises(RuntimeError,match="unknown"):
+        run.native(kind,"bad",command)
+    with transaction(tmp_path) as db:
+        ident,status,cost = db.execute("SELECT id,status,charge FROM attempts").fetchone()
+    assert (status,cost)==("unknown",n)
+    for started in (True,False):
+        with pytest.raises(ValueError):
+            run.reconcile(ident,started=started,evidence="conflicting markers",complete=started)
+    with pytest.raises(RuntimeError):
+        run.native("solve","other",command)
+
+
+def test_no_implicit_new_budget(tmp_path):
+    Run(tmp_path)
+    with pytest.raises(PermissionError):
+        reserve(tmp_path,"fly","new",False,None)
+    Run(tmp_path,limits={"fly":1,"solve":0})
+    with pytest.raises(ValueError):
+        Run(tmp_path,limits={"fly":2,"solve":0})
+
+
+@pytest.mark.parametrize("damage", ["marker","trajectory","status","field","replace"])
+def test_summary_survives_but_broken_attempt_never_resumes(tmp_path,damage):
+    from msdesign.store.assets import fingerprint, publish
+    run = Run(tmp_path,limits={"fly":1,"solve":0})
+    ident,_ = reserve(tmp_path,"fly","case",False,None)
+    w = tmp_path/("tmp-"+ident)
+    w.mkdir()
+    (w/"fly_started").write_bytes(b"started\n")
+    (w/"fly_completed").write_bytes(b"completed\n")
+    (w/"trajectory.csv").write_bytes(b"original")
+    with transaction(tmp_path) as db:
+        db.execute("UPDATE attempts SET status='finished'")
+    path = publish(tmp_path,ident)
+    field = tmp_path/"basis.pa"
+    field.write_bytes(b"one")
+    def measure(stage,*args):
+        assert stage!="second_prism"
+        return dict(valid=True,accepted=True,attempt=ident if stage=="first_prism" else None,
+                    dependencies={str(field):fingerprint(field)})
+    p1 = operating_point({"model":"fixture"},run=run,measure=measure,stop_after="first_prism")
+    if damage=="marker":
+        (path/"fly_completed").write_bytes(b"")
+    elif damage=="trajectory":
+        (path/"trajectory.csv").unlink()
+    elif damage=="replace":
+        (path/"trajectory.csv").write_bytes(b"modified")
+    elif damage=="field":
+        field.write_bytes(b"two")
+    else:
+        with transaction(tmp_path) as db:
+            db.execute("UPDATE attempts SET status='failed'")
+    assert read_point(tmp_path,p1.ref)==p1
+    with pytest.raises(ValueError,match=p1.parent):
+        operating_point(run=Run(tmp_path),resume=p1.ref,measure=measure,stop_after="second_prism")
