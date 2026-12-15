@@ -1,0 +1,97 @@
+"""比较 COMSOL Java 原始提取与 2026-11-20 MATLAB 留存的独立证据。"""
+import argparse
+import csv
+import json
+import math
+from pathlib import Path
+
+from msdesign.adapters.comsol import read_particles
+
+
+def audit(java_csv: Path, legacy: Path) -> dict:
+    release_path = legacy / "comsol/ContractCandidate_release_from_data_file.txt"
+    births = [tuple(map(float, s.split())) for s in release_path.read_text().splitlines() if s.strip()]
+    context_path = next(legacy.glob("comsol/*.mph.postprocess.json"))
+    context = json.loads(context_path.read_text())
+    times = context["solution_times_s"]
+    legacy_csv = legacy / "results/comsol_detector_events_ContractCandidate.csv"
+    with legacy_csv.open(newline="") as file:
+        events = {int(row["Ion"]): row for row in csv.DictReader(file)}
+
+    if len(events) != len(births) or len(births) != context["particle_count"]:
+        raise ValueError("旧证据的释放和事件母群不一致。")
+    expected = set(range(1, len(births) + 1))
+    if events.keys() != expected or any(
+        row["Event"] != "frozen_on_detector" or row["Hit"] != "1" for row in events.values()
+    ):
+        raise ValueError("旧证据不是所选 100 粒子同一冻结探测器结果。")
+
+    position_error = velocity_error = time_error = terminal_xy_error = 0.0
+    count = 0
+    penultimate = {}
+    seen = set()
+    for state in read_particles(java_csv):
+        count += 1
+        i = state.solution_index
+        p = state.particle_id
+        if not all(map(math.isfinite, (*state.position_m, *state.velocity_m_s))):
+            raise ValueError(f"非有限粒子状态 {i}, {p}")
+        if state.slot == 0:
+            seen.clear()
+        if p not in expected or p in seen:
+            raise ValueError(f"原生时刻 {i} 粒子 ID 母群不一致。")
+        seen.add(p)
+        if state.slot == len(births) - 1 and seen != expected:
+            raise ValueError(f"原生时刻 {i} 缺少母粒子。")
+        if i > len(times):
+            raise ValueError("Java 抽样的时刻数超出旧记录。")
+        time_error = max(time_error, abs(state.time_s - times[i - 1]))
+        if i == 1:
+            birth = births[p - 1]
+            differences = [abs(a - b * 1e-3) for a, b in zip(state.position_m, birth[:3])]
+            if not all(map(math.isfinite, differences)):
+                raise ValueError("释放位置无法对应。")
+            position_error = max(position_error, *differences)
+            differences = [abs(a - b) for a, b in zip(state.velocity_m_s, birth[3:])]
+            if not all(map(math.isfinite, differences)):
+                raise ValueError("释放速度无法对应。")
+            velocity_error = max(velocity_error, *differences)
+        if i == len(times) - 1:
+            penultimate[p] = state.position_m
+        if i == len(times):
+            x, y, z = state.position_m
+            if not all(math.isclose(a, b, rel_tol=0, abs_tol=1e-13)
+                       for a, b in zip(penultimate[p], state.position_m)):
+                raise ValueError(f"粒子 {p} 的末端储存点未形成位置平台。")
+            if abs(z - context["detector_z_mm"] * 1e-3) > 1e-6:
+                raise ValueError(f"粒子 {p} 未在旧检测器平面 1 µm 冻结邻域内。")
+            # 旧 XY 是向探测面外推的事件位置。这里只核与冻结位置的空间一致性。
+            terminal_xy_error = max(
+                terminal_xy_error, abs(x - float(events[p]["XMm"]) * 1e-3),
+                abs(y - float(events[p]["YMm"]) * 1e-3),
+            )
+
+    if count != len(times) * len(births):
+        raise ValueError("旧时刻数或粒子结果覆盖不全。")
+    checks = {
+        "time_error_s": (time_error, 1e-18),
+        "birth_position_error_m": (position_error, 1e-11),
+        "birth_velocity_error_m_s": (velocity_error, 1e-8),
+        "terminal_xy_error_m": (terminal_xy_error, 1e-6),
+    }
+    if any(error > tolerance for error, tolerance in checks.values()):
+        raise ValueError(f"旧输出对照超差：{checks}")
+    return {
+        "particles": len(births),
+        "storage_times": len(times),
+        "unique_particle_rows": count,
+        **{name: error for name, (error, _) in checks.items()},
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("java_csv", type=Path)
+    parser.add_argument("legacy", type=Path)
+    arguments = parser.parse_args()
+    print(json.dumps(audit(arguments.java_csv, arguments.legacy), ensure_ascii=False))
