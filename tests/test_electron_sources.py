@@ -1,0 +1,125 @@
+from dataclasses import replace
+import json
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from msdesign.components.apertured_tube_electron_impact_ion_source import AperturedTube, IonizationEvent
+from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import ElectronGun
+from msdesign.physics import ELEMENTARY_CHARGE_C, electron
+
+
+def test_cold_reopen_stages_and_tube(tmp_path):
+    models = tmp_path / "models"
+    models.mkdir()
+    for stage in ("geometry", "electrostatics", "emission"):
+        ElectronGun().save(models / f"{stage}.json", stage)
+    AperturedTube().save(models / "tube.json")
+    cold_dir = tmp_path / "independent"
+    cold_dir.mkdir()
+    program = """
+import sys
+from pathlib import Path
+from msdesign.components.apertured_tube_electron_impact_ion_source import AperturedTube
+from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import ElectronGun
+models = Path(sys.argv[1])
+for stage in ('geometry', 'electrostatics', 'emission'):
+    name, model = ElectronGun.reopen(models / (stage + '.json'))
+    assert name == stage and model.geometry.turns == 5
+    assert model.geometry.anode_gap_m == 0.012
+tube = AperturedTube.reopen(models / 'tube.json')
+assert tube.release_radius_m < tube.aperture_radius_m < tube.bore_radius_m
+"""
+    subprocess.run([sys.executable, "-I", "-c", program, str(models)], cwd=cold_dir, check=True)
+    file = models / "emission.json"
+    data = json.loads(file.read_text())
+    data["emission"]["species"]["charge_c"] *= -1
+    file.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="contradicts"):
+        ElectronGun.reopen(file)
+
+
+def test_gun_release_and_ei_probability_and_counting():
+    gun = ElectronGun()
+    release = gun.release(50000, np.random.default_rng(998), time_s=3e-7)
+    assert release.species == electron()
+    assert np.all(release.time_s == 3e-7)
+    energy_j = 0.5 * electron().mass_kg * np.sum(release.velocity_m_s ** 2, axis=1)
+    assert energy_j.mean() == pytest.approx(2 * 1.380649e-23 * gun.temperature_k, rel=0.02)
+    sample = gun.release(3, np.random.default_rng(998))
+    sample = replace(sample, weight=np.array([2., 4., 1.]))
+    collected = gun.utilization(sample, {0: "collected", 1: "timeout", 2: "collected"},
+                                {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C})
+    assert collected["collection_fraction"] == pytest.approx(3 / 7)
+    assert collected["usable_fraction"] == pytest.approx(2 / 7)
+    with pytest.raises(ValueError, match="cover"):
+        gun.utilization(sample, {0: "collected"}, {0: 70 * ELEMENTARY_CHARGE_C})
+
+    tube = AperturedTube()
+    assert tube.initial_energy_j / ELEMENTARY_CHARGE_C == pytest.approx(0.0002842815)
+    assert tube.first_event_probability() == pytest.approx(0.01980132669)
+    assert tube.first_event_probability(0.2) == pytest.approx(0.03921056085)
+    assert replace(tube, neutral_density_m3=2e19).first_event_probability() == pytest.approx(0.03921056085)
+    assert replace(tube, neutral_density_m3=0).first_event_probability() == 0
+
+    incoming = tube.release(2, np.random.default_rng(997))
+    assert np.all(np.hypot(*incoming.position_m[:, :2].T) < tube.release_radius_m)
+    assert np.array_equal(incoming.velocity_m_s[:, 2], [10000., 10000.])
+    incoming = replace(incoming, weight=np.array([3., 1.]))
+    event = IonizationEvent(0, 1e-7, (0, 0, 0.05), 40 * ELEMENTARY_CHARGE_C,
+                            25 * ELEMENTARY_CHARGE_C, True)
+    second = replace(event, time_s=2e-7, energy_before_j=25 * ELEMENTARY_CHARGE_C,
+                     energy_after_j=10 * ELEMENTARY_CHARGE_C)
+    terminal = {0: "collected", 1: "timeout"}
+    report = tube.summarize(incoming, [event, second], terminal)
+    assert (report["collisions"], report["ionizations"], report["ionizing_parents"]) == (2, 2, 1)
+    assert report["weighted_yield"] == 1.5
+    assert report["terminal"] == terminal
+    with pytest.raises(ValueError, match="threshold"):
+        tube.summarize(incoming, [replace(event, energy_before_j=1e-20)], terminal)
+    with pytest.raises(ValueError, match="cover"):
+        tube.summarize(incoming, [], {})
+    assert tube.summarize(gun.release(0, np.random.default_rng(0)), [], {})["weighted_yield"] is None
+
+
+def test_electron_source_step_cold_read(tmp_path):
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import (
+        _ei_solids,
+        _cylinder,
+        _export_solids,
+        cold_read_ei_tube,
+        export_ei_tube_step,
+        export_electron_gun_step,
+    )
+
+    gun_path = export_electron_gun_step(ElectronGun(), tmp_path / "gun.step")
+    tube = AperturedTube()
+    tube_path = export_ei_tube_step(tube, tmp_path / "ei.step")
+    program = """
+import sys
+from msdesign.adapters.cadquery import cold_read_ei_tube, cold_read_electron_gun
+from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import ElectronGun
+from msdesign.components.apertured_tube_electron_impact_ion_source import AperturedTube
+gun = cold_read_electron_gun(sys.argv[1], ElectronGun())
+tube = cold_read_ei_tube(sys.argv[2], AperturedTube())
+assert gun['conductors'] == 3 and gun['turns'] == 5 and gun['handedness'] == 'right'
+assert 0.00062 < gun['filament_to_wehnelt_gap_m'] < 0.00063
+assert abs(gun['wehnelt_to_anode_gap_m'] - 0.012) < 1e-8
+assert tube['electrodes'] == 2 and tube['aperture_radius_m'] == 0.002
+assert abs(tube['electrode_gap_m'] - 0.1) < 1e-8
+assert abs(tube['release_volume_m3'] - 3.141592653589793e-9) < 1e-15
+"""
+    other = tmp_path / "cold"
+    other.mkdir()
+    subprocess.run([sys.executable, "-I", "-c", program, str(gun_path), str(tube_path)],
+                   cwd=other, check=True)
+
+    blocked = _ei_solids(tube)
+    blocked["ei", "cathode"] = _cylinder(tube.bore_radius_m, *tube.electrode_spans_m["cathode"])
+    bad = _export_solids("blocked_aperture", blocked, tmp_path / "blocked.step",
+                         allow_interference=True)
+    with pytest.raises(ValueError, match="STEP"):
+        cold_read_ei_tube(bad, tube)
