@@ -3,6 +3,8 @@
 import numpy as np
 
 from ..geometry.placement import Placement
+from ..particles import ids
+from ..tracing.terminal import TerminalReason
 
 
 IP_COMPATIBLE_FRAME = Placement([[0, 0, -1], [1, 0, 0], [0, -1, 0]], [0, 0, 0.0098])
@@ -36,7 +38,7 @@ def ordered_arrivals(source, observations, selections):
     last = dict(zip(source.particle_id, source.time_s, strict=True))
     counts = []
     for observation, selection in zip(observations, selections, strict=True):
-        if not observation.complete:
+        if not observation.complete or TerminalReason.DATA_MISSING in observation.terminal_reason:
             raise ValueError("联合计数需要完整原母群观测")
         selected = observation.select(crossing=1, **selection)
         selected.tof_s(source)
@@ -53,31 +55,41 @@ def ordered_arrivals(source, observations, selections):
     return tuple(counts)
 
 
-def check_prefix(first, second, *, before_s, position_atol_m, velocity_atol_m_s, required_keys=None):
+def check_prefix(first, second, *, before_s, position_atol_m, velocity_atol_m_s, required_keys):
     """Compare states sampled at the same requested lab times, regardless of integrator dt.
 
     Both passes supply rows (original ID, absolute time, position, velocity)
     at the complete, agreed observation grid before primary quench.
     """
+    if (not np.isfinite([before_s, position_atol_m, velocity_atol_m_s]).all()
+            or min(position_atol_m, velocity_atol_m_s) < 0):
+        raise ValueError("前缀截止时刻与公差须有限，且公差非负")
+
+    def key_at(particle, time):
+        if not np.isfinite(time):
+            raise ValueError("公共前缀时刻无效")
+        return int(ids([particle])[0]), time
+
     def prefix(rows):
         result = {}
         for particle, time, position, velocity in rows:
-            if not np.isfinite(time):
-                raise ValueError("公共前缀时刻无效")
+            key = key_at(particle, time)
             if time < before_s:
-                key = particle, time
                 if key in result:
                     raise ValueError("公共前缀包含重复 ID/时刻")
+                if any(np.shape(vector) != (3,) or not np.isfinite(vector).all()
+                       for vector in (position, velocity)):
+                    raise ValueError("公共前缀状态须为有限三维向量")
                 result[key] = position, velocity
         return result
 
     left, right = prefix(first), prefix(second)
-    if not left or left.keys() != right.keys():
+    if left.keys() != right.keys():
         raise ValueError("两次追踪的脉冲前公共采样范围不同")
-    if required_keys is not None:
-        expected = {(particle, time) for particle, time in required_keys if time < before_s}
-        if left.keys() != expected:
-            raise ValueError("两次追踪缺少预先规定的公共采样")
+    expected = [key_at(particle, time) for particle, time in required_keys]
+    required = {key for key in expected if key[1] < before_s}
+    if len(set(expected)) != len(expected) or left.keys() != required:
+        raise ValueError("两次追踪缺少或重复预先规定的公共采样")
     for key in left:
         for a, b, atol in zip(left[key], right[key], [position_atol_m, velocity_atol_m_s], strict=True):
             if not np.allclose(a, b, rtol=0, atol=atol):

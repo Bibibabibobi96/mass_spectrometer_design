@@ -8,10 +8,10 @@ from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof impor
     local_position,
     ordered_arrivals,
 )
-from msdesign.components.ion_processor import occupancy_trigger, outcomes, particle_rng, region
+from msdesign.components.ion_processor import functional_checks, occupancy_trigger, outcomes, particle_rng, region
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
-from msdesign.physics import ion
+from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.tracing.observations import Observation
 
 
@@ -24,8 +24,32 @@ def test_original_and_conditional_denominators():
     summary = outcomes(release(), captured_ids=[11], extracted_ids=[11])
     assert summary["fractions"] == (0.5, 0.5, 1)
     assert summary["weighted_fractions"] == (2 / 7, 2 / 7, 1)
+    assert outcomes(release(), captured_ids=[11, 23], extracted_ids=[23],
+                    capture_axial_m=[0.13, 0.14], hp_interval_m=(0.03, 0.13))["counts"] == (2, 1, 1)
+    assert outcomes(release(), captured_ids=[11], extracted_ids=[23])["fractions"] == (0.5, 0.5, 0)
     with pytest.raises(ValueError):
-        outcomes(release(), captured_ids=[11], extracted_ids=[23])
+        outcomes(release(), captured_ids=[11], extracted_ids=[99])
+
+
+def test_ip_six_functional_conditions():
+    metrics = outcomes(release(), captured_ids=[11, 23], extracted_ids=[11, 23])
+    acceptance = {
+        "minimum_capture_fraction": 0.9, "minimum_extraction_fraction": 0.9,
+        "max_hp_mean_kinetic_energy_ev": 1, "max_pre_extraction_axial_sigma_mm": 2,
+        "minimum_extraction_mean_energy_ev": 3500, "maximum_extraction_mean_energy_ev": 4500,
+    }
+
+    def check(axial, hp=ELEMENTARY_CHARGE_C):
+        return functional_checks(metrics, acceptance, hp_mean_energy_j=hp, axial_sigma_m=0.002,
+                                 extraction_energy_j=4500 * ELEMENTARY_CHARGE_C,
+                                 pre_extraction_axial_m=axial, lp_interval_m=(0.13, 0.21))
+
+    assert len(check([0.17])) == 6 and all(check([0.17]).values())
+    assert check(None)["lp_occupation"] is None
+    for axial in ([], [0.13], [0.21], [0.17, 0.22]):
+        assert check(axial)["lp_occupation"] is False
+    with pytest.raises(ValueError, match="非负"):
+        check([0.17], hp=-ELEMENTARY_CHARGE_C)
 
 
 def test_occupancy_no_birth_before_clock_and_no_default_trigger():
@@ -63,21 +87,27 @@ def test_pose_and_common_prefix_counterexamples():
         check_connection(end, (IP_COMPATIBLE_FRAME, point, [0, -1, 0]),
                          position_tolerance_m=0, angular_tolerance=0)
     p = [(11, 1, point, [0, 0, 1])]
-    check_prefix(p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0)
+    check_prefix(p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
+                 required_keys=[(11, 1)])
     with pytest.raises(ValueError, match="预先规定"):
         check_prefix(p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
                      required_keys=[(11, 1), (12, 1)])
     with pytest.raises(ValueError, match="状态偏差"):
         check_prefix(p, [(11, 1, point, [0, 0, -1])], before_s=2,
-                     position_atol_m=0, velocity_atol_m_s=0)
+                     position_atol_m=0, velocity_atol_m_s=0, required_keys=[(11, 1)])
+    for vector in (0, [np.inf] * 3):
+        with pytest.raises(ValueError, match="有限三维"):
+            bad = [(11, 1, vector, [0, 0, 1])]
+            check_prefix(bad, bad, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
+                         required_keys=[(11, 1)])
 
 
 def test_joint_directed_apertures_and_time_order():
-    def crossing(name, clock, x, direction):
+    def crossing(name, clock, x, direction, terminal="domain_exit"):
         return Observation(
             (ObservationPlane(name, 0, radius_m=0.1),), (-1, 1), True,
             [11], [clock], [[x, 0, 0]], [[0, 0, direction]], [0], [direction], [1],
-            ("observed", "data_missing"),
+            ("observed", terminal),
         )
 
     selections = ({"plane": "rf_ip", "direction": 1}, {"plane": "ip_mr", "direction": 1})
@@ -87,3 +117,5 @@ def test_joint_directed_apertures_and_time_order():
     assert ordered_arrivals(release(), [upstream, crossing("ip_mr", 4, 0, -1)], selections) == (1, 0)
     with pytest.raises(ValueError, match="反向"):
         ordered_arrivals(release(), [upstream, crossing("ip_mr", 2, 0, 1)], selections)
+    with pytest.raises(ValueError, match="完整"):
+        ordered_arrivals(release(), [crossing("rf_ip", 3, 0, 1, "data_missing")], selections[:1])

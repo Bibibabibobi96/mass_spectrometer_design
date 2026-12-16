@@ -145,7 +145,8 @@ class ElectronGun:
         return ParticleRelease(species, np.arange(count), np.ones(count), np.full(count, time_s),
                                center + g.wire_radius_m * normal, velocity)
 
-    def utilization(self, release, outcomes, collected_energy_j):
+    def utilization(self, release, outcomes, collected_energy_j, *,
+                    usable_energy_window_j=(60 * ELEMENTARY_CHARGE_C, 75 * ELEMENTARY_CHARGE_C)):
         """Use all emitted particles in the denominator, retaining every terminal category."""
         if release.species != electron():
             raise ValueError("Emission must consist of electrons.")
@@ -160,11 +161,14 @@ class ElectronGun:
             not np.isfinite(energy) or energy < 0 for energy in collected_energy_j.values()
         ):
             raise ValueError("Collected electrons require finite kinetic energies.")
+        low, high = usable_energy_window_j
+        if not np.isfinite([low, high]).all() or not 0 <= low <= high:
+            raise ValueError("Usable energy window must be finite, ordered and nonnegative.")
         denominator = sum(weights.values())
-        usable = {p for p in collected if 60 * ELEMENTARY_CHARGE_C <= collected_energy_j[p]
-                  <= 75 * ELEMENTARY_CHARGE_C}
+        usable = {p for p in collected if low <= collected_energy_j[p] <= high}
         return {
             "terminal": dict(outcomes),
+            "usable_energy_window_j": (low, high),
             "collection_fraction": sum(weights[p] for p in collected) / denominator if denominator else None,
             "usable_fraction": sum(weights[p] for p in usable) / denominator if denominator else None,
         }

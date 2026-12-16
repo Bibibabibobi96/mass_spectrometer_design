@@ -9,12 +9,13 @@ from statistics import NormalDist
 
 import numpy as np
 
-from msdesign.components.ion_processor import electrode_voltage, functional_checks, outcomes, particle_rng, region
+from msdesign.components.ion_processor import electrode_voltages_v, particle_rng, region
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
 
 
 REFERENCE = "20261016_121423__sim__simion__ion-processor-thermal-n100-auto"
+REFERENCE_SUMMARY_SHA256 = "64ae5fa03a1865c761392c6455190bf22ff05282827e49c62c60df2731839049"
 BOLTZMANN_J_K = 1.380649e-23
 
 
@@ -78,36 +79,45 @@ def locate_reference(catalog):
         }
 
 
-def replay(root, catalog):
+def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
+           rf_peak_to_peak_v=None, primary_s=None, rng_seed=524):
+    """Compute an offline condition using defaults from legacy configuration."""
     inputs, digests = read_inputs(root)
     archived_summary = Path("docs/history/projects/dual_pressure_rectilinear_ion_processor"
                             "/20261016__thermal-source-gui-accepted/PROJECT.txt")
     archived_raw = (root / archived_summary).read_bytes()
-    if REFERENCE.encode() not in archived_raw:
-        raise ValueError("封存摘要与目标运行编号不匹配")
-    digests[archived_summary.as_posix()] = hashlib.sha256(archived_raw).hexdigest()
+    summary_digest = hashlib.sha256(archived_raw).hexdigest()
+    digests[archived_summary.as_posix()] = summary_digest
     baseline, point = inputs["baseline"], inputs["native_operating_point"]
     source_config = inputs["source"]
+    if source_count is not None:
+        if type(source_count) is not int or source_count < 1:
+            raise ValueError("母群大小须为正整数")
+        source_config["mother_particle_count"] = source_count
+    electric = baseline["electric"]
+    if rf_frequency_hz is not None:
+        electric["rf_frequency_hz"] = rf_frequency_hz
+    if rf_peak_to_peak_v is not None:
+        if not np.isfinite(rf_peak_to_peak_v) or rf_peak_to_peak_v < 0:
+            raise ValueError("单电极 RF 峰峰值须有限非负")
+        electric["rf_peak_to_peak_v"] = rf_peak_to_peak_v
     source = historical_source(source_config)
     species, parent = source.species, source.particle_id
-    count = len(parent)
     time = source_config["common_time_of_birth_s"]
-    primary = baseline["schedule"]["extraction_start_us"] / 1e6
-    frequency = baseline["electric"]["rf_frequency_hz"]
-    pulse = primary + baseline["electric"]["rf_quench_delay_cycles"] / frequency
-    waveforms = {
-        name: electrode_voltage(baseline, point, t, quench_s=primary).tolist()
-        for name, t in {"initial": time, "primary": primary, "pulse": pulse}.items()
-    }
-    no_quench = electrode_voltage(baseline, point, pulse, quench_s=None)
-    half_cycle = electrode_voltage(baseline, point, time + 0.5 / frequency, quench_s=None)
-    np.testing.assert_allclose(half_cycle[:4], [-500, 500, -505, 495], atol=1e-8, rtol=0)
-    np.testing.assert_allclose(waveforms["primary"][4:8], [4000, 4000, 3500, 3500], atol=1e-8, rtol=0)
-    np.testing.assert_allclose(waveforms["pulse"][4:8], [3100, 4900, 3100, 4900], atol=1e-8, rtol=0)
-    np.testing.assert_allclose(no_quench[4:8], [3500, 3500, 4500, 4500], atol=1e-8, rtol=0)
+    if primary_s is None:
+        primary_s = (baseline["clock"]["epoch_us"] + baseline["schedule"]["extraction_start_us"]) / 1e6
+    frequency = electric["rf_frequency_hz"]
+    waveforms = {"initial": electrode_voltages_v(baseline, point, time, quench_s=primary_s).tolist()}
+    pulse = primary_s + electric["rf_quench_delay_cycles"] / frequency
+    waveforms.update({
+        name: electrode_voltages_v(baseline, point, t, quench_s=quench).tolist()
+        for name, t, quench in (("primary", primary_s, primary_s), ("pulse", pulse, primary_s),
+                                ("no_quench_at_pulse", pulse, None),
+                                ("no_quench_half_cycle", time + 0.5 / frequency, None))
+    })
 
     def batch(particle_ids):
-        return {int(i): particle_rng(524, i, "offline_collision_draw_check").random(4).tolist()
+        return {int(i): particle_rng(rng_seed, i, "offline_collision_draw_check").random(4).tolist()
                 for i in particle_ids}
 
     whole = batch(parent)
@@ -119,9 +129,6 @@ def replay(root, catalog):
     if recovered != whole:
         raise RuntimeError("随机流依赖调度")
 
-    # The archived summary declares all non-loss IDs to be captured and extracted.
-    surviving = parent[~np.isin(parent, [24, 64, 80])]
-    metrics = outcomes(source, captured_ids=surviving, extracted_ids=surviving)
     gas = inputs["gas_environment"]
     geometry = baseline["geometry"]
     guide_end = geometry["guide_length_mm"] / 1000
@@ -148,17 +155,31 @@ def replay(root, catalog):
     relative_speed = float(np.linalg.norm(source.velocity_m_s[0]))
     rate = {label: p / (BOLTZMANN_J_K * temperature) * cross_section * relative_speed
             for label, p in pressure.items()}
-    uniform = particle_rng(524, 1, "fixed_relative_speed_free_flight").random(10000)
+    uniform = particle_rng(rng_seed, 1, "fixed_relative_speed_free_flight").random(10000)
     unit_depth = -np.log1p(-uniform)
-    waiting = {label: unit_depth / value for label, value in rate.items()}
-    np.testing.assert_allclose(waiting["lp"], 5 * waiting["hp"], rtol=1e-15, atol=0)
     source_energy = 0.5 * species.mass_kg * np.sum(source.velocity_m_s**2, axis=1)
-    np.testing.assert_allclose(source_energy.mean() / ELEMENTARY_CHARGE_C, 4.966670454,
-                               atol=1e-8, rtol=0)
+    history = None
+    if summary_digest == REFERENCE_SUMMARY_SHA256:
+        history = {
+            "source": archived_summary.as_posix(),
+            "summary_sha256": summary_digest,
+            "reported_counts": {"source": 100, "captured": 97, "extracted": 97},
+            "reported_solver_stop_ids": [24, 64, 80],
+            "reported_hp_mean_energy_j": 0.0427678775 * ELEMENTARY_CHARGE_C,
+            "reported_pre_extraction_axial_sigma_m": 0.326289823e-3,
+            "reported_extraction_mean_energy_j": 3892.109885 * ELEMENTARY_CHARGE_C,
+            "reported_arrival_sigma_s": 3.179094190e-9,
+        }
     return {
         "reference": REFERENCE, "catalog_matches": locate_reference(catalog), "input_sha256": digests,
-        "source_count": count, "mass_kg": species.mass_kg, "charge_c": species.charge_c,
-        "frequency_hz": frequency, "primary_s": primary, "pulse_s": pulse,
+        "source_count": len(parent), "mass_kg": species.mass_kg, "charge_c": species.charge_c,
+        "frequency_hz": frequency, "primary_s": primary_s, "pulse_s": pulse,
+        "rf_voltage_v": {
+            "single_electrode_peak": electric["rf_peak_to_peak_v"] / 2,
+            "single_electrode_peak_to_peak": electric["rf_peak_to_peak_v"],
+            "differential_peak_to_peak": 2 * electric["rf_peak_to_peak_v"],
+        },
+        "rng_seed": rng_seed,
         "waveforms_v": waveforms, "gas_boundary_labels": masks,
         "source_mean_energy_j": float(source_energy.mean()),
         "fixed_relative_speed_sampling": {
@@ -171,14 +192,9 @@ def replay(root, catalog):
             "uncalibrated_cross_section_m2": cross_section,
         },
         "rng_record_count": len(recovered), "rng_recovered_count": len(missing),
-        "archived_summary_denominators": metrics,
-        "archived_summary_checks": functional_checks(
-            metrics, inputs["acceptance"], hp_mean_energy_j=0.0427678775 * ELEMENTARY_CHARGE_C,
-            axial_sigma_m=0.326289823e-3, extraction_energy_j=3892.109885 * ELEMENTARY_CHARGE_C,
-        ),
-        "archived_summary_arrival_sigma_s": 3.179094190e-9,
-        "archived_summary_solver_stop_ids": [24, 64, 80],
-        "measurement": "historical summary arithmetic and offline configuration checks",
+        "historical_summary": history,
+        "functional_checks": None,
+        "measurement": "offline source, waveforms and prescribed-gas sampling",
         "qualification_pending": ["raw event and terminal replay", "HS1 tracking"],
     }
 

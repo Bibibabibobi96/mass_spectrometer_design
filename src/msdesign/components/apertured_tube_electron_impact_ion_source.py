@@ -104,7 +104,10 @@ class AperturedTube:
         return model
 
     def summarize(self, release, events, terminal):
-        """Summarize physical collisions over admitted parents. Unknown outcomes stay visible."""
+        """Check events in the prescribed bore and count over original admitted electrons.
+
+        The model tracks primary energy loss and supplies no extracted-ion trajectories.
+        """
         if release.species != electron():
             raise ValueError("The admission population must contain electrons.")
         birth = dict(zip(release.particle_id, release.time_s, strict=True))
@@ -126,17 +129,28 @@ class AperturedTube:
                     or min(before, after) < 0):
                 raise ValueError("Invalid collision state, parent or time.")
             last_time[p] = event.time_s
+            x, y, z = event.position_m
+            if (not 0 < z < self.length_m or np.hypot(x, y) >= self.bore_radius_m
+                    or not self.neutral_density_m3 or not self.cross_section_m2):
+                raise ValueError("Collision requires nonzero gas and cross section inside the tube bore.")
             if event.ionized:
                 if before < self.primary_loss_j or abs(before - after - self.primary_loss_j) > self.primary_loss_j * 1e-10:
                     raise ValueError("Ionization violates the threshold or primary energy loss.")
                 ionizations.append(event)
+            elif after > before:
+                raise ValueError("A cold-gas collision cannot increase the primary kinetic energy.")
         total_weight = sum(weight.values())
+        ionizing_parents = {event.parent_id for event in ionizations}
         return {
             "collisions": len(all_events),
             "ionizations": len(ionizations),
-            "ionizing_parents": len({event.parent_id for event in ionizations}),
+            "ionizing_parents": len(ionizing_parents),
             "weighted_yield": (sum(weight[event.parent_id] for event in ionizations) / total_weight
                                if total_weight > 0 else None),
+            "weighted_ionizing_parent_fraction": (
+                sum(weight[p] for p in ionizing_parents) / total_weight if total_weight > 0 else None
+            ),
+            "extractable_ions": None,
             "events": all_events,
             "terminal": dict(terminal),
         }

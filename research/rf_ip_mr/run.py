@@ -30,18 +30,29 @@ def automatic(source, trace, *, window_s, in_capture_region, selections,
         window_s=window_s, in_capture_region=in_capture_region,
     )
     result = {"source_count": len(source.particle_id), "trigger_s": trigger,
-              "occupancy_count": count.tolist(), "occupancy_weight": weight.tolist()}
+              "occupancy_count": count.tolist(), "occupancy_weight": weight.tolist(),
+              "interface_counts": None}
     if trigger is None:
         return result
+    required_prefix_keys = tuple(required_prefix_keys)
+    births = dict(zip(source.particle_id, source.time_s, strict=True))
+    if any(particle not in births or time < births[particle] for particle, time in required_prefix_keys):
+        raise ValueError("前缀采样须对应原母群及出生后的绝对时刻")
     formal = trace(source, quench_s=trigger)
     check_prefix(preflight["prefix"], formal["prefix"], before_s=trigger,
                  position_atol_m=position_atol_m, velocity_atol_m_s=velocity_atol_m_s,
                  required_keys=required_prefix_keys)
-    result["interface_counts"] = ordered_arrivals(source, formal["observations"], selections)
+    selections = tuple(selections)
+    counts = ordered_arrivals(source, formal["observations"], selections)
+    if selections:
+        result["interface_counts"] = counts
     return result
 
 
-def main():
+def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
+    start, end = capture_axial_m
+    if not np.isfinite([start, end]).all() or start >= end:
+        raise ValueError("局部捕获窗口须为递增有限区间")
     # A boundary counterexample: two admitted particles and one late birth.
     # The fixture has no RF/IP/MR fields and establishes occupancy logic only.
     source = ParticleRelease(ion(524, 1), [24, 64, 80], [1, 3, 5], [0, 0, 4e-6],
@@ -56,25 +67,21 @@ def main():
     axes = IP_COMPATIBLE_FRAME.velocity(np.eye(3))
     np.testing.assert_array_equal(axes, [[0, 1, 0], [0, 0, -1], [-1, 0, 0]])
     prefix = [(24, 1e-6, world[0, 0], np.zeros(3))]
-    calls = []
 
     def trace(release, *, quench_s):
         if release is not source:
             raise RuntimeError("正式追踪替换了原始释放")
-        calls.append(quench_s)
         return {"occupancy_complete": True, "occupancy_position_m": restored,
                 "occupancy_time_s": [1e-6, 2e-6, 3e-6], "prefix": prefix, "observations": ()}
 
-    result = automatic(source, trace, window_s=(1e-6, 3e-6),
-                       in_capture_region=lambda p: p[..., 0] > 0.13, selections=(),
+    result = automatic(source, trace, window_s=window_s,
+                       in_capture_region=lambda p: (start < p[..., 0]) & (p[..., 0] < end),
+                       selections=(),
                        position_atol_m=0, velocity_atol_m_s=0, required_prefix_keys=[(24, 1e-6)])
-    if calls != [None, 2e-6]:
-        raise RuntimeError("加权占据或同权时刻选择失败")
     result["measurement"] = "offline occupancy and pose fixture"
-    result["historical_segmented_summary"] = {"100_u_captured": 0, "524_u_extracted": [81, 100]}
     result["qualification_pending"] = ["actual interface alignment and field coverage", "continuous transport"]
-    print(json.dumps(result, indent=2))
+    return result
 
 
 if __name__ == "__main__":
-    main()
+    print(json.dumps(offline_example(), indent=2))

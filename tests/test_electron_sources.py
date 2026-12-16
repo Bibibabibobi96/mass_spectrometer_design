@@ -54,6 +54,10 @@ def test_gun_release_and_ei_probability_and_counting():
                                 {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C})
     assert collected["collection_fraction"] == pytest.approx(3 / 7)
     assert collected["usable_fraction"] == pytest.approx(2 / 7)
+    assert gun.utilization(sample, collected["terminal"],
+                           {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C},
+                           usable_energy_window_j=(75 * ELEMENTARY_CHARGE_C, 85 * ELEMENTARY_CHARGE_C)
+                           )["usable_fraction"] == pytest.approx(1 / 7)
     with pytest.raises(ValueError, match="cover"):
         gun.utilization(sample, {0: "collected"}, {0: 70 * ELEMENTARY_CHARGE_C})
 
@@ -76,9 +80,15 @@ def test_gun_release_and_ei_probability_and_counting():
     report = tube.summarize(incoming, [event, second], terminal)
     assert (report["collisions"], report["ionizations"], report["ionizing_parents"]) == (2, 2, 1)
     assert report["weighted_yield"] == 1.5
+    assert report["weighted_ionizing_parent_fraction"] == 0.75
+    assert report["extractable_ions"] is None
     assert report["terminal"] == terminal
     with pytest.raises(ValueError, match="threshold"):
         tube.summarize(incoming, [replace(event, energy_before_j=1e-20)], terminal)
+    with pytest.raises(ValueError, match="bore"):
+        tube.summarize(incoming, [replace(event, position_m=(0.01, 0, 0.05))], terminal)
+    with pytest.raises(ValueError, match="nonzero gas"):
+        replace(tube, neutral_density_m3=0).summarize(incoming, [event], terminal)
     with pytest.raises(ValueError, match="cover"):
         tube.summarize(incoming, [], {})
     assert tube.summarize(gun.release(0, np.random.default_rng(0)), [], {})["weighted_yield"] is None
