@@ -53,12 +53,8 @@ def ordered_arrivals(source, observations, selections):
     return tuple(counts)
 
 
-def check_prefix(first, second, *, before_s, position_atol_m, velocity_atol_m_s, required_keys):
-    """Compare states sampled at the same requested lab times, regardless of integrator dt.
-
-    Both passes supply rows (original ID, absolute time, position, velocity)
-    at the complete, agreed observation grid before primary quench.
-    """
+def prepare_prefix_check(first, *, before_s, position_atol_m, velocity_atol_m_s, required_keys):
+    """先核实预飞的触发前采样，返回只需接收重放采样的比较函数。"""
     if (not np.isfinite([before_s, position_atol_m, velocity_atol_m_s]).all()
             or min(position_atol_m, velocity_atol_m_s) < 0):
         raise ValueError("前缀截止时刻与公差须有限，且公差非负")
@@ -78,17 +74,30 @@ def check_prefix(first, second, *, before_s, position_atol_m, velocity_atol_m_s,
                 if any(np.shape(vector) != (3,) or not np.isfinite(vector).all()
                        for vector in (position, velocity)):
                     raise ValueError("公共前缀状态须为有限三维向量")
-                result[key] = position, velocity
+                # 重放可能复用追踪器的工作数组，保留当时的三个分量。
+                result[key] = tuple(position), tuple(velocity)
         return result
 
-    left, right = prefix(first), prefix(second)
-    if left.keys() != right.keys():
-        raise ValueError("两次追踪的脉冲前公共采样范围不同")
+    left = prefix(first)
     expected = [key_at(particle, time) for particle, time in required_keys]
     required = {key for key in expected if key[1] < before_s}
     if len(set(expected)) != len(expected) or left.keys() != required:
-        raise ValueError("两次追踪缺少或重复预先规定的公共采样")
-    for key in left:
-        for a, b, atol in zip(left[key], right[key], [position_atol_m, velocity_atol_m_s], strict=True):
-            if not np.allclose(a, b, rtol=0, atol=atol):
-                raise ValueError(f"脉冲前公共状态偏差：{key}")
+        raise ValueError("预飞采样与预先规定的公共采样不符")
+
+    def compare(second):
+        right = prefix(second)
+        if left.keys() != right.keys():
+            raise ValueError("两次追踪的脉冲前公共采样范围不同")
+        for key in left:
+            for a, b, atol in zip(left[key], right[key], (position_atol_m, velocity_atol_m_s), strict=True):
+                if not np.allclose(a, b, rtol=0, atol=atol):
+                    raise ValueError(f"脉冲前公共状态偏差：{key}")
+
+    return compare
+
+
+def check_prefix(first, second, *, before_s, position_atol_m, velocity_atol_m_s, required_keys):
+    """两份记录都已有时，按原 ID 和绝对采样时刻比较触发前的位置与速度。"""
+    compare = prepare_prefix_check(first, before_s=before_s, position_atol_m=position_atol_m,
+                                   velocity_atol_m_s=velocity_atol_m_s, required_keys=required_keys)
+    compare(second)

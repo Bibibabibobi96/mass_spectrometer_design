@@ -62,6 +62,33 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
         occupancy_trigger(release(), p, [0, 1], window_s=(0, 1), in_capture_region=mask)
 
 
+def test_replay_needs_complete_preflight_and_keeps_original_samples():
+    from research.rf_ip_mr.run import automatic
+
+    calls, prefix = [], []
+    position = np.zeros(3)
+
+    def trace(source, *, quench_s):
+        calls.append(quench_s)
+        if quench_s is not None:
+            position[0] += 1.e-6
+        return dict(occupancy_complete=True, occupancy_time_s=[2.],
+                    occupancy_position_m=np.ones((1, 2, 3)), prefix=prefix, observations=())
+
+    options = dict(window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
+                   selections=(), required_prefix_keys=[(11, 1.)],
+                   position_atol_m=0., velocity_atol_m_s=0.)
+    with pytest.raises(ValueError, match="预飞采样"):
+        automatic(release(), trace, **options)
+    assert calls == [None]
+
+    calls.clear()
+    prefix.append((11, 1., position, np.zeros(3)))
+    with pytest.raises(ValueError, match="状态偏差"):
+        automatic(release(), trace, **options)
+    assert calls == [None, 2.]
+
+
 def test_bath_masks_and_random_restart():
     points = [[0.03, 0, 0], [0.13, 0, 0], [0.13, 0, 0.002], [1, 0, 0]]
     labels = region(points, guide_end_m=0.03, hp_end_m=0.13, radius_m=0.002,

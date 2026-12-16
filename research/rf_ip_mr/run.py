@@ -6,9 +6,9 @@ import numpy as np
 
 from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import (
     IP_COMPATIBLE_FRAME,
-    check_prefix,
     local_position,
     ordered_arrivals,
+    prepare_prefix_check,
 )
 from msdesign.components.ion_processor import occupancy_trigger
 from msdesign.particles import ParticleRelease
@@ -38,10 +38,11 @@ def automatic(source, trace, *, window_s, in_capture_region, selections,
     births = dict(zip(source.particle_id, source.time_s, strict=True))
     if any(particle not in births or time < births[particle] for particle, time in required_prefix_keys):
         raise ValueError("前缀采样须对应原母群及出生后的绝对时刻")
+    compare = prepare_prefix_check(preflight["prefix"], before_s=trigger,
+                                   position_atol_m=position_atol_m, velocity_atol_m_s=velocity_atol_m_s,
+                                   required_keys=required_prefix_keys)
     formal = trace(source, quench_s=trigger)
-    check_prefix(preflight["prefix"], formal["prefix"], before_s=trigger,
-                 position_atol_m=position_atol_m, velocity_atol_m_s=velocity_atol_m_s,
-                 required_keys=required_prefix_keys)
+    compare(formal["prefix"])
     selections = tuple(selections)
     counts = ordered_arrivals(source, formal["observations"], selections)
     if selections:
