@@ -39,6 +39,8 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
 
 def test_offset_rectangular_plane_round_trip(tmp_path):
     pytest.importorskip("pyarrow")
+    from research.compact_mr.compare import compare
+
     plane = ObservationPlane("detector", 0.125, "mr", axis="y",
                              center_m=(0.5, 0.25), half_widths_m=(0.125, 0.0625))
     assert plane.contains((0.625, 0.125, 0.3125))
@@ -56,6 +58,20 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     loaded_source, loaded_obs = read_observations(tmp_path / "detector")
     assert loaded_obs.planes == (plane,)
     assert transmission(loaded_source, loaded_obs) == 0.25
+
+    compact = replace(plane, z_m=.075, center_m=(.3, .15), half_widths_m=(.075, .0375))
+    scaled = replace(obs, planes=(compact,), position_m=obs.position_m*.6, time_s=obs.time_s*.6)
+    write_observations(tmp_path / "scaled", source, scaled)
+    assert compare(tmp_path / "detector", tmp_path / "scaled")["max_ratio_error"] == pytest.approx(0.)
+
+    wider = replace(scaled, planes=(replace(compact, half_widths_m=(.1, .1)),))
+    write_observations(tmp_path / "wider", source, wider)
+    with pytest.raises(ValueError, match="孔径"):
+        compare(tmp_path / "detector", tmp_path / "wider")
+    for name, data in (("a", obs), ("b", scaled)):
+        write_observations(tmp_path / name, source, replace(data, terminal_reason=("observed", "data_missing")))
+    with pytest.raises(ValueError, match="缺测"):
+        compare(tmp_path / "a", tmp_path / "b")
 
 
 def test_projected_focus_uses_outward_speed():

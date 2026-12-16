@@ -1,8 +1,11 @@
 """独立求解正镜转折区拉普拉斯方程，逐 ID 比较对应的原生过面。"""
+from dataclasses import replace
+
 import numpy as np
 from scipy.fft import dstn, idstn
 from msdesign.adapters.simion.regional import potential_block
 from msdesign.store import read_observations
+from msdesign.components.multi_reflection_tof.geometry import scale_points
 from msdesign.components.orthogonal_accelerator import focus_distance_m
 
 
@@ -64,14 +67,28 @@ def local_fields(base, scale):
     return result
 
 
+def _observation_scope(obs, scale):
+    """将观测定义放到同一尺寸下，面表顺序不参与对应。"""
+    obs.require_recorded_window()
+    planes = tuple(replace(
+        p, z_m=p.z_m * scale, center_m=tuple(v * scale for v in p.center_m),
+        radius_m=None if p.radius_m is None else p.radius_m * scale,
+        half_widths_m=None if p.half_widths_m is None else tuple(v * scale for v in p.half_widths_m),
+    ) for p in obs.planes)
+    selected = None if obs.selected_plane is None else planes[obs.selected_plane]
+    return frozenset(planes), frozenset(obs.directions), selected, obs.selected_direction, obs.selected_crossing
+
+
 def compare(original, compact, *, scale=.6):
     a,x = read_observations(original)
     b,y = read_observations(compact)
+    if a.species != b.species or x.terminal_reason != y.terminal_reason:
+        raise ValueError("物种或逐粒子终止原因不符")
+    np.testing.assert_allclose(scale_points(a.position_m, factor=scale), b.position_m, rtol=0, atol=1e-15)
+    if _observation_scope(x, scale) != _observation_scope(y, 1.):
+        raise ValueError("缩尺观测面、孔径或事件选择范围不符")
     for attr in ("particle_id","weight","velocity_m_s","time_s"):
         np.testing.assert_array_equal(getattr(a,attr),getattr(b,attr))
-    assert a.species==b.species and x.complete and y.complete
-    np.testing.assert_allclose(a.position_m*scale,b.position_m,rtol=0,atol=1e-15)
-    assert x.terminal_reason==y.terminal_reason
     def order(obs):
         keys = [(obs.planes[j].instance,obs.planes[j].name,pid,d,k)
                 for j,pid,d,k in zip(obs.plane_index,obs.particle_id,obs.direction,obs.crossing,strict=True)]
