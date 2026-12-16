@@ -23,7 +23,9 @@ from msdesign.store import write_observations
 write_observations("oa_run", source, obs)
 ```
 
-保留同一工作目录，另开 Python 进程。下例不会启动求场或追踪。
+## 重读已有观测
+
+已安装 `io` 可选依赖且已有观测目录时，可直接在新进程运行下例，无需求场或追踪。`oa_run` 是首页示例的保存目录，读取其他结果时换成实际目录的路径。目录中需要配对的 `particles.parquet` 与 `events.parquet`，分别是一行一个出生粒子和一行一次事件，不要按行号拼接。
 
 ```python
 from msdesign.store import read_observations
@@ -35,7 +37,7 @@ first = obs.select(plane=obs.planes[0], direction=1, crossing=1)
 print(first.particle_id.tolist(), first.tof_s(source)*1e9)
 ```
 
-应读出 1.0、ID 17 和约 1417.357 ns。换工作目录时传入原目录的绝对路径。保留配对的 `particles.parquet` 与 `events.parquet`，两表分别是一行一个出生粒子和一行一次事件，不要按行号拼接。
+首页示例应读出 1.0、ID 17 和约 1417.357 ns。例中取第一个面的首次正向事件，分析其他实验时按实际实例、面名、方向和穿面次序选择。
 
 ## 本次修改需要重新计算吗
 
@@ -74,7 +76,7 @@ print(b.observation.select(plane="detector", direction=-1).time_s * 1e6)
 
 联合示例使用同一批出生粒子。保留研究目录结构，在含 `research/` 的目录运行 `python -m research.oa_single_reflection_tof.run`，应看到 ID 1、2、3 的负向到达、各自 TOF 和斜率，以及历史冲突点。固定出生时间和速度，仅改变初始 z。这里没有引入 z 与初速的相关性。
 
-## 一处改参
+## 同时调整 OA 电压与投影格距
 
 在仓根运行下面的 Python 代码。每次调用从上游值重新构造装配、脉冲和默认出生。省略 `pitch_m` 可只算解析轨迹。投影可用 `max_memory_bytes` 限制分配前的内存估算值。
 
@@ -92,7 +94,7 @@ for grid_v, pitch in [(30., .0005), (70., .0004)]:
 
 这个例子同时展示两种输入的传递。实际做因果对照时固定其中一项。第二中间栅缺少实体，节点投影仅用于几何核对，不得直接用来生成有效场。
 
-## 扫描与迭代
+## 参数扫描、迭代与组合优化
 
 研究决定尝试哪些条件以及怎样比较。每个候选沿用单次计算，按实际需要复用其中的步骤。
 
@@ -100,20 +102,31 @@ for grid_v, pitch in [(30., .0005), (70., .0004)]:
 - **迭代优化**用已完成的结果选择下一候选。以局部调谐为例，先恢复前置和已有观测，由部件评价残差、给出建议，再由计算函数按研究设定决定补分析、继续还是停止。未经测量的建议不能填作测量值。
 - **组合优化**可以同时选择部件结构、装配和工况。每个候选可包含预飞、控制重放和多组对照，也可能只需从已有观测重算指标。
 
+### 静电与 RF 扫描示例
+
 **以下两项可能启动 SIMION。** `run`、`seed_iob`、`planes` 和 `face` 是该研究准备好的批次、输入工作台和有效面。请先核对实际程序与路径。
 
 - [静电](../research/static_response/run.py)的 `run_case(run, seed_iob, voltages_v=(40., 80., 40.), planes=planes)` 默认复用末次 40 V。独立复飞须显式给 `fresh_a=True`。
 - [RF](../research/rf_drive_scan/run.py)的 `run_case(run, seed_iob, drives=(RFDrive(70., 1.2e6, 0., .07e-6),), exit_plane=face)` 使用 `msdesign.fields.drive.RFDrive`。两入口均可传 `pitch_m`、`source`、`max_step_s`、`duration_s`。对照积分需指定 `compare_reference=True`。
 
-## 离线重放
+## IP 历史回放与联合控制重放
+
+以下两例独立运行，都没有运行真实气体碰撞追踪。只看预飞和控制重放时直接运行联合示例。
+
+### 恢复 IP 抽样
 
 `OLD_CHECKOUT` 只提供冻结输入，`READONLY_SNAPSHOT.sqlite` 是一致的只读快照。保留仓外路径，避免导入旧包。
 
 ```text
 python -m research.ip_extraction.run OLD_CHECKOUT READONLY_SNAPSHOT.sqlite
+```
+
+[IP 示例](../research/ip_extraction/run.py)按种子、粒子 ID 和随机过程恢复抽样序列，与整批重算对比。原工况留出第 18 至 49 个粒子，共 32 个。改参示例 `replay(root, catalog, source_count=10, rf_frequency_hz=4e6, rf_peak_to_peak_v=600., primary_s=.008, rng_seed=19)` 只有 10 个粒子，不覆盖缺批恢复。
+
+### RF → IP → MR 联合离线示例
+
+```text
 python -m research.rf_ip_mr.run
 ```
 
-- [IP](../research/ip_extraction/run.py)用 `replay(root, catalog, source_count=10, rf_frequency_hz=4e6, rf_peak_to_peak_v=600., primary_s=.008, rng_seed=19)`。联合离线例可用 `offline_example(window_s=(1e-6, 1e-6), capture_axial_m=(.13, .21))` 改时间窗和局部区间。
-
-IP 示例按种子、粒子 ID 和随机过程恢复缺失的 32 个粒子随机序列，对比整批重算。联合示例以原母群预飞，选定占据时刻后从相同初态正式重放，并核查共同前缀。两例都没有运行真实气体碰撞追踪。
+[联合示例](../research/rf_ip_mr/run.py)用预设位置和时刻演示如何选择触发时刻、从同一母群重放并核对触发前的采样。示例没有计算 RF、IP 或 MR 中的真实轨迹。可用 `offline_example(window_s=(1e-6, 1e-6), capture_axial_m=(.13, .21))` 改时间窗和局部区间。

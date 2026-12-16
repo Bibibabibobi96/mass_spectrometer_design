@@ -1,10 +1,11 @@
 # 射频多极杆（RF）
 
-[现有模型](quadrupole.py)中 `CircularQuadrupole` 给出有限圆杆，杆心离轴距离为内切半径加杆半径。`IdealQuadrupole` 是轴向不变的理想双曲四极场，用 `driven_by` 施加驱动。两者需要分别验证。杆外透镜和下游 OA 由各自部件及装配决定。
+[现有实现](quadrupole.py)把有限圆杆几何与理想双曲四极场分开，两者需要分别验证。杆外透镜和下游 OA 由各自部件及装配决定。
 
 | 任务 | 需要的知识 |
 |---|---|
-| 核对驱动、稳定区 | [四极杆](theory/quadrupole.md) |
+| 只改圆杆尺寸或查杆心 | `CircularQuadrupole` 接收内切半径、杆半径与轴向起止位置。`rod_centers_xy_m` 给出杆心，离轴距离为两半径之和 |
+| 施加驱动或核对稳定区 | `IdealQuadrupole` 的场沿轴向不变，用 `driven_by` 施加驱动。核对相位、电压约定和稳定条件时读[四极杆](theory/quadrupole.md) |
 | 比较四、六、八极杆 | [高阶多极场](theory/higher_multipoles.md)，后两种是理论参考 |
 | 研究出口束质、碰撞和下游接受 | [传输与匹配](theory/transport.md) |
 

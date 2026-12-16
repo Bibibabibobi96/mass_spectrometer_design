@@ -24,6 +24,6 @@ print(obs.tof_s(source)[0]*1e9, obs.velocity_m_s[0, 2], transmission(source, obs
 
 ## 继续使用
 
-从[任务导航](docs/architecture.md)选一条路线。保存刚才的结果或换参数，选「研究与计算」。查某个设计能支持什么结论，直接选该部件或装配。修改实现前先确认公共模块和实际调用者。
+从[任务导航](docs/navigation.md)选择下一步。要保存刚才的结果，选「研究与计算」。要查看某个部件能做什么，直接选该部件。
 
 从仓根按需要安装 `python -m pip install ".[io]"`（观测读写）、`python -m pip install ".[cad]"`（STEP）或 `python -m pip install ".[test]"`（开发测试）。研究实例和文档随 Git 源码查阅。商业软件、历史模型、原始数据和批次工作区在仓外。
