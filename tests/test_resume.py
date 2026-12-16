@@ -33,8 +33,63 @@ def test_window_and_rejection(tmp_path):
         read_point(tmp_path,p2.ref)
 
 
+def test_direct_dependencies_reuse_prefix_and_resolve_only_requested_stages(tmp_path):
+    run = Run(tmp_path)
+    resolved, measured = [], []
+
+    def stage_inputs(stage, config, run):
+        resolved.append(stage)
+        return {"voltage": config[stage]}
+
+    def measure(stage, inputs, parent, run):
+        measured.append(stage)
+        return dict(valid=True,accepted=True)
+
+    options = dict(run=run,stage_inputs=stage_inputs,measure=measure)
+    oa = operating_point({"oa_focus": 10},stop_after="oa_focus",**options)
+    assert resolved == measured == ["oa_focus"]
+    first = operating_point({"oa_focus": 10,"mirror": 20},stop_after="mirror",**options)
+    second = operating_point({"oa_focus": 10,"mirror": 30},resume=oa.ref,stop_after="mirror",**options)
+    assert first.parent == second.parent == oa.ref
+    assert first.ref != second.ref
+    assert measured == ["oa_focus","mirror","mirror"]
+    with pytest.raises(ValueError,match=oa.ref):
+        operating_point({"oa_focus": 11,"mirror": 30},resume=oa.ref,stop_after="mirror",**options)
+
+
+def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import numpy as np
+    from research.compact_mr import run as mr
+    from msdesign.particles import ParticleRelease
+    from msdesign.physics import ion
+
+    source = ParticleRelease(ion(524,1),[11,22,33],[1,1,1],[0,0,0],
+                             [[0,0,z] for z in (.9,1,1.1)],[[0,0,-1]]*3)
+    tracks = tuple(mr.simion.Trajectory(pid,np.array([0.,2.]),
+                   np.array([position,[0.,0.,-.1]]),source.velocity_m_s,
+                   mr.TerminalReason.COLLISION)
+                   for pid,position in zip(source.particle_id,source.position_m,strict=True))
+    stripe = SimpleNamespace(result={"attempt":"stripe","field":"published.pa","target_k":1.})
+    (tmp_path/"stripe").mkdir()
+    monkeypatch.setattr(mr,"release",lambda *_: source)
+    monkeypatch.setattr(mr,"asset",lambda *_args,**_kwargs: tmp_path/"stripe")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("detector attempted native flight or reread tracks")
+
+    monkeypatch.setattr(mr,"trace",forbidden)
+    monkeypatch.setattr(mr.simion,"read_trajectories",forbidden)
+    config = dict(base=str(tmp_path),scale=1.,detector_plane=dict(
+        surface_id="detector",center_m=[0.,0.,0.],half_widths_m=[1.,1.],offset_m=.1))
+    result = mr.measure("detector_measurement",config,stripe,Run(tmp_path),recent={"stripe":tracks})
+    assert result["attempt"] == "stripe"
+    assert len(result["tof_s"]) == 3
+    assert len(list((tmp_path/"observations").iterdir())) == 1
+
+
 def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
-    # 仅运行下方 print(42) 子进程，不占用真实求解器。
+    # 仅用 Python 子进程打印模拟标记，不占用真实求解器。
     monkeypatch.setattr("msdesign.execution.check_idle",lambda: None)
     run = Run(tmp_path, limits={"fly":1,"solve":3})
     def command(work):
@@ -53,7 +108,14 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
     run.reconcile(ident,started=False,evidence="fixture: stopped before launch")
     with transaction(tmp_path) as db:
         assert db.execute("SELECT sum(charge) FROM attempts").fetchone()[0]==0
-    for i in range(3):
+    def empty_solve(work):
+        (work/"plate.mph").touch()
+        return [sys.executable, "-c", "print('MSDESIGN_COMSOL_SOLVE_START'); print('MSDESIGN_COMSOL_COMPLETE')"]
+    with pytest.raises(ValueError, match="plate.mph"):
+        run.native("solve", "empty", empty_solve)
+    with pytest.raises(RuntimeError, match="失败试次"):
+        run.native("solve", "empty", None)
+    for i in range(2):
         ident,_ = reserve(tmp_path,"solve",str(i),False,None)
         run.reconcile(ident,started=True,evidence="fixture: failed after start")
     with pytest.raises(RuntimeError):

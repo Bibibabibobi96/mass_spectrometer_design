@@ -64,7 +64,7 @@ def test_named_tune_recovers_analysis_and_reuses_result(tmp_path):
     def key(pair):
         return str(pair)
 
-    def fly(pair):
+    def request(pair):
         calls.append(("fly", pair))
         def prepare(work):
             return [sys.executable, "-c", """from pathlib import Path
@@ -72,7 +72,10 @@ Path('fly_started').write_bytes(b'started\\n')
 Path('fly_completed').write_bytes(b'completed\\n')
 Path('trajectory.csv').write_bytes(b'test data')
 """]
-        work = run.native("fly", key(pair), prepare, upstream="p1")
+        return key(pair), prepare
+
+    def fly(pair, native_request, on_reserve):
+        work = run.native("fly", *native_request, upstream="p1", on_reserve=on_reserve)
         if pair == policy.seed_v:
             raise RuntimeError("interrupted after flight")
         return work
@@ -84,7 +87,7 @@ Path('trajectory.csv').write_bytes(b'test data')
 
     def control():
         return tune_prism(target, policy, run=run, field_id="field", upstream="p1",
-                          key=key, fly=fly, analyze=analyze)
+                          request=request, fly=fly, analyze=analyze)
 
     with pytest.raises(RuntimeError, match="interrupted"):
         control()
@@ -98,3 +101,33 @@ Path('trajectory.csv').write_bytes(b'test data')
     with pytest.raises(ValueError, match="原始结果已变更"):
         control()
     assert len(calls) == 4
+
+
+def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
+    from msdesign.store.index import reserve, transaction
+
+    run = Run(tmp_path, limits={"fly": 1, "solve": 0})
+    target = prism.PrismTarget(0,0,.001,.001)
+    policy = prism.PrismPolicy((10,20), ((1,100),(1,100)), 1)
+
+    def prepare(work):
+        raise ValueError("fixture stopped before launch")
+
+    def fly(pair, native_request, on_reserve):
+        return run.native("fly",*native_request,upstream="p1",on_reserve=on_reserve)
+
+    def control():
+        return tune_prism(target,policy,run=run,field_id="field",upstream="p1",
+                          request=lambda pair: (str(pair),prepare),fly=fly,analyze=None)
+
+    ident, _ = reserve(tmp_path,"read","pending",False,None)
+    with pytest.raises(RuntimeError):
+        control()
+    with transaction(tmp_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM prism_candidates").fetchone()[0] == 0
+    run.reconcile(ident,started=False,evidence="fixture did not start")
+    with pytest.raises(ValueError,match="fixture stopped"):
+        control()
+    decision, _ = control()
+    assert decision.flights == 0
+    assert decision.reason == "previous_admission_failed"
