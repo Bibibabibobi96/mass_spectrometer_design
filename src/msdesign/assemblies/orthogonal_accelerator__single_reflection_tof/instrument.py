@@ -6,6 +6,7 @@ import numpy as np
 
 from ...fields.electric import AxialField
 from ...geometry.placement import Placement
+from ...tracing.observations import parent_indices
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,10 @@ class Instrument:
 
     def trace(self, source, *, tracer, stop_s):
         """Ideal piecewise field for aligned, adjoining OA and TOF domains."""
+        field, options = self._axial_inputs()
+        return tracer(source, field, stop_s=stop_s, **options)
+
+    def _axial_inputs(self):
         (_, oa, oa_pose), (_, tof, tof_pose) = self.instances
         for pose in (oa_pose, tof_pose):
             if not np.allclose(pose.rotation, np.eye(3), rtol=0, atol=1e-12):
@@ -28,9 +33,8 @@ class Instrument:
         planes = tuple(replace(p, z_m=p.z_m+pose.translation_m[2],
                                center_m=tuple(np.asarray(p.center_m)+pose.translation_m[:2]))
                        for _, component, pose in self.instances for p in component.planes)
-        return tracer(source, field, planes=planes, stop_s=stop_s,
-                      voltage_drives=oa.voltage_drives(self.drives),
-                      backplate=True, stop_on=(("tof", "detector"), -1))
+        return field, dict(planes=planes, voltage_drives=oa.voltage_drives(self.drives),
+                           backplate=True, stop_on=(("tof", "detector"), -1))
 
     def containing(self, world_point_m):
         return tuple((name, body.name) for name, component, pose in self.instances
@@ -51,22 +55,32 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
     if (delta_z_m is None) == (delta_vz_m_s is None):
         raise ValueError("只选择一种初始位置或速度扰动")
     if delta_z_m is not None:
-        field, delta, variable, unit = "position_m", delta_z_m, "birth_z_m", "s/m"
+        column_name, delta, variable, unit = "position_m", delta_z_m, "birth_z_m", "s/m"
     else:
-        field, delta, variable, unit = "velocity_m_s", delta_vz_m_s, "birth_vz_m_s", "s²/m"
+        column_name, delta, variable, unit = "velocity_m_s", delta_vz_m_s, "birth_vz_m_s", "s²/m"
     if not np.isfinite(delta) or delta <= 0 or crossing is None:
         raise ValueError("须指定有限正扰动和唯一过面序号")
+    axial_field, options = instrument._axial_inputs()
     by_scale = []
-    common_ids = set(source.particle_id.tolist())
+    original_ids = set(source.particle_id.tolist())
+    common_ids = original_ids.copy()
     for step in (0., -delta, delta, -delta/2, delta/2):
+        births = source
+        if step:
+            column = getattr(source, column_name).copy()
+            column[:, 2] += step
+            births = replace(source, **{column_name: column})
         if step == 0. and base_trace is not None:
             trace = base_trace
+            trace.require_conditions(axial_field, stop_s=stop_s, **options)
         else:
-            column = getattr(source, field).copy()
-            column[:, 2] += step
-            trace = instrument.trace(replace(source, **{field: column}), tracer=tracer, stop_s=stop_s)
+            trace = tracer(births, axial_field, stop_s=stop_s, **options)
+        trace.observation.require_recorded_window()
         arrivals = trace.observation.select(plane=plane, direction=direction, crossing=crossing)
+        parent_indices(births, arrivals, require_terminal_order=True)
         accepted = dict(zip(arrivals.particle_id.tolist(), arrivals.time_s.tolist(), strict=True))
+        if len(accepted) != len(arrivals.particle_id):
+            raise ValueError("同一粒子的指定穿面事件重复，不能计算到达时间斜率")
         branches = {
             pid: (tuple(segment.zone for segment in trace.segments
                         if segment.particle_id == pid and segment.start_s < time),
@@ -83,4 +97,5 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
     return {"variable": variable, "derivative_unit": unit,
             "common_ids": sorted(common_ids), "stable_ids": stable,
             "arrivals_per_run": [len(arrivals) for arrivals, _ in by_scale],
+            "unobserved_ids_per_run": [sorted(original_ids - arrivals.keys()) for arrivals, _ in by_scale],
             "coarse": coarse, "fine": fine}

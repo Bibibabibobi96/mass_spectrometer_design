@@ -116,6 +116,7 @@ def demonstration(*, potentials_v=(100., 70., 30., 0.), pulse_start_s=2e-6,
 
 def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction=-1, crossing=1,
              delta_z_m=1e-5, max_memory_bytes=None, **parameters):
+    """Run the baseline once. Set delta_z_m=None to skip the four perturbed flights."""
     instrument, source = demonstration(**parameters)
     result = instrument.trace(source, tracer=trace_axial, stop_s=stop_s)
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
@@ -136,10 +137,11 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
         print(event_plane, event_direction, dict(zip(events.particle_id.tolist(), events.time_s.tolist())))
     print("turning points (ID, time in s, z in m, zone)",
           [(pid, float(t), float(p[2]), zone) for pid, t, p, zone in result.turns])
-    print("d(arrival time)/d(birth z), fixed birth time and velocity",
-          arrival_slope(instrument, source, delta_z_m=delta_z_m, tracer=trace_axial,
-                        stop_s=stop_s, plane=plane, direction=direction, crossing=crossing,
-                        base_trace=result))
+    if delta_z_m is not None:
+        print("d(arrival time)/d(birth z), fixed birth time and velocity",
+              arrival_slope(instrument, source, delta_z_m=delta_z_m, tracer=trace_axial,
+                            stop_s=stop_s, plane=plane, direction=direction, crossing=crossing,
+                            base_trace=result))
     projection = None
     if pitch_m is not None:
         from msdesign.adapters.simion.single_reflection import project_sr

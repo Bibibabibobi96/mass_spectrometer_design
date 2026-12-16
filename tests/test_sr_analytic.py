@@ -5,6 +5,7 @@ import pytest
 
 from msdesign.adapters.simion import read_flight
 from msdesign.analysis.beam import final_transmission, transmission
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import arrival_slope
 from msdesign.components.orthogonal_accelerator import focus_distance_m, three_zone
 from msdesign.components.single_reflection_tof import reflectron
 from msdesign.fields.drive import PulseDrive
@@ -143,6 +144,38 @@ def test_cutoff_and_clock():
     assert first[0].end_s == 2e-6 and first[0].acceleration_m_s2 == 0.
     drive = PulseDrive(7.,2e-6,4e-6,3.)
     np.testing.assert_array_equal(drive.voltage_v([0.,2e-6,3e-6,4e-6,5e-6]), [3,10,10,3,3])
+
+
+def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
+    instrument, source = demonstration()
+    stop = 33.3558e-6
+    baseline = instrument.trace(source, tracer=trace_axial, stop_s=stop)
+    calls = []
+
+    def counted(births, field, **conditions):
+        calls.append(births)
+        return trace_axial(births, field, **conditions)
+
+    def slope(trace):
+        return arrival_slope(instrument, source, tracer=counted, stop_s=stop,
+                             delta_z_m=1e-5, base_trace=trace)
+
+    other, _ = demonstration(potentials_v=(100., 70., 70., 0.))
+    with pytest.raises(ValueError, match="电压驱动"):
+        slope(other.trace(source, tracer=trace_axial, stop_s=stop))
+    with pytest.raises(ValueError, match="截止"):
+        slope(instrument.trace(source, tracer=trace_axial, stop_s=60e-6))
+    with pytest.raises(ValueError, match="母群"):
+        slope(instrument.trace(replace(source, time_s=source.time_s+1e-6), tracer=trace_axial, stop_s=stop))
+    with pytest.raises(ValueError, match="覆盖不足"):
+        slope(replace(baseline, observation=replace(baseline.observation, complete=False)))
+    assert not calls
+    result = slope(baseline)
+    assert len(calls) == 4
+    assert result["unobserved_ids_per_run"] == [[1], [1], [], [1], []]
+    assert result["stable_ids"] == [2, 3]
+    assert result == slope(None)
+    assert len(calls) == 9
 
 
 def test_historical_membership():

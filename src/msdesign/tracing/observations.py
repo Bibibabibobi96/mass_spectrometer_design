@@ -74,6 +74,11 @@ class Observation:
         if self.selected_crossing is not None and self.selected_crossing < 1:
             raise ValueError("过面序号从 1 起")
 
+    def require_recorded_window(self):
+        """Reject known gaps. This does not certify event detection or numerical accuracy."""
+        if not self.complete or TerminalReason.DATA_MISSING in self.terminal_reason:
+            raise ValueError("观测覆盖不足，记录不完整或有缺测标记")
+
     def select(self, *, plane, direction, crossing=None):
         index = resolve_plane_index(self.planes, plane)
         if (self.selected_plane is not None and index != self.selected_plane

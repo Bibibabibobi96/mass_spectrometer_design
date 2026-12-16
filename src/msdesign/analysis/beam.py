@@ -17,8 +17,7 @@ def final_transmission(source, obs) -> float:
 
 
 def _transmission(source, obs, *, final):
-    if not obs.complete or TerminalReason.DATA_MISSING in obs.terminal_reason:
-        raise ValueError("传输率不可计算：观测覆盖不足")
+    obs.require_recorded_window()
     if len(source.particle_id) == 0:
         raise ValueError("传输率不可计算：母群为空")
     total = np.sum(source.weight)

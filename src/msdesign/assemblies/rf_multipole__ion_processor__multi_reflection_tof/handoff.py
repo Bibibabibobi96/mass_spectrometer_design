@@ -4,7 +4,6 @@ import numpy as np
 
 from ...geometry.placement import Placement
 from ...particles.release import ids
-from ...tracing.terminal import TerminalReason
 
 
 IP_COMPATIBLE_FRAME = Placement([[0, 0, -1], [1, 0, 0], [0, -1, 0]], [0, 0, 0.0098])
@@ -38,8 +37,7 @@ def ordered_arrivals(source, observations, selections):
     last = dict(zip(source.particle_id, source.time_s, strict=True))
     counts = []
     for observation, selection in zip(observations, selections, strict=True):
-        if not observation.complete or TerminalReason.DATA_MISSING in observation.terminal_reason:
-            raise ValueError("联合计数需要完整原母群观测")
+        observation.require_recorded_window()
         selected = observation.select(crossing=1, **selection)
         selected.tof_s(source)
         plane = selected.planes[selected.selected_plane]

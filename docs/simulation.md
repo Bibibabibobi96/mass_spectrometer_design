@@ -148,7 +148,7 @@ print(b.observation.select(plane="detector", direction=-1).time_s * 1e6)
 
 ## 同时调整 OA 电压与投影格距
 
-在仓根运行下面的 Python 代码。每次调用从上游值重新构造装配、脉冲和默认出生。省略 `pitch_m` 可只算解析轨迹。投影可用 `max_memory_bytes` 限制分配前的内存估算值。
+在仓根运行下面的 Python 代码。每次调用从上游值重新构造装配、脉冲和默认出生。只看一次飞行时传 `delta_z_m=None`，省略 `pitch_m` 可跳过投影。沿用 `run_case` 的默认位置扰动会在基准之外再追踪四次，供比较两档斜率。投影可用 `max_memory_bytes` 限制分配前的内存估算值。
 
 ```python
 from research.oa_single_reflection_tof.run import run_case
@@ -156,7 +156,7 @@ from research.oa_single_reflection_tof.run import run_case
 for grid_v, pitch in [(30., .0005), (70., .0004)]:
     instrument, source, result, projection = run_case(
         potentials_v=(100., 70., grid_v, 0.), pulse_start_s=2e-6,
-        drift_m=.1, pitch_m=pitch, stop_s=60e-6, plane=("tof", "detector"))
+        drift_m=.1, pitch_m=pitch, stop_s=60e-6, plane=("tof", "detector"), delta_z_m=None)
     print(projection.nodes.size)
 ```
 
