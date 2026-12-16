@@ -38,7 +38,10 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     ])
     plane = ObservationPlane("cross", .001, axis="x")
     mother = source()
-    obs = simion.read_flight(tmp_path, mother, (plane,))
+    tracks = simion.read_trajectories(tmp_path, mother)
+    with pytest.raises(ValueError, match="母群"):
+        simion.read_flight(tmp_path, mother, (plane,), tracks=tracks[::-1])
+    obs = simion.read_flight(tmp_path, mother, (plane,), tracks=tracks)
     report = obs.select(plane=plane, direction=1)
     assert transmission(mother, report) == .25
     assert obs.terminal_reason == (TerminalReason.DURATION, TerminalReason.DURATION)

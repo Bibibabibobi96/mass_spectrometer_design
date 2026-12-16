@@ -174,5 +174,5 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
         terminals.append((int(pid), t, tuple(p), tuple(v), reason))
     columns = tuple(zip(*rows)) if rows else ((),)*7
     observation = Observation(planes, (-1, 1), True, *columns, tuple(reasons),
-                              method="exact_piecewise_axial")
+                              method="exact_piecewise_axial", source=source)
     return AxialTrace(observation, tuple(segments), tuple(turns), tuple(terminals), tuple(event_segments))

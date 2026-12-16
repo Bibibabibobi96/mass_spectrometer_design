@@ -109,7 +109,11 @@ def read_flight(work, source, planes, *, tracks=None):
     ids, times, points, velocities, plane_indices, directions, crossings = ([] for _ in range(7))
     if tracks is None:
         tracks = read_trajectories(work, source)
-    for track in tracks:
+    reasons = []
+    for track, particle_id in zip(tracks, source.particle_id, strict=True):
+        if track.particle_id != particle_id:
+            raise ValueError("轨迹 ID 与出生母群行序不符")
+        reasons.append(track.terminal_reason)
         for index, plane in enumerate(planes):
             axis = plane.axis_index
             offset = track.position_m[:, axis] - plane.z_m
@@ -148,5 +152,4 @@ def read_flight(work, source, planes, *, tracks=None):
                        np.array(points).reshape((-1, 3)), np.array(velocities).reshape((-1, 3)),
                        np.array(plane_indices, dtype=np.int64), np.array(directions, dtype=np.int64),
                        np.array(crossings, dtype=np.int64),
-                       tuple(track.terminal_reason for track in tracks),
-                       method=EXTRACTION_METHOD)
+                       tuple(reasons), method=EXTRACTION_METHOD, source=source)

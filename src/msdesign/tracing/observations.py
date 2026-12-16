@@ -1,17 +1,20 @@
 """选择同一份观测中的有效面、方向和过面序号。"""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from ..geometry.shapes import ObservationPlane
-from ..particles.release import ids, numeric
+from ..particles.release import ParticleRelease, ids, numeric
 from .terminal import TerminalReason
 
 
 @dataclass(frozen=True)
 class Observation:
-    """Events in the recorded window. complete describes coverage, even at a cutoff."""
+    """Events in the recorded window. complete describes coverage, even at a cutoff.
+
+    source fixes the row order of terminal_reason for final statistics and storage.
+    """
 
     planes: tuple[ObservationPlane, ...]
     directions: tuple[int, ...]
@@ -28,6 +31,7 @@ class Observation:
     selected_direction: int | None = None
     selected_crossing: int | None = None
     method: str = "exact"
+    source: ParticleRelease | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self):
         planes = tuple(self.planes)
@@ -97,7 +101,12 @@ class Observation:
         return self.time_s - source.time_s[index]
 
 
-def parent_indices(source, observation):
+def parent_indices(source, observation, *, require_terminal_order=False):
+    """Events carry IDs, but terminal reasons follow the original release order."""
+    if observation.source is not None:
+        observation.source.require_same_births(source)
+    elif require_terminal_order:
+        raise ValueError("终态缺少出生母群依据，构造 Observation 时须指定 source")
     if len(observation.terminal_reason) != len(source.particle_id):
         raise ValueError("每个母粒子须有一个终止原因")
     by_id = {particle_id: index for index, particle_id in enumerate(source.particle_id)}

@@ -119,7 +119,7 @@ def trace_reference(source, *, field, plane_z_m, direction, duration_s=None, sto
     count = len(times)
     return Observation((plane,), (direction,), True, particle_ids, times, positions, velocities,
                        [0] * count, [direction] * count, [1] * count, terminal,
-                       method="piecewise DOP853 event")
+                       method="piecewise DOP853 event", source=source)
 
 
 
@@ -184,4 +184,4 @@ def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32)
     count = len(times)
     return Observation((plane,), (1,), True, particle_ids, times, positions, velocities,
                        [0] * count, [1] * count, [1] * count, terminal,
-                       method="ideal quadrupole DOP853 event")
+                       method="ideal quadrupole DOP853 event", source=source)

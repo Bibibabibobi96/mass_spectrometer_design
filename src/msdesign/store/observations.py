@@ -30,7 +30,7 @@ def write_observations(path, source, obs, *, attempt=None):
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    parent_indices(source, obs)
+    parent_indices(source, obs, require_terminal_order=True)
     metadata = {
         "result_id": uuid4().hex,
         "attempt": attempt,
@@ -101,16 +101,16 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
         raise ValueError("母群和事件表来自不同结果或元数据不一致")
     if attempt is not None and particle_meta.get("attempt") != attempt:
         raise ValueError("观测与原始试次不符")
-    expected = source
     terminal = particles.pop("terminal_reason")
-    source = particle_release(species=Species(**particle_meta["species"]), **particles)
+    stored = particle_release(species=Species(**particle_meta["species"]), **particles)
+    if source is None:
+        source = stored
+    else:
+        stored.require_same_births(source)
     spec = particle_meta["observation"]
     spec["planes"] = [ObservationPlane(**plane) for plane in spec["planes"]]
-    obs = Observation(**spec, **events, terminal_reason=terminal)
+    obs = Observation(**spec, **events, terminal_reason=terminal, source=source)
     parent_indices(source, obs)
-    if expected is not None and (expected.species != source.species or any(
-            not np.array_equal(getattr(source, name), getattr(expected, name)) for name in particles)):
-        raise ValueError("观测与请求的出生母群不符")
     if planes is not None and (obs.planes != tuple(planes) or obs.directions != (-1, 1)
             or not obs.complete or any(x is not None for x in
             (obs.selected_plane, obs.selected_direction, obs.selected_crossing))):

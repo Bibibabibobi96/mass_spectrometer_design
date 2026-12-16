@@ -24,7 +24,7 @@ def _transmission(source, obs, *, final):
     total = np.sum(source.weight)
     if not np.isfinite(total) or total <= 0:
         raise ValueError("传输率不可计算：母群总权重无效")
-    event_parents = parent_indices(source, obs)
+    event_parents = parent_indices(source, obs, require_terminal_order=final)
     arrived = np.unique(event_parents[obs.event_mask()])
     if final:
         unresolved = np.isin(obs.terminal_reason, (TerminalReason.DURATION, TerminalReason.UNKNOWN))

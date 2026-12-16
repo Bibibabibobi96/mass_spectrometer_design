@@ -50,7 +50,7 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     obs = Observation((plane,), (1,), True, [10, 11], [1e-6, 2e-6],
                       [[0.5, 0.125, 0.25], [0.625, 0.125, 0.375]],
                       [[0, 1, 0], [0, 1, 0]], [0, 0], [1, 1], [1, 1],
-                      ["observed", "lost"])
+                      ["observed", "lost"], source=source)
     assert transmission(source, obs) == 0.25
     write_observations(tmp_path / "detector", source, obs)
     loaded_source, loaded_obs = read_observations(tmp_path / "detector")

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from msdesign import particles, physics, tracing
-from msdesign.analysis.beam import transmission
+from msdesign.analysis.beam import final_transmission, transmission
 from msdesign.components import orthogonal_accelerator as oa
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
@@ -70,6 +70,23 @@ def test_birth_on_plane_and_boundary_crossing():
     assert obs.time_s[0] == pytest.approx(4e-6)
 
 
+def test_final_transmission_keeps_terminal_order():
+    release = particles.particle_release(
+        species=physics.ion(100, 1), particle_id=[17, 83], weight=[1, 3], time_s=[0, 0],
+        position_m=np.zeros((2, 3)), velocity_m_s=[[0, 0, 1000], [0, 0, 500]],
+    )
+    obs = tracing.trace_reference(release, field=AxialField([0, .002], [0]),
+                                  plane_z_m=.001, direction=1, duration_s=1.5e-6)
+    selected = obs.select(plane="exit", direction=1)
+    assert transmission(release, selected) == .25
+    with pytest.raises(ValueError, match="结局未知"):
+        final_transmission(release, selected)
+    swapped = replace(release, particle_id=[83, 17], weight=[3, 1],
+                      velocity_m_s=release.velocity_m_s[::-1])
+    with pytest.raises(ValueError, match="母群"):
+        final_transmission(swapped, selected)
+
+
 def counted_observation():
     release = particles.particle_release(
         species=physics.ion(100, 1), particle_id=[17, 23, 41], weight=[1, 2, 1],
@@ -79,7 +96,7 @@ def counted_observation():
     obs = Observation((plane,), (1,), True, [23, 17, 17], [5e-6, 6e-6, 7e-6],
                       [[0, 0, 0.01]] * 3, [[0, 0, -2], [0, 0, 2], [0, 0, 3]],
                       [0] * 3, [-1, 1, 1], [1, 1, 2],
-                      ["observed", "domain_exit", "lost"])
+                      ["observed", "domain_exit", "lost"], source=release)
     return release, obs
 
 
@@ -93,6 +110,10 @@ def test_transmission_counting():
         transmission(release, replace(obs, complete=False))
     with pytest.raises(ValueError, match="ID"):
         transmission(release, replace(obs, particle_id=[99, 17, 17]))
+    unbound = replace(obs, source=None)
+    assert transmission(release, unbound) == 0.25
+    with pytest.raises(ValueError, match="母群"):
+        final_transmission(release, unbound)
 
 
 def test_parquet_offline(tmp_path):
@@ -108,6 +129,14 @@ def test_parquet_offline(tmp_path):
     assert loaded_obs.terminal_reason[-1] == TerminalReason.LOST
     assert loaded_obs.planes == obs.planes
     assert transmission(loaded_release, loaded_obs) == 0.25
+    assert final_transmission(release, loaded_obs) == 0.25
+    other = replace(release, weight=[2, 1, 1])
+    with pytest.raises(ValueError, match="母群"):
+        write_observations(tmp_path / "unbound", release, replace(obs, source=None))
+    with pytest.raises(ValueError, match="母群"):
+        write_observations(tmp_path / "mismatch", other, loaded_obs)
+    with pytest.raises(ValueError, match="母群"):
+        read_observations(data, source=other)
     code = """
 import sys
 sys.modules['msdesign.tracing.reference'] = None
