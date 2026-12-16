@@ -9,8 +9,8 @@ from statistics import NormalDist
 
 import numpy as np
 
-from msdesign.components.ion_processor import electrode_voltages_v, particle_rng, region
-from msdesign.particles import ParticleRelease
+from msdesign.components.ion_processor import electrode_voltages_v, region
+from msdesign.particles import ParticleRelease, particle_rng
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
 
 
@@ -80,7 +80,7 @@ def locate_reference(catalog):
 
 
 def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
-           rf_peak_to_peak_v=None, primary_s=None, rng_seed=524):
+           rf_peak_to_peak_v=None, primary_s=None, rng_seed=524, sample_group=None):
     """Compute an offline condition using defaults from legacy configuration."""
     inputs, digests = read_inputs(root)
     archived_summary = Path("docs/history/projects/dual_pressure_rectilinear_ion_processor"
@@ -117,7 +117,8 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     })
 
     def batch(particle_ids):
-        return {int(i): particle_rng(rng_seed, i, "offline_collision_draw_check").random(4).tolist()
+        return {int(i): particle_rng(rng_seed, i, "offline_collision_draw_check",
+                                     sample_group=sample_group).random(4).tolist()
                 for i in particle_ids}
 
     whole = batch(parent)
@@ -155,7 +156,8 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     relative_speed = float(np.linalg.norm(source.velocity_m_s[0]))
     rate = {label: p / (BOLTZMANN_J_K * temperature) * cross_section * relative_speed
             for label, p in pressure.items()}
-    uniform = particle_rng(rng_seed, 1, "fixed_relative_speed_free_flight").random(10000)
+    uniform = particle_rng(rng_seed, 1, "fixed_relative_speed_free_flight",
+                           sample_group=sample_group).random(10000)
     unit_depth = -np.log1p(-uniform)
     source_energy = 0.5 * species.mass_kg * np.sum(source.velocity_m_s**2, axis=1)
     history = None
@@ -179,7 +181,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
             "single_electrode_peak_to_peak": electric["rf_peak_to_peak_v"],
             "differential_peak_to_peak": 2 * electric["rf_peak_to_peak_v"],
         },
-        "rng_seed": rng_seed,
+        "rng_seed": rng_seed, "sample_group": sample_group,
         "waveforms_v": waveforms, "gas_boundary_labels": masks,
         "source_mean_energy_j": float(source_energy.mean()),
         "fixed_relative_speed_sampling": {
@@ -203,5 +205,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("old_checkout", type=Path)
     parser.add_argument("catalog", type=Path)
+    parser.add_argument("--sample-group")
     options = parser.parse_args()
-    print(json.dumps(replay(options.old_checkout, options.catalog), indent=2))
+    print(json.dumps(replay(options.old_checkout, options.catalog, sample_group=options.sample_group), indent=2))

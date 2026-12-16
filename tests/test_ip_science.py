@@ -8,9 +8,9 @@ from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof impor
     local_position,
     ordered_arrivals,
 )
-from msdesign.components.ion_processor import functional_checks, occupancy_trigger, outcomes, particle_rng, region
+from msdesign.components.ion_processor import functional_checks, occupancy_trigger, outcomes, region
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.particles import ParticleRelease
+from msdesign.particles import ParticleRelease, particle_rng
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.tracing.observations import Observation
 
@@ -67,13 +67,24 @@ def test_bath_masks_and_random_restart():
     labels = region(points, guide_end_m=0.03, hp_end_m=0.13, radius_m=0.002,
                     query_min_m=[0, -0.01, -0.01], query_max_m=[0.2, 0.01, 0.01])
     assert labels.tolist() == ["hp", "lp", "vacuum", "unavailable"]
-    random = particle_rng(100, 23, "collision")
+    from msdesign.components.ion_processor import particle_rng as old_rng
+    random = old_rng(100, 23, "collision")
+    assert random.random() == 0.2138993126988531
     random.random(5)
     state = random.bit_generator.state
     restored = particle_rng(100, 23, "collision")
     restored.bit_generator.state = state
     np.testing.assert_array_equal(random.random(7), restored.random(7))
     assert particle_rng(100, 23, "collision").random() != particle_rng(100, 23, "source").random()
+
+    def draws(group, batch):
+        return {int(i): particle_rng(100, i, "collision", sample_group=group).random() for i in batch}
+
+    original = draws("A", release().particle_id)
+    assert original == draws("A", [23]) | draws("A", [11])
+    assert original[23] != draws("B", [23])[23]
+    with pytest.raises(ValueError, match="样本组"):
+        particle_rng(100, 23, "collision", sample_group=" ")
 
 
 def test_pose_and_common_prefix_counterexamples():

@@ -181,7 +181,7 @@ for grid_v, pitch in [(30., .0005), (70., .0004)]:
 python -m research.ip_extraction.run OLD_CHECKOUT READONLY_SNAPSHOT.sqlite
 ```
 
-[IP 示例](../research/ip_extraction/run.py)按种子、粒子 ID 和随机过程恢复抽样序列，与整批重算对比。原工况留出第 18 至 49 个粒子，共 32 个。改参示例 `replay(root, catalog, source_count=10, rf_frequency_hz=4e6, rf_peak_to_peak_v=600., primary_s=.008, rng_seed=19)` 只有 10 个粒子，不覆盖缺批恢复。
+[IP 示例](../research/ip_extraction/run.py)留出原工况第 18 至 49 个粒子，共 32 个，乱序补齐后与整批抽样对比。独立重复可传 `--sample-group A` 或 `replay(root, catalog, sample_group="A")`，下一组换用不同名称。该选项只改变离线抽样序列，不改变历史出生母群。改参示例 `replay(root, catalog, source_count=10, rf_frequency_hz=4e6, rf_peak_to_peak_v=600., primary_s=.008, rng_seed=19)` 只有 10 个粒子，不覆盖缺批恢复。
 
 ### RF → IP → MR 联合离线示例
 

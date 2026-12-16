@@ -1,11 +1,9 @@
 """气浴区域、占据触发、捕获与引出判据。"""
 
-import hashlib
-import json
-
 import numpy as np
 
 from ...particles.release import ids
+from ...particles.sampling import particle_rng as particle_rng
 from ...physics.species import ELEMENTARY_CHARGE_C
 
 
@@ -19,17 +17,6 @@ def region(position_m, *, guide_end_m, hp_end_m, radius_m, query_min_m, query_ma
         [~valid, transverse & (x >= hp_end_m), transverse & (x >= guide_end_m)],
         ["unavailable", "lp", "hp"], default="vacuum",
     )
-
-
-def particle_rng(seed, particle_id, process):
-    """Independent PCG64 stream keyed by experiment, original ID and process."""
-    if not isinstance(process, str) or not process:
-        raise ValueError("随机过程须有稳定名称")
-    stable_id = int(ids([particle_id])[0])
-    seed = int(ids([seed])[0])
-    key = json.dumps([seed, stable_id, process], ensure_ascii=False).encode("utf-8")
-    entropy = int.from_bytes(hashlib.sha256(key).digest(), "big")
-    return np.random.Generator(np.random.PCG64(entropy))
 
 
 def occupancy_trigger(source, position_m, time_s, *, window_s, in_capture_region):
