@@ -29,7 +29,7 @@ print(first.particle_id.tolist(), first.tof_s(source)*1e9)
 
 从未筛选的完整观测选择实例、面名、方向，必要时指定从 1 开始的穿面序号。只给面名遇到多个实例时，请用 `plane=(实例名, 面名)`。换选择条件从原始结果重新选。取方向时先核对法向。`obs.tof_s(source)` 按 ID 减去各自出生时刻。
 
-加权传输率按满足条件的唯一母粒子计算。原始权重为 1、2、1，只有第一个粒子正向穿过指定面两次，则传输率为 1/4。完整无到达才是 0。截断、ID 对不上或分母无效要查明原因。碰撞时间、估计入射时间和有效穿面时间应分开解释。
+加权传输率按满足条件的唯一母粒子计算。原始权重为 1、2、1，只有第一个粒子正向穿过指定面两次，则传输率为 1/4。`transmission` 只回答记录窗口内的到达比例。`final_transmission` 遇到正权重未到达粒子仍在飞行或结局未知时抛出异常。截断、ID 对不上或分母无效要查明原因。碰撞时间、估计入射时间和有效穿面时间应分开解释。
 
 ## 本次修改需要重新计算吗
 
@@ -99,6 +99,35 @@ instrument, _ = demonstration()
 solids = cold_read(Path.home() / "oa_sr_example.step", instrument)
 print(len(solids), geometry_relations(solids, cross_instance_only=False))
 ```
+
+## 一处改参
+
+在仓根运行下面的 Python 代码。每次调用从上游值重新构造装配、脉冲和默认出生。省略 `pitch_m` 可只算解析轨迹。投影可用 `max_memory_bytes` 限制分配前的内存估算值。
+
+```python
+from research.oa_single_reflection_tof.run import run_case
+
+for grid_v, pitch in [(30., .0005), (70., .0004)]:
+    instrument, source, result, projection = run_case(
+        potentials_v=(100., 70., grid_v, 0.), pulse_start_s=2e-6,
+        drift_m=.1, pitch_m=pitch, stop_s=60e-6, plane=("tof", "detector"))
+    print(projection.nodes.size)
+```
+
+查看输出中的到达时刻和缺失组，见[适用范围](validation.md#单反射与几何)。格距只影响投影。`oa_edges_m`、`oa_placement`、`tof_placement`、`detector_center_m`、`pulse_stop_s` 和实验系 `source` 都可直接传入。导出 STEP 或调用 `run_geometry(..., instrument=instrument)` 时沿用返回的装配。斜率用 `arrival_slope` 的 `delta_z_m` 或 `delta_vz_m_s`，分别得到 s/m 或 s²/m。
+
+其他研究同样从各自的 `run.py` 调用。涉及原生程序的入口可能消耗额度。
+
+- [静电](../research/static_response/run.py)的 `run_case(run, seed_iob, voltages_v=(40., 80., 40.), planes=planes)` 默认复用末次 40 V。独立复飞须显式给 `fresh_a=True`。
+- [RF](../research/rf_drive_scan/run.py)的 `run_case(run, seed_iob, drives=(RFDrive(70., 1.2e6, 0., .07e-6),), exit_plane=face)` 使用 `msdesign.fields.drive.RFDrive`。两入口均可传 `pitch_m`、`source`、`max_step_s`、`duration_s`。对照积分需指定 `compare_reference=True`。
+- [MR](../research/compact_mr/run.py)用 `point = study(run, base, .6, stop_after="drift_period")`，后续传 `resume=point.ref`。`pitch_m` 是未缩放的六组三轴格距，须与 `field_versions` 的 PA 头相符。`detector_plane` 给出 `surface_id`、`center_m`、`half_widths_m`、`offset_m`，长度同用未缩放米值。另传 `prism_voltages_v`、`step_s` 和 `duration_s`。改 P2 后没有配套条带场就停在已有结果。
+- [IP](../research/ip_extraction/run.py)用 `replay(root, catalog, source_count=10, rf_frequency_hz=4e6, rf_peak_to_peak_v=600., primary_s=.008, rng_seed=19)`。联合离线例可用 `offline_example(window_s=(1e-6, 1e-6), capture_axial_m=(.13, .21))` 改时间窗和局部区间。
+
+## 复用前的空间与原件
+
+冻结外部文件后用 `run.bind_snapshot({path: independent_sha256})` 交接。摘要须来自独立凭据。普通可写路径不适用。`msdesign.execution.space_preview({path: peak_bytes}, reserved=reserved, keep_free=minimum)` 按卷合并路径到字节数的映射。所需可用量为新增峰值、未落盘预留及最低留空之和。平板新求解需传 `space_bytes`，`mesh_level` 选网格。
+
+`msdesign.store.assets.preview_copies(root, attempts)` 只查看列出的试次。可传 `cache_bytes`、`added_bytes`、`limit_bytes` 和 `target_bytes` 估计越限后回落到目标的缺口。没有引用及独立恢复证明时保护副本，预览不删除文件。
 
 ## 只读复核与批次恢复
 

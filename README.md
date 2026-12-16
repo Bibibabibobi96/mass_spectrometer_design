@@ -29,8 +29,9 @@ print(obs.tof_s(source)[0]*1e9, obs.velocity_m_s[0, 2], transmission(source, obs
 | 保存、重读、选择有效面和方向，判断能否复用 | [操作指南](docs/usage.md) |
 | 查 MR 原版与 0.6 倍、RF 及 COMSOL 能力边界 | [验证范围](docs/validation.md) |
 | 改部件、装配、追踪或适配器 | [设计说明](docs/design.md) |
+| 查看聚焦条件、RF 幅值和缩尺假设 | [理论速查](docs/theory.md) |
 | 运行版本化研究例 | 先检出对应版本的 [research](research)，备齐输入。大模型、历史数据和厂商软件不在发行包内 |
 
-可选读写依赖通过 `python -m pip install ".[io]"` 安装。开发者从仓根用 `python -m pip install ".[test]"` 后运行 `python -m pytest -q`。测试通过范围见验证页。
+可选读写依赖通过 `python -m pip install ".[io]"` 安装。开发依赖用 `python -m pip install ".[test]"` 安装。
 
 三区 OA 和单反射 TOF 的[解析与 STEP 示例](docs/usage.md#独立部件与联合飞行)可在仓外运行。IP、电子枪和 EI 的[验证范围](docs/validation.md#离子处理器与电子源)区分了历史摘要、离线计算与真实轨迹。
