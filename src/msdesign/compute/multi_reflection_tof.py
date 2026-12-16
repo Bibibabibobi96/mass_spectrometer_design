@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 
-from ..store.index import transaction
+from ..store.index import read_index, transaction
 from ..store.assets import asset
 from pathlib import Path
 
@@ -38,7 +38,7 @@ def _point_from_row(row):
 
 def _read_chain(root, ref):
     chain = []
-    with transaction(root) as db:
+    with read_index(root) as db:
         while ref:
             row = db.execute("SELECT * FROM points WHERE ref=?", (ref,)).fetchone()
             if row is None:
@@ -78,7 +78,7 @@ def _check_prerequisite(run, chain, checked, *, identify, verify_inputs=True):
             paths = current.result.get("dependencies",{})
             if current.result.get("mode")=="native" and not paths:
                 # 旧工作点保持原引用，只承认经原生文件独立复核并补登的输入。
-                with transaction(root) as db:
+                with read_index(root) as db:
                     proof = db.execute("SELECT evidence FROM attempts WHERE id=?",(attempt,)).fetchone()[0]
                 if not proof or not proof.startswith("{"):
                     raise ValueError("缺少该代原生输入绑定")
@@ -128,7 +128,7 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
         if stage_inputs is not None:
             inputs = json.loads(_encode(stage_inputs(stage,problem,run)))
         contract = _digest(inputs if stage_inputs is None else [prev,inputs])
-        with transaction(run.root) as db:
+        with read_index(run.root) as db:
             row = db.execute("SELECT * FROM points WHERE contract=? AND stage=?", (contract,stage)).fetchone()
         if row:
             parent, _ = _point_from_row(row)

@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from uuid import uuid4
 
-from ..store.observations import read_observations, write_observations
+from ..store.observations import ObservationCoverageMismatch, read_observations, write_observations
 
 
 def prepare_basis(gem, voltages, *, solver, run, convergence, namespace, space=None, **options):
@@ -39,8 +39,8 @@ def extract(work, source, planes, *, tracer, tracks=None):
         try:
             return read_observations(path, attempt=work.name, source=source,
                                      planes=planes, method=method)[1]
-        except (ValueError, KeyError, OSError, TypeError):
-            # 保存损坏副本，原始试次和旧版无绑定的观测均不动。
+        except ObservationCoverageMismatch:
+            # 仅在试次、母群与方法相符而覆盖不足时补提取。
             pass
     obs = tracer.read_flight(work, source, planes, tracks=tracks)
     folder.mkdir(exist_ok=True)

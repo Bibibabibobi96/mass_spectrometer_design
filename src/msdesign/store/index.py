@@ -1,7 +1,19 @@
 """同一批次只有一个 SQLite 索引。事务不跨越进程调用。"""
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from pathlib import Path
 from uuid import uuid4
+
+
+@contextmanager
+def read_index(root):
+    """在同一只读事务内查询已有批次，索引缺失时不创建。"""
+    uri = (Path(root) / "index.sqlite").resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        yield db
+
 
 @contextmanager
 def transaction(root):

@@ -19,6 +19,10 @@ _METADATA = b"msdesign.observations"
 _VECTOR_COLUMNS = ("position_m", "velocity_m_s")
 
 
+class ObservationCoverageMismatch(ValueError):
+    """已读到配套观测，但观测面或覆盖范围不满足请求。"""
+
+
 def _table(pa, role, meta, columns, types):
     schema = pa.schema(zip(columns, types), metadata={
         _METADATA: json.dumps({**meta, "role": role}).encode("utf-8")
@@ -111,10 +115,10 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     spec["planes"] = [ObservationPlane(**plane) for plane in spec["planes"]]
     obs = Observation(**spec, **events, terminal_reason=terminal, source=source)
     parent_indices(source, obs)
+    if method is not None and method != obs.method:
+        raise ValueError("事件提取方法不符")
     if planes is not None and (obs.planes != tuple(planes) or obs.directions != (-1, 1)
             or not obs.complete or any(x is not None for x in
             (obs.selected_plane, obs.selected_direction, obs.selected_crossing))):
-        raise ValueError("观测面或覆盖范围不符")
-    if method is not None and method != obs.method:
-        raise ValueError("事件提取方法不符")
+        raise ObservationCoverageMismatch("观测面或覆盖范围不符")
     return source, obs

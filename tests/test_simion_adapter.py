@@ -1,4 +1,5 @@
 import csv
+from dataclasses import replace
 import sys
 
 import numpy as np
@@ -91,6 +92,10 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     assert restored.planes == requested and restored.particle_id.tolist() == [17]
     monkeypatch.setattr("msdesign.adapters.simion.trajectories.read_trajectories",
                         lambda *_: pytest.fail("unexpected CSV read"))
+    before = set(folder.parent.iterdir())
+    with pytest.raises(ValueError, match="母群"):
+        extract(work, replace(mother, time_s=mother.time_s + 5e-6), requested, tracer=simion)
+    assert set(folder.parent.iterdir()) == before
     np.testing.assert_array_equal(extract(work, mother, requested, tracer=simion).time_s, obs.time_s)
 
 

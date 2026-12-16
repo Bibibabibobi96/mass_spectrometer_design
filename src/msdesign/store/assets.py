@@ -1,10 +1,9 @@
 """试次目录发布后不可原地改写。外部可变输入按内容确认。"""
 from hashlib import file_digest
 import json
-import sqlite3
 import stat
 from pathlib import Path
-from .index import transaction
+from .index import read_index, transaction
 
 
 def fingerprint(path):
@@ -38,7 +37,7 @@ def _products(path, kind):
 
 
 def asset(root, ident, *, kind=None):
-    with transaction(root) as db:
+    with read_index(root) as db:
         row = db.execute("SELECT * FROM attempts WHERE id=?", (ident,)).fetchone()
     path = root / ident
     if not row or row["status"] != "published" or not path.is_dir():
@@ -91,8 +90,7 @@ def preview_copies(root, attempts, *, cache_bytes=None, added_bytes=0, limit_byt
     """只读列举指定试次内的工作副本。没有引用证明的一律保护。"""
     root = Path(root).resolve()
     entries = []
-    db = sqlite3.connect((root/"index.sqlite").as_uri()+"?mode=ro", uri=True)
-    try:
+    with read_index(root) as db:
         for ident in attempts:
             row = db.execute("SELECT kind,status FROM attempts WHERE id=?", (ident,)).fetchone()
             if row is None:
@@ -113,8 +111,6 @@ def preview_copies(root, attempts, *, cache_bytes=None, added_bytes=0, limit_byt
                     if "input_identity=managed:" in settings:
                         reason = "重开副本候选，清理前仍需确认原件、占用及引用"
                 entries.append((str(path), path.stat().st_size, reason))
-    finally:
-        db.close()
     excess = 0
     if limit_bytes is not None:
         if cache_bytes is None or target_bytes is None or not (0 <= target_bytes < limit_bytes) or min(cache_bytes, added_bytes) < 0:

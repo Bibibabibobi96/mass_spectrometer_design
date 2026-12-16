@@ -1,4 +1,5 @@
 """故障注入只启动普通 Python 子进程，不占真实批次。"""
+import sqlite3
 import sys
 import pytest
 from msdesign.compute.multi_reflection_tof import operating_point, read_point
@@ -8,6 +9,9 @@ from msdesign.store.index import reserve, transaction
 
 
 def test_window_and_rejection(tmp_path):
+    with pytest.raises(sqlite3.OperationalError):
+        read_point(tmp_path, "missing")
+    assert not (tmp_path / "index.sqlite").exists()
     run = Run(tmp_path)
     calls = []
     def measure(stage, inputs, parent, run):
@@ -22,7 +26,9 @@ def test_window_and_rejection(tmp_path):
         operating_point({"s":.6},run=run,resume=p1.ref,measure=measure)
     with pytest.raises(ValueError):
         operating_point(run=run,resume=p1.ref,measure=lambda *_:dict(valid=False,accepted=False))
-    assert read_point(tmp_path,p1.ref)==p1
+    with transaction(tmp_path):
+        # A concurrent writer reservation must not prevent this read.
+        assert read_point(tmp_path,p1.ref)==p1
     window = dict(resume=p1.ref,start_from="second_prism",stop_after="second_prism")
     p2 = operating_point(run=run,measure=measure,**window)
     assert p2.parent==p1.ref and len(calls)==5
