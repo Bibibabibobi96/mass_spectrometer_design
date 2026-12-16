@@ -55,7 +55,9 @@ def test_response_mapping_checks_physical_electrodes_and_polarity():
         prism.prism_response_settings(basis, pair, reference_charge_state=1)
 
 
-def test_named_tune_recovers_analysis_and_reuses_result(tmp_path):
+def test_named_tune_recovers_analysis_and_reuses_result(tmp_path, monkeypatch):
+    # 这里只用 Python 写入试次标记，恢复逻辑与本机商业软件占用无关。
+    monkeypatch.setattr("msdesign.execution.native.check_idle", lambda: None)
     run = Run(tmp_path, limits={"fly": 5, "solve": 0})
     target = prism.PrismTarget(0, 0, .0001, .001)
     policy = prism.PrismPolicy((10, 20), ((1, 100), (1, 100)), 5)

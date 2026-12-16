@@ -1,5 +1,6 @@
 """各局部窗按输入优先级选取，最后一项须为父域。"""
-from . import _resource, _write, _wire
+
+from .inputs import _resource, _wire, _write
 
 
 def potential_block(path, center_zyx, radius):

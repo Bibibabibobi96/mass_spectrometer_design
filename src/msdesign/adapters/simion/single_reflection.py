@@ -6,11 +6,8 @@ from operator import index
 
 import numpy as np
 
-from . import _number
 from ...fields.drive import PulseDrive, StaticDrive
-
-
-_GEOMETRY_ONLY_PREFIX = "; MSDesign SR geometry only: "
+from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
 @dataclass(frozen=True)
@@ -217,7 +214,7 @@ def convert_geometry(run, projection):
     """仅离散实体，不求场。逐层核实 SIMION 原生电极编号和空节点。"""
     from hashlib import sha256
     import struct
-    from . import _absolute, _write
+
     binary = _absolute(run.simion)
     key = sha256((run.fingerprint(binary)+projection.gem).encode("ascii")).hexdigest()
 

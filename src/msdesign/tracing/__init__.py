@@ -1,16 +1,11 @@
-"""追踪和观测接口。"""
+"""离线读观测时不加载参考积分器。"""
+
+__all__ = ["trace_reference", "trace_rf_reference"]
 
 
-def trace_reference(source, *, field, plane_z_m, direction, duration_s):
-    from .reference import trace_reference as trace
+def __getattr__(name):
+    if name not in __all__:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from . import reference
 
-    return trace(source, field=field, plane_z_m=plane_z_m, direction=direction,
-                 duration_s=duration_s)
-
-
-
-def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32):
-    from .reference import trace_rf_reference as trace
-
-    return trace(source, field=field, plane=plane, duration_s=duration_s,
-                 steps_per_period=steps_per_period)
+    return getattr(reference, name)

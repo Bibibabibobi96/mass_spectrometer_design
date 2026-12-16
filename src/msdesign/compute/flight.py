@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 from uuid import uuid4
 
-from ..store import read_observations, write_observations
+from ..store.observations import read_observations, write_observations
 
 
 def prepare_basis(gem, voltages, *, solver, run, convergence, namespace, space=None, **options):

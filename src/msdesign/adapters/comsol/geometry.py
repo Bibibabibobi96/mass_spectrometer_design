@@ -7,7 +7,7 @@ import re
 
 import numpy as np
 
-from . import _batch
+from .batch import _batch
 
 
 def projection(instrument):

@@ -1,6 +1,6 @@
 # COMSOL Java Batch
 
-[适配器](__init__.py)用 `compiled_class` 准备 Java 字节码，按程序、版本、动作、参数和输入模型身份组织请求。把运行目录、软件 bin、编译缓存与已冻结 MPH 区分开。Python 负责组织与读取，Java 负责模型 API。旧 LiveLink 调用和服务器配置不属于本包的启动条件。
+[编译与批处理](batch.py)用 `compiled_class` 准备 Java 字节码，按程序、版本、动作、参数和输入模型身份组织请求。把运行目录、软件 bin、编译缓存与已冻结 MPH 区分开。Python 负责组织与读取，Java 负责模型 API。旧 LiveLink 调用和服务器配置不属于本包的启动条件。
 
 | 要做的事 | 进入 |
 |---|---|

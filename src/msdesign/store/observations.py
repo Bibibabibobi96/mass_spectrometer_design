@@ -8,8 +8,8 @@ from uuid import uuid4
 import numpy as np
 
 from ..geometry.shapes import ObservationPlane
-from ..particles import particle_release
-from ..physics import Species
+from ..particles.release import particle_release
+from ..physics.species import Species
 from ..tracing.observations import Observation, parent_indices
 
 _UNITS = {"position_m": "m", "velocity_m_s": "m/s", "time_s": "s",
@@ -118,4 +118,3 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     if method is not None and method != obs.method:
         raise ValueError("事件提取方法不符")
     return source, obs
-

@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ..geometry.shapes import ObservationPlane
-from ..particles import ids, numeric
+from ..particles.release import ids, numeric
 from .terminal import TerminalReason
 
 
@@ -109,4 +109,3 @@ def parent_indices(source, observation):
     if np.any(observation.time_s < source.time_s[index]):
         raise ValueError("事件早于相应粒子的出生时间")
     return index
-

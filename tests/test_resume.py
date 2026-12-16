@@ -90,7 +90,7 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
 
 def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
     # 仅用 Python 子进程打印模拟标记，不占用真实求解器。
-    monkeypatch.setattr("msdesign.execution.check_idle",lambda: None)
+    monkeypatch.setattr("msdesign.execution.native.check_idle", lambda: None)
     run = Run(tmp_path, limits={"fly":1,"solve":3})
     def command(work):
         return [sys.executable,"-c","print(42)"]
@@ -129,7 +129,7 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("kind,n", [("read",1),("solve",2)])
 def test_wrong_number_of_starts_is_quarantined(tmp_path, monkeypatch, kind, n):
-    monkeypatch.setattr("msdesign.execution.check_idle",lambda: None)
+    monkeypatch.setattr("msdesign.execution.native.check_idle", lambda: None)
     run = Run(tmp_path,limits={"fly":0,"solve":3})
     markers = "MSDESIGN_COMSOL_SOLVE_START\nMSDESIGN_COMSOL_COMPLETE\n"*n
     command = lambda _: [sys.executable,"-c",f"print({markers!r})"]

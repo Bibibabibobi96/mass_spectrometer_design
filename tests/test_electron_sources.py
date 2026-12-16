@@ -97,13 +97,11 @@ def test_gun_release_and_ei_probability_and_counting():
 def test_electron_source_step_cold_read(tmp_path):
     pytest.importorskip("cadquery")
     from msdesign.adapters.cadquery import (
-        _ei_solids,
-        _cylinder,
-        _export_solids,
         cold_read_ei_tube,
         export_ei_tube_step,
         export_electron_gun_step,
     )
+    from msdesign.adapters.cadquery.step import _cylinder, _ei_solids, _export_solids
 
     gun_path = export_electron_gun_step(ElectronGun(), tmp_path / "gun.step")
     tube = AperturedTube()

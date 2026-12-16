@@ -86,7 +86,8 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     write_observations(folder, mother, wrong, attempt=work.name)
     restored = extract(work, mother, requested, tracer=simion)
     assert restored.planes == requested and restored.particle_id.tolist() == [17]
-    monkeypatch.setattr(simion, "read_trajectories", lambda *_: pytest.fail("unexpected CSV read"))
+    monkeypatch.setattr("msdesign.adapters.simion.trajectories.read_trajectories",
+                        lambda *_: pytest.fail("unexpected CSV read"))
     np.testing.assert_array_equal(extract(work, mother, requested, tracer=simion).time_s, obs.time_s)
 
 
