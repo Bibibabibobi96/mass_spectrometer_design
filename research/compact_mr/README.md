@@ -10,6 +10,8 @@
 
 ## 需要推进时
 
+**构造候选时**，当前 `problem` 直接持有传入的 `tuning` 和 `detector_plane`。改一组的优化次数或探测器中心可能影响另一组。改参时为变化的设置及内部坐标另建值，保留原工况。
+
 [study](run.py) 可能触发原生动作。已授权批次的 `run` 和仓外输入 `base` 备齐后，`point = study(run, base, .6, stop_after="drift_period")`，后续传 `resume=point.ref`。`pitch_m` 是未缩放的六组三轴格距，须与 `field_versions` 的 PA 头相符。`detector_plane` 给出 `surface_id`、`center_m`、`half_widths_m`、`offset_m`，长度同用未缩放米值。另传 `prism_voltages_v`、`step_s` 和 `duration_s`。改 P2 后没有配套条带场就停在已有结果。
 
 **改格距不等于网格加密。** 当前 `problem` 沿用冻结的六区原点、点数和有效框，`pitch_m` 只替换间距。设置减半不能保持原覆盖；按固定覆盖新建不同点数的 PA 也不能直接通过这条冻结路径。该能力待验，不能将结果当作同域收敛对照。变更电压也需核对引用了哪一版边界与条带场。
