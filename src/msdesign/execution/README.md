@@ -16,6 +16,8 @@
 
 ## 空间与耗时
 
+先用已取得的科学结果。需要原生数据时，能可靠只读就直接使用，可能改写时才准备隔离的工作副本。复用同一进程或批量操作前，确认候选互不污染、实际条件可辨认、单项失败后状态可判断、完成范围与消耗可核对，并用端到端测量证实收益。不能借批量复用改变串行调度或授权范围。
+
 `msdesign.execution.space_preview({path: peak_bytes}, reserved=reserved, keep_free=minimum)` 按卷合并路径到字节数的映射。所需可用量为新增峰值、未落盘预留及最低留空之和。同一卷的不同路径共享空间；按实际重叠时段估计工作副本、输出和发布增量。
 
 分别量调用总时长、准备、外部进程、提取和发布，比较相同输入的首次、复用和独立运行。旧 MR 一组九次 Fly 共 319.275 s，调用共 1711.854 s。差额含多类开销，不能直接归因于哈希或外部程序。先查重复准备、复制和启动，避免为计时再扫描大文件。[旧试次口径](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/multi_reflection_tof/docs/PROJECT.md#L56)
