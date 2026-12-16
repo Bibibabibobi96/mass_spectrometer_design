@@ -5,7 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from msdesign.adapters.comsol import verify_plate
+from msdesign.adapters.comsol import Plate, verify_plate
+from msdesign.store.assets import asset
 
 
 def _digest(path):
@@ -13,13 +14,13 @@ def _digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def audit_pair(solve, reopen):
+def audit_pair(solve, reopen, *, plate=Plate()):
     if solve.resolve() == reopen.resolve():
         raise ValueError("The solve and cold read require distinct directories.")
     for directory, starts, mode in ((solve, 1, "plate-solve"), (reopen, 0, "plate-read")):
         trace = (directory / "process.log").read_text().splitlines()
-        settings = (directory / "input.properties").read_text().splitlines()
-        if (f"operation={mode}" not in settings
+        settings = dict(line.split("=", 1) for line in (directory / "input.properties").read_text().splitlines())
+        if (settings.get("operation") != mode
                 or trace.count("MSDESIGN_COMSOL_SOLVE_START") != starts
                 or trace.count("MSDESIGN_COMSOL_COMPLETE") != 1
                 or (starts == 0 and not any(line.startswith("MSDESIGN_COMSOL_LOAD_NS=") for line in trace))):
@@ -27,17 +28,31 @@ def audit_pair(solve, reopen):
         stationaries = (directory / "batch.log").read_text().count("<---- Stationary Solver")
         if stationaries != starts:
             raise ValueError(f"Native solver trace is inconsistent for {directory}.")
-    model_hash = _digest(solve / "plate.mph")
-    if _digest(reopen / "input.mph") != model_hash:
+        if starts:
+            mesh_level = int(settings["mesh_level"])
+    input_identity = settings.get("input_identity")
+    if input_identity and input_identity.startswith("managed:"):
+        asset(solve.parent, solve.name, kind="solve")
+        asset(reopen.parent, reopen.name, kind="read")
+        model_identity = f"managed:{solve.name}/plate.mph"
+        if solve.parent.resolve() != reopen.parent.resolve():
+            raise ValueError("The managed solve and cold read must belong to the same batch.")
+    else:
+        model_identity = _digest(solve / "plate.mph")
+    if input_identity is None:
+        # Original attempts predate staging receipts and retain their raw input.
+        input_identity = _digest(reopen / "input.mph")
+    if input_identity != model_identity:
         raise ValueError("The cold-read input is not the solved model.")
-    original = verify_plate(solve / "plate.csv")
-    readback = verify_plate(reopen / "plate.csv")
-    if original != readback or any(
-        _digest(solve / name) != _digest(reopen / name)
+    original = verify_plate(solve / "plate.csv", plate)
+    readback = verify_plate(reopen / "plate.csv", plate)
+    if original.mesh_level != mesh_level or original != readback or any(
+        (solve / name).read_bytes() != (reopen / name).read_bytes()
         for name in ("plate.csv", "plate-info.csv")
     ):
         raise ValueError("Cold-read samples or mesh summary differ from the solved extraction.")
-    return {**asdict(original), "solved_model_sha256": model_hash,
+    model_evidence = ("solved_model_identity" if model_identity.startswith("managed:") else "solved_model_sha256")
+    return {**asdict(original), model_evidence: model_identity,
             "solve_starts": 1, "cold_read_solve_starts": 0}
 
 

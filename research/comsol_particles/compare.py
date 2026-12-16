@@ -8,18 +8,22 @@ from pathlib import Path
 from msdesign.adapters.comsol import read_particles
 
 
-def extract_candidate(run, bin_dir, cache, version, input_model):
+def extract_candidate(run, bin_dir, cache, version, input_model, *, space_bytes=None):
     """仅供已确认分块布局的 candidate_n100 只读副本。"""
     from msdesign.adapters.comsol import compiled_class, batch_key, particle_read
     bytecode = compiled_class(run,bin_dir,cache,version)
     options = dict(solution="sol2",dataset="pdset1",physics_id="cpt",window=3484,stored_blocks=True)
-    key = batch_key(bin_dir,bytecode,version,"particle-read",options,input_model)
+    digest = run.fingerprint(input_model)
+    key = batch_key(bin_dir, bytecode, version, "particle-read", options, input_identity=digest)
     def prepare(work):
-        return particle_read(bin_dir,bytecode,work,input_model=input_model,**options).argv
+        return particle_read(bin_dir, bytecode, work, input_model=input_model,
+                             input_identity=digest, fingerprint_model=run.fingerprint, **options).argv
     def validate(work):
         if not (work/"particles-info.csv").is_file() or not (work/"particles.csv").stat().st_size:
             raise ValueError("旧模型粒子提取未完成")
-    return run.native("read",key,prepare,validate=validate)/"particles.csv"
+    # The retained candidate_n100 extraction wrote 2,534,168,224 bytes of CSV.
+    return run.native("read", key, prepare, validate=validate,
+                      space={run.root: max(space_bytes or 0, Path(input_model).stat().st_size + 2534168224)}) / "particles.csv"
 
 
 def audit(java_csv: Path, legacy: Path) -> dict:

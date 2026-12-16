@@ -51,17 +51,19 @@ def projection(instrument):
     return settings, exterior
 
 
-def geometry_run(bin_dir, bytecode, work, instrument, *, input_model=None):
+def geometry_run(bin_dir, bytecode, work, instrument, *, input_model=None, input_identity=None,
+                 fingerprint_model=None, projected=None):
     if input_model is None:
-        settings, _ = projection(instrument)
-        settings["operation"] = "geometry-build"
+        values, _ = projected or projection(instrument)
+        settings = dict(values, operation="geometry-build")
     else:
         settings = {"operation": "geometry-read"}
-    return _batch(bin_dir, bytecode, work, settings=settings, result="geometry.csv", input_model=input_model)
+    return _batch(bin_dir, bytecode, work, settings=settings, result="geometry.csv",
+                  input_model=input_model, input_identity=input_identity, fingerprint_model=fingerprint_model)
 
 
-def verify_geometry(path: Path, instrument, *, atol_m=1e-8):
-    settings, exterior = projection(instrument)
+def verify_geometry(path: Path, instrument, *, atol_m=1e-8, projected=None):
+    settings, exterior = projected or projection(instrument)
     if not math.isfinite(atol_m) or atol_m < 0:
         raise ValueError("Geometry comparison tolerance must be finite and nonnegative.")
     with path.open(newline="", encoding="utf-8") as file:
@@ -74,10 +76,65 @@ def verify_geometry(path: Path, instrument, *, atol_m=1e-8):
             for actual, expected in zip(bounds, exterior, strict=True)
         ):
             raise ValueError("Native domain count or exterior bounds differ from the SI input.")
-        if next(reader, None) != ["feature", "name", "group"]:
-            raise ValueError("Missing native electrode labels.")
-        expected = [[f"body{i}", settings[f"b{i}.name"], settings[f"b{i}.group"]]
-                    for i in range(settings["bodies"])]
-        if list(reader) != expected:
-            raise ValueError("Native electrode identifiers or groups differ from the SI input.")
+        if next(reader, None) != ["feature", "name", "group", "domain", "volume_m3", "group_domains"]:
+            raise ValueError("Missing native electrode selections and measured volumes.")
+        selected = set()
+        groups = {}
+        group_selections = []
+        for i in range(settings["bodies"]):
+            prefix = f"b{i}."
+            tag, name, group, domain, volume, group_domains = next(reader, [])
+            if (tag, name, group) != (f"body{i}", settings[prefix + "name"], settings[prefix + "group"]):
+                raise ValueError("Native electrode identifiers or groups differ from the SI input.")
+            domain = int(domain)
+            if domain in selected or not 1 <= domain <= int(domains):
+                raise ValueError("Native electrode selections do not partition the domains.")
+            selected.add(domain)
+            groups.setdefault(group, set()).add(domain)
+            group_selections.append((group, set(map(int, group_domains.split()))))
+            expected_volume = _expected_volume(settings, prefix)
+            volume = float(volume)
+            # COMSOL measures curved volumes with its rendering tessellation.
+            if not math.isfinite(volume) or volume <= 0 or (
+                expected_volume is not None and not math.isclose(volume, expected_volume, rel_tol=0.005)
+            ):
+                raise ValueError("Native selected electrode volume differs from the SI input.")
+        if next(reader, None) is not None:
+            raise ValueError("Unexpected native electrode selection.")
+        if any(groups[group] != ids for group, ids in group_selections):
+            raise ValueError("Native potential-group selections differ from the SI input.")
     return {"domains": int(domains), "bounds_m": tuple(map(float, bounds))}
+
+
+def _expected_volume(settings, prefix):
+    p = lambda key: settings[prefix + key]
+    h = p("h")
+    if p("shape") == "Cylinder":
+        if p("cuts"):
+            return None
+        return math.pi * h * (p("rx") ** 2 - (p("ix") ** 2 if p("bore") else 0))
+    x, y, z = (p(axis) for axis in "xyz")
+    rx, ry = p("rx"), p("ry")
+    bounds = ((x-rx, x+rx), (y-ry, y+ry), (z, z+h))
+    cuts = [
+        tuple((p(f"cut{index}.p{axis}"), p(f"cut{index}.p{axis}") + p(f"cut{index}.s{axis}"))
+              for axis in "xyz")
+        for index in range(p("cuts"))
+    ]
+    if p("bore"):
+        ix, iy = p("ix"), p("iy")
+        cuts.append(((x-ix, x+ix), (y-iy, y+iy), (z, z+h)))
+    clipped = [
+        tuple((max(low, a), min(high, b)) for (low, high), (a, b) in zip(bounds, cut, strict=True))
+        for cut in cuts
+    ]
+    edges = [sorted({low, high, *(value for cut in clipped for value in cut[axis] if low < value < high)})
+             for axis, (low, high) in enumerate(bounds)]
+    return math.fsum(
+        (xb-xa) * (yb-ya) * (zb-za)
+        for xa, xb in zip(edges[0], edges[0][1:])
+        for ya, yb in zip(edges[1], edges[1][1:])
+        for za, zb in zip(edges[2], edges[2][1:])
+        if not any(a <= xa < b and c <= ya < d and e <= za < f
+                   for ((a, b), (c, d), (e, f)) in clipped)
+    )

@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 from ...execution import fingerprint
+from ...store.assets import identity
 import math
 import re
 import shutil
@@ -64,12 +65,11 @@ def compile_command(
 ) -> tuple[Path, tuple[str, ...] | None]:
     """按源、安装版本和编译器复用；没有缓存时返回 COMSOL 编译命令。"""
     compiler = (Path(bin_dir) / "comsolcompile.exe").resolve(strict=True)
-    identity = compiler.stat()
     if source_name not in {"ModelRun", "GeometryRun"}:
         raise ValueError("未知 COMSOL Java 入口。")
     source = files(__package__).joinpath(f"{source_name}.java").read_bytes()
     signature = hashlib.sha256(source)
-    signature.update(f"{version}\n{compiler}\n{identity.st_size}\n{identity.st_mtime_ns}".encode())
+    signature.update(f"{version}\n{compiler}\n{fingerprint(compiler)}".encode())
     directory = Path(cache_root).resolve() / signature.hexdigest()[:20]
     directory.mkdir(parents=True, exist_ok=True)
     java = directory / f"{source_name}.java"
@@ -91,13 +91,16 @@ def compiled_class(run, bin_dir, cache, version, source_name="ModelRun"):
             if not bytecode.is_file() or bytecode.stat().st_size==0:
                 raise ValueError("COMSOL 编译未产生可用类")
         run.native("compile",bytecode.parent.name,lambda _:command,validate=verify)
-        verify(None)
+        if not bytecode.exists():
+            raise FileNotFoundError(bytecode)
     return bytecode
 
 
-def batch_key(bin_dir, bytecode, version, operation, parameters, input_model=None):
-    parts = (operation,version,fingerprint(bytecode),fingerprint(bin_dir/"comsolbatch.exe"),
-             parameters,fingerprint(input_model) if input_model else None)
+def batch_key(bin_dir, bytecode, version, operation, parameters, *, input_identity=None):
+    executable = (Path(bin_dir) / "comsolbatch.exe").resolve(strict=True)
+    parts = (operation, version, fingerprint(bytecode),
+             (str(executable), fingerprint(executable)),
+             parameters, input_identity)
     return hashlib.sha256(json.dumps(parts,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
 
@@ -109,6 +112,8 @@ def _batch(
     settings: dict[str, str | int | float],
     result: str,
     input_model: Path | str | None,
+    input_identity: str | None = None,
+    fingerprint_model=None,
 ) -> Batch:
     executable = (Path(bin_dir) / "comsolbatch.exe").resolve(strict=True)
     bytecode = Path(bytecode).resolve(strict=True)
@@ -117,7 +122,26 @@ def _batch(
     if any(work.iterdir()):
         raise FileExistsError(f"COMSOL 工作目录须为空：{work}")
     if input_model is not None:
-        shutil.copyfile(Path(input_model).resolve(strict=True), work / "input.mph")
+        source = Path(input_model).resolve(strict=True)
+        before = identity(source)
+        if input_identity is None or input_identity.startswith("managed:"):
+            if input_identity is not None and (
+                fingerprint_model is None or fingerprint_model(source) != input_identity
+            ):
+                raise ValueError("COMSOL managed model differs from the requested model.")
+            shutil.copyfile(source, work / "input.mph")
+        else:
+            digest = hashlib.sha256()
+            with source.open("rb") as incoming, (work / "input.mph").open("xb") as staged:
+                while chunk := incoming.read(1024 * 1024):
+                    digest.update(chunk)
+                    staged.write(chunk)
+            if digest.hexdigest() != input_identity:
+                raise ValueError("COMSOL staged model differs from the requested model.")
+        if identity(source) != before:
+            raise ValueError("COMSOL source model changed while staging.")
+        if input_identity is not None:
+            settings = {**settings, "input_identity": input_identity}
     (work / "input.properties").write_text(
         "".join(f"{key}={value}\n" for key, value in settings.items()),
         encoding="ascii",
@@ -145,6 +169,8 @@ def plate_run(
     plate: Plate = Plate(),
     mesh_level: int | None = None,
     input_model: Path | str | None = None,
+    input_identity: str | None = None,
+    fingerprint_model=None,
 ) -> Batch:
     """mesh_level 构建并求解一次，input_model 在独立路径重开既有解。"""
     if (mesh_level is None) == (input_model is None):
@@ -162,7 +188,8 @@ def plate_run(
             "right_v": plate.right_v,
         }
     return _batch(
-        bin_dir, bytecode, work, settings=settings, result="plate.csv", input_model=input_model
+        bin_dir, bytecode, work, settings=settings, result="plate.csv", input_model=input_model,
+        input_identity=input_identity, fingerprint_model=fingerprint_model,
     )
 
 
@@ -177,6 +204,8 @@ def particle_read(
     physics_id: str,
     window: int = 256,
     stored_blocks: bool = False,
+    input_identity: str | None = None,
+    fingerprint_model=None,
 ) -> Batch:
     """读取固定释放顺序的三维粒子。stored_blocks 仅适用于已核对的 6.4 单粒子场分块布局，window 必须等于原生块长。"""
     if type(window) is not int or window < 2:
@@ -193,6 +222,8 @@ def particle_read(
         settings={"operation": "particle-read", "window": window, **settings},
         result="particles.csv",
         input_model=input_model,
+        input_identity=input_identity,
+        fingerprint_model=fingerprint_model,
     )
 
 

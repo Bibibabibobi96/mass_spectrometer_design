@@ -35,7 +35,7 @@ public final class GeometryRun {
                 default:
                     throw new IllegalArgumentException("Expected a geometry build or a cold read.");
             }
-            writeGeometry(model.component("comp1").geom("geom1"), work.resolve("geometry.csv"));
+            writeGeometry(model, work.resolve("geometry.csv"));
         } finally {
             if (Arrays.asList(ModelUtil.tags()).contains(TAG)) {
                 ModelUtil.remove(TAG);
@@ -84,7 +84,16 @@ public final class GeometryRun {
                 geom.feature(body).selection("input").set(outer);
                 geom.feature(body).selection("input2").set(tools);
             }
-            geom.feature(body).label(p.getProperty(prefix + "name") + "," + p.getProperty(prefix + "group"));
+            String group = p.getProperty(prefix + "group");
+            String groupTag = "group_" + group;
+            if (!Arrays.asList(geom.selection().tags()).contains(groupTag)) {
+                geom.selection().create(groupTag, "CumulativeSelection");
+            }
+            GeomFeature electrode = geom.feature(body);
+            electrode.label(p.getProperty(prefix + "name") + "," + group);
+            electrode.set("selresult", "on");
+            electrode.set("selresultshow", "dom");
+            electrode.set("contributeto", groupTag);
         }
         geom.feature("fin").set("action", "assembly");
         geom.feature("fin").set("createpairs", false);
@@ -112,17 +121,30 @@ public final class GeometryRun {
         return Double.parseDouble(p.getProperty(key));
     }
 
-    private static void writeGeometry(GeomSequence geom, Path output) throws IOException {
+    private static void writeGeometry(Model model, Path output) throws IOException {
+        GeomSequence geom = model.component("comp1").geom("geom1");
         try (BufferedWriter writer = Files.newBufferedWriter(output)) {
             writer.write("length_unit,domains,xmin,xmax,ymin,ymax,zmin,zmax\n");
             writer.write(geom.lengthUnit() + "," + geom.getNDomains());
             for (double value : geom.getBoundingBox()) {
                 writer.write("," + value);
             }
-            writer.write("\nfeature,name,group\n");
+            writer.write("\nfeature,name,group,domain,volume_m3,group_domains\n");
             for (String tag : geom.feature().tags()) {
                 if (tag.matches("body[0-9]+")) {
-                    writer.write(tag + "," + geom.feature(tag).label() + "\n");
+                    String label = geom.feature(tag).label();
+                    String group = label.split(",", -1)[1];
+                    int[] ids = model.component("comp1").selection("geom1_" + tag + "_dom").entities(3);
+                    if (ids.length != 1) {
+                        throw new IllegalStateException("Expected one domain for " + tag);
+                    }
+                    var measure = model.component("comp1").measure();
+                    measure.selection().geom(3).set(ids);
+                    int[] groupIds = model.component("comp1")
+                            .selection("geom1_group_" + group + "_dom").entities(3);
+                    String domains = Arrays.toString(groupIds).replaceAll("[^0-9,]", "").replace(',', ' ');
+                    writer.write(tag + "," + label + "," + ids[0] + "," + measure.getVolume()
+                            + "," + domains + "\n");
                 }
             }
         }

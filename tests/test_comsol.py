@@ -1,4 +1,5 @@
 import csv
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -149,7 +150,7 @@ def test_fixed_release_audit(tmp_path, defect):
             compare.audit(java, tmp_path)
 
 def test_comsol_geometry_projection_matches_demonstration(tmp_path):
-    from msdesign.adapters.comsol.geometry import geometry_run, projection, verify_geometry
+    from msdesign.adapters.comsol.geometry import _expected_volume, geometry_run, projection, verify_geometry
 
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
@@ -181,10 +182,98 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
         writer = csv.writer(stream)
         writer.writerow(["length_unit", "domains", "xmin", "xmax", "ymin", "ymax", "zmin", "zmax"])
         writer.writerow(["m", 10, *bounds])
-        writer.writerow(["feature", "name", "group"])
+        writer.writerow(["feature", "name", "group", "domain", "volume_m3", "group_domains"])
         for i in range(10):
-            writer.writerow([f"body{i}", parameters[f"b{i}.name"], parameters[f"b{i}.group"]])
+            group = parameters[f"b{i}.group"]
+            members = " ".join(str(j + 1) for j in range(10) if parameters[f"b{j}.group"] == group)
+            volume = _expected_volume(parameters, f"b{i}.") if i != 1 else 4e-8
+            writer.writerow([f"body{i}", parameters[f"b{i}.name"], group, i + 1, volume, members])
     assert verify_geometry(reopen.result, instrument)["domains"] == 10
+    name, oa, pose = instrument.instances[0]
+    changed = replace(oa, electrodes=(oa.electrodes[0], replace(oa.electrodes[1], inner=(.002, .002))))
+    with pytest.raises(ValueError, match="volume"):
+        verify_geometry(reopen.result, replace(instrument, instances=((name, changed, pose), *instrument.instances[1:])))
+    content = reopen.result.read_text()
+    reopen.result.write_text(content.replace("body1,oa__ring1,intermediate_grid_1,2,4e-08,2",
+                                              "body1,oa__ring1,intermediate_grid_1,2,4e-08,1"))
+    with pytest.raises(ValueError, match="potential-group"):
+        verify_geometry(reopen.result, instrument)
     reopen.result.write_text(reopen.result.read_text().replace("m,10", "m,9"))
     with pytest.raises(ValueError, match="domain count"):
         verify_geometry(reopen.result, instrument)
+
+
+def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
+    import hashlib
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from research.comsol_particles import run_plate as study
+
+    executable = tmp_path / "comsolbatch.exe"
+    executable.touch()
+    bytecode = tmp_path / "ModelRun.class"
+    bytecode.touch()
+    monkeypatch.setattr(study, "compiled_class", lambda *args: bytecode)
+    calls = []
+
+    class Run:
+        root = tmp_path
+
+        def native(self, kind, key, prepare, *, validate, space):
+            work = tmp_path / str(len(calls))
+            prepare(work)
+            calls.append((kind, key, (work / "input.properties").read_text()))
+            return work
+
+        def fingerprint(self, path):
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    run = Run()
+    plate = Plate(gap_m=.012, left_v=87)
+    for spec, mesh in [(plate, 7), (replace(plate, gap_m=.013), 7),
+                       (replace(plate, left_v=88), 7), (plate, 8)]:
+        study.run_plate(run, tmp_path, tmp_path, "6.4", plate=spec, mesh_level=mesh, space_bytes=1)
+    assert len({key for _, key, _ in calls}) == 4
+    assert "gap_m=0.012\n" in calls[0][2]
+    assert "left_v=87\n" in calls[0][2]
+    model = tmp_path / "solved.mph"
+    model.write_bytes(b"synthetic model")
+    study.run_plate(run, tmp_path, tmp_path, "6.4", plate=plate, input_model=model)
+    assert f"input_identity={run.fingerprint(model)}\n" in calls[-1][2]
+    with pytest.raises(ValueError, match="staged model"):
+        plate_run(tmp_path, bytecode, tmp_path / "changed", input_model=model, input_identity="0" * 64)
+
+
+def test_plate_evidence_accepts_receipt_without_staged_model(tmp_path, monkeypatch):
+    import hashlib
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from research.comsol_particles.plate_evidence import audit_pair
+
+    solve, reopen = (tmp_path / name for name in ("solve", "read"))
+    solve.mkdir()
+    reopen.mkdir()
+    model = b"synthetic model"
+    (solve / "plate.mph").write_bytes(model)
+    digest = hashlib.sha256(model).hexdigest()
+    for path in (solve, reopen):
+        (path / "plate-info.csv").write_text(
+            "length_unit,xmin,xmax,ymin,ymax,zmin,zmax,left_face,right_face,tetrahedra,mesh_level,left_v,right_v\n"
+            "m,0,0.01,0,0.02,0,0.02,1,6,40,7,100,0\n"
+        )
+        (path / "plate.csv").write_text(
+            "x_m,y_m,z_m,potential_v,ex_v_m,ey_v_m,ez_v_m\n"
+            "0.002,0.006,0.014,80,10000,0,0\n"
+            "0.005,0.01,0.01,50,10000,0,0\n"
+            "0.008,0.014,0.006,20,10000,0,0\n"
+        )
+        mode = "solve" if path == solve else "read"
+        evidence = "mesh_level=7" if path == solve else f"input_identity={digest}"
+        (path / "input.properties").write_text(f"operation=plate-{mode}\n{evidence}\n")
+        trace = "MSDESIGN_COMSOL_SOLVE_START" if path == solve else "MSDESIGN_COMSOL_LOAD_NS=1"
+        (path / "process.log").write_text(trace + "\nMSDESIGN_COMSOL_COMPLETE\n")
+        (path / "batch.log").write_text("<---- Stationary Solver" if path == solve else "")
+    assert audit_pair(solve, reopen)["solved_model_sha256"] == digest
+    (solve / "plate.mph").write_bytes(b"other model")
+    with pytest.raises(ValueError, match="not the solved model"):
+        audit_pair(solve, reopen)
