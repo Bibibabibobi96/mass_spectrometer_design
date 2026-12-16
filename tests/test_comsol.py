@@ -151,12 +151,9 @@ def test_fixed_release_audit(tmp_path, defect):
 
 def test_comsol_geometry_projection_matches_demonstration(tmp_path):
     from msdesign.adapters.comsol.geometry import _expected_volume, geometry_run, projection, verify_geometry
+    from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-        from research.oa_single_reflection_tof.run import demonstration
-
-    instrument, _ = demonstration()
+    instrument = coaxial_example()
     parameters, bounds = projection(instrument)
     assert parameters["bodies"] == 10
     assert bounds == pytest.approx((-.032, .032, -.032, .032, -.005, .232))

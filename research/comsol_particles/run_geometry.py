@@ -7,7 +7,7 @@ from pathlib import Path
 from msdesign.adapters.comsol import compiled_class, batch_key
 from msdesign.adapters.comsol.geometry import geometry_run, projection, verify_geometry
 from msdesign.execution import Run
-from research.oa_single_reflection_tof.run import demonstration
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
 
 def run_geometry(run, bin_dir, cache, version, *, instrument, input_model=None, space_bytes=None):
@@ -49,7 +49,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not (args.batch / "index.sqlite").is_file():
         parser.error("Provide the existing batch root.")
-    instrument, _ = demonstration()
+    instrument = coaxial_example()
     result, summary = run_geometry(Run(args.batch), args.bin, args.cache, args.version,
                                    instrument=instrument, input_model=args.input_model,
                                    space_bytes=args.space_bytes)

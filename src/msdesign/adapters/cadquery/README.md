@@ -2,13 +2,13 @@
 
 [投影和重开](step.py) 使用同一部件定义、实例名和位姿。计算输入用 m，STEP 采用 mm。先在仓外选择新文件，避免覆盖已有成果。另开进程重新构造同一设计并重读，避免只检查仍在内存里的几何。
 
-要输出单个 STEP，先安装 `python -m pip install ".[cad]"`。把下例路径替换为仓外新文件，保留研究目录可导入。
+要输出单个 STEP，先安装 `python -m pip install ".[cad]"`。把下例路径替换为仓外新文件。直接从装配取得示例仪器，无需研究脚本或粒子源。
 
 ```python
 from pathlib import Path
-from research.oa_single_reflection_tof.run import demonstration
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 from msdesign.adapters.cadquery import export_step
-instrument, _ = demonstration()
+instrument = coaxial_example()
 export_step(instrument, Path.home() / "oa_sr_example.step")
 ```
 
@@ -16,9 +16,9 @@ export_step(instrument, Path.home() / "oa_sr_example.step")
 
 ```python
 from pathlib import Path
-from research.oa_single_reflection_tof.run import demonstration
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 from msdesign.adapters.cadquery import cold_read, geometry_relations
-instrument, _ = demonstration()
+instrument = coaxial_example()
 solids = cold_read(Path.home() / "oa_sr_example.step", instrument)
 print(len(solids), geometry_relations(solids, cross_instance_only=False))
 ```

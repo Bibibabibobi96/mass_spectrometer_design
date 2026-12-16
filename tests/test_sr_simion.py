@@ -7,13 +7,14 @@ import pytest
 
 from msdesign.adapters.simion import prepare_command
 from msdesign.adapters.simion.single_reflection import project_sr
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 from msdesign.tracing.axial_exact import trace_axial
 from research.oa_single_reflection_tof.run import demonstration
 
 
 @pytest.fixture(scope="module")
 def projection():
-    return project_sr(demonstration()[0])
+    return project_sr(coaxial_example())
 
 
 def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
@@ -81,7 +82,7 @@ def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
 
 
 def test_two_electrodes_in_different_groups_cannot_share_nodes():
-    instrument, _ = demonstration()
+    instrument = coaxial_example()
     (oa_name, oa, oa_pose), (tof_name, tof, tof_pose) = instrument.instances
     repeller = oa.electrodes[0]
     detector = replace(repeller, name="detector", group="common_ground")
@@ -106,6 +107,6 @@ def test_changed_grid_voltage_and_pitch(projection):
         obs = case.trace(source, tracer=trace_axial, stop_s=60e-6).observation
         return obs.select(plane="detector", direction=-1).time_s[0]
 
-    assert first_arrival(instrument) != pytest.approx(first_arrival(demonstration()[0]), abs=1e-9)
+    assert first_arrival(instrument) != pytest.approx(first_arrival(coaxial_example()), abs=1e-9)
     with pytest.raises(MemoryError, match="17661564 nodes"):
         project_sr(instrument, pitch_m=.0004, max_memory_bytes=1000)

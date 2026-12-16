@@ -5,7 +5,7 @@ import pytest
 
 from msdesign.adapters.simion import read_flight
 from msdesign.analysis.beam import final_transmission, transmission
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import arrival_slope
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import focus_distance_m, three_zone
 from msdesign.components.single_reflection_tof import reflectron
 from msdesign.fields.drive import PulseDrive
@@ -160,7 +160,7 @@ def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
         return arrival_slope(instrument, source, tracer=counted, stop_s=stop,
                              delta_z_m=1e-5, base_trace=trace)
 
-    other, _ = demonstration(potentials_v=(100., 70., 70., 0.))
+    other = coaxial_example(potentials_v=(100., 70., 70., 0.))
     with pytest.raises(ValueError, match="电压驱动"):
         slope(other.trace(source, tracer=trace_axial, stop_s=stop))
     with pytest.raises(ValueError, match="截止"):

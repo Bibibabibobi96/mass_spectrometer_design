@@ -7,17 +7,15 @@ import numpy as np
 from msdesign.tracing.axial_exact import trace_axial
 
 from msdesign.analysis.beam import transmission
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import assemble, arrival_slope
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import assemble, arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import reflectron
 from msdesign.fields.drive import PulseDrive
 from msdesign.geometry.electrodes import Electrode
-from msdesign.geometry.placement import Placement
 from msdesign.particles import particle_release
 from msdesign.physics import ion
 
 HISTORICAL = "frozen_3fe1abfe"
-DEMONSTRATION = "coaxial_software_demonstration_v1"
 
 
 def historical():
@@ -78,32 +76,12 @@ def historical():
         for name, entry in groups.items() if entry["kind"] == "pulse"})
 
 
-def demonstration(*, potentials_v=(100., 70., 30., 0.), pulse_start_s=2e-6,
-                  pulse_stop_s=12e-6, oa_edges_m=(0., .005, .01, .02),
-                  oa_placement=None, tof_placement=None, detector_center_m=(.010, 0.),
-                  detector_z_m=None, mirror_potentials_v=(0., 200.),
-                  drift_m=.1, source=None):
-    """Build the coaxial example. Detector coordinates are TOF-local, sources are world-frame."""
-    oa_placement = oa_placement or Placement(np.eye(3), np.zeros(3))
-    tof_placement = tof_placement or oa_placement
-    repeller_z, first_grid_z, _, exit_z = oa_edges_m
-    oa = three_zone(
-        edges_m=oa_edges_m, potentials_v=potentials_v,
-        electrodes=(Electrode("repeller", "repeller", repeller_z-.001, repeller_z, (.006, .006)),
-                    Electrode("ring1", "intermediate_grid_1", first_grid_z, first_grid_z+.0005, (.006, .006),
-                              inner=(.004, .004))),
-        half_width_m=.004)
-    tof = reflectron(
-        entrance_z_m=exit_z, drift_m=drift_m, stages_m=(.1,), potentials_v=mirror_potentials_v,
-        bore_radius_m=.015, ring_radius_m=.02, ring_thickness_m=.001, ring_counts=(3,),
-        shield_radius_m=.03, shield_wall_m=.002, shield_back_z_m=-.005,
-        shield_cap_m=.001, shield_gap_m=.01, detector_center_m=detector_center_m,
-        detector_z_m=detector_z_m,
-        detector_radius_m=.004, detector_thickness_m=.001)
-    instrument = assemble(oa, tof, name=DEMONSTRATION, oa_placement=oa_placement,
-                          placement=tof_placement, drives={
-        name: PulseDrive(voltage, pulse_start_s, pulse_stop_s) for name, voltage in oa.potentials_v.items()})
+def demonstration(*, source=None, **parameters):
+    """Pair coaxial_example(**parameters) with a world-frame source or three reference particles."""
+    instrument = coaxial_example(**parameters)
     if source is None:
+        _, oa, oa_placement = instrument.instances[0]
+        repeller_z, first_grid_z = oa.field.edges_m[:2]
         gap = first_grid_z - repeller_z
         birth_positions = [[0., 0., repeller_z+fraction*gap] for fraction in (.2, .4, .6)]
         source = particle_release(
