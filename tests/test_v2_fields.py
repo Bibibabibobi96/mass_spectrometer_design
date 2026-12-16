@@ -44,6 +44,35 @@ def test_static_response_fixed_once_and_domains():
     assert missing.sample([0.001, 0.001, 0.001], 0.0).status == FieldStatus.VALID
 
 
+def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from msdesign.compute import flight
+    from research.rf_drive_scan import run as rf
+    from research.static_response import run as dc
+
+    assert rf.run_case(None, None, drives=iter(())) == dict(source=None, field=None, results=[])
+
+    # Use real request keys. Stop before staging files or launching a solver.
+    def native(kind, key, prepare, *, fresh=False, **kwargs):
+        return tmp_path / key / ("fresh" if fresh else "original")
+
+    run = SimpleNamespace(simion=tmp_path / "offline.exe", fingerprint=lambda _: "fixture", native=native)
+    monkeypatch.setattr(rf.simion, "native_inputs", lambda *args, **kwargs: {"seed": "fixture"})
+    monkeypatch.setattr(flight, "extract", lambda work, *args, **kwargs: str(work))
+    seed = tmp_path / "seed.iob"
+    drives = (RFDrive(70., 1.1e6, waveform=w) for w in ("sine", "cosine"))
+    a, b = rf.run_case(run, seed, drives=drives)["results"]
+    assert (a["waveform"], b["waveform"]) == ("sine", "cosine")
+    assert a["work"] != b["work"]
+
+    scan = dc.run_case(run, seed, voltages_v=iter((30., 60., 30.)), fresh_a=True)
+    assert scan["voltages_v"] == (30., 60., 30., 30.)
+    assert scan["work"] == scan["observations"]
+    first, second, reused, independent = scan["work"]
+    assert first == reused and len({first, second, independent}) == 3
+
+
 def test_electric_drive_and_same_basis():
     zero = 0.09e-6
     drive = RFDrive(70.0, 1.1e6, time_zero_s=zero)

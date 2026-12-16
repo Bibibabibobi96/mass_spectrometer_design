@@ -1,7 +1,7 @@
 """有限长四极圆杆 RF-only 三组实测和离线数值对照。"""
 
 from csv import DictReader
-from itertools import product
+from itertools import chain, product
 from math import ceil, pi, sqrt
 from time import perf_counter
 
@@ -150,6 +150,11 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
              pitch_m=PITCH_M, drives=DRIVES, source=None, exit_plane=None,
              max_step_s=STEP_S, duration_s=DURATION_S, compare_reference=False):
     """Change one drive or scan several on the same unit response and experiment clock."""
+    drives = iter(drives)
+    try:
+        first = next(drives)
+    except StopIteration:
+        return dict(source=source, field=None, results=[])
     gem = rod_gem(geometry, pitch_m, center_m)
     if exit_plane is None:
         exit_plane = ObservationPlane("rod_exit", geometry.rod_z_max_m-.0001, instance="rf_quad",
@@ -173,14 +178,14 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
         xy, z = sample_axes(geometry, pitch_m, center_m)
         probes = np.array(list(product(xy, xy, z)))
     results = []
-    for rf in drives:
+    for rf in chain((first,), drives):
         started = perf_counter()
         work, observation, *tracks = trace(source, run=run, tracer=simion, planes=(exit_plane,),
             namespace=f"{namespace}/fly", upstream=field.parent.name, dependencies=deps, executable_identity=binary, program_ids=programs,
             seed_iob=seed_iob, carrier_pa=field, rf=rf, duration_s=duration_s,
             max_step_s=max_step_s, probes_m=probes, with_tracks=compare_reference)
         result = dict(work=str(work), amplitude_v=rf.amplitude_v, phase_rad=rf.phase_rad,
-                      frequency_hz=rf.frequency_hz, time_zero_s=rf.time_zero_s,
+                      frequency_hz=rf.frequency_hz, time_zero_s=rf.time_zero_s, waveform=rf.waveform,
                       wall_s=perf_counter()-started, observation=observation)
         if compare_reference:
             result.update(_check_case(work, source, observation, rf, tracks=tracks[0],

@@ -101,7 +101,8 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
     programs = simion.programs()
     deps = simion.native_inputs(seed_iob, fixed, static_terms=((unit, 1.),), identify=run.fingerprint)
     results, references = [], {}
-    for i, voltage in enumerate(voltages + (voltages[:1] if fresh_a else ())):
+    scan_voltages = voltages + (voltages[:1] if fresh_a else ())
+    for i, voltage in enumerate(scan_voltages):
         current = perf_counter()
         work, observation = trace(source, run=run, tracer=simion, planes=planes,
             namespace=namespace, fresh=i == len(voltages),
@@ -114,7 +115,7 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
             references[work] = _against_reference(source, observation, work, voltage, duration_s)
     changed = prepare(run, namespace=namespace, pitch_mm=pitch_m*500, executable_identity=binary) if compare_grid else None
     return dict(work=[str(row[0]) for row in results], wall_s=[row[2] for row in results],
-                source=source, observations=[row[1] for row in results],
+                source=source, voltages_v=scan_voltages, observations=[row[1] for row in results],
                 basis_prepare_wall_s=basis_elapsed, basis=[str(fixed), str(unit)],
                 grid_check=list(map(str, changed)) if changed else None,
                 reference=[references[row[0]] for row in results] if compare_reference else None)
