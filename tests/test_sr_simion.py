@@ -1,3 +1,4 @@
+from dataclasses import replace
 import re
 import sys
 
@@ -6,7 +7,8 @@ import pytest
 
 from msdesign.adapters.simion import prepare_command
 from msdesign.adapters.simion.single_reflection import project_sr
-from research.oa_single_reflection_tof.run import demonstration, historical
+from msdesign.tracing.axial_exact import trace_axial
+from research.oa_single_reflection_tof.run import demonstration
 
 
 @pytest.fixture(scope="module")
@@ -18,7 +20,8 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     p = projection
     assert p.nodes.shape == (137, 137, 484)
     assert p.origin_m == pytest.approx((-.034, -.034, -.007))
-    header, *fills = p.gem.splitlines()
+    marker, header, *fills = p.gem.splitlines()
+    assert marker == "; MSDesign SR geometry only: oa/intermediate_grid_2"
     assert header == "pa_define(137,137,484,planar,none,electrostatic,,0.5,unit=gu,surface=none)"
     nodes = np.zeros_like(p.nodes)
     for fill in fills:
@@ -71,12 +74,38 @@ def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
     assert p.voltages_at(pulse.start_s)[repeller] == 100
     assert p.voltages_at(np.nextafter(pulse.stop_s, -np.inf))[repeller] == 100
     assert p.voltages_at(pulse.stop_s)[repeller] == 0
-    command = prepare_command(sys.executable, tmp_path, p.gem, electrode_voltages=pulse.voltages_v)
-    assert command[1:4] == ["--nogui", "--noprompt", "lua"]
-    assert (tmp_path/"geometry.gem").read_text(encoding="ascii") == p.gem
-    assert f"[{repeller}]=100" in (tmp_path/"prepare_config.lua").read_text(encoding="ascii")
+    for gem in (p, p.gem):
+        with pytest.raises(ValueError, match="oa/intermediate_grid_2"):
+            prepare_command(sys.executable, tmp_path, gem, electrode_voltages=pulse.voltages_v)
+    assert not list(tmp_path.iterdir())
 
 
-def test_historical_detector_conflict_remains_detectable():
+def test_two_electrodes_in_different_groups_cannot_share_nodes():
+    instrument, _ = demonstration()
+    (oa_name, oa, oa_pose), (tof_name, tof, tof_pose) = instrument.instances
+    repeller = oa.electrodes[0]
+    detector = replace(repeller, name="detector", group="common_ground")
+    small = replace(instrument, instances=(
+        (oa_name, replace(oa, electrodes=(repeller,)), oa_pose),
+        (tof_name, replace(tof, electrodes=(detector,)), tof_pose),
+    ))
     with pytest.raises(ValueError, match="tof/detector shares nodes"):
-        project_sr(historical(), pitch_m=.001)
+        project_sr(small, pitch_m=.001)
+
+
+def test_changed_grid_voltage_and_pitch(projection):
+    instrument, source = demonstration(potentials_v=(100., 70., 70., 0.))
+    changed = project_sr(instrument)
+    assert changed.gem == projection.gem
+    assert changed.baseline_v == projection.baseline_v
+    assert changed.pulses == projection.pulses
+    with pytest.raises(ValueError, match="oa/intermediate_grid_2"):
+        changed.require_field_support()
+
+    def first_arrival(case):
+        obs = case.trace(source, tracer=trace_axial, stop_s=60e-6).observation
+        return obs.select(plane="detector", direction=-1).time_s[0]
+
+    assert first_arrival(instrument) != pytest.approx(first_arrival(demonstration()[0]), abs=1e-9)
+    with pytest.raises(MemoryError, match="17661564 nodes"):
+        project_sr(instrument, pitch_m=.0004, max_memory_bytes=1000)

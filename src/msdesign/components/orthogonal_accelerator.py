@@ -9,6 +9,9 @@ from ..geometry.electrodes import Electrode
 from ..geometry.shapes import ObservationPlane
 
 
+_ZONE_GROUPS = ("repeller", "intermediate_grid_1", "intermediate_grid_2", "exit_grid")
+
+
 def focus_distance_m(birth_z_m, exit_tof_s, outward_speed_m_s):
     """无场漂移使到达时间对初始 z 的最小二乘斜率为零。负值表示虚焦点。"""
     z,t,v = (np.asarray(column,dtype=float) for column in (birth_z_m,exit_tof_s,outward_speed_m_s))
@@ -51,12 +54,11 @@ class ThreeZone:
     def voltage_drives(self, drives=None):
         from ..fields.drive import StaticDrive
         drives = drives or {}
-        unknown = set(drives) - self.potentials_v.keys()
-        if unknown:
-            raise ValueError(f"未知 OA 电势组 {unknown}")
+        unsupported = set(drives) - set(_ZONE_GROUPS)
+        if unsupported:
+            raise ValueError(f"三区解析场未绑定 OA 驱动组：{', '.join(sorted(unsupported))}")
         return tuple(drives.get(name, StaticDrive(self.potentials_v[name]))
-                     for name in ("repeller", "intermediate_grid_1",
-                                  "intermediate_grid_2", "exit_grid"))
+                     for name in _ZONE_GROUPS)
 
 
 def three_zone(*, edges_m, potentials_v, electrodes=(), center_m=(0., 0.), half_width_m=None,
@@ -64,14 +66,13 @@ def three_zone(*, edges_m, potentials_v, electrodes=(), center_m=(0., 0.), half_
     """Three absolute axial intervals. Ideal grids are planes; frames may be supplied."""
     edges = np.asarray(edges_m, dtype=np.float64)
     values = np.asarray(potentials_v, dtype=np.float64)
-    names = ("repeller", "intermediate_grid_1", "intermediate_grid_2", "exit_grid")
     if edges.shape != (4,) or values.shape != (4,) or np.any(np.diff(edges) <= 0):
         raise ValueError("三区 OA 须有四个顺序轴向坐标及四个电势")
     field = AxialField(edges, -np.diff(values) / np.diff(edges))
     widths = None if half_width_m is None else (half_width_m, half_width_m)
     planes = tuple(ObservationPlane(name, z, instance="oa", center_m=center_m, half_widths_m=widths)
-                   for name, z in zip(names, edges, strict=True))
-    groups = {**(other_potentials_v or {}), **dict(zip(names, values, strict=True))}
+                   for name, z in zip(_ZONE_GROUPS, edges, strict=True))
+    groups = {**(other_potentials_v or {}), **dict(zip(_ZONE_GROUPS, values, strict=True))}
     if not all(np.isfinite(v) for v in groups.values()) or any(e.group not in groups for e in electrodes):
         raise ValueError("实体电势组须明确定义且有限")
     return ThreeZone(field, tuple(electrodes), groups, planes)

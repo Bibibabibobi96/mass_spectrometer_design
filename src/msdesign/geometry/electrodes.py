@@ -6,6 +6,9 @@ from math import hypot, isfinite
 
 @dataclass(frozen=True)
 class Electrode:
+    """Lengths in metres. Scalar outer/inner are radii, pairs are rectangular
+    half-widths. Each cut gives a centre and the full three-dimensional size.
+    """
     name: str
     group: str
     z_min_m: float

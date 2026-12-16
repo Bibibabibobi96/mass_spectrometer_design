@@ -1,11 +1,16 @@
 """SIMION node geometry and shared-clock drive for the OA–reflectron assembly."""
 
 from dataclasses import dataclass, replace
+from math import ceil, floor, prod
+from operator import index
 
 import numpy as np
 
 from . import _number
 from ...fields.drive import PulseDrive, StaticDrive
+
+
+_GEOMETRY_ONLY_PREFIX = "; MSDesign SR geometry only: "
 
 
 @dataclass(frozen=True)
@@ -28,6 +33,13 @@ class SRProjection:
     baseline_v: dict
     pulses: tuple
     ideal_groups: tuple
+    unsupported_groups: tuple
+
+    def require_field_support(self):
+        """Reject field or flight preparation when active electrical groups are absent."""
+        if self.unsupported_groups:
+            missing = ", ".join(f"{instance}/{group}" for instance, group in self.unsupported_groups)
+            raise ValueError(f"SR SIMION has no electrical boundary for: {missing}")
 
     def voltages_at(self, experiment_time_s):
         """Return electrode volts on the half-open absolute pulse intervals."""
@@ -85,15 +97,16 @@ def _node_gem(nodes, pitch_m):
     return "\n".join(lines) + "\n"
 
 
-def project_sr(instrument, *, pitch_m=.0005, padding_m=.002):
+def project_sr(instrument, *, pitch_m=.0005, padding_m=.002, max_memory_bytes=None):
     """Project aligned translated solids to a single uniform SI grid.
 
     The PA represents volume electrodes, including the mechanical detector.
     Ideal planes have no metal nodes, and the detector's observation plane
     remains a separate output. This projection has no separate numerical
     absorption layer. The mask and straight bore paths are checked offline.
-    Pass gem and baseline_v or a pulse's voltages_v to prepare_command for
-    native conversion and Refine. Native fields and splats need separate checks.
+    Check require_field_support before native Refine or Fly. The optional
+    memory limit applies to an estimate of the raster and its scratch arrays.
+    Native fields and splats need separate checks.
     """
     if not np.isfinite((pitch_m, padding_m)).all() or not 0 < pitch_m <= padding_m:
         raise ValueError("the PA needs a positive pitch and at least one node of padding")
@@ -121,12 +134,27 @@ def project_sr(instrument, *, pitch_m=.0005, padding_m=.002):
     if set(instrument.drives) - {group for name, group in drives if name == "oa"}:
         raise ValueError("drive group does not belong to this OA")
 
+    for drive in drives.values():
+        if not isinstance(drive, (StaticDrive, PulseDrive)):
+            raise ValueError("SR SIMION accepts static and rectangular electrode drives")
+    ideal_groups = tuple(group for group in drives if group not in groups)
+    unsupported = tuple(group for group in ideal_groups if drives[group].amplitude_v
+                        or (isinstance(drives[group], PulseDrive) and drives[group].bias_v))
+
     low = np.min([body[-2] for body in bodies], axis=0)
     high = np.max([body[-1] for body in bodies], axis=0)
-    origin = np.floor((low-padding_m)/pitch_m)*pitch_m
-    shape = np.ceil((high+padding_m-origin)/pitch_m).astype(int) + 1
-    nodes = np.zeros(tuple(shape), dtype=np.uint8)
+    origin = tuple(floor((float(lo)-padding_m)/pitch_m)*pitch_m for lo in low)
+    shape = tuple(ceil((float(hi)+padding_m-lo)/pitch_m)+1
+                  for hi, lo in zip(high, origin, strict=True))
+    count = prod(shape)
+    pa_bytes = 56 + 8*count
+    memory_bytes = 8*count
+    if max_memory_bytes is not None and memory_bytes > index(max_memory_bytes):
+        raise MemoryError(f"SR grid {shape} has {count} nodes, estimates {memory_bytes} raster "
+                          f"bytes and {pa_bytes} bytes for one PA")
+    nodes = np.zeros(shape, dtype=np.uint8)
     node_counts, bore_lines = {}, {}
+    origin = np.asarray(origin)
     tol = pitch_m * 1e-9
     for name, body, shift, center, low, high in bodies:
         lower = np.ceil((low-origin-tol)/pitch_m).astype(int)
@@ -173,23 +201,25 @@ def project_sr(instrument, *, pitch_m=.0005, padding_m=.002):
             baseline[label] = float(drive.bias_v)
             if drive.amplitude_v:
                 intervals.setdefault((drive.start_s, drive.stop_s), {})[label] = float(drive.amplitude_v)
-        else:
-            raise ValueError("SR SIMION accepts static and rectangular electrode drives")
     pulses = tuple(PulseResponse(*interval, dict.fromkeys(baseline, 0.) | entries)
                    for interval, entries in sorted(intervals.items()))
     nodes.setflags(write=False)
-    return SRProjection(_node_gem(nodes, pitch_m), tuple(map(float, origin)), pitch_m, nodes,
+    gem = _node_gem(nodes, pitch_m)
+    if unsupported:
+        missing = ", ".join(f"{instance}/{group}" for instance, group in unsupported)
+        gem = f"{_GEOMETRY_ONLY_PREFIX}{missing}\n{gem}"
+    return SRProjection(gem, tuple(map(float, origin)), pitch_m, nodes,
                         groups, node_counts, open_bores, tuple(planes), baseline, pulses,
-                        tuple(group for group in drives if group not in groups))
+                        ideal_groups, unsupported)
 
 
 def convert_geometry(run, projection):
     """仅离散实体，不求场。逐层核实 SIMION 原生电极编号和空节点。"""
     from hashlib import sha256
     import struct
-    from . import _absolute, _write, fingerprint
+    from . import _absolute, _write
     binary = _absolute(run.simion)
-    key = sha256((fingerprint(binary)+projection.gem).encode("ascii")).hexdigest()
+    key = sha256((run.fingerprint(binary)+projection.gem).encode("ascii")).hexdigest()
 
     def prepare(work):
         path = work/"geometry.gem"
@@ -207,4 +237,6 @@ def convert_geometry(run, projection):
                 np.testing.assert_array_equal(data,np.where(section,section+2*maximum,0.))
             if stream.read(1):
                 raise ValueError("PA 多出未映射的节点")
-    return run.native("prepare","sr-gem/"+key,prepare,validate=verify)
+    pa_bytes = 56 + 8*int(projection.nodes.size)
+    return run.native("prepare", "sr-gem/"+key, prepare, validate=verify,
+                      space={run.root: pa_bytes+len(projection.gem)})

@@ -45,21 +45,34 @@ def assemble(accelerator, downstream, *, name, placement=None, oa_placement=None
                              ("tof", downstream, placement or identity)), dict(drives or {}))
 
 
-def arrival_slope(instrument, source, *, tracer, delta, stop_s, variable="position_m"):
-    """Differentiate arrival per original ID and report common support at both scales."""
-    if variable not in ("position_m", "velocity_m_s") or not np.isfinite(delta) or delta <= 0:
-        raise ValueError("需指定位置或速度的有限正扰动")
+def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_vz_m_s=None,
+                  plane=("tof", "detector"), direction=-1, crossing=1, base_trace=None):
+    """Differentiate arrival at fixed birth time in s/m (z) or s²/m (vz)."""
+    if (delta_z_m is None) == (delta_vz_m_s is None):
+        raise ValueError("只选择一种初始位置或速度扰动")
+    if delta_z_m is not None:
+        field, delta, variable, unit = "position_m", delta_z_m, "birth_z_m", "s/m"
+    else:
+        field, delta, variable, unit = "velocity_m_s", delta_vz_m_s, "birth_vz_m_s", "s²/m"
+    if not np.isfinite(delta) or delta <= 0 or crossing is None:
+        raise ValueError("须指定有限正扰动和唯一过面序号")
     by_scale = []
     common_ids = set(source.particle_id.tolist())
     for step in (0., -delta, delta, -delta/2, delta/2):
-        column = getattr(source, variable).copy()
-        column[:, 2] += step
-        trace = instrument.trace(replace(source, **{variable: column}), tracer=tracer, stop_s=stop_s)
-        arrivals = trace.observation.select(plane=("tof", "detector"), direction=-1, crossing=1)
-        accepted = dict(zip(arrivals.particle_id.tolist(), arrivals.time_s.tolist()))
-        branches = {pid: (tuple(segment.zone for segment in trace.segments if segment.particle_id == pid),
-                          tuple(turn[3] for turn in trace.turns if turn[0] == pid))
-                    for pid in accepted}
+        if step == 0. and base_trace is not None:
+            trace = base_trace
+        else:
+            column = getattr(source, field).copy()
+            column[:, 2] += step
+            trace = instrument.trace(replace(source, **{field: column}), tracer=tracer, stop_s=stop_s)
+        arrivals = trace.observation.select(plane=plane, direction=direction, crossing=crossing)
+        accepted = dict(zip(arrivals.particle_id.tolist(), arrivals.time_s.tolist(), strict=True))
+        branches = {
+            pid: (tuple(segment.zone for segment in trace.segments
+                        if segment.particle_id == pid and segment.start_s < time),
+                  tuple(turn[3] for turn in trace.turns if turn[0] == pid and turn[1] < time))
+            for pid, time in accepted.items()
+        }
         by_scale.append((accepted, branches))
         common_ids &= accepted.keys()
     base, minus, plus, half_minus, half_plus = by_scale
@@ -67,6 +80,7 @@ def arrival_slope(instrument, source, *, tracer, delta, stop_s, variable="positi
                                                     for _, branches in by_scale))
     coarse = {pid: (plus[0][pid]-minus[0][pid])/(2*delta) for pid in stable}
     fine = {pid: (half_plus[0][pid]-half_minus[0][pid])/delta for pid in stable}
-    return {"variable": variable, "common_ids": sorted(common_ids), "stable_ids": stable,
+    return {"variable": variable, "derivative_unit": unit,
+            "common_ids": sorted(common_ids), "stable_ids": stable,
             "arrivals_per_run": [len(arrivals) for arrivals, _ in by_scale],
             "coarse": coarse, "fine": fine}

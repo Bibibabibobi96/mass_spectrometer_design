@@ -11,6 +11,8 @@ from .terminal import TerminalReason
 
 @dataclass(frozen=True)
 class Observation:
+    """Events in the recorded window. complete describes coverage, even at a cutoff."""
+
     planes: tuple[ObservationPlane, ...]
     directions: tuple[int, ...]
     complete: bool

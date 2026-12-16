@@ -1,7 +1,8 @@
 """Event-driven reference for spatially and temporally piecewise constant Ez."""
 
 from dataclasses import dataclass
-from math import inf, isfinite, sqrt
+from math import copysign, inf, isfinite, sqrt
+from sys import float_info
 
 import numpy as np
 
@@ -21,7 +22,9 @@ class Segment:
     acceleration_m_s2: float
 
     def state(self, time_s):
-        dt = time_s - self.start_s
+        return self.state_after(time_s - self.start_s)
+
+    def state_after(self, dt):
         position = np.asarray(self.position_m) + np.asarray(self.velocity_m_s)*dt
         position[2] += self.acceleration_m_s2*dt*dt/2
         velocity = np.asarray(self.velocity_m_s).copy()
@@ -38,13 +41,19 @@ class AxialTrace:
     event_segments: tuple[tuple[int, int], ...]
 
 
-def _cross_time(dz, velocity, acceleration):
-    """First reachable root on the monotone branch, including a turning endpoint."""
-    discriminant = velocity**2 + 2*acceleration*dz
-    if discriminant < 0:
-        return inf
-    denominator = velocity + np.copysign(sqrt(discriminant), dz)
-    return 2*dz/denominator if denominator else inf
+def _cross_time(z, target, velocity, acceleration):
+    """First root on the monotone branch, and axial speed at that root."""
+    dz = target - z
+    kinetic = velocity**2
+    work = 2*acceleration*dz
+    discriminant = kinetic + work
+    # Account for rounded coordinates, subtraction, and kinetic/work terms.
+    bound = 8*float_info.epsilon*(kinetic + abs(work) + abs(acceleration)*(abs(z)+abs(target)))
+    if discriminant < -bound:
+        return inf, 0.
+    speed = copysign(sqrt(discriminant) if work >= 0 or discriminant > bound else 0., dz)
+    denominator = velocity + speed
+    return (2*dz/denominator if denominator else inf), speed
 
 
 def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate=False,
@@ -90,35 +99,56 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
             if direction and p[2] == edge:
                 zone += direction
                 continue
-            edge_dt = _cross_time(edge-p[2], v[2], acceleration) if direction else inf
+            edge_dt, edge_speed = (_cross_time(p[2], edge, v[2], acceleration)
+                                   if direction else (inf, 0.))
             turn_dt = -v[2]/acceleration if v[2]*acceleration < 0 else inf
-            physical_dt, next_t = min(edge_dt, turn_dt), min(end_drive, stop_s)
-            # Absolute clock comparisons ensure a reported event never falls beyond cutoff.
-            step_end = min(t + physical_dt, next_t)
-            at_turn = step_end == t + turn_dt
-            at_edge = step_end == t + edge_dt and not at_turn
+            # A solid backplate wins over a turn. Grazing a transparent
+            # interface leaves the particle in the incoming zone.
+            touches_backplate = backplate and destination == len(edges)-1 and direction > 0
+            grazing_edge = isfinite(edge_dt) and not edge_speed
+            if grazing_edge:
+                edge_dt = turn_dt
+            deadline = min(end_drive, stop_s)
+            deadline_dt = deadline - t
+            physical_dt = min(edge_dt, turn_dt)
+            # If a physical endpoint rounds to the represented deadline,
+            # include it. Its state still uses the local flight duration.
+            at_deadline = t + physical_dt == deadline
+            dt = physical_dt if at_deadline else min(physical_dt, deadline_dt)
+            at_edge = dt == edge_dt and (not grazing_edge or touches_backplate)
+            at_turn = dt == turn_dt and not at_edge
+            step_end = deadline if at_deadline or dt == deadline_dt else min(t + dt, deadline)
             if step_end <= t:
                 raise ArithmeticError("实验时钟分辨率不足以区分连续事件")
             segment = Segment(int(pid), zone, t, step_end, tuple(p), tuple(v), acceleration)
-            new_p, new_v = segment.state(step_end)
-            if at_edge:
+            new_p, new_v = segment.state_after(dt)
+            if at_edge or (at_turn and grazing_edge):
                 new_p[2] = edge
+            if at_edge:
+                new_v[2] = edge_speed
             if at_turn:
                 new_v[2] = 0.
             common = []
             for index, plane in enumerate(planes):
-                dz = plane.z_m - p[2]
-                if direction*dz <= 0 or direction*(new_p[2]-plane.z_m) < 0:
+                if direction*(plane.z_m - p[2]) <= 0:
                     continue
-                if at_turn and plane.z_m == new_p[2]:
+                crossing_dt, axial_speed = _cross_time(p[2], plane.z_m, v[2], acceleration)
+                in_window = crossing_dt <= dt or (
+                    step_end == deadline and t + crossing_dt == deadline
+                    and crossing_dt <= physical_dt
+                )
+                if not in_window or direction*axial_speed <= 0:
                     continue
-                crossing_t = min(t + _cross_time(dz, v[2], acceleration), step_end)
-                location, speed = segment.state(crossing_t)
+                location, speed = segment.state_after(crossing_dt)
                 location[2] = plane.z_m
-                if direction*speed[2] > 0 and plane.contains(location):
-                    common.append((crossing_t, index, location, speed))
-            arrived = False
-            for crossing_t, index, location, speed in sorted(common, key=lambda row: row[:2]):
+                speed[2] = axial_speed
+                if plane.contains(location):
+                    common.append((crossing_dt, index, location, speed))
+            arrival_dt = inf
+            for crossing_dt, index, location, speed in sorted(common, key=lambda row: row[:2]):
+                if crossing_dt > arrival_dt:
+                    break
+                crossing_t = min(t + crossing_dt, step_end)
                 key = (index, direction)
                 counts[key] = counts.get(key, 0) + 1
                 rows.append((pid, crossing_t, location, speed, index, direction, counts[key]))
@@ -126,11 +156,10 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
                 if detector_terminal and direction < 0 and planes[index].name == "detector":
                     step_end = crossing_t
                     new_p, new_v = location, speed
-                    arrived = True
-                    break
+                    arrival_dt = crossing_dt
             segments.append(Segment(int(pid), zone, t, step_end, tuple(p), tuple(v), acceleration))
             t, p, v = step_end, new_p, new_v
-            if arrived:
+            if isfinite(arrival_dt):
                 reason = TerminalReason.OBSERVED
                 break
             if at_turn:
@@ -144,7 +173,6 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
         reasons.append(reason)
         terminals.append((int(pid), t, tuple(p), tuple(v), reason))
     columns = tuple(zip(*rows)) if rows else ((),)*7
-    complete = TerminalReason.DURATION not in reasons
-    observation = Observation(planes, (-1, 1), complete, *columns, tuple(reasons),
+    observation = Observation(planes, (-1, 1), True, *columns, tuple(reasons),
                               method="exact_piecewise_axial")
     return AxialTrace(observation, tuple(segments), tuple(turns), tuple(terminals), tuple(event_segments))

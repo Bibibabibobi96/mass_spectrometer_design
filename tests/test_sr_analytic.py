@@ -1,14 +1,19 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
-from msdesign.analysis.beam import transmission
+from msdesign.adapters.simion import read_flight
+from msdesign.analysis.beam import final_transmission, transmission
 from msdesign.components.orthogonal_accelerator import focus_distance_m, three_zone
 from msdesign.components.single_reflection_tof import reflectron
 from msdesign.fields.drive import PulseDrive
+from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import particle_release
 from msdesign.physics import ion
 from msdesign.tracing.axial_exact import trace_axial
+from msdesign.tracing.reference import trace_reference
 from msdesign.tracing.terminal import TerminalReason
 from research.oa_single_reflection_tof.run import demonstration, historical
 
@@ -85,12 +90,13 @@ def test_cutoff_and_clock():
     long = instrument.trace(source, tracer=trace_axial, stop_s=60e-6)
     short = instrument.trace(source, tracer=trace_axial, stop_s=11e-6)
     assert short.observation.terminal_reason == (TerminalReason.DURATION,)*3
-    with pytest.raises(ValueError, match="覆盖不足"):
-        transmission(source, short.observation.select(plane="detector", direction=-1))
+    arrivals = short.observation.select(plane="detector", direction=-1)
+    assert transmission(source, arrivals) == 0.
+    with pytest.raises(ValueError, match="结局未知"):
+        final_transmission(source, arrivals)
     for segment in short.segments:
         full = next(s for s in long.segments if (s.particle_id,s.start_s)==(segment.particle_id,segment.start_s))
         np.testing.assert_array_equal(full.state(segment.end_s), segment.state(segment.end_s))
-    from dataclasses import replace
     delay = 50e-6
     shifted = replace(instrument, drives={name:replace(d,start_s=d.start_s+delay,stop_s=d.stop_s+delay)
                                          for name,d in instrument.drives.items()})
@@ -107,3 +113,54 @@ def test_cutoff_and_clock():
 
 def test_historical_membership():
     assert historical().containing((.058,0.,-.0005)) == (("oa","shield_wall"),("tof","detector"))
+
+
+@pytest.mark.parametrize("birth", [0., 80e-6])
+def test_clock_origin_preserves_near_critical_events(birth):
+    q_m = ion(100., 1).charge_to_mass_c_kg
+    mirror = reflectron(drift_m=.1, stages_m=(.05, .05), potentials_v=(0., 100., 200.))
+    for energy, reason in ((200.-1e-8, TerminalReason.DOMAIN_EXIT),
+                           (200., TerminalReason.COLLISION),
+                           (200.+1e-8, TerminalReason.COLLISION)):
+        source = release(0., np.sqrt(2*energy*q_m), t=birth)
+        flight = mirror.trace(source, tracer=trace_axial, stop_s=birth+100e-6)
+        assert flight.observation.terminal_reason == (reason,)
+    mirror = reflectron(drift_m=.1, stages_m=(.08,), potentials_v=(0., 160.))
+    close_planes = tuple(ObservationPlane(name, .11+offset) for name, offset in
+                         (("below", -1e-13), ("touch", 0.), ("above", 1e-13)))
+    source = release(0., np.sqrt(40*q_m), t=birth)
+    obs = trace_axial(source, mirror.field, planes=close_planes, stop_s=birth+100e-6).observation
+    assert obs.plane_index.tolist() == [0, 0]
+    assert obs.direction.tolist() == [1, -1]
+
+
+@pytest.mark.parametrize(("duration_us", "expected"), [(5, 0.), (10, 1.), (15, 1.)])
+def test_cutoff_agrees_across_techniques(tmp_path, duration_us, expected):
+    (tmp_path/"fly_started").write_bytes(b"started\n")
+    (tmp_path/"fly_completed").write_bytes(b"completed\n")
+    (tmp_path/"trajectory.csv").write_text(
+        "kind,ion,tof_us,x_mm,y_mm,z_mm,vx_mm_us,vy_mm_us,vz_mm_us,instance,splat\n"
+        "birth,1,0,0,0,0,0,0,1,1,0\n"
+        f"duration,1,{duration_us},0,0,{duration_us},0,0,1,1,0\n",
+        encoding="ascii",
+    )
+    source = release(0., 1000., t=80e-6)
+    field = AxialField([0., .02], [0.])
+    plane = ObservationPlane("exit", .01)
+    stop_s = 80e-6+duration_us*1e-6
+    observations = (
+        trace_axial(source, field, planes=(plane,), stop_s=stop_s).observation,
+        trace_reference(source, field=field, plane_z_m=.01, direction=1, stop_s=stop_s),
+        read_flight(tmp_path, source, (plane,)),
+    )
+    for obs in observations:
+        selected = obs.select(plane="exit", direction=1)
+        assert transmission(source, selected) == expected
+        if expected:
+            assert final_transmission(source, selected) == 1.
+        else:
+            with pytest.raises(ValueError, match="结局未知"):
+                final_transmission(source, selected)
+        missing = replace(selected, terminal_reason=(TerminalReason.DATA_MISSING,))
+        with pytest.raises(ValueError, match="覆盖不足"):
+            transmission(source, missing)

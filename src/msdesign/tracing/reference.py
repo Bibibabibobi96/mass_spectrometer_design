@@ -83,13 +83,18 @@ def _advance(particle, velocity, field, plane, direction, duration_s, charge_to_
     return elapsed, state, TerminalReason.DOMAIN_EXIT
 
 
-def trace_reference(source, *, field, plane_z_m, direction, duration_s):
+def trace_reference(source, *, field, plane_z_m, direction, duration_s=None, stop_s=None):
+    """Specify a common experiment cutoff or a duration from each particle birth."""
     from scipy.integrate import solve_ivp
 
     if not isinstance(field, AxialField):
         raise TypeError("轴向参考追踪仅支持静态分段轴向场 AxialField")
-    if direction not in {-1, 1} or not isfinite(duration_s) or duration_s <= 0:
-        raise ValueError("方向须取 -1 或 +1，持续时间须为有限正值")
+    if direction not in {-1, 1} or (duration_s is None) == (stop_s is None):
+        raise ValueError("方向须取 -1 或 +1，且须指定一个截止时刻或持续时间")
+    if duration_s is not None and (not isfinite(duration_s) or duration_s <= 0):
+        raise ValueError("持续时间须为有限正值")
+    if stop_s is not None and (not isfinite(stop_s) or np.any(source.time_s > stop_s)):
+        raise ValueError("截止须有限且不早于出生")
     plane = ObservationPlane("exit", plane_z_m)
     if not field.edges_m[0] <= plane_z_m <= field.edges_m[-1] and not any(
         np.isclose(plane_z_m, field.edges_m[[0, -1]], rtol=8e-16, atol=0)
@@ -99,8 +104,12 @@ def trace_reference(source, *, field, plane_z_m, direction, duration_s):
     for particle_id, time, position, velocity in zip(
         source.particle_id, source.time_s, source.position_m, source.velocity_m_s, strict=True
     ):
+        duration = stop_s - time if stop_s is not None else duration_s
+        if duration == 0:
+            terminal.append(TerminalReason.DURATION)
+            continue
         elapsed, state, reason = _advance(position, velocity, field, plane, direction,
-                                          duration_s, source.species.charge_to_mass_c_kg, solve_ivp)
+                                          duration, source.species.charge_to_mass_c_kg, solve_ivp)
         terminal.append(reason)
         if reason == TerminalReason.OBSERVED:
             particle_ids.append(particle_id)
