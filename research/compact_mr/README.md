@@ -4,7 +4,9 @@
 
 ## 先做离线比较
 
-对两份已保存的 MR 观测目录，可在仓根导入 `from research.compact_mr.compare import compare`，调用 `compare(original_dir, compact_dir, scale=0.6)`。先核对场和母群是否相似，再按对应事件次序比较 TOF 比、归一化位置和速度偏差。[compare.py](compare.py) 按实例、面名、ID、方向和穿越次序配对，分母为各粒子原版飞行年龄。若终态、母群或事件不同，先调查首次分歧。`seam_errors` 只检查留存穿缝位置上的特定切面，不给全域保证。
+对两份已保存的 MR 观测目录，可在仓根导入 `from research.compact_mr.compare import compare`，调用 `compare(original_dir, compact_dir, scale=0.6)`。[compare.py](compare.py) 按实例、面名、ID、方向和穿越次序配对，比较 TOF 比、归一化位置和速度偏差，分母为各粒子原版飞行年龄。`seam_errors` 只检查留存穿缝位置上的特定切面，不给全域保证。
+
+**判断相似性前**分别核对场、母群、终态和两份观测的记录覆盖。观测面还要核对轴向、中心、位置和孔径是否按约定缩放。当前 `compare` 对两边均标记缺测或同名面孔径不符的输入仍可能返回零误差，只能说明所比较的事件数值相符。它还要求母群行序一致。若只有行序不同，须按稳定 ID 同步对齐出生和终态后再比较，不得单独排序 ID 或改写原表。
 
 ## 需要推进时
 
