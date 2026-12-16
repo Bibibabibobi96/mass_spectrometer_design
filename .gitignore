@@ -5,3 +5,13 @@ __pycache__/
 build/
 dist/
 *.pyc
+*.pa
+*.pa#
+*.pa[0-9]*
+*.pa-surf
+*.mph
+*.step
+*.stp
+*.sqlite
+*.sqlite-*
+*.parquet

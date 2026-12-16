@@ -21,8 +21,10 @@ def initialize(root, limits=None):
             id TEXT PRIMARY KEY, kind TEXT, key TEXT, status TEXT, charge INTEGER,
             created TEXT DEFAULT CURRENT_TIMESTAMP, pid INTEGER, exit_code INTEGER,
             prepare_s REAL, process_s REAL, command TEXT, upstream TEXT, evidence TEXT)""")
-        if "product_sha" not in {r[1] for r in db.execute("PRAGMA table_info(attempts)")}:
-            db.execute("ALTER TABLE attempts ADD COLUMN product_sha TEXT")
+        columns = {r[1] for r in db.execute("PRAGMA table_info(attempts)")}
+        for column in ("product_sha", "products"):
+            if column not in columns:
+                db.execute(f"ALTER TABLE attempts ADD COLUMN {column} TEXT")
         db.execute("CREATE INDEX IF NOT EXISTS lookup ON attempts(kind,key,status)")
         db.execute("""CREATE TABLE IF NOT EXISTS points(
             ref TEXT PRIMARY KEY, contract TEXT, stage TEXT, parent TEXT,
@@ -40,15 +42,17 @@ def initialize(root, limits=None):
             elif tuple(current)!=requested:
                 raise ValueError("批次根或原授权不匹配")
 
-def reserve(root, kind, key, fresh, upstream):
+def reserve(root, kind, key, fresh, upstream, on_reserve=None):
     if kind not in ("fly","solve","prepare","compile","read"):
         raise ValueError(kind)
     with transaction(root) as db:
         if not fresh:
-            hit = db.execute("""SELECT id,status FROM attempts WHERE kind=? AND key=?
+            hit = db.execute("""SELECT id,status FROM attempts WHERE kind=? AND key=? AND upstream IS ?
                               AND status IN ('published','finished') ORDER BY rowid DESC LIMIT 1""",
-                             (kind,key)).fetchone()
+                             (kind,key,upstream)).fetchone()
             if hit:
+                if on_reserve:
+                    on_reserve(db, hit[0])
                 return hit[0], hit[1]
         if db.execute("SELECT 1 FROM attempts WHERE status IN ('reserved','running','unknown','finished')").fetchone():
             raise RuntimeError("存在在途或待核试次，请先核对原生证据")
@@ -66,5 +70,7 @@ def reserve(root, kind, key, fresh, upstream):
         ident = uuid4().hex[:12]
         db.execute("INSERT INTO attempts(id,kind,key,status,charge,upstream) VALUES(?,?,?,'reserved',?,?)",
                    (ident,kind,key,int(bool(limit)),upstream))
+        if on_reserve:
+            on_reserve(db, ident)
         return ident, "reserved"
 

@@ -1,10 +1,12 @@
 """串行原生调用。失败和状态不明均保留原工作目录。"""
 from pathlib import Path
 from time import perf_counter
+import json
+import shutil
 import os
 import subprocess
 from .store.index import initialize, reserve, transaction
-from .store.assets import asset, publish, fingerprint
+from .store.assets import asset, publish, fingerprint, identity
 
 
 def check_idle():
@@ -39,22 +41,93 @@ def _outcome(work, kind, code):
     return ("failed" if code else "finished"),solves+flies
 
 
+def space_preview(space, *, reserved=None, keep_free=None):
+    """按实际卷合计新增峰值、未落盘预留和最低留空，单位 B。不会扫描或删除文件。"""
+    volumes = {}
+    for key, amounts in (("peak", space), ("reserved", reserved), ("keep_free", keep_free)):
+        for path, size in (amounts or {}).items():
+            folder = Path(path).resolve()
+            while not folder.exists():
+                if folder.parent == folder:
+                    raise FileNotFoundError(folder)
+                folder = folder.parent
+            device = folder.stat().st_dev
+            if device not in volumes:
+                volumes[device] = dict(path=str(folder), free=shutil.disk_usage(folder).free,
+                                       peak=0, reserved=0, keep_free=0)
+            if type(size) is not int or size < 0:
+                raise ValueError(f"{path} 需给出新增峰值或预留字节数")
+            volumes[device][key] += size
+    for v in volumes.values():
+        v["shortfall"] = max(0, v["peak"] + v["reserved"] + v["keep_free"] - v["free"])
+    return list(volumes.values())
+
+
 class Run:
-    def __init__(self, root, *, simion=None, limits=None):
+    def __init__(self, root, *, simion=None, limits=None, reserved=None, keep_free=None):
         self.root = Path(root).resolve()
         self.simion = Path(simion) if simion else None
         initialize(self.root, limits)
 
-    def native(self, kind, key, prepare, *, fresh=False, upstream=None, validate=None):
-        ident, status = reserve(self.root, kind, key, fresh, upstream)
-        if status in ("published", "finished"):
-            path = asset(self.root, ident) if status == "published" else publish(self.root, ident)
-            if validate:
-                validate(path)
-            return path
+        self.reserved, self.keep_free = reserved, keep_free
+        with transaction(self.root) as db:
+            self._frozen = {}
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='frozen_inputs'").fetchone():
+                self._frozen = {Path(p): (digest, json.loads(stamp)) for p, digest, stamp
+                                in db.execute("SELECT path,digest,stamp FROM frozen_inputs")}
+
+    def bind_snapshot(self, expected):
+        """显式接收已冻结的外部原件与独立 SHA-256。只在首次交接逐个确认。"""
+        for file, digest in expected.items():
+            path = Path(file).resolve(strict=True)
+            stamp = identity(path)
+            if path in self._frozen:
+                if self._frozen[path] != (digest.lower(), stamp):
+                    raise ValueError(f"冻结输入已变更 {path}")
+                continue
+            if fingerprint(path) != digest.lower() or identity(path) != stamp:
+                raise ValueError(f"原件与交接摘要不符 {path}")
+            with transaction(self.root) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS frozen_inputs(path TEXT PRIMARY KEY,digest TEXT,stamp TEXT)")
+                db.execute("INSERT INTO frozen_inputs VALUES(?,?,?)", (str(path), digest.lower(), json.dumps(stamp)))
+            self._frozen[path] = (digest.lower(), stamp)
+
+    def fingerprint(self, file):
+        path = Path(file).resolve(strict=True)
+        if path in self._frozen:
+            digest, stamp = self._frozen[path]
+            if identity(path) != stamp:
+                raise ValueError(f"冻结输入已变更 {path}")
+            return digest
+        if path.parent.parent == self.root:
+            ident = path.parent.name
+            with transaction(self.root) as db:
+                row = db.execute("SELECT products,status FROM attempts WHERE id=?", (ident,)).fetchone()
+            if row:
+                if row["status"] != "published" or not row["products"]:
+                    raise ValueError(f"代次未发布或未绑定 {ident}")
+                if json.loads(row["products"]).get(path.name) != identity(path):
+                    raise ValueError(f"原始结果已变更或角色不符 {path}")
+                return f"managed:{ident}/{path.name}"
+        return fingerprint(path)
+
+    def check_space(self, space):
+        for volume in space_preview(space, reserved=self.reserved, keep_free=self.keep_free):
+            if volume["shortfall"]:
+                raise OSError(f"可用空间不足 {volume}")
+
+    def native(self, kind, key, prepare, *, fresh=False, upstream=None, validate=None,
+               on_reserve=None, space=None):
+        ident, status = reserve(self.root, kind, key, fresh, upstream, on_reserve)
+        if status == "published":
+            return asset(self.root, ident)
+        if status == "finished":
+            return publish(self.root, ident)
         work = self.root / ("tmp-"+ident)
         start = perf_counter()
         try:
+            if space:
+                self.check_space(space)
             work.mkdir()
             argv = list(map(str,prepare(work)))
             settings = work/"input.properties"

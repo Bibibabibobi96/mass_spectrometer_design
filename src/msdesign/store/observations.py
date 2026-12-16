@@ -26,13 +26,14 @@ def _table(pa, role, meta, columns, types):
     return pa.Table.from_pydict(columns, schema=schema)
 
 
-def write_observations(path, source, obs):
+def write_observations(path, source, obs, *, attempt=None):
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     parent_indices(source, obs)
     metadata = {
         "result_id": uuid4().hex,
+        "attempt": attempt,
         "version": _FORMAT_VERSION,
         "units": _UNITS,
         "clock": "experiment",
@@ -90,7 +91,7 @@ def _read(pq, file, role):
     return metadata, columns
 
 
-def read_observations(path):
+def read_observations(path, *, attempt=None, source=None, planes=None, method=None):
     import pyarrow.parquet as pq
 
     directory = Path(path)
@@ -98,11 +99,23 @@ def read_observations(path):
     event_meta, events = _read(pq, directory / "events.parquet", "events")
     if particle_meta != event_meta:
         raise ValueError("母群和事件表来自不同结果或元数据不一致")
+    if attempt is not None and particle_meta.get("attempt") != attempt:
+        raise ValueError("观测与原始试次不符")
+    expected = source
     terminal = particles.pop("terminal_reason")
     source = particle_release(species=Species(**particle_meta["species"]), **particles)
     spec = particle_meta["observation"]
     spec["planes"] = [ObservationPlane(**plane) for plane in spec["planes"]]
     obs = Observation(**spec, **events, terminal_reason=terminal)
     parent_indices(source, obs)
+    if expected is not None and (expected.species != source.species or any(
+            not np.array_equal(getattr(source, name), getattr(expected, name)) for name in particles)):
+        raise ValueError("观测与请求的出生母群不符")
+    if planes is not None and (obs.planes != tuple(planes) or obs.directions != (-1, 1)
+            or not obs.complete or any(x is not None for x in
+            (obs.selected_plane, obs.selected_direction, obs.selected_crossing))):
+        raise ValueError("观测面或覆盖范围不符")
+    if method is not None and method != obs.method:
+        raise ValueError("事件提取方法不符")
     return source, obs
 
