@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..fields.electric import AxialField
-from ..geometry.electrodes import Electrode
-from ..geometry.shapes import ObservationPlane
+from ...fields.electric import AxialField
+from ...geometry.electrodes import Electrode
+from ...geometry.shapes import ObservationPlane
 
 
 _ZONE_GROUPS = ("repeller", "intermediate_grid_1", "intermediate_grid_2", "exit_grid")
@@ -52,7 +52,7 @@ class ThreeZone:
                            voltage_drives=self.voltage_drives(drives))
 
     def voltage_drives(self, drives=None):
-        from ..fields.drive import StaticDrive
+        from ...fields.drive import StaticDrive
         drives = drives or {}
         unsupported = set(drives) - set(_ZONE_GROUPS)
         if unsupported:

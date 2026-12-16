@@ -5,8 +5,8 @@ import json
 import shutil
 import os
 import subprocess
-from .store.index import initialize, reserve, transaction
-from .store.assets import asset, publish, fingerprint, identity
+from ..store.index import initialize, reserve, transaction
+from ..store.assets import asset, publish, fingerprint, identity
 
 
 def check_idle():

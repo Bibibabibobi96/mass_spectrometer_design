@@ -5,8 +5,8 @@ import json
 
 import numpy as np
 
-from ..particles import ids
-from ..physics import ELEMENTARY_CHARGE_C
+from ...particles import ids
+from ...physics import ELEMENTARY_CHARGE_C
 
 
 def electrode_voltages_v(baseline, point, time_s, *, quench_s):

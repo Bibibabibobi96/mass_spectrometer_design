@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..fields.electric import AxialField
-from ..geometry.electrodes import Electrode
-from ..geometry.shapes import ObservationPlane
+from ...fields.electric import AxialField
+from ...geometry.electrodes import Electrode
+from ...geometry.shapes import ObservationPlane
 
 
 @dataclass(frozen=True)

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ..particles import ParticleRelease
-from ..physics import ELEMENTARY_CHARGE_C, electron
+from ...particles import ParticleRelease
+from ...physics import ELEMENTARY_CHARGE_C, electron
 
 BOLTZMANN_J_K = 1.380649e-23
 LEGACY_ELECTRON_MASS_KG = 9.1093837139e-31

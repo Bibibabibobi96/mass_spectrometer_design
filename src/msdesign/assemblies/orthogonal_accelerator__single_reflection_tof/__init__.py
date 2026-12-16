@@ -4,8 +4,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..fields.electric import AxialField
-from ..geometry.placement import Placement
+from ...fields.electric import AxialField
+from ...geometry.placement import Placement
 
 
 @dataclass(frozen=True)

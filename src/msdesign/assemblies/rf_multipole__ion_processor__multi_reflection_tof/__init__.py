@@ -2,9 +2,9 @@
 
 import numpy as np
 
-from ..geometry.placement import Placement
-from ..particles import ids
-from ..tracing.terminal import TerminalReason
+from ...geometry.placement import Placement
+from ...particles import ids
+from ...tracing.terminal import TerminalReason
 
 
 IP_COMPATIBLE_FRAME = Placement([[0, 0, -1], [1, 0, 0], [0, -1, 0]], [0, 0, 0.0098])

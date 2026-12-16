@@ -7,8 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ..particles import ParticleRelease
-from ..physics import ELEMENTARY_CHARGE_C, electron
+from ...particles import ParticleRelease
+from ...physics import ELEMENTARY_CHARGE_C, electron
 
 
 @dataclass(frozen=True)

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .physics import Species
+from ..physics import Species
 
 
 def ids(values):

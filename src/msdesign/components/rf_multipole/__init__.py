@@ -5,7 +5,7 @@ from math import isfinite
 
 import numpy as np
 
-from ..fields.drive import RFDrive
+from ...fields.drive import RFDrive
 
 
 @dataclass(frozen=True)

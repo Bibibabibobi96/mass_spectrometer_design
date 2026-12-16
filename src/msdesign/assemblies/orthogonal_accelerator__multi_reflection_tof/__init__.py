@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..analysis.beam import transmission
-from ..geometry.placement import Placement
-from ..particles import ParticleRelease, particle_release
+from ...analysis.beam import transmission
+from ...geometry.placement import Placement
+from ...particles import ParticleRelease, particle_release
 
 
 @dataclass(frozen=True)
