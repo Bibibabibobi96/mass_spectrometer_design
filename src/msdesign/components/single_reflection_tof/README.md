@@ -1,6 +1,6 @@
 # 单反射飞行时间分析器
 
-[reflectron](ion_mirror.py) 用 `drift_m`、`stages_m` 和节点 `potentials_v` 描述漂移与反射场。独立例沿正 z 入射，检测取 `detector` 负向穿面。按每个 ID 核对进入镜区、转向、返回的先后次序。缺事件先查能量、孔径、背板和记录时限。
+[reflectron](ion_mirror.py) 用 `drift_m`、`stages_m` 和节点 `potentials_v` 描述漂移与反射场。独立例沿正 z 入射，检测取 `detector` 负向穿面。独立解析追踪中，给出 `detector_thickness_m` 建立实体探测器时，首次有效负向穿面即停算。仅有观测面时只记录。按每个 ID 核对进入镜区、转向、返回的先后次序。缺事件先查能量、孔径、背板和记录时限。
 
 要选择两级场强或判断能量范围，读[反射器设计](theory.md)。入口条件用相应焦面和入射能量，OA 出生点不自动等于镜的上游焦面。
 

@@ -29,8 +29,8 @@ class Instrument:
                                center_m=tuple(np.asarray(p.center_m)+pose.translation_m[:2]))
                        for _, component, pose in self.instances for p in component.planes)
         return tracer(source, field, planes=planes, stop_s=stop_s,
-                           voltage_drives=oa.voltage_drives(self.drives),
-                           backplate=True, detector_terminal=True)
+                      voltage_drives=oa.voltage_drives(self.drives),
+                      backplate=True, stop_on=(("tof", "detector"), -1))
 
     def containing(self, world_point_m):
         return tuple((name, body.name) for name, component, pose in self.instances

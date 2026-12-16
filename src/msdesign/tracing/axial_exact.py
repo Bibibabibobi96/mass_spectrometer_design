@@ -7,7 +7,7 @@ from sys import float_info
 import numpy as np
 
 from ..fields.drive import PulseDrive, StaticDrive
-from .observations import Observation
+from .observations import Observation, resolve_plane_index
 from .terminal import TerminalReason
 
 
@@ -57,10 +57,11 @@ def _cross_time(z, target, velocity, acceleration):
 
 
 def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate=False,
-                detector_terminal=False):
+                stop_on=None):
     """Exact axial segments with ballistic transverse motion and exclusive birth-plane events.
 
-    stop_s is an absolute experiment cutoff. Only the outer upper domain face
+    stop_s is an absolute experiment cutoff. An optional (plane, direction) pair
+    stops each particle at its first matching crossing. Only the outer upper domain face
     can be declared a backplate. This reference has no 3D solid collision solver.
     """
     if not isfinite(stop_s) or np.any(source.time_s > stop_s):
@@ -68,6 +69,12 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
     planes = tuple(planes)
     if any(p.axis != "z" for p in planes):
         raise ValueError("轴向解析参考仅支持法向为 z 的观测面")
+    stop_key = None
+    if stop_on is not None:
+        plane, direction = stop_on
+        if direction not in (-1, 1):
+            raise ValueError("停止面方向须取 -1 或 +1")
+        stop_key = (resolve_plane_index(planes, plane), direction)
     drives = tuple(voltage_drives or ())
     if len(drives) > len(field.edges_m) or any(not isinstance(d, (StaticDrive, PulseDrive)) for d in drives):
         raise ValueError("仅支持逐面静态或矩形脉冲驱动")
@@ -153,7 +160,7 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
                 counts[key] = counts.get(key, 0) + 1
                 rows.append((pid, crossing_t, location, speed, index, direction, counts[key]))
                 event_segments.append((len(segments), len(segments)))
-                if detector_terminal and direction < 0 and planes[index].name == "detector":
+                if key == stop_key:
                     step_end = crossing_t
                     new_p, new_v = location, speed
                     arrival_dt = crossing_dt

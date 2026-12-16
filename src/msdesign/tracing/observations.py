@@ -9,6 +9,15 @@ from ..particles.release import ParticleRelease, ids, numeric
 from .terminal import TerminalReason
 
 
+def resolve_plane_index(planes, plane):
+    """Use the same unambiguous plane for a stopping condition and event selection."""
+    matching = [index for index, item in enumerate(planes)
+                if plane == item or plane == (item.instance, item.name) or plane == item.name]
+    if len(matching) != 1:
+        raise ValueError("无法唯一确定所选面，请指定实例和面名")
+    return matching[0]
+
+
 @dataclass(frozen=True)
 class Observation:
     """Events in the recorded window. complete describes coverage, even at a cutoff.
@@ -66,15 +75,12 @@ class Observation:
             raise ValueError("过面序号从 1 起")
 
     def select(self, *, plane, direction, crossing=None):
-        matching = [index for index, item in enumerate(self.planes)
-                    if plane == item or plane == (item.instance, item.name) or plane == item.name]
-        if len(matching) != 1:
-            raise ValueError("无法唯一确定所选面，请指定实例和面名")
-        if (self.selected_plane is not None and matching[0] != self.selected_plane
+        index = resolve_plane_index(self.planes, plane)
+        if (self.selected_plane is not None and index != self.selected_plane
                 or self.selected_direction is not None and direction != self.selected_direction
                 or self.selected_crossing is not None and crossing != self.selected_crossing):
             raise ValueError("已选事件不能用于更换观测条件，请从原始结果重新选择")
-        selected = replace(self, selected_plane=matching[0], selected_direction=direction,
+        selected = replace(self, selected_plane=index, selected_direction=direction,
                            selected_crossing=crossing)
         mask = selected.event_mask()
         columns = ("particle_id", "time_s", "position_m", "velocity_m_s",

@@ -129,7 +129,10 @@ def test_parquet_offline(tmp_path):
     assert loaded_obs.terminal_reason[-1] == TerminalReason.LOST
     assert loaded_obs.planes == obs.planes
     assert transmission(loaded_release, loaded_obs) == 0.25
-    assert final_transmission(release, loaded_obs) == 0.25
+    with pytest.raises(ValueError, match="结局未知.*ID 23.*domain_exit"):
+        final_transmission(release, loaded_obs)
+    resolved = replace(loaded_obs, terminal_reason=("observed", "lost", "lost"))
+    assert final_transmission(release, resolved) == 0.25
     other = replace(release, weight=[2, 1, 1])
     with pytest.raises(ValueError, match="母群"):
         write_observations(tmp_path / "unbound", release, replace(obs, source=None))

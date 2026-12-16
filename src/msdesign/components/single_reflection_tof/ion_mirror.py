@@ -17,8 +17,9 @@ class Reflectron:
     potentials_v: dict
 
     def trace(self, source, *, tracer, stop_s):
+        has_detector = any(e.name == "detector" for e in self.electrodes)
         return tracer(source, self.field, planes=self.planes, stop_s=stop_s,
-                           backplate=True, detector_terminal=any(e.name == "detector" for e in self.electrodes))
+                      backplate=True, stop_on=(("tof", "detector"), -1) if has_detector else None)
 
 
 def reflectron(*, drift_m, stages_m, potentials_v, entrance_z_m=0., center_m=(0., 0.),

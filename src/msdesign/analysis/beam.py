@@ -27,9 +27,12 @@ def _transmission(source, obs, *, final):
     event_parents = parent_indices(source, obs, require_terminal_order=final)
     arrived = np.unique(event_parents[obs.event_mask()])
     if final:
-        unresolved = np.isin(obs.terminal_reason, (TerminalReason.DURATION, TerminalReason.UNKNOWN))
+        # A stop at another plane, domain exit or contact alone cannot rule out arrival.
+        unresolved = (np.asarray(obs.terminal_reason) != TerminalReason.LOST) & (source.weight > 0)
         unresolved[arrived] = False
-        if np.any(unresolved & (source.weight > 0)):
-            raise ValueError("最终传输率不可计算：仍有粒子结局未知")
+        if np.any(unresolved):
+            i = np.argmax(unresolved)
+            raise ValueError(f"最终传输率不可计算：仍有粒子结局未知，例如 ID {source.particle_id[i]} "
+                             f"未见目标事件，终止标记为 {obs.terminal_reason[i].value}")
     return float(np.sum(source.weight[arrived]) / total)
 

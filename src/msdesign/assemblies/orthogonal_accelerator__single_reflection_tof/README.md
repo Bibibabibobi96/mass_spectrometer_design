@@ -1,6 +1,6 @@
 # OA → 单反射 TOF
 
-[assemble](instrument.py) 把 OA 与下游实例放到实验系。共用原始出生和时钟，经过接口时保留身份和权重。现有解析路径限于相容的共轴场段。选 `("tof", "detector")` 的负向有向事件。研究入口为 [run_case](../../../../research/oa_single_reflection_tof/run.py)。要判断是否联合聚焦，读[焦面与到达时间](theory.md)。
+[assemble](instrument.py) 把 OA 与下游实例放到实验系。共用原始出生和时钟，经过接口时保留身份和权重。现有解析路径限于相容的共轴场段。装配指定首次负向穿过 `("tof", "detector")` 有效面时停算。研究入口 [run_case](../../../../research/oa_single_reflection_tof/run.py) 的 `plane`、`direction` 和 `crossing` 只选择分析事件，不改变该停止条件。要判断是否联合聚焦，读[焦面与到达时间](theory.md)。
 
 ## 几何与投影
 

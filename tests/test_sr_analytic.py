@@ -53,7 +53,10 @@ def test_two_stages_and_backplate(energy, turn_zone):
     if turn_zone is None:
         assert result.observation.terminal_reason == (TerminalReason.COLLISION,)
         assert result.terminal[0][2][2] == pytest.approx(.2)
-        assert not len(result.observation.select(plane="detector", direction=-1).time_s)
+        detector = result.observation.select(plane="detector", direction=-1)
+        assert not len(detector.time_s)
+        with pytest.raises(ValueError, match="结局未知.*collision"):
+            final_transmission(source, detector)
     else:
         assert result.turns[0][3] == turn_zone
 
@@ -61,9 +64,39 @@ def test_two_stages_and_backplate(energy, turn_zone):
 @pytest.mark.parametrize(("x", "count"), [(.01, 1), (.01001, 0)])
 def test_effective_radius(x, count):
     mirror = reflectron(drift_m=.1, stages_m=(.08,), potentials_v=(0.,160.),
-                        detector_radius_m=.01)
+                        detector_radius_m=.01, detector_thickness_m=.001)
     result = mirror.trace(release(0., 13891.388135, x=x), tracer=trace_axial, stop_s=40e-6)
     assert len(result.observation.select(plane="detector", direction=-1).time_s) == count
+    assert result.terminal[0][-1] == (TerminalReason.OBSERVED if count else TerminalReason.DOMAIN_EXIT)
+
+
+def test_directed_stop_and_downstream_outcome():
+    source = release(.008, -1000.)
+    field = AxialField([0., .01], [0.])
+    planes = (ObservationPlane("detector", .006, "first"), ObservationPlane("detector", .005, "second"),
+              ObservationPlane("coincident", .005), ObservationPlane("later", .004))
+
+    def trace(stop_on=None, observed=planes):
+        return trace_axial(source, field, planes=observed, stop_s=6e-6, stop_on=stop_on)
+
+    for stop in (None, (("second", "detector"), 1)):
+        full = trace(stop)
+        assert full.terminal[0][1] == 6e-6
+        assert final_transmission(source, full.observation.select(plane="later", direction=-1)) == 1.
+    for name in ("detector", "probe"):
+        observed = (planes[0], replace(planes[1], name=name), *planes[2:])
+        stopped = trace((("second", name), -1), observed)
+        assert stopped.observation.time_s == pytest.approx([2e-6, 3e-6, 3e-6])
+        assert stopped.terminal[0][1] == stopped.observation.time_s[-1]
+        assert stopped.terminal[0][-1] == TerminalReason.OBSERVED
+        later = stopped.observation.select(plane="later", direction=-1)
+        assert transmission(source, later) == 0.
+        with pytest.raises(ValueError, match="结局未知.*ID 19.*observed"):
+            final_transmission(source, later)
+    with pytest.raises(ValueError, match="唯一确定"):
+        trace(("detector", -1))
+    with pytest.raises(ValueError, match="方向"):
+        trace((("second", "detector"), 0))
 
 
 def test_oa_divided_energy_focus_and_signed_particle():
@@ -88,6 +121,7 @@ def test_oa_divided_energy_focus_and_signed_particle():
 def test_cutoff_and_clock():
     instrument, source = demonstration()
     long = instrument.trace(source, tracer=trace_axial, stop_s=60e-6)
+    assert long.observation.terminal_reason == (TerminalReason.OBSERVED,)*3
     short = instrument.trace(source, tracer=trace_axial, stop_s=11e-6)
     assert short.observation.terminal_reason == (TerminalReason.DURATION,)*3
     arrivals = short.observation.select(plane="detector", direction=-1)
