@@ -1,6 +1,6 @@
 # MSDesign
 
-用 Python 描述质谱仪、计算粒子飞行并复用已有观测。先跑一个不用商业软件的正交加速器（OA）例子，再看 [如何重读及比较结果](docs/usage.md)、[哪些结果经过验证](docs/validation.md) 或 [为什么这样组织代码](docs/design.md)。
+用 Python 设计质谱部件，把它们放入同一实验坐标系，计算并复用粒子观测。可以单独研究 RF 多极杆、正交加速器（OA）、反射器、离子处理器与电子源，也可以检查装配中的位置、时钟和传输。各模型的支持范围随部件而异。
 
 ## 第一次计算
 
@@ -22,16 +22,8 @@ print(obs.tof_s(source)[0]*1e9, obs.velocity_m_s[0, 2], transmission(source, obs
 
 预期约 **1417.357 ns、12994.204 m/s、1.0**。该粒子从第一段内部静止出生，实际经历 87.5 V 的电势降。本例仅覆盖真空、静态、沿轴单调运动。要比较更多粒子，请保留完整出生母群。
 
-## 接下来做什么
+## 继续使用
 
-| 目标 | 入口 |
-|---|---|
-| 保存、重读、选择有效面和方向，判断能否复用 | [操作指南](docs/usage.md) |
-| 查 MR 原版与 0.6 倍、RF 及 COMSOL 能力边界 | [验证范围](docs/validation.md) |
-| 改部件、装配、追踪或适配器 | [设计说明](docs/design.md) |
-| 查看聚焦条件、RF 幅值和缩尺假设 | [理论速查](docs/theory.md) |
-| 运行版本化研究例 | 先检出对应版本的 [research](research)，备齐输入。大模型、历史数据和厂商软件不在发行包内 |
+从[任务导航](docs/architecture.md)选一条路线。保存刚才的结果或换参数，选「研究与计算」。查某个设计能支持什么结论，直接选该部件或装配。修改实现前先确认公共模块和实际调用者。
 
-可选读写依赖通过 `python -m pip install ".[io]"` 安装。开发依赖用 `python -m pip install ".[test]"` 安装。
-
-三区 OA 和单反射 TOF 的[解析与 STEP 示例](docs/usage.md#独立部件与联合飞行)可在仓外运行。IP、电子枪和 EI 的[验证范围](docs/validation.md#离子处理器与电子源)区分了历史摘要、离线计算与真实轨迹。
+从仓根按需要安装 `python -m pip install ".[io]"`（观测读写）、`python -m pip install ".[cad]"`（STEP）或 `python -m pip install ".[test]"`（开发测试）。研究实例和文档随 Git 源码查阅。商业软件、历史模型、原始数据和批次工作区在仓外。

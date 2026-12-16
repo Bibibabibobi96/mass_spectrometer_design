@@ -1,0 +1,23 @@
+# 对照原尺寸与 0.6 倍 MR
+
+研究问题是同电势、同初速的几何相似能否延伸到对应事件序列。原版与缩尺版使用一致的母群、能量、场代次和观测定义。位置相对实验原点缩放，保持真实出生时刻。另设随长度同比缩短的积分步长，分开判断物理缩尺和离散误差。
+
+## 先做离线比较
+
+对两份已保存的 MR 观测目录，可在仓根导入 `from research.compact_mr.compare import compare`，调用 `compare(original_dir, compact_dir, scale=0.6)`。先核对场和母群是否相似，再按对应事件次序比较 TOF 比、归一化位置和速度偏差。[compare.py](compare.py) 按实例、面名、ID、方向和穿越次序配对，分母为各粒子原版飞行年龄。若终态、母群或事件不同，先调查首次分歧。`seam_errors` 只检查留存穿缝位置上的特定切面，不给全域保证。
+
+## 需要推进时
+
+[study](run.py) 可能触发原生动作。已授权批次的 `run` 和仓外输入 `base` 备齐后，`point = study(run, base, .6, stop_after="drift_period")`，后续传 `resume=point.ref`。`pitch_m` 是未缩放的六组三轴格距，须与 `field_versions` 的 PA 头相符。`detector_plane` 给出 `surface_id`、`center_m`、`half_widths_m`、`offset_m`，长度同用未缩放米值。另传 `prism_voltages_v`、`step_s` 和 `duration_s`。改 P2 后没有配套条带场就停在已有结果。
+
+**改格距不等于网格加密。** 当前 `problem` 沿用冻结的六区原点、点数和有效框，`pitch_m` 只替换间距。设置减半不能保持原覆盖；按固定覆盖新建不同点数的 PA 也不能直接通过这条冻结路径。该能力待验，不能将结果当作同域收敛对照。变更电压也需核对引用了哪一版边界与条带场。
+
+## 只复原历史棱镜建议
+
+在仓根运行，准备原资产和与其一致的只读目录快照。该脚本检查历史回调，不发起 Fly。
+
+```text
+python research/mr_prism_voltage_search/run.py --old-store OLD_ASSET_STORE --catalog-snapshot READONLY_SNAPSHOT.sqlite
+```
+
+按试次顺序区分已启动、截断、可拟合点和达标工作点。发现首处偏差时先核对对应场身份、物理电极映射和回调覆盖，不改写历史。
