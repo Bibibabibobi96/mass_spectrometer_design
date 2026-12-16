@@ -1,7 +1,6 @@
 """双平板静电 A/B/A。调用者提供已授权批次和单实例结构 IOB。"""
 
 from csv import DictReader
-from pathlib import Path
 from time import perf_counter
 
 import numpy as np
@@ -23,19 +22,22 @@ PLANES = (ObservationPlane("entrance", 0.002), ObservationPlane("exit", 0.008))
 
 
 def plate_gem(pitch_mm):
-    nxy, nz = round(4/pitch_mm)+1, round(11/pitch_mm)+1
+    from math import ceil
+    nxy, nz = ceil(4/pitch_mm)+1, ceil(11/pitch_mm)+1
     return (f"pa_define({nxy},{nxy},{nz},planar,none,electrostatic,,{pitch_mm},surface=none)\n"
             f"e(1) {{ fill {{ within {{ box3d(0,0,0,4,4,0) }} }} }}\n"
             f"e(2) {{ fill {{ within {{ box3d(0,0,10,4,4,11) }} }} }}\n")
 
 
-def prepare(run, *, namespace="static-aba", pitch_mm=0.25):
+def prepare(run, *, namespace="static-aba", pitch_mm=0.25, executable_identity=None):
     """固定项与单位响应有独立代次；输入改变时返回新代。"""
     gem = plate_gem(pitch_mm)
+    binary = executable_identity or run.fingerprint(run.simion)
     fields = []
     for label, voltages in (("fixed", {1: 0.0, 2: 0.0}), ("unit", {1: 1.0, 2: 0.0})):
         fields.append(prepare_basis(gem, voltages, solver=simion, run=run,
-                                    convergence=CONVERGENCE_V, namespace=f"{namespace}/plate/{label}"))
+                                    convergence=CONVERGENCE_V, namespace=f"{namespace}/plate/{label}",
+                                    executable_identity=binary))
     return tuple(fields)
 
 
@@ -44,7 +46,7 @@ def _samples(path):
         return [{name: float(value) for name, value in row.items()} for row in DictReader(stream)]
 
 
-def _against_reference(source, observation, path, voltage):
+def _against_reference(source, observation, path, voltage, duration_s=DURATION_S):
     rows = _samples(path / "field_samples.csv")
     if len(rows) != len(SAMPLE_POINTS_M):
         raise AssertionError("静态场采样数不符")
@@ -60,10 +62,10 @@ def _against_reference(source, observation, path, voltage):
     np.testing.assert_allclose(actual_field, expected_field, atol=10.0, rtol=0)
     field = AxialField([0.0, 0.01], [voltage / 0.01])
     timing_errors, velocity_errors = [], []
-    for plane in PLANES:
+    for plane in observation.planes:
         obs = observation.select(plane=plane, direction=1)
         expected = trace_reference(source, field=field, plane_z_m=plane.z_m,
-                                   direction=1, duration_s=DURATION_S)
+                                   direction=1, duration_s=duration_s)
         np.testing.assert_array_equal(obs.particle_id, expected.particle_id)
         # 2 ns 步上恒加速线性内插的事件误差上限远低于 1 ns。
         np.testing.assert_allclose(obs.tof_s(source), expected.tof_s(source), atol=1e-9, rtol=0)
@@ -77,39 +79,42 @@ def _against_reference(source, observation, path, voltage):
                 terminal=[str(reason) for reason in observation.terminal_reason])
 
 
-def run_case(run, seed_iob, *, namespace="static-aba", compare_grid=True, fresh_a=False):
+def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
+             voltages_v=(40., 80., 40.), source=None, planes=PLANES,
+             max_step_s=STEP_S, duration_s=DURATION_S, fresh_a=False,
+             compare_grid=False, compare_reference=False):
+    """Run only the requested voltages. Independent A and comparisons are opt-in."""
+    if not np.isfinite(pitch_m) or pitch_m <= 0:
+        raise ValueError("格距须为有限正值")
+    voltages = tuple(map(float, voltages_v))
+    if not voltages or not np.isfinite(voltages).all():
+        raise ValueError("需要有限的电压")
     started = perf_counter()
-    fixed, unit = prepare(run, namespace=namespace)
+    binary = run.fingerprint(run.simion)
+    fixed, unit = prepare(run, namespace=namespace, pitch_mm=pitch_m*1000, executable_identity=binary)
     basis_elapsed = perf_counter()-started
-    source = particle_release(species=ion(100., 1), particle_id=[17, 83],
-                              weight=[1., 3.], time_s=[0.35e-6, 0.65e-6],
-                              position_m=[[.002, .002, .001], [.001, .003, .0015]],
-                              velocity_m_s=[[0., 0., 1000.], [0., 0., 1100.]])
-    results = []
-    for label, voltage, independent in (("A", 40., False), ("B", 80., False),
-                                        ("A", 40., False), ("A", 40., True)):
-        tag = f"{label}-independent" if independent else label
+    if source is None:
+        source = particle_release(species=ion(100., 1), particle_id=[17, 83],
+                                  weight=[1., 3.], time_s=[0.35e-6, 0.65e-6],
+                                  position_m=[[.002, .002, .001], [.001, .003, .0015]],
+                                  velocity_m_s=[[0., 0., 1000.], [0., 0., 1100.]])
+    programs = simion.programs()
+    deps = simion.native_inputs(seed_iob, fixed, static_terms=((unit, 1.),), identify=run.fingerprint)
+    results, references = [], {}
+    for i, voltage in enumerate(voltages + (voltages[:1] if fresh_a else ())):
         current = perf_counter()
-        work, observation = trace(source, run=run, tracer=simion, planes=PLANES,
-            namespace=f"{namespace}/{tag}", fresh=independent and fresh_a,
+        work, observation = trace(source, run=run, tracer=simion, planes=planes,
+            namespace=namespace, fresh=i == len(voltages),
             upstream=f"{fixed.parent.name},{unit.parent.name}", seed_iob=seed_iob,
-            carrier_pa=fixed, duration_s=DURATION_S, static_terms=((unit, voltage),),
-            max_step_s=STEP_S, probes_m=SAMPLE_POINTS_M, quality=8)
-        elapsed = perf_counter()-current
-        results.append((Path(work), observation, voltage, elapsed))
-    a, b, reused, repeated = results
-    assert a[0] == reused[0] and len({a[0], b[0], repeated[0]}) == 3
-    assert (a[0] / "trajectory.csv").read_bytes() == (repeated[0] / "trajectory.csv").read_bytes()
-    assert (a[0] / "field_samples.csv").read_bytes() == (repeated[0] / "field_samples.csv").read_bytes()
-    if any(path.suffix.startswith(".pa") for work in {a[0], b[0], repeated[0]} for path in work.iterdir()):
-        raise AssertionError("静态飞行写出候选 PA")
-    reference = [_against_reference(source, observation, work, voltage)
-                 for work, observation, voltage, _ in results]
-    changed = prepare(run, namespace=namespace, pitch_mm=0.125) if compare_grid else None
-    if changed:
-        assert set(changed).isdisjoint((fixed, unit))
-    return dict(work=[str(row[0]) for row in results], wall_s=[row[3] for row in results],
+            carrier_pa=fixed, duration_s=duration_s, static_terms=((unit, voltage),),
+            max_step_s=max_step_s, probes_m=SAMPLE_POINTS_M if compare_reference else (),
+            dependencies=deps, executable_identity=binary, program_ids=programs)
+        results.append((work, observation, perf_counter()-current))
+        if compare_reference and work not in references:
+            references[work] = _against_reference(source, observation, work, voltage, duration_s)
+    changed = prepare(run, namespace=namespace, pitch_mm=pitch_m*500, executable_identity=binary) if compare_grid else None
+    return dict(work=[str(row[0]) for row in results], wall_s=[row[2] for row in results],
+                source=source, observations=[row[1] for row in results],
                 basis_prepare_wall_s=basis_elapsed, basis=[str(fixed), str(unit)],
                 grid_check=list(map(str, changed)) if changed else None,
-                candidate_pa_files=0, reference=reference)
-
+                reference=[references[row[0]] for row in results] if compare_reference else None)

@@ -58,7 +58,7 @@ def test_failed_contact_callback_does_not_replace_accepted_terminal_time(tmp_pat
     np.testing.assert_array_equal(track.time_s, [2e-6, 4e-6])
 
 
-def test_duration_rollback_uses_native_accepted_state(tmp_path):
+def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     write_raw(tmp_path, [
         ("birth", 1, 0, 1, 1), ("step", 1, 2, 2, 1),
         ("step", 1, 2.001, 3., 1), ("duration", 1, 2., 2., 1),
@@ -68,6 +68,26 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path):
     assert track.terminal_reason == TerminalReason.DURATION
     np.testing.assert_array_equal(track.time_s, [2e-6, 4e-6])
     np.testing.assert_allclose(track.position_m[:, 0], [.001, .002])
+
+    # Replacing both Parquet tables with a valid pair for another plane must
+    # only re-extract from the accepted steps, never relabel the other events.
+    from msdesign.compute.flight import extract
+    from msdesign.store import write_observations
+    work = tmp_path / "attempt"
+    work.mkdir()
+    for name in ("trajectory.csv", "fly_started", "fly_completed"):
+        (tmp_path/name).rename(work/name)
+    mother = source()
+    requested = (ObservationPlane("x", .0015, axis="x"),)
+    obs = extract(work, mother, requested, tracer=simion)
+    folder, = (tmp_path/"observations").iterdir()
+    folder.rename(tmp_path/"original")
+    wrong = simion.read_flight(work, mother, (ObservationPlane("x", .005, axis="x"),))
+    write_observations(folder, mother, wrong, attempt=work.name)
+    restored = extract(work, mother, requested, tracer=simion)
+    assert restored.planes == requested and restored.particle_id.tolist() == [17]
+    monkeypatch.setattr(simion, "read_trajectories", lambda *_: pytest.fail("unexpected CSV read"))
+    np.testing.assert_array_equal(extract(work, mother, requested, tracer=simion).time_s, obs.time_s)
 
 
 def test_native_rejects_conflicting_same_time_and_missing_completion(tmp_path):
@@ -121,6 +141,16 @@ def test_flight_inputs_follow_all_bytes(tmp_path):
     settings.update(regions=[dict(path=paths[4],volts=[1.,2.],boundary=paths[-1])])
     def key():
         return simion.flight_key(sys.executable,**settings)
+    settings["origin_m"] = np.array([.123456781, 0., 0.])
+    settings["probes_m"] = np.zeros((400,3))
+    before = key()
+    with np.printoptions(precision=1, threshold=3):
+        assert key() == before
+    settings["origin_m"][0] = .123456784
+    assert key() != before
+    before = key()
+    settings["probes_m"][200,1] = .005
+    assert key() != before
     before = key()
     for path in paths:
         path.write_bytes(b"new")

@@ -25,10 +25,46 @@ def potential_block(path, center_zyx, radius):
 def stage_regions(work, regions):
     if not regions or "box" in regions[-1]:
         raise ValueError("缺少父域")
-    for r in regions:
-        if not r["path"].is_file():
-            raise FileNotFoundError(r["path"])
-        if "volts" in r and not r["boundary"].is_file():
-            raise FileNotFoundError(r["boundary"])
+    validate_region_grids(regions)
     _resource(work, "regional.lua")
     _write(work/"regions.lua","return "+_wire(regions)+"\n")
+
+
+def validate_region_grids(regions):
+    """Check declared PA node counts and unscaled millimeter pitch before launching Fly."""
+    import math
+    import struct
+
+    header = struct.Struct("<iidiiiiddd")
+    for region in regions:
+        paths = [region["path"]]
+        if "volts" in region:
+            paths.append(region["boundary"])
+            paths.extend(region["path"].with_suffix(f".pa{i}") for i in range(1,len(region["volts"])+1))
+        for path in paths:
+            with path.open("rb") as stream:
+                raw = stream.read(header.size)
+            if len(raw) != header.size:
+                raise ValueError(f"区域 PA 头不完整 {path}")
+            mode, _, _, nx, ny, nz, _, dx, dy, dz = header.unpack(raw)
+            if (mode != -2 or (nx, ny, nz) != tuple(region["size"])
+                    or not all(math.isclose(actual, expected, rel_tol=0, abs_tol=1e-12)
+                               for actual, expected in zip((dx, dy, dz), region["pitch"], strict=True))):
+                raise ValueError(f"区域 PA 网格与设定不符 {path}")
+
+def region_files(directory, grid, *, boundary_dir=None, voltages=None):
+    """Map numbered scalar PAs or an adjustable family, windows before background."""
+    result = []
+    for i in (*range(1, len(grid)), 0):
+        origin, pitch, size, box = grid[i]
+        region = dict(origin=origin, pitch=pitch, size=size)
+        if box:
+            region["box"] = box
+        if boundary_dir is not None:
+            name = f"window_{i-1}" if i else "parent"
+            region.update(path=directory/(name+".pa0"), volts=voltages,
+                          boundary=boundary_dir/f"{i}.pa")
+        else:
+            region["path"] = directory/f"{i}.pa"
+        result.append(region)
+    return result
