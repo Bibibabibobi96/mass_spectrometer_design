@@ -4,7 +4,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from msdesign.geometry.curves import BSplineCurve
+from msdesign.geometry.curves import BSplineCurve, Polynomial
 from msdesign.geometry.placement import scale_points
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.physics import ion
@@ -41,7 +41,10 @@ def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
     compact_edge = edge.scaled(.6)
     assert compact_edge.knots == edge.knots
     np.testing.assert_allclose(compact_edge.position_m(.3), .6 * edge.position_m(.3))
-    assert geometry.scale_polynomial((1., 2., 3., 4.), factor=.6) == pytest.approx(
+    graph = Polynomial((1., 2., 3., 4.), -.2, .3)
+    x = np.linspace(-.2, .3, 11)
+    np.testing.assert_allclose(graph.position_m(x), graph.as_bspline().position_m(x), atol=1e-14)
+    assert graph.scaled(.6).coefficients == pytest.approx(
         (.6, 2., 5., 4. / .36))
     assert scale_points([[1, 2, 6]], factor=.6, origin_m=(1, 1, 1)) == pytest.approx(
         np.array([[1., 1.6, 4.]]))

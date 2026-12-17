@@ -51,10 +51,10 @@ class ParticleRelease:
     cohort: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
-        if self.cohort is not None and (not isinstance(self.cohort, str) or not self.cohort.strip()):
+        if self.cohort is not None and (type(self.cohort) is not str or not self.cohort.strip()):
             raise ValueError("母群名称须为非空字符串")
-        if not isinstance(self.species, Species):
-            raise TypeError("一次释放须指定单一物种")
+        if type(self.species) is not Species:
+            raise TypeError("一次释放须传入公共物种值 Species")
         object.__setattr__(self, "particle_id", ids(self.particle_id))
         count = len(self.particle_id)
         if self._order is not None:

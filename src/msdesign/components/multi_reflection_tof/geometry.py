@@ -89,12 +89,6 @@ class MRGeometry:
         return scale_points(positions_m, factor=factor, origin_m=self.origin_m)
 
 
-def scale_polynomial(coefficients, *, factor: float):
-    """Scale a local graph z(y) with ascending coefficients in SI units."""
-    ratio = scale_factor(factor)
-    return tuple(real64(value) * ratio ** (1 - degree) for degree, value in enumerate(coefficients))
-
-
 def from_physical_model(model) -> MRGeometry:
     """Read the explicit geometry fields of the frozen MR input at the SI boundary."""
     def metres(mm):

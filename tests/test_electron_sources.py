@@ -35,6 +35,8 @@ assert tube.release_radius_m < tube.aperture_radius_m < tube.bore_radius_m
     subprocess.run([sys.executable, "-I", "-c", program, str(models)], cwd=cold_dir, check=True)
     file = models / "emission.json"
     data = json.loads(file.read_text())
+    assert data["materials"] == {"filament": "tungsten"}
+    assert (data["emission"]["body"], data["emission"]["region"]) == ("filament", "lateral")
     data["emission"]["species"]["charge_c"] *= -1
     file.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="contradicts"):
@@ -118,31 +120,39 @@ def test_source_draws_are_independent_of_splitting_and_order(model):
 
 def test_electron_source_step_cold_read(tmp_path):
     pytest.importorskip("cadquery")
-    from types import SimpleNamespace
-    from msdesign.adapters.cadquery import cold_read, export_step, export_electron_gun_step
-    from msdesign.geometry.layout import Instance
+    from msdesign.adapters.cadquery import cold_read, export_step
+    from msdesign.geometry.electrodes import ElectrodeSet
 
-    gun_path = export_electron_gun_step(ElectronGun(), tmp_path / "gun", mode="package")
+    gun = ElectrodeSet.local("gun", ElectronGun().electrodes)
+    gun_path = export_step(gun, tmp_path / "gun", mode="package")
     tube = AperturedTube()
-    ei = Instance("ei", tube)
+    ei = ElectrodeSet.local("ei", tube.electrodes)
     tube_path = export_step(ei, tmp_path / "ei", mode="parts")
     index = json.loads((tube_path / "geometry.json").read_text())
     assert index["scope"] == "solid_electrodes_only"
     assert {row["body"] for row in index["members"]} == {"cathode", "anode"}
     # A different gas and launch volume must leave every delivered part unchanged.
     other_run = replace(tube, neutral_density_m3=0, release_radius_m=.0005, release_start_m=.003)
-    assert len(cold_read(tube_path, Instance("ei", other_run))) == 2
+    assert len(cold_read(tube_path, ElectrodeSet.local("ei", other_run.electrodes))) == 2
     program = """
 import sys
-from msdesign.adapters.cadquery import cold_read, cold_read_electron_gun
+from msdesign.adapters.cadquery import cold_read, geometry_relations
 from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import ElectronGun
 from msdesign.components.apertured_tube_electron_impact_ion_source import AperturedTube
-from msdesign.geometry.layout import Instance
-gun = cold_read_electron_gun(sys.argv[1], ElectronGun())
-parts = cold_read(sys.argv[2], Instance("ei", AperturedTube()))
-assert gun['conductors'] == 3 and gun['turns'] == 5 and gun['handedness'] == 'right'
-assert 0.00062 < gun['filament_to_wehnelt_gap_m'] < 0.00063
-assert abs(gun['wehnelt_to_anode_gap_m'] - 0.012) < 1e-8
+from msdesign.geometry.electrodes import ElectrodeSet
+g = ElectronGun().geometry
+gun = cold_read(sys.argv[1], ElectrodeSet.local("gun", g.electrodes), atol_m3=1e-15)
+parts = cold_read(sys.argv[2], ElectrodeSet.local("ei", AperturedTube().electrodes))
+assert len(gun) == 3 and not any(geometry_relations(gun, cross_instance_only=False)[:2])
+wire, cup, anode = (gun["gun", n] for n in ("filament", "wehnelt", "anode"))
+assert 0.62 < wire.distance(cup) < 0.63
+assert abs(cup.distance(anode) - 12) < 1e-6
+for turn in range(5):
+    for f in (.25, .75):
+        assert wire.isInside(tuple(1000*g.filament_center_m(turn+f)))
+        assert not wire.isInside(tuple(1000*g.filament_center_m(turn+f, handedness=-1)))
+for part, radius, z in ((cup, 1., 1.75), (anode, 1.5, 14.5)):
+    assert not part.isInside((radius-.001, 0., z)) and part.isInside((radius+.001, 0., z))
 assert set(parts) == {("ei", "cathode"), ("ei", "anode")}
 a, b = parts["ei", "cathode"], parts["ei", "anode"]
 assert abs(a.distance(b) - 100.) < 1e-8
@@ -154,8 +164,8 @@ for part, z in ((a, -.5), (b, 100.5)):
     subprocess.run([sys.executable, "-I", "-c", program, str(gun_path), str(tube_path)],
                    cwd=other, check=True)
 
-    cathode, anode = ei.electrodes
-    blocked = SimpleNamespace(electrodes=(replace(cathode, inner=None), anode))
-    bad = export_step(Instance("ei", blocked), tmp_path / "blocked.step")
+    cathode, anode = tube.electrodes
+    blocked = replace(cathode, body=replace(cathode.body, shape=cathode.body.shape.base))
+    bad = export_step(ElectrodeSet.local("ei", (blocked, anode)), tmp_path / "blocked.step")
     with pytest.raises(ValueError, match="STEP"):
         cold_read(bad, ei)

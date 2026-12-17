@@ -122,7 +122,8 @@ def _read(path, name, solids, atol_m, atol_m3):
         body = item.moved(location)
         if (not body.isValid() or len(body.Solids()) != 1
                 or not np.allclose(_bounds(shape), _bounds(body), rtol=0, atol=atol_m)
-                or abs(shape.Volume()-body.Volume())*1e-9 > atol_m3
+                # Adaptive integration avoids false differences after STEP reorders trimmed faces.
+                or abs(shape.Volume(tol=1e-9)-body.Volume(tol=1e-9))*1e-9 > atol_m3
                 or (shape.cut(body).Volume()+body.cut(shape).Volume())*1e-9 > atol_m3):
             raise ValueError(f"STEP 实体的形状、位置或体积不符 {key}")
         matched[key] = body
@@ -133,6 +134,9 @@ def _read(path, name, solids, atol_m, atol_m3):
 
 def read_step(path, name, solids, groups, *, atol_m=1e-8, atol_m3=1e-12):
     """Match by full member path, then verify every delivered shape in its exchange frame."""
+    atol_m, atol_m3 = real64(atol_m), real64(atol_m3)
+    if min(atol_m, atol_m3) < 0:
+        raise ValueError("重读容差须非负")
     path = Path(path)
     if path.is_file():
         return _read(path, name, solids, atol_m, atol_m3)

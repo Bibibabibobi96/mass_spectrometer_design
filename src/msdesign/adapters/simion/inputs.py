@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-_GEOMETRY_ONLY_PREFIX = "; MSDesign SR geometry only: "
+_GEOMETRY_ONLY_PREFIX = "; MSDesign geometry only: "
 
 
 def _number(value):

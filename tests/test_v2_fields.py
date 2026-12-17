@@ -93,12 +93,12 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     assert rf.run_case(None, None, drives=iter(())) == dict(source=None, field=None, results=[])
     placed = Instance("rf", rf.RODS, Placement(translation_m=(.015, .015, 0.)))
     rods = Layout("rods", (placed,))
-    gem, groups = cylinder_gem(rods, pitch_m=.00025, extent_m=(.03, .03, .011))
+    gem, groups = cylinder_gem(rods.electrode_geometry, pitch_m=.00025, extent_m=(.03, .03, .011))
     assert groups == {("rf", "x"): 1, ("rf", "y"): 2}
     assert gem.count("e(1)") == gem.count("e(2)") == 2
     assert "cylinder3d(23.592,15,1,23.592,15,9,4.592)" in gem
     with pytest.raises(ValueError, match="圆杆"):
-        cylinder_gem(rods, pitch_m=.00025, extent_m=(.02, .02, .011))
+        cylinder_gem(rods.electrode_geometry, pitch_m=.00025, extent_m=(.02, .02, .011))
     assert "box3d(0,0,10,4,4,11)" in plate_gem(pitch_m=.00025, width_m=.004, gap_m=.01, backing_m=.001)
 
     # Use real request keys. Stop before staging files or launching a solver.

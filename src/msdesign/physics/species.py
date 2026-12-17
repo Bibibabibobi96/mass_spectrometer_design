@@ -16,7 +16,7 @@ class Species:
     charge_c: float
 
     def __post_init__(self):
-        if not isinstance(self.kind, str) or not self.kind.strip():
+        if type(self.kind) is not str or not self.kind.strip():
             raise ValueError("物种类别须为非空字符串")
         object.__setattr__(self, "mass_kg", real64(self.mass_kg))
         object.__setattr__(self, "charge_c", real64(self.charge_c))

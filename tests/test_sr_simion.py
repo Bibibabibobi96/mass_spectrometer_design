@@ -5,15 +5,20 @@ import numpy as np
 import pytest
 
 from msdesign.adapters.simion import prepare_command
-from msdesign.adapters.simion.single_reflection import project_sr
+from msdesign.adapters.simion.grid import project_grid
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 from msdesign.tracing.axial_exact import trace_axial
 from research.oa_single_reflection_tof.run import demonstration
 
 
+def project(instrument, **options):
+    return project_grid(instrument.layout.electrode_geometry, drives=instrument.group_drives(),
+                        required_bores=instrument.required_bores, **options)
+
+
 @pytest.fixture(scope="module")
 def projection():
-    return project_sr(coaxial_example())
+    return project(coaxial_example())
 
 
 def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
@@ -21,7 +26,7 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     assert p.nodes.shape == (137, 137, 484)
     assert p.origin_m == pytest.approx((-.034, -.034, -.007))
     marker, header, *fills = p.gem.splitlines()
-    assert marker == "; MSDesign SR geometry only: oa/intermediate_grid_2"
+    assert marker == "; MSDesign geometry only: oa/intermediate_grid_2"
     assert header == "pa_define(137,137,484,planar,none,electrostatic,,0.5,unit=gu,surface=none)"
     nodes = np.zeros_like(p.nodes)
     for fill in fills:
@@ -49,7 +54,7 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     for ring in range(1, 4):
         assert p.open_bores["tof", f"reflectron_stage1_ring_{ring}"] == 3
     assert p.node_counts["tof", "detector"] == 591
-    detector, = [plane for plane in p.planes if plane.name == "detector"]
+    detector, = [plane for plane in coaxial_example().layout.planes if plane.name == "detector"]
     assert (detector.instance, detector.center_m, detector.radius_m) == (
         "tof", (.01, 0., .02), .004)
     assert set(p.ideal_groups) == {("oa", "intermediate_grid_2"), ("oa", "exit_grid"),
@@ -83,12 +88,12 @@ def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
 def test_two_electrodes_in_different_groups_cannot_share_nodes():
     overlapping = coaxial_example(detector_z_m=0., detector_center_m=(0., 0.))
     with pytest.raises(ValueError, match="tof/detector shares nodes"):
-        project_sr(overlapping, pitch_m=.001)
+        project(overlapping, pitch_m=.001)
 
 
 def test_changed_grid_voltage_and_pitch(projection):
     instrument, source = demonstration(potentials_v=(100., 70., 70., 0.))
-    changed = project_sr(instrument)
+    changed = project(instrument)
     assert changed.gem == projection.gem
     assert changed.baseline_v == projection.baseline_v
     assert changed.pulses == projection.pulses
@@ -101,4 +106,4 @@ def test_changed_grid_voltage_and_pitch(projection):
 
     assert first_arrival(instrument) != pytest.approx(first_arrival(coaxial_example()), abs=1e-9)
     with pytest.raises(MemoryError, match="17661564 nodes"):
-        project_sr(instrument, pitch_m=.0004, max_memory_bytes=1000)
+        project(instrument, pitch_m=.0004, max_memory_bytes=1000)

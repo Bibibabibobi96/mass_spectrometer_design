@@ -10,22 +10,22 @@ from msdesign.execution import Run
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
 
-def run_geometry(run, bin_dir, cache, version, *, layout, input_model=None, space_bytes=None):
+def run_geometry(run, bin_dir, cache, version, *, geometry, input_model=None, space_bytes=None):
     action = "prepare" if input_model is None else "read"
-    projected = projection(layout)
+    projected = projection(geometry)
     digest = run.fingerprint(input_model) if input_model is not None else None
     bytecode = compiled_class(run, bin_dir, cache, version, "GeometryRun")
-    key = batch_key(bin_dir, bytecode, version, f"oa-tof-geometry-{action}",
+    key = batch_key(bin_dir, bytecode, version, f"geometry-{action}",
                     projected[0], input_identity=digest)
 
     def prepare(work):
-        return geometry_run(bin_dir, bytecode, work, layout,
+        return geometry_run(bin_dir, bytecode, work, projected,
                             input_model=input_model, input_identity=digest,
-                            fingerprint_model=run.fingerprint, projected=projected).argv
+                            fingerprint_model=run.fingerprint).argv
 
     summary = {}
     def validate(work):
-        summary.update(verify_geometry(work / "geometry.csv", layout, projected=projected))
+        summary.update(verify_geometry(work / "geometry.csv", projected))
 
     if input_model is not None:
         space_bytes = max(space_bytes or 0, Path(input_model).stat().st_size)
@@ -49,8 +49,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not (args.batch / "index.sqlite").is_file():
         parser.error("Provide the existing batch root.")
-    layout = coaxial_example().layout
+    geometry = coaxial_example().layout.electrode_geometry
     result, summary = run_geometry(Run(args.batch), args.bin, args.cache, args.version,
-                                   layout=layout, input_model=args.input_model,
+                                   geometry=geometry, input_model=args.input_model,
                                    space_bytes=args.space_bytes)
     print(json.dumps({"directory": str(result), **summary}))

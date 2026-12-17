@@ -34,6 +34,10 @@ class Instrument:
             raise ValueError("须为已有 OA 电势组指定静态或脉冲驱动")
         object.__setattr__(self, "drives", MappingProxyType(drives))
 
+    @property
+    def required_bores(self):
+        return tuple((part.name, key) for part in self.layout.instances for key in part.component.required_bores)
+
     def group_drives(self):
         """Assign even ideal boundaries to the owning instance, before native numbering."""
         return {(part.name, group): self.drives[group] if part.name == "oa" and group in self.drives

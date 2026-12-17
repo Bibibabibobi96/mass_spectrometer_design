@@ -1,0 +1,245 @@
+from dataclasses import replace
+import json
+from math import pi
+
+import numpy as np
+import pytest
+
+from msdesign.adapters.comsol.geometry import projection
+from msdesign.adapters.simion.grid import project_grid
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
+from msdesign.geometry.curves import Arc, Line, Path, Polynomial
+from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
+from msdesign.geometry.layout import Instance, Layout
+from msdesign.geometry.placement import Placement
+from msdesign.geometry.shapes import ObservationPlane
+from msdesign.geometry.solids import (
+    Boolean, Box, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved, bored,
+)
+from msdesign.tracing.axial_exact import trace_axial
+from research.oa_single_reflection_tof.run import demonstration
+
+
+def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
+    center, widths, cut = [0., 0.], [.004, .003], [[0., 0., .005], [.001]*3]
+    tool = Moved(Box(*cut[1]), Placement(translation_m=[0., 0., .0045]))
+    body = Body("body", Boolean("difference", Box(.008, .006, .01), (tool,)))
+    plane = ObservationPlane.axial("grid", .01, center_xy_m=center, half_widths_m=widths)
+    center[0] = widths[1] = cut[0][0] = .02
+    assert body.contains((.002, 0., .005)) and not body.contains((0., 0., .005))
+    assert plane.in_aperture((.002, 0., .01)) and not plane.in_aperture((0., .004, .01))
+    for bad in (None, False, np.nan, 0.):
+        with pytest.raises(ValueError):
+            Cylinder(bad, .01)
+    with pytest.raises(ValueError):
+        bored(body.shape.base, Cylinder(.002, .01))
+    with pytest.raises(ValueError):
+        Electrode(body, "")
+    with pytest.raises(TypeError):
+        Extrude(body, .002)
+    rotation = np.eye(3)
+    pose = Placement(rotation, [0, 0, 0])
+    rotation[0, 0] = -1
+    assert pose == Placement() and pose != Placement(translation_m=[1e-14, 0, 0])
+    assert pose.position([1, 2, 3]).tolist() == [1, 2, 3]
+    with pytest.raises(ValueError):
+        pose.rotation.setflags(write=True)
+
+
+def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
+    from types import SimpleNamespace
+
+    parent = Placement([[0, -1, 0], [1, 0, 0], [0, 0, 1]], [.20, .04, 0])
+    child = Placement([[1, 0, 0], [0, 0, -1], [0, 1, 0]], [.01, 0, -.02])
+    pose = parent.compose(child)
+    points = [[.01, .02, -.03], [-.04, .03, .02]]
+    np.testing.assert_allclose(pose.position(points), parent.position(child.position(points)))
+    np.testing.assert_allclose(pose.local_position(pose.position(points)), points)
+    np.testing.assert_allclose(pose.local_vector(pose.vector(points)), points)
+    for bad in ([0, 0], [1, 2, np.inf], [np.nan, 0, 1]):
+        with pytest.raises(ValueError):
+            pose.position(bad, allow_absent=True)
+    with pytest.raises(ValueError):
+        Placement(np.diag([-1, 1, 1]))
+
+    front, _ = coaxial_example().layout.instances
+    other = Instance("second", front.component, pose)
+    layout = Layout("double", [front, other])
+    assert layout.containing(pose.position([0, 0, -.0005])) == (("second", "repeller"),)
+    assert layout.containing([0, 0, -.0005]) == (("oa", "repeller"),)
+    exit_plane = layout.planes[-1]
+    assert exit_plane.key == ("second", "exit_grid")
+    assert exit_plane.normal == (1, 0, 0)
+    assert exit_plane.width_axis == (0, 1, 0)
+    assert exit_plane.signed_distance_m(pose.position([0, 0, .021])) == pytest.approx(.001)
+    with pytest.raises(ValueError, match="正 z"):
+        _ = exit_plane.z_m
+    with pytest.raises(ValueError, match="实例名"):
+        Layout("double", [front, front])
+    with pytest.raises(ValueError, match="实体名称"):
+        bad = replace(front.component, electrodes=front.component.electrodes * 2)
+        Layout("dup", [replace(front, component=bad)]).containing([0, 0, 0])
+    with pytest.raises(ValueError, match="实体电极"):
+        _ = Instance("bad", SimpleNamespace(electrodes=(exit_plane,))).electrode_geometry
+    for operation in (projection, project_grid):
+        with pytest.raises(TypeError, match="ElectrodeSet"):
+            operation(layout)
+    placed = other.electrode_geometry
+    params, _ = projection(placed)
+    assert params["b0.angle"] == pytest.approx(120.)
+    raster = project_grid(placed, pitch_m=.0005)
+    assert raster.node_counts["second", "repeller"] > 0
+    with pytest.raises(ValueError, match="位移"):
+        shifted, source = demonstration(tof_placement=Placement(translation_m=[.001, 0, 0]))
+        shifted.trace(source, tracer=trace_axial, stop_s=60e-6)
+
+
+def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(tmp_path):
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import cold_read, export_step, export_simion_stl
+    from msdesign.components.rf_multipole import CircularQuadrupole
+
+    rods = CircularQuadrupole(.004, .0045, .001, .009)
+    one = Instance("first", rods)
+    two = Instance("second", rods, Placement(translation_m=(.05, .02, 0.)))
+    layout = Layout("double", (one, two)).electrode_geometry
+    path = export_step(layout, tmp_path/"delivery", mode="parts")
+    assert len(cold_read(path, layout)) == 8
+    meta = path/"geometry.json"
+    original = meta.read_text()
+    members = json.loads(original)["members"]
+    assert len(list(path.rglob("*.step"))) == 9
+    assert len({(m["instance"], m["group"]) for m in members}) == 4
+    with pytest.raises(FileExistsError):
+        export_step(layout, path, mode="parts")
+    meta.write_text(original.replace('"group": "x"', '"group": "y"'))
+    with pytest.raises(ValueError, match="索引"):
+        cold_read(path, layout)
+    meta.write_text(original)
+    (path/members[0]["file"]).write_bytes((path/members[4]["file"]).read_bytes())
+    with pytest.raises(ValueError, match="STEP"):
+        cold_read(path, layout)
+    single = export_step(one.electrode_geometry, tmp_path/"one.step")
+    assert len(cold_read(single, one.electrode_geometry)) == 4
+    from msdesign.adapters.simion.geometry import cylinder_gem
+    thinner = replace(two, component=replace(rods, rod_radius_m=.003)).electrode_geometry
+    params, _ = projection(thinner)
+    assert params["b0.rx"] == .003 and params["b0.x"] == pytest.approx(.057)
+    gem, _ = cylinder_gem(thinner, pitch_m=.00025, extent_m=(.07, .04, .011))
+    assert "cylinder3d(57,20,1,57,20,9,3)" in gem
+    new_path = export_step(thinner, tmp_path/"thin.step")
+    rod = cold_read(new_path, thinner)["second", "x_plus"]
+    assert rod.Volume() == pytest.approx(pi*3**2*8)
+    assert rods.rod_radius_m == .0045
+
+    folder = export_simion_stl(two.electrode_geometry, tmp_path/"stl", deflection_m=1e-5, angle_rad=.1)
+    meshes = json.loads((folder/"geometry.json").read_text())
+    assert meshes["unit"] == "mm" and len(meshes["members"]) == 4
+    assert not list(folder.glob("*.step"))
+    for row in meshes["members"]:
+        part = folder/row["file"]
+        count, = np.fromfile(part, offset=80, count=1, dtype="<u4")
+        # Binary STL stores one normal, three vertices and two attribute bytes per triangle.
+        faces = np.fromfile(part, offset=84, dtype=[("n", "<3f4"), ("v", "<9f4"), ("attr", "<u2")])
+        assert count == len(faces) > 0
+        xyz = faces["v"].reshape(-1, 3)
+        placed = next(e.body for _, e in two.electrode_geometry.members if e.body.name == row["body"])
+        low, high = placed.bounds_m
+        np.testing.assert_allclose([xyz.min(axis=0), xyz.max(axis=0)], np.multiply([low, high], 1000),
+                                   atol=.011, rtol=0.)
+
+
+def test_direct_geometry_has_no_dependency_on_instrument_packages(tmp_path):
+    import subprocess
+    import sys
+    program = """
+import sys
+for package in ('msdesign.components', 'msdesign.assemblies', 'research', 'cadquery'):
+    sys.modules[package] = None
+from msdesign.geometry.curves import Polynomial
+edge = Polynomial((.0005, 0., 125.), -.002, .002).as_bspline()
+import numpy as np
+assert np.allclose(edge.position_m(np.linspace(-.002, .002, 9)),
+                   edge.position_m(np.linspace(-.002, .002, 81))[::10])
+from msdesign.geometry.electrodes import ElectrodeSet, Body, Electrode
+from msdesign.geometry.placement import Placement
+from msdesign.geometry.solids import Cylinder
+from msdesign.adapters.comsol.geometry import projection
+from msdesign.adapters.simion.geometry import cylinder_gem
+from msdesign.adapters.simion.grid import project_grid
+from math import cos, sin, pi
+for count in (4, 6, 12):
+    shape = Cylinder(.001, .01)
+    electrodes = []
+    for i in range(count):
+        theta = 2*pi*i/count
+        pose = Placement([[.8,0,.6],[0,1,0],[-.6,0,.8]],
+                         [.02+.01*cos(theta), .02+.01*sin(theta), .003])
+        electrodes.append(Electrode(Body("fresh_"+str(i),shape,pose),str(i%2)))
+    geometry = ElectrodeSet.local("experiment",electrodes)
+    params,_ = projection(geometry)
+    gem,groups = cylinder_gem(geometry,pitch_m=.0005,extent_m=(.05,.05,.02))
+    raster = project_grid(geometry)
+    assert params["bodies"] == gem.count("cylinder3d(") == len(raster.node_counts) == count
+    assert len(groups) == 2 and groups == raster.groups
+    assert "cylinder3d(30,20,3,36,20,11,1)" in gem
+    assert abs(params["b0.angle"]-36.86989764584402)<1e-10
+"""
+    subprocess.run([sys.executable, "-c", program], cwd=tmp_path, check=True)
+
+
+def test_required_passages_depend_on_geometry_and_request_not_the_name():
+    ring = bored(Cylinder(.004, .002), Cylinder(.002, .002))
+    plug = Cylinder(.001, .002)
+    for name in ("shield_wall", "arbitrary"):
+        geometry = ElectrodeSet.local("a", [Electrode(Body(name, ring), "a"), Electrode(Body("plug", plug), "b")])
+        assert project_grid(geometry).open_bores["a", name] == 0
+        with pytest.raises(ValueError, match="blocked"):
+            project_grid(geometry, required_bores=(("a", name),))
+
+    # A flush port must not acquire a layer of grid nodes across its opening.
+    slot = Moved(Box(.001, .002, .002), Placement(translation_m=(.0035, 0., 0.)))
+    wall = Body("wall", Boolean("difference", Box(.008, .008, .002), (slot,)))
+    grid = project_grid(ElectrodeSet.local("device", [Electrode(wall, "g")]))
+    for point, expected in (((.004, 0., .001), 0), ((.004, .002, .001), 1)):
+        index = np.rint((np.subtract(point, grid.origin_m))/grid.pitch_m).astype(int)
+        assert grid.nodes[tuple(index)] == expected
+
+
+def test_composed_shapes_and_exact_step_source(tmp_path):
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import export_step, cold_read
+    edge = Polynomial((.0005, 0., 125.), -.002, .002)
+    loop = Path((edge, Line((.002,.001),(.002,0)), Line((.002,0),(-.002,0)), Line((-.002,0),(-.002,.001))))
+    arc = Arc((0., 0.), .001, 0., pi)
+    half = Extrude(Path((arc, Line((-.001, 0.), (.001, 0.)))), .002)
+    cone = Frustum(.003, .002, .006)
+    oval = EllipticCylinder(.001, .002, .005)
+    # Trim an off-axis elliptic rod to a cone instead of giving it a flat approximation.
+    shifted = Moved(oval, Placement(translation_m=(.002, 0., 0.)))
+    cut = Boolean("intersection", cone, (shifted,))
+    joined = Boolean("union", Cylinder(.002,.003), (Moved(Box(.004,.002,.002), Placement(translation_m=(0.,0.,.002))),))
+    shapes = (cone, oval, cut, joined, half, Extrude(loop,.002))
+    bodies = tuple(Body(str(i), s, Placement(translation_m=(i*.012,0.,0.))) for i,s in enumerate(shapes))
+    geometry = ElectrodeSet.local("fixture", [Electrode(b,"a") for b in bodies])
+    assert bodies[2].contains((.0267,0.,.001)) and not bodies[2].contains((.0267,0.,.004))
+    assert bodies[3].contains((.036,0.,.0035))
+    with pytest.raises(ValueError, match="COMSOL"):
+        projection(geometry)
+    with pytest.raises(ValueError, match="内核"):
+        project_grid(geometry)
+    path = export_step(geometry, tmp_path/"assembly", mode="package")
+    parts = cold_read(path, geometry, atol_m3=1e-16)
+    assert 0 < parts["fixture", "2"].Volume() < parts["fixture", "1"].Volume()
+    for name, mm3 in (("0", 38*pi), ("1", 10*pi), ("4", pi), ("5", 16/3)):
+        assert parts["fixture", name].Volume() == pytest.approx(mm3)
+    label = json.loads((path/"geometry.json").read_text())["members"][5]["step_path"]
+    exact = ExactSolid("ref", "v1", label)
+    copy = ElectrodeSet.local("imported", [Electrode(Body("spline", exact), "b")])
+    src = {("ref", "v1"): path/"assembly.step"}
+    with pytest.raises(ValueError, match="来源"):
+        export_step(copy, tmp_path/"out.step", sources={("ref","v2"): path/"assembly.step"})
+    out = export_step(copy, tmp_path/"out.step", sources=src)
+    solid = cold_read(out, copy, sources=src)["imported","spline"]
+    assert solid.Volume() == pytest.approx(16/3)
+    assert solid.BoundingBox().xmin == pytest.approx(58., abs=1e-5)

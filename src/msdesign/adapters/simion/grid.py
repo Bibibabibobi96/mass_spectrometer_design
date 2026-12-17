@@ -1,4 +1,4 @@
-"""SIMION node geometry and shared-clock drive for the OA–reflectron assembly."""
+"""Rasterize placed electrodes on a Cartesian lattice, with optional drive bindings."""
 
 from dataclasses import dataclass
 from math import ceil, floor, prod
@@ -7,6 +7,9 @@ from operator import index
 import numpy as np
 
 from ...fields.drive import PulseDrive, StaticDrive
+from ...geometry.electrodes import members
+from ...geometry.solids import bore, inside, local_xyz
+from ...physics.quantities import real64
 from .geometry import group_numbers
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
@@ -19,7 +22,7 @@ class PulseResponse:
 
 
 @dataclass(frozen=True)
-class SRProjection:
+class GridProjection:
     gem: str
     origin_m: tuple
     pitch_m: float
@@ -27,7 +30,6 @@ class SRProjection:
     groups: dict
     node_counts: dict
     open_bores: dict
-    planes: tuple
     baseline_v: dict
     pulses: tuple
     ideal_groups: tuple
@@ -35,9 +37,11 @@ class SRProjection:
 
     def require_field_support(self):
         """Reject field or flight preparation when active electrical groups are absent."""
+        if not self.baseline_v:
+            raise ValueError("geometry-only projection has no drive bindings")
         if self.unsupported_groups:
             missing = ", ".join(f"{instance}/{group}" for instance, group in self.unsupported_groups)
-            raise ValueError(f"SR SIMION has no electrical boundary for: {missing}")
+            raise ValueError(f"SIMION has no electrical boundary for: {missing}")
 
     def voltages_at(self, experiment_time_s):
         """Return electrode volts on the half-open absolute pulse intervals."""
@@ -80,28 +84,28 @@ def _node_gem(nodes, pitch_m):
     return "\n".join(lines) + "\n"
 
 
-def project_sr(instrument, *, pitch_m=.0005, padding_m=.002, max_memory_bytes=None):
-    """Project aligned translated solids to a single uniform SI grid.
-
-    The PA represents volume electrodes, including the mechanical detector.
-    Ideal planes have no metal nodes, and the detector's observation plane
-    remains a separate output. This projection has no separate numerical
-    absorption layer. The mask and straight bore paths are checked offline.
-    Check require_field_support before native Refine or Fly. The optional
-    memory limit applies to an estimate of the raster and its scratch arrays.
-    Native fields and splats need separate checks.
-    """
+def project_grid(geometry, *, drives=None, required_bores=(), pitch_m=.0005, padding_m=.002,
+                 max_memory_bytes=None):
+    """Report each detected bore. Only explicitly requested passages must be clear."""
+    pitch_m, padding_m = real64(pitch_m), real64(padding_m)
     if not np.isfinite((pitch_m, padding_m)).all() or not 0 < pitch_m <= padding_m:
         raise ValueError("the PA needs a positive pitch and at least one node of padding")
-    planes = instrument.layout.planes
-    bodies = [(name, body, *body.bounds_m) for name, body in instrument.layout.translated_electrodes()]
-    drives = instrument.group_drives()
+    bodies = []
+    for name, electrode in members(geometry):
+        try:
+            bodies.append((name, electrode, *electrode.body.bounds_m))
+        except ValueError as error:
+            raise ValueError(f"{name}/{electrode.body.name} 无法直接离散到 SIMION 网格，{error}") from error
     groups = group_numbers(bodies)
-    if any(group not in drives for group in groups):
+    if drives is None:
+        drives = {}
+    elif not groups.keys() <= drives.keys():
         raise ValueError("every solid electrode needs a voltage group")
-    for drive in drives.values():
-        if not isinstance(drive, (StaticDrive, PulseDrive)):
-            raise ValueError("SR SIMION accepts static and rectangular electrode drives")
+    for key, drive in drives.items():
+        if type(key) is not tuple or len(key) != 2 or any(type(v) is not str or not v.strip() for v in key):
+            raise ValueError("each drive needs an instance name and a local group")
+        if type(drive) not in (StaticDrive, PulseDrive):
+            raise ValueError("SIMION accepts static and rectangular electrode drives")
     ideal_groups = tuple(group for group in drives if group not in groups)
     unsupported = tuple(group for group in ideal_groups if drives[group].amplitude_v
                         or (isinstance(drives[group], PulseDrive) and drives[group].bias_v))
@@ -115,51 +119,48 @@ def project_sr(instrument, *, pitch_m=.0005, padding_m=.002, max_memory_bytes=No
     pa_bytes = 56 + 8*count
     memory_bytes = 8*count
     if max_memory_bytes is not None and memory_bytes > index(max_memory_bytes):
-        raise MemoryError(f"SR grid {shape} has {count} nodes, estimates {memory_bytes} raster "
+        raise MemoryError(f"SIMION grid {shape} has {count} nodes, estimates {memory_bytes} raster "
                           f"bytes and {pa_bytes} bytes for one PA")
     nodes = np.zeros(shape, dtype=np.uint8)
     node_counts, bore_lines = {}, {}
     origin = np.asarray(origin)
     tol = pitch_m * 1e-9
-    for name, body, low, high in bodies:
-        center = body.center_m
+    for name, electrode, low, high in bodies:
+        body = electrode.body
+        key = name, body.name
+        label = groups[name, electrode.group]
         lower = np.ceil((low-origin-tol)/pitch_m).astype(int)
         upper = np.floor((high-origin+tol)/pitch_m).astype(int)
-        slices = tuple(slice(a, b+1) for a,b in zip(lower, upper, strict=True))
-        target = nodes[slices]
-        x, y, z = np.ogrid[slices]
-        x, y, z = (grid*pitch_m+o for grid,o in zip((x,y,z), origin, strict=True))
-        dx, dy = abs(x-center[0]), abs(y-center[1])
-
-        def distance(profile):
-            if isinstance(profile, tuple):
-                return np.maximum(dx-profile[0], dy-profile[1])
-            return np.hypot(dx, dy)-profile
-
-        mask = np.broadcast_to(distance(body.outer) <= tol, target.shape).copy()
-        if body.inner is not None:
-            mask &= distance(body.inner) >= -tol
-            ix, iy = np.rint((center[:2]-origin[:2])/pitch_m).astype(int)
-            bore_lines[name, body.name] = (ix, iy, slices[2])
-        for cut_center, cut_size in body.cuts_m:
-            cx,cy,cz = cut_center
-            a,b,c = np.asarray(cut_size)/2 + tol
-            mask &= ~((abs(x-cx)<=a) & (abs(y-cy)<=b) & (abs(z-cz)<=c))
-        label = groups[name, body.group]
-        if not np.any(mask):
+        cells = 0
+        # Slice the 3-D grid to bound scratch memory for slanted solids.
+        for start in range(lower[2], upper[2]+1, 16):
+            slices = (slice(lower[0], upper[0]+1), slice(lower[1], upper[1]+1),
+                      slice(start, min(start+16, upper[2]+1)))
+            target = nodes[slices]
+            axes = (a*pitch_m+o for a, o in zip(np.ogrid[slices], origin, strict=True))
+            xyz = local_xyz(body.placement, *axes)
+            mask = np.broadcast_to(inside(body.shape, *xyz, tolerance_m=tol), target.shape)
+            if np.any((target[mask] != 0) & (target[mask] != label)):
+                raise ValueError(f"{name}/{body.name} shares nodes with another voltage group")
+            cells += np.count_nonzero(mask)
+            target[mask] = label
+        if not cells:
             raise ValueError(f"{name}/{body.name} disappears on the requested grid")
-        if np.any((target[mask] != 0) & (target[mask] != label)):
-            raise ValueError(f"{name}/{body.name} shares nodes with another voltage group")
-        node_counts[name, body.name] = int(np.count_nonzero(mask))
-        target[mask] = label
-    open_bores = {name: int(np.count_nonzero(nodes[ix,iy,span] == 0))
-                  for name, (ix,iy,span) in bore_lines.items()}
-    if any(open_bores[name] != span.stop-span.start
-           for name, (_, _, span) in bore_lines.items() if not name[1].startswith("shield_")):
-        raise ValueError("an electrode blocks a through-bore on the grid")
+        node_counts[key] = cells
+        hole = bore(body.shape)
+        if hole is not None:
+            ends = body.placement.position([[0, 0, 0], [0, 0, hole.length_m]])
+            ijk = np.rint((ends-origin)/pitch_m).astype(int)
+            count = 1 + np.max(np.abs(ijk[1]-ijk[0]))
+            bore_lines[key] = np.rint(np.linspace(*ijk, count)).astype(int)
+    open_bores = {key: int(np.count_nonzero(nodes[tuple(line.T)] == 0))
+                  for key, line in bore_lines.items()}
+    for key in required_bores:
+        if key not in bore_lines or open_bores[key] != len(bore_lines[key]):
+            raise ValueError(f"unverified or blocked through-bore {key}")
 
     baseline, intervals = {}, {}
-    for group, label in groups.items():
+    for group, label in groups.items() if drives else ():
         drive = drives[group]
         if isinstance(drive, StaticDrive):
             baseline[label] = float(drive.amplitude_v)
@@ -171,11 +172,13 @@ def project_sr(instrument, *, pitch_m=.0005, padding_m=.002, max_memory_bytes=No
                    for interval, entries in sorted(intervals.items()))
     nodes.setflags(write=False)
     gem = _node_gem(nodes, pitch_m)
-    if unsupported:
+    if not drives:
+        gem = f"{_GEOMETRY_ONLY_PREFIX}missing drives\n{gem}"
+    elif unsupported:
         missing = ", ".join(f"{instance}/{group}" for instance, group in unsupported)
         gem = f"{_GEOMETRY_ONLY_PREFIX}{missing}\n{gem}"
-    return SRProjection(gem, tuple(map(float, origin)), pitch_m, nodes,
-                        groups, node_counts, open_bores, planes, baseline, pulses,
+    return GridProjection(gem, tuple(map(float, origin)), pitch_m, nodes,
+                        groups, node_counts, open_bores, baseline, pulses,
                         ideal_groups, unsupported)
 
 
@@ -204,5 +207,5 @@ def convert_geometry(run, projection):
             if stream.read(1):
                 raise ValueError("PA 多出未映射的节点")
     pa_bytes = 56 + 8*int(projection.nodes.size)
-    return run.native("prepare", "sr-gem/"+key, prepare, validate=verify,
+    return run.native("prepare", "grid-gem/"+key, prepare, validate=verify,
                       space={run.root: pa_bytes+len(projection.gem)})

@@ -11,7 +11,7 @@ from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import as
 from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.fields.drive import PulseDrive
-from msdesign.geometry.electrodes import Electrode
+from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 
@@ -26,24 +26,8 @@ def historical():
     g = {key[:-3]: val*1e-3 for key, val in original.items()
          if key.endswith("_mm") and isinstance(val, (float, int))}
     center = (g["axis_x"], g["axis_y"])
-    ground = "grounded_shield"
-    wall = g["shield_wall"]
-    rear = g["shield_back_z"]
-    end = g["shield_center_z"] + g["shield_span_z"]/2
-    port = ((g["negative_x_face"]+wall/2, g["port_center_y"], g["port_center_z"]),
-            (wall, g["numerical_port_width"], g["numerical_port_height"]))
-    outer = (g["shield_outer_width"]/2,)*2
-    inner = (g["shield_inner_width"]/2,)*2
+    solids, passages = shielded_plates(g, (value*1e-3 for value in original["ring_z_mm"]))
     repeller = g["repeller_front_z"]
-    solids = [Electrode("shield_wall", ground, rear+wall, end, outer, center, inner, (port,)),
-              Electrode("shield_rear_cap", ground, rear, rear+wall, outer, center),
-              Electrode("repeller", "repeller", repeller-g["repeller_thickness"], repeller,
-                        (g["electrode_width"]/2,)*2, center)]
-    for i, z_mm in enumerate(original["ring_z_mm"], 1):
-        name = f"ring_{i:04d}"
-        z, half = z_mm*1e-3, g["ring_thickness"]/2
-        solids.append(Electrode(name, name, z-half, z+half, (g["electrode_width"]/2,)*2,
-                               center, (g["bore_width"]/2,)*2))
     pulse = case["pulse"]
     start = pulse["time_us"]*1e-6
     end = start + pulse["width_us"]*1e-6
@@ -53,7 +37,7 @@ def historical():
     oa = three_zone(edges_m=(repeller, g["grid1_z"], g["intermediate2_z"], g["grid2_z"]),
                     potentials_v=tuple(voltage[name] for name in
                                        ("repeller", "intermediate_grid_1", "intermediate_grid_2", "exit_grid")),
-                    electrodes=solids, other_potentials_v=voltage,
+                    electrodes=solids, required_bores=passages, other_potentials_v=voltage,
                     center_m=center, half_width_m=g["bore_width"]/2)
 
     tof_design = case["tof"]
@@ -123,8 +107,10 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
                             base_trace=result))
     projection = None
     if pitch_m is not None:
-        from msdesign.adapters.simion.single_reflection import project_sr
-        projection = project_sr(instrument, pitch_m=pitch_m, max_memory_bytes=max_memory_bytes)
+        from msdesign.adapters.simion.grid import project_grid
+        projection = project_grid(instrument.layout.electrode_geometry, drives=instrument.group_drives(),
+                                  required_bores=instrument.required_bores, pitch_m=pitch_m,
+                                  max_memory_bytes=max_memory_bytes)
         print("pitch (m), grid, unsupported groups", pitch_m, projection.nodes.shape, projection.unsupported_groups)
     return instrument, source, result, projection
 

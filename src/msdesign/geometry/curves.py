@@ -7,7 +7,7 @@ from itertools import groupby
 import numpy as np
 from scipy.interpolate import BSpline
 
-from ..physics.quantities import array64, integer, real64
+from ..physics.quantities import array64, integer, real64, vector
 from .placement import scale_factor
 
 
@@ -56,3 +56,145 @@ class BSplineCurve:
     def scaled(self, factor):
         return BSplineCurve(degree=self.degree, knots=self.knots,
                             control_points_m=np.multiply(self.control_points_m, scale_factor(factor)))
+
+
+def _point(values):
+    point = tuple(map(real64, values))
+    if len(point) not in (2, 3):
+        raise ValueError("坐标须为二维或三维")
+    return point
+
+
+def _fraction(value):
+    t = array64(value)
+    if np.any((t < 0) | (t > 1)):
+        raise ValueError("路径参数须在 [0, 1] 内")
+    return t
+
+
+@dataclass(frozen=True)
+class Line:
+    start_m: tuple
+    end_m: tuple
+    parameter_range = (0., 1.)
+
+    def __post_init__(self):
+        a, b = _point(self.start_m), _point(self.end_m)
+        if len(a) != len(b) or a == b:
+            raise ValueError("线段端点须同维且不同")
+        object.__setattr__(self, "start_m", a)
+        object.__setattr__(self, "end_m", b)
+
+    def position_m(self, t):
+        return self.start_m + _fraction(t)[..., None] * np.subtract(self.end_m, self.start_m)
+
+
+@dataclass(frozen=True)
+class Arc:
+    center_m: tuple
+    radius_m: float
+    start_rad: float
+    sweep_rad: float
+    parameter_range = (0., 1.)
+
+    def __post_init__(self):
+        object.__setattr__(self, "center_m", vector(self.center_m, 2))
+        for key in ("radius_m", "start_rad", "sweep_rad"):
+            object.__setattr__(self, key, real64(getattr(self, key)))
+        if self.radius_m <= 0 or not 0 < abs(self.sweep_rad) < 2 * np.pi:
+            raise ValueError("圆弧须有正半径，转角绝对值在 0 和一周之间")
+
+    def position_m(self, t):
+        angle = self.start_rad + _fraction(t) * self.sweep_rad
+        return self.center_m + self.radius_m * np.stack((np.cos(angle), np.sin(angle)), axis=-1)
+
+
+@dataclass(frozen=True)
+class Helix:
+    """Circular helix about local +z. One parameter unit is one turn."""
+    radius_m: float
+    pitch_m: float
+    turns: float
+    handedness: int = 1
+
+    def __post_init__(self):
+        for key in ("radius_m", "pitch_m", "turns"):
+            object.__setattr__(self, key, real64(getattr(self, key)))
+        if min(self.radius_m, self.pitch_m, self.turns) <= 0 or integer(self.handedness) not in (-1, 1):
+            raise ValueError("螺旋尺寸与圈数须为正，旋向为正负一")
+
+    @property
+    def parameter_range(self):
+        return 0., self.turns
+
+    def position_m(self, t):
+        t = array64(t)
+        if np.any((t < 0) | (t > self.turns)):
+            raise ValueError("超出螺旋圈数")
+        angle = self.handedness * 2 * np.pi * t
+        return np.stack((self.radius_m*np.cos(angle), self.radius_m*np.sin(angle), self.pitch_m*t), axis=-1)
+
+
+@dataclass(frozen=True)
+class Polynomial:
+    """Local SI graph with coefficients ordered from constant to highest power."""
+    coefficients: tuple[float, ...]
+    start_m: float
+    stop_m: float
+
+    def __post_init__(self):
+        object.__setattr__(self, "coefficients", tuple(map(real64, self.coefficients)))
+        object.__setattr__(self, "start_m", real64(self.start_m))
+        object.__setattr__(self, "stop_m", real64(self.stop_m))
+        if self.stop_m <= self.start_m or not self.coefficients:
+            raise ValueError("多项式须有升幂系数和非空区间")
+
+    @property
+    def parameter_range(self):
+        return self.start_m, self.stop_m
+
+    def position_m(self, t):
+        x = array64(t)
+        if np.any((x < self.start_m) | (x > self.stop_m)):
+            raise ValueError("多项式参数超出定义域")
+        return np.stack((x, np.polynomial.polynomial.polyval(x, self.coefficients)), axis=-1)
+
+    def scaled(self, factor):
+        ratio = scale_factor(factor)
+        coefficients = tuple(v * ratio**(1-i) for i, v in enumerate(self.coefficients))
+        return Polynomial(coefficients, self.start_m*ratio, self.stop_m*ratio)
+
+    def as_bspline(self):
+        """Change basis to Bernstein on this interval, without fitting."""
+        from math import comb
+        a, (lo, hi) = self.coefficients, self.parameter_range
+        n = max(1, len(a)-1)
+        shifted = [(hi-lo)**j * sum(a[k]*comb(k, j)*lo**(k-j) for k in range(j, len(a))) for j in range(n+1)]
+        points = [(lo + (hi-lo)*i/n, sum(shifted[j]*comb(i, j)/comb(n, j) for j in range(i+1)))
+                  for i in range(n+1)]
+        return BSplineCurve(degree=n, knots=(lo,)*(n+1)+(hi,)*(n+1), control_points_m=points)
+
+
+@dataclass(frozen=True)
+class Path:
+    segments: tuple[Line | Arc | Polynomial | BSplineCurve | Helix, ...]
+
+    def __post_init__(self):
+        segments = tuple(self.segments)
+        if not segments or any(type(s) not in (Line, Arc, Polynomial, BSplineCurve, Helix) for s in segments):
+            raise ValueError("路径须由已定义的曲线组成")
+        for a, b in zip(segments, segments[1:]):
+            if np.linalg.norm(a.position_m(a.parameter_range[1])-b.position_m(b.parameter_range[0])) > 1e-12:
+                raise ValueError("路径段不连续")
+        object.__setattr__(self, "segments", segments)
+
+    @classmethod
+    def polygon(cls, *vertices):
+        return cls(tuple(Line(a, b) for a, b in zip(vertices, vertices[1:] + vertices[:1])))
+
+    def require_loop(self):
+        first, last = self.segments[0], self.segments[-1]
+        a = first.position_m(first.parameter_range[0])
+        b = last.position_m(last.parameter_range[-1])
+        if len(a) != 2 or np.linalg.norm(a-b) > 1e-12:
+            raise ValueError("截面须为二维闭合轮廓")

@@ -1,6 +1,6 @@
 # 正交加速器（OA）
 
-要算给定出生的出口时间和速度，从 [OA 实现](acceleration.py) 选择模型。`two_zone_field` 用两个间距和三个电势构造静态轴向场，可接漂移。`three_zone` 用四个边界、四个电势定义三区，`trace` 接收追踪器和驱动。中间两栅同电势时中段为漂移。实际电极和透明观测面分别定义。
+要算给定出生的出口时间和速度，从 [OA 实现](acceleration.py) 选择模型。`two_zone_field` 用两个间距和三个电势构造静态轴向场，可接漂移。`three_zone` 用四个边界、四个电势定义三区，`trace` 接收追踪器和驱动。中间两栅同电势时中段为漂移。实际电极和透明观测面分别定义。[局部极板](geometry.py) 用 `open_plates` 表达开放结构，`shielded_plates` 表达带侧口的屏蔽结构。两者同时给出必须畅通的孔名，随 `required_bores` 交给三区模型。
 
 三区的轴向边界来自四个面。每段静态场为上游电势减下游电势再除以间距。实体和面使用同名组时电势须一致。改静态电势用 `replace(oa, potentials_v={**oa.potentials_v, "repeller": 101.})`。新对象按需推导 `field`，不接受另填的场值。
 

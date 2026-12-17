@@ -9,8 +9,10 @@
 | 改 GEM、PA、格距、响应电压、区域顺序或排查文件路径 | [电势阵列](potential_arrays.md) |
 | 查 FLY2、Lua 时钟、记录、穿面、原生停止与完成 | [粒子飞行](particle_flight.md) |
 
-GEM 定义离散几何，[prepare.lua](prepare.lua) 准备场，[launch.lua](launch.lua) 组织原生入口。只拿到投影时先查实体是否完整，[单反射投影](single_reflection.py) 只接受平移装配。由装配提供按实例分开的驱动与实验系观测面，适配器只根据实体组分配原生编号。理想栅面缺少实际电边界时保留限制，几何投影不能充当已求解场。
+GEM 定义离散几何，[prepare.lua](prepare.lua) 准备场，[launch.lua](launch.lua) 组织原生入口。[project_grid](grid.py) 接收独立电极集合，按安装位姿把节点反变换到局部系，处理基本体、刚体变换与布尔组合。未提供 `drives` 时只生成几何。提供时按「实例、组名」传入静态或矩形脉冲驱动。缺失实体驱动直接报错，带非零驱动的理想面缺少实际电边界时，保留几何并禁止据此求场。观测面不从投影读取。
 
-[解析几何投影](geometry.py) 中，`plate_gem` 写平板边界，`cylinder_gem` 只接受计算区内、仅平移且无开孔和切除的实心圆杆，返回 GEM 和「实例、组名」到编号的对应。用 [cylinder3d](https://simion.com/info/gem_geometry_file.html) 明列两端中心和半径。这里只生成文本，原生解析和求场另验。外部 CAD 交付按[三维模型交付](../cadquery/README.md)选择 STL，避免把解析几何先转三角网格。
+网格保留同形贯通孔的孔壁节点，齐平的侧开口切除有效范围内的节点。格距过粗使实体消失或不同组共节点时拒绝。对识别出的同轴孔报告中心线空节点数。必须畅通的孔由调用方用 `required_bores` 传入「实例、实体名」，缺失或堵塞即拒绝。中心线抽查不能代替整个孔径、薄壁和斜向开口的离散误差检查。
+
+[解析几何投影](geometry.py) 中，`plate_gem` 写平板边界，`cylinder_gem` 只接受计算区内无开孔或切除的实心圆杆，可任意刚体安装，返回 GEM 和「实例、组名」到编号的对应。用 [cylinder3d](https://simion.com/info/gem_geometry_file.html) 明列两端中心和半径。这里只生成文本，原生解析和求场另验。外部 CAD 交付按[三维模型交付](../cadquery/README.md)选择 STL，避免把解析几何先转三角网格。
 
 准备请求与飞行请求分开。`preparation_key` 看实际几何文本、程序、电压与求解条件。`flight_key` 绑定飞行输入，离线提取的面不改变此处的 Fly。

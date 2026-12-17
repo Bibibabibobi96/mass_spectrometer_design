@@ -10,6 +10,7 @@ import numpy as np
 from ...fields.drive import StaticDrive
 from ...fields.electric import AxialField
 from ...geometry.electrodes import Electrode
+from ...geometry.solids import bore
 from ...geometry.shapes import ObservationPlane
 from ...physics.quantities import array64, real64, vector
 
@@ -50,6 +51,7 @@ class ThreeZone:
     electrodes: tuple[Electrode, ...]
     potentials_v: Mapping[str, float]
     planes: tuple[ObservationPlane, ...]
+    required_bores: tuple[str, ...] = ()
 
     def __post_init__(self):
         planes = tuple(self.planes)
@@ -65,6 +67,12 @@ class ThreeZone:
         object.__setattr__(self, "electrodes", electrodes)
         object.__setattr__(self, "planes", planes)
         object.__setattr__(self, "potentials_v", MappingProxyType(groups))
+
+        names = tuple(self.required_bores)
+        holes = {e.body.name for e in electrodes if bore(e.body.shape) is not None}
+        if not set(names) <= holes:
+            raise ValueError("声明的束流通孔未对应到实体孔")
+        object.__setattr__(self, "required_bores", names)
 
     @cached_property
     def field(self) -> AxialField:
@@ -85,7 +93,7 @@ class ThreeZone:
                      for name in _ZONE_GROUPS)
 
 
-def three_zone(*, edges_m, potentials_v, electrodes=(), center_m=(0., 0.), half_width_m=None,
+def three_zone(*, edges_m, potentials_v, electrodes=(), required_bores=(), center_m=(0., 0.), half_width_m=None,
                other_potentials_v=None):
     """Three absolute axial intervals. Ideal grids are planes; frames may be supplied."""
     widths = None if half_width_m is None else (half_width_m, half_width_m)
@@ -96,4 +104,4 @@ def three_zone(*, edges_m, potentials_v, electrodes=(), center_m=(0., 0.), half_
         if name in groups and real64(groups[name]) != real64(value):
             raise ValueError(f"{name} 的电势定义冲突")
         groups[name] = value
-    return ThreeZone(electrodes, groups, planes)
+    return ThreeZone(electrodes, groups, planes, required_bores)

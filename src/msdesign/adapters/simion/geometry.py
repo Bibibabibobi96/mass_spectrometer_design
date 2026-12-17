@@ -2,6 +2,8 @@
 
 from math import ceil
 
+from ...geometry.electrodes import members
+from ...geometry.solids import Cylinder
 from ...physics.quantities import real64, vector
 
 
@@ -20,23 +22,23 @@ def _grid(extent_m, pitch_m):
     return f"pa_define({shape},planar,none,electrostatic,,{pitch*1000},surface=none)"
 
 
-def cylinder_gem(layout, *, pitch_m, extent_m):
+def cylinder_gem(geometry, *, pitch_m, extent_m):
     """One solid circular rod per body. Never silently omit a bore or cut."""
     extent = vector(extent_m, 3)
     lines = [_grid(extent, pitch_m)]
-    bodies = tuple(layout.translated_electrodes())
+    bodies = members(geometry)
     groups = group_numbers(bodies)
-    for instance, body in bodies:
+    for instance, electrode in bodies:
+        body = electrode.body
+        if type(body.shape) is not Cylinder:
+            raise ValueError(f"{instance}/{body.name} 不是实心圆杆")
         low, high = body.bounds_m
-        if (body.cuts_m or body.inner is not None or isinstance(body.outer, tuple)
-                or min(low) < 0 or any(a > b for a, b in zip(high, extent, strict=True))):
-            raise ValueError("该 GEM 投影只接受区域内无孔无切除的实心圆杆")
-        x, y = body.center_m
-        xy = f"{x*1000:.12g},{y*1000:.12g}"
-        bottom, top = body.z_min_m * 1000, body.z_max_m * 1000
-        group = groups[instance, body.group]
-        lines.append(f"e({group}) {{ fill {{ within {{ cylinder3d({xy},{bottom:.12g},"
-                     f"{xy},{top:.12g},{body.outer*1000:.12g}) }} }} }}")
+        if min(low) < 0 or any(a > b for a, b in zip(high, extent, strict=True)):
+            raise ValueError(f"圆杆 {instance}/{body.name} 超出计算区域")
+        endpoints = body.placement.position([[0, 0, 0], [0, 0, body.shape.length_m]])
+        args = ",".join(f"{value*1000:.12g}" for value in (*endpoints.flat, body.shape.radius_m))
+        group = groups[instance, electrode.group]
+        lines.append(f"e({group}) {{ fill {{ within {{ cylinder3d({args}) }} }} }}")
     return "\n".join(lines)+"\n", groups
 
 

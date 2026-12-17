@@ -154,7 +154,8 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
     from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
     instrument = coaxial_example().layout
-    parameters, bounds = projection(instrument)
+    projected = projection(instrument.electrode_geometry)
+    parameters, bounds = projected
     assert parameters["bodies"] == 10
     assert bounds == pytest.approx((-.032, .032, -.032, .032, -.005, .232))
     assert parameters["b1.shape"] == "Block"
@@ -162,7 +163,7 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
     from msdesign.geometry.placement import Placement
     front = instrument.instances[0]
     other = replace(front, name="second", placement=Placement(translation_m=(.05, 0., .1)))
-    pair, _ = projection(replace(instrument, instances=(front, other)))
+    pair, _ = projection(replace(instrument, instances=(front, other)).electrode_geometry)
     assert pair["b0.group"] != pair["b2.group"]
     assert pair["b2.x"] == .05 and pair["b2.z"] == pytest.approx(.099)
     bin_dir = tmp_path / "bin"
@@ -174,11 +175,11 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
     assert Path(command[1]).name == "GeometryRun.java"
     assert ".sol(" not in Path(command[1]).read_text()
     bytecode.touch()
-    batch = geometry_run(bin_dir, bytecode, tmp_path / "build", instrument)
+    batch = geometry_run(bin_dir, bytecode, tmp_path / "build", projected)
     assert "operation=geometry-build" in (batch.cwd / "input.properties").read_text()
     assert batch.model.name == "geometry.mph"
     batch.model.write_bytes(b"fixture")
-    reopen = geometry_run(bin_dir, bytecode, tmp_path / "read", instrument, input_model=batch.model)
+    reopen = geometry_run(bin_dir, bytecode, tmp_path / "read", projected, input_model=batch.model)
     assert (reopen.cwd / "input.mph").read_bytes() == batch.model.read_bytes()
     assert "operation=geometry-read" in (reopen.cwd / "input.properties").read_text()
     with reopen.result.open("w", newline="") as stream:
@@ -191,20 +192,25 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
             members = " ".join(str(j + 1) for j in range(10) if parameters[f"b{j}.group"] == group)
             volume = _expected_volume(parameters, f"b{i}.") if i != 1 else 4e-8
             writer.writerow([f"body{i}", parameters[f"b{i}.name"], group, i + 1, volume, members])
-    assert verify_geometry(reopen.result, instrument)["domains"] == 10
+    assert verify_geometry(reopen.result, projected)["domains"] == 10
     part = instrument.instances[0]
     oa = part.component
-    changed = replace(oa, electrodes=(oa.electrodes[0], replace(oa.electrodes[1], inner=(.002, .002))))
+    from msdesign.geometry.solids import Box, bored
+    plate, ring = oa.electrodes
+    base = ring.body.shape.base
+    altered = bored(base, Box(.004, .004, base.length_m))
+    changed = replace(oa, electrodes=(plate, replace(ring, body=replace(ring.body, shape=altered))))
+    replacement = replace(instrument, instances=(replace(part, component=changed), *instrument.instances[1:]))
     with pytest.raises(ValueError, match="volume"):
-        verify_geometry(reopen.result, replace(instrument, instances=(replace(part, component=changed), *instrument.instances[1:])))
+        verify_geometry(reopen.result, projection(replacement.electrode_geometry))
     content = reopen.result.read_text()
     reopen.result.write_text(content.replace("body1,i2_oa_ring1,i2_oa_intermediate_grid_1,2,4e-08,2",
                                               "body1,i2_oa_ring1,i2_oa_intermediate_grid_1,2,4e-08,1"))
     with pytest.raises(ValueError, match="potential-group"):
-        verify_geometry(reopen.result, instrument)
+        verify_geometry(reopen.result, projected)
     reopen.result.write_text(reopen.result.read_text().replace("m,10", "m,9"))
     with pytest.raises(ValueError, match="domain count"):
-        verify_geometry(reopen.result, instrument)
+        verify_geometry(reopen.result, projected)
 
 
 def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):

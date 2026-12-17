@@ -8,7 +8,9 @@ from types import MappingProxyType
 import numpy as np
 
 from ...fields.electric import AxialField
-from ...geometry.electrodes import Electrode
+from ...geometry.electrodes import Body, Electrode
+from ...geometry.placement import Placement
+from ...geometry.solids import Cylinder, bored
 from ...geometry.shapes import ObservationPlane
 from ...physics.quantities import integer, real64, vector
 
@@ -84,6 +86,10 @@ class Reflectron:
                     or self.shield_gap_m < 0 or self.shield_back_z_m + self.shield_cap_m >= self._shield_end):
                 raise ValueError("屏蔽须有正半径、壁厚、端盖厚度、轴向跨度及非负间隔")
 
+    @property
+    def required_bores(self):
+        return tuple(name for name, *_ in self._rings()) if self.ring_radius_m is not None else ()
+
     @cached_property
     def _edges(self):
         edges = self.entrance_z_m + np.cumsum((0., self.drift_m, *self.stages_m))
@@ -132,7 +138,11 @@ class Reflectron:
         solids = []
 
         def solid(name, low, high, radius, *, group=None, inner=None, center=self.center_m):
-            solids.append(Electrode(name, group or name, low, high, radius, center, inner))
+            shape = Cylinder(radius, high-low)
+            if inner is not None:
+                shape = bored(shape, Cylinder(inner, high-low))
+            body = Body(name, shape, Placement(translation_m=(*center, low)))
+            solids.append(Electrode(body, group or name))
 
         if self.ring_radius_m is not None:
             thickness = self.ring_thickness_m

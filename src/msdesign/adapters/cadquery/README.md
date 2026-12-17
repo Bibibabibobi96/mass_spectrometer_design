@@ -14,14 +14,14 @@
 
 ## 导出和重开
 
-安装可选依赖 `python -m pip install ".[cad]"`。公共输入用 m，导出坐标数值用 mm。单件传 `Instance("rf", rods)` 得局部位置，传已有安装实例保留其位姿，传 `Layout` 得整机。要求各实例提供可投影的 `electrodes`。选择已存在的仓外父目录和未占用的目标名。
+安装可选依赖 `python -m pip install ".[cad]"`。公共输入用 m，导出坐标数值用 mm。只接收[独立电极集合](../../geometry/README.md#电极与投影)。选择已存在的仓外父目录和未占用的目标名。
 
 ```python
 from pathlib import Path
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 from msdesign.adapters.cadquery import export_step
-layout = coaxial_example().layout
-export_step(layout, Path.home() / "oa_sr", mode="package")
+geometry = coaxial_example().layout.electrode_geometry
+export_step(geometry, Path.home() / "oa_sr", mode="package")
 ```
 
 导出拒绝无效体、多体共用一个标识及体积干涉。另开进程从原始参数重建设计，重读交付物。
@@ -30,12 +30,14 @@ export_step(layout, Path.home() / "oa_sr", mode="package")
 from pathlib import Path
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 from msdesign.adapters.cadquery import cold_read, geometry_relations
-layout = coaxial_example().layout
-solids = cold_read(Path.home() / "oa_sr", layout)
+geometry = coaxial_example().layout.electrode_geometry
+solids = cold_read(Path.home() / "oa_sr", geometry)
 print(len(solids), geometry_relations(solids, cross_instance_only=False))
 ```
 
-按完整层级名匹配，再核位置、体积和形状双向差。目录还检查索引和分件。索引给出单位、坐标约定、原始实例与实体名、STEP 路径、电势组及可选文件名。`scope` 为 `solid_electrodes_only`，不包含工况、实际电压或求解结果。螺旋灯丝需要扫掠造型，`export_electron_gun_step` 和 `cold_read_electron_gun` 沿用相同交付规则，另核手性与通孔。
+按完整层级名匹配，再核位置、体积和形状双向差。目录还检查索引和分件。索引给出单位、坐标约定、原始实例与实体名、STEP 路径、电势组及可选文件名。`scope` 为 `solid_electrodes_only`，不包含工况、实际电压或求解结果。螺旋灯丝同样走此入口，另核手性与通孔。
+
+[构造实体](solids.py) 时，样条直接传控制点、次数、节点和重数。外部固定实体须在导出和读回时同时提供 `sources={(source_id, version): step_path}`。由调用方先核实来源版本、单位和坐标，适配器按完整成员路径匹配，保留文件中的安装变换，同次构造按需读取一次。此映射不能证明任意文件符合该版本。
 
 `geometry_relations` 默认只查跨实例关系，传 `False` 同查内部。输出依次为干涉、接触、最小正间隙及对应实体。CadQuery 2.8 的示例文件头为 STEP AP214。独立进程重读旋转平移后的 OA 单反射示例总装与分件，匹配 10 个实体、2 处接触，无体积干涉，最小正间隙 3 mm。接触是否允许取决于装配与电气条件。重读容差不代表加工公差。
 
@@ -43,6 +45,6 @@ print(len(solids), geometry_relations(solids, cross_instance_only=False))
 
 - **机械设计**　用 [SOLIDWORKS 支持的 STEP](https://help.solidworks.com/2026/english/solidworks/sldworks/c_import_export_file_information.htm) 核对单位、基准、安装方向、孔和间隙。需要持续改型时在机械端维护原生零件、装配、配合和图纸。不能假定 STEP 传递了参数历史、材料、公差及可制造性。若导入有缺陷且有可靠的直接导出器，可另验 [Parasolid](https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_Parasolid_Files.htm)。本入口未输出该格式。
 - **COMSOL**　有相应 CAD 导入许可时，按[官方导入说明](https://doc.comsol.com/6.4/doc/com.comsol.help.cad/cad_ug_cad_import_repair_defeaturing.5.05.html)启用单独对象选择。按名称、位置和孔径核对修复及最终建域后的对象和边界，再按组绑定工况。不能依赖易变的域号、颜色或导入顺序。内部已有直接几何投影的计算无需绕经 STEP。
-- **SIMION**　已有 GEM 或 PA 优先沿用。确需 [SL Tools 导入](https://mail.simion.com/info/sltools_stl.html) 时，另调 `export_simion_stl(layout, directory, deflection_m=…, angle_rad=…)`，从安装后的实体直接生成每电极一份二进制 STL 和独立索引。用 `electrode-%.stl` 批量导入。各文件使用同一原点、方向和 mm 尺度，STL 本身不声明单位。文件编号用来区分电极，按索引重新绑定实际电势组和驱动。按最薄壁、最小间隙及 PA 格距选弦偏差和角偏差，再核网格化后的连通、孔和间隙。该入口只处理通用实体电极，不含理想电边界，不生成 PA。
+- **SIMION**　已有 GEM 或 PA 优先沿用。确需 [SL Tools 导入](https://mail.simion.com/info/sltools_stl.html) 时，另调 `export_simion_stl(geometry, directory, deflection_m=…, angle_rad=…)`，从安装后的实体直接生成每电极一份二进制 STL 和独立索引。用 `electrode-%.stl` 批量导入。各文件使用同一原点、方向和 mm 尺度，STL 本身不声明单位。文件编号用来区分电极，按索引重新绑定实际电势组和驱动。按最薄壁、最小间隙及 PA 格距选弦偏差和角偏差，再核网格化后的连通、孔和间隙。该入口只处理通用实体电极，不含理想电边界，不生成 PA。
 
 已离线核对双四极杆总装、分件、组对应及 STL 顶点范围。三款商业软件对这些新文件的实际导入、选择与求解均待验。

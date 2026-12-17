@@ -1,52 +1,64 @@
-"""COMSOL geometry-only projection of translated SI extruded electrodes."""
+"""COMSOL geometry-only projection of placed SI electrodes."""
 
 import csv
 import math
 from pathlib import Path
 import re
 
+from scipy.spatial.transform import Rotation
+
+from ...geometry.electrodes import members
+from ...geometry.solids import Box, Cylinder, EllipticCylinder, Frustum, Boolean, Moved, bore, half_widths
 from .batch import _batch
 
 
-def projection(layout):
-    settings = {}
-    bounds = []
-    for instance, body in layout.translated_electrodes():
-        if not all(re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (instance, body.name, body.group)):
+def projection(geometry):
+    settings, bounds = {}, []
+    kinds = {Box: "Block", Cylinder: "Cylinder", EllipticCylinder: "ECone", Frustum: "Cone"}
+    for i, (instance, electrode) in enumerate(members(geometry)):
+        body = electrode.body
+        if not all(re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (instance, body.name, electrode.group)):
             raise ValueError("Native geometry requires ASCII identifiers.")
-        # A length prefix keeps (a, b__c) and (a__b, c) distinct.
         stem = f"i{len(instance)}_{instance}_"
-        prefix = f"b{len(bounds)}."
-        x, y = body.center_m
-        z, h = body.z_min_m, body.z_max_m - body.z_min_m
-        rectangular = isinstance(body.outer, tuple)
-        rx, ry = body.half_widths_m
-        settings.update({prefix + key: value for key, value in {
-            "name": stem + body.name, "group": stem + body.group, "x": x, "y": y, "z": z, "h": h,
-            "shape": "Block" if rectangular else "Cylinder", "rx": rx, "ry": ry,
-            "cuts": len(body.cuts_m), "bore": int(body.inner is not None),
-        }.items()})
-        if body.inner is not None:
-            ix, iy = body.inner if rectangular else (body.inner, body.inner)
-            settings[prefix + "ix"] = ix
-            settings[prefix + "iy"] = iy
-        for index, (center, size) in enumerate(body.cuts_m):
-            for axis, c, length in zip("xyz", center, size, strict=True):
-                settings[f"{prefix}cut{index}.p{axis}"] = c - length / 2
-                settings[f"{prefix}cut{index}.s{axis}"] = length
-        low, high = body.bounds_m
-        bounds.append((*low, *high))
-    if not bounds:
-        raise ValueError("At least one electrode is required.")
+        prefix = f"b{i}."
+        shape = body.shape
+        hole = bore(shape)
+        cuts = ()
+        if isinstance(shape, Boolean) and shape.operation == "difference":
+            cuts, shape = shape.tools[int(hole is not None):], shape.base
+        if type(shape) not in kinds or any(type(c) is not Moved or type(c.shape) is not Box for c in cuts):
+            raise ValueError(f"{instance}/{body.name} 超出 COMSOL 直接投影范围，请核对精确 CAD 导入")
+        rx, ry = (shape.bottom_m, shape.top_m) if isinstance(shape, Frustum) else half_widths(shape)
+        pose = body.placement
+        rv = Rotation.from_matrix(pose.rotation.copy()).as_rotvec()
+        angle = math.hypot(*rv)
+        x, y, z = pose.translation_m
+        values = dict(name=stem+body.name, group=stem+electrode.group, x=x, y=y, z=z,
+                      shape=kinds[type(shape)], rx=rx, ry=ry, h=shape.length_m, angle=math.degrees(angle),
+                      cuts=len(cuts), bore=int(hole is not None))
+        if angle:
+            values.update(zip(("ax", "ay", "az"), rv/angle, strict=True))
+        if hole:
+            values["ix"], values["iy"] = half_widths(hole)
+        for j, cut in enumerate(cuts):
+            cx, cy, cz = cut.placement.require_translation()
+            b = cut.shape
+            pos = x+cx-b.width_m/2, y+cy-b.depth_m/2, z+cz
+            for axis, point, size in zip("xyz", pos, (b.width_m, b.depth_m, b.length_m), strict=True):
+                values[f"cut{j}.p{axis}"] = point
+                values[f"cut{j}.s{axis}"] = size
+        settings.update({prefix + key: value for key, value in values.items()})
+        bounds.append(body.bounds_m)
     settings["bodies"] = len(bounds)
-    exterior = tuple(v for axis in range(3) for v in (min(b[axis] for b in bounds), max(b[axis+3] for b in bounds)))
+    exterior = tuple(float(v) for axis in range(3) for v in
+                     (min(lo[axis] for lo, _ in bounds), max(hi[axis] for _, hi in bounds)))
     return settings, exterior
 
 
-def geometry_run(bin_dir, bytecode, work, layout, *, input_model=None, input_identity=None,
-                 fingerprint_model=None, projected=None):
+def geometry_run(bin_dir, bytecode, work, projected, *, input_model=None, input_identity=None,
+                 fingerprint_model=None):
     if input_model is None:
-        values, _ = projected or projection(layout)
+        values, _ = projected
         settings = dict(values, operation="geometry-build")
     else:
         settings = {"operation": "geometry-read"}
@@ -54,8 +66,8 @@ def geometry_run(bin_dir, bytecode, work, layout, *, input_model=None, input_ide
                   input_model=input_model, input_identity=input_identity, fingerprint_model=fingerprint_model)
 
 
-def verify_geometry(path: Path, layout, *, atol_m=1e-8, projected=None):
-    settings, exterior = projected or projection(layout)
+def verify_geometry(path: Path, projected, *, atol_m=1e-8):
+    settings, exterior = projected
     if not math.isfinite(atol_m) or atol_m < 0:
         raise ValueError("Geometry comparison tolerance must be finite and nonnegative.")
     with path.open(newline="", encoding="utf-8") as file:
@@ -101,10 +113,12 @@ def verify_geometry(path: Path, layout, *, atol_m=1e-8, projected=None):
 def _expected_volume(settings, prefix):
     p = lambda key: settings[prefix + key]
     h = p("h")
-    if p("shape") == "Cylinder":
+    if p("shape") == "Cone":
+        return None if p("cuts") else math.pi*h*(p("rx")**2 + p("rx")*p("ry") + p("ry")**2)/3
+    if p("shape") in ("Cylinder", "ECone"):
         if p("cuts"):
             return None
-        return math.pi * h * (p("rx") ** 2 - (p("ix") ** 2 if p("bore") else 0))
+        return math.pi * h * (p("rx")*p("ry") - (p("ix")*p("iy") if p("bore") else 0))
     x, y, z = (p(axis) for axis in "xyz")
     rx, ry = p("rx"), p("ry")
     bounds = ((x-rx, x+rx), (y-ry, y+ry), (z, z+h))

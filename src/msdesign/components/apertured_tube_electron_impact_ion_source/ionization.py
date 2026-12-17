@@ -7,7 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from ...geometry.electrodes import Electrode
+from ...geometry.electrodes import Body, Electrode
+from ...geometry.placement import Placement
+from ...geometry.solids import Cylinder, bored
 from ...particles.release import ParticleRelease, id64, ids
 from ...particles.sampling import particle_rngs
 from ...physics.quantities import boolean, real64, vector
@@ -66,10 +68,10 @@ class AperturedTube:
 
     @property
     def electrodes(self):
-        spans = (("cathode", -self.thickness_m, 0.0),
-                 ("anode", self.length_m, self.length_m + self.thickness_m))
-        return tuple(Electrode(name, name, low, high, self.bore_radius_m, inner=self.aperture_radius_m)
-                     for name, low, high in spans)
+        plate = bored(Cylinder(self.bore_radius_m, self.thickness_m),
+                      Cylinder(self.aperture_radius_m, self.thickness_m))
+        return tuple(Electrode(Body(name, plate, Placement(translation_m=(0., 0., z))), name)
+                     for name, z in (("cathode", -self.thickness_m), ("anode", self.length_m)))
 
     def first_event_probability(self, length_m=None):
         """Ideal straight path with constant gas and continually eligible energy."""
@@ -100,7 +102,7 @@ class AperturedTube:
             "species": asdict(electron()),
             "release_velocity_m_s": [0.0, 0.0, self.release_speed_m_s],
             "initial_energy_j": self.initial_energy_j,
-            "selections": {"electrodes": [e.name for e in self.electrodes], "release": "axial_cylinder",
+            "selections": {"electrodes": [e.body.name for e in self.electrodes], "release": "axial_cylinder",
                            "collision_region": "bore", "collector": "axial_capture_plane"},
             "process": {"primary": True, "secondary_electron": False, "ionized_particle": False,
                         "count_collisions": True, "count_ionizations": True,

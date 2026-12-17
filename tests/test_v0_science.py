@@ -30,6 +30,14 @@ def test_physical_inputs_are_promoted_before_arithmetic_and_ids_stay_exact():
     species = physics.ion(np.float32(100), np.int32(-1))
     assert species == physics.ion(100, -1)
     assert type(species.charge_to_mass_c_kg) is float
+
+    class DesignSpecies(physics.Species):
+        @property
+        def charge_to_mass_c_kg(self):
+            return 0.  # Same stored mass and charge, different dynamics.
+
+    with pytest.raises(TypeError, match="Species"):
+        source(DesignSpecies(species.kind, species.mass_kg, species.charge_c))
     for bad in (True, np.bool_(True), "100", 100j, np.nan, np.inf):
         with pytest.raises(ValueError):
             physics.ion(bad, 1)
@@ -215,8 +223,12 @@ def test_parquet_offline(tmp_path, monkeypatch):
         read_observations(data, source=other)
     code = """
 import sys
+for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.adapters', 'research', 'cadquery'):
+    sys.modules[package] = None
 sys.modules['msdesign.tracing.reference'] = None
 sys.modules['scipy.integrate'] = None
+from msdesign.particles import particle_rng
+assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
 from msdesign.store import read_observations
 from msdesign.analysis.beam import transmission
 print(transmission(*read_observations(sys.argv[1])))

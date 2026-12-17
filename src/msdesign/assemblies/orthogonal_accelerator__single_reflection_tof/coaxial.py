@@ -3,7 +3,7 @@
 from ...components.orthogonal_accelerator.acceleration import three_zone
 from ...components.single_reflection_tof.ion_mirror import Reflectron
 from ...fields.drive import PulseDrive
-from ...geometry.electrodes import Electrode
+from ...components.orthogonal_accelerator.geometry import open_plates
 from ...physics.quantities import vector
 from .instrument import assemble
 
@@ -15,12 +15,12 @@ def coaxial_example(*, potentials_v=(100., 70., 30., 0.), pulse_start_s=2e-6,
     """Build the example instrument without a particle source. Detector coordinates are TOF-local."""
     oa_edges_m = vector(oa_edges_m, 4)
     repeller_z, first_grid_z, _, exit_z = oa_edges_m
+    half_width_m = .004
+    plates, passages = open_plates(repeller_z, first_grid_z, aperture_m=2*half_width_m)
     oa = three_zone(
         edges_m=oa_edges_m, potentials_v=potentials_v,
-        electrodes=(Electrode("repeller", "repeller", repeller_z-.001, repeller_z, (.006, .006)),
-                    Electrode("ring1", "intermediate_grid_1", first_grid_z, first_grid_z+.0005, (.006, .006),
-                              inner=(.004, .004))),
-        half_width_m=.004)
+        electrodes=plates, required_bores=passages,
+        half_width_m=half_width_m)
     tof = Reflectron(
         entrance_z_m=exit_z, drift_m=drift_m, stages_m=(.1,), endpoint_voltages_v=mirror_potentials_v,
         bore_radius_m=.015, ring_radius_m=.02, ring_thickness_m=.001, ring_counts=(3,),

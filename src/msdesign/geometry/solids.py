@@ -1,0 +1,233 @@
+"""Local SI solids. Base centres lie at z=0. Only explicit placements change frames."""
+from dataclasses import dataclass
+
+import numpy as np
+
+from ..physics.quantities import real64
+from .curves import Path
+from .placement import Placement
+
+
+def _positive(owner, *names):
+    for name in names:
+        value = real64(getattr(owner, name))
+        if value <= 0:
+            raise ValueError("形体尺寸须为正")
+        object.__setattr__(owner, name, value)
+
+
+@dataclass(frozen=True)
+class Box:
+    width_m: float
+    depth_m: float
+    length_m: float
+
+    def __post_init__(self):
+        _positive(self, "width_m", "depth_m", "length_m")
+
+
+@dataclass(frozen=True)
+class Cylinder:
+    radius_m: float
+    length_m: float
+
+    def __post_init__(self):
+        _positive(self, "radius_m", "length_m")
+
+
+@dataclass(frozen=True)
+class EllipticCylinder:
+    x_radius_m: float
+    y_radius_m: float
+    length_m: float
+
+    def __post_init__(self):
+        _positive(self, "x_radius_m", "y_radius_m", "length_m")
+
+
+@dataclass(frozen=True)
+class Frustum:
+    bottom_m: float
+    top_m: float
+    length_m: float
+
+    def __post_init__(self):
+        _positive(self, "bottom_m", "top_m", "length_m")
+        if self.bottom_m == self.top_m:
+            raise ValueError("等半径使用圆柱")
+
+
+@dataclass(frozen=True)
+class Extrude:
+    profile: Path
+    length_m: float
+
+    def __post_init__(self):
+        _positive(self, "length_m")
+        if type(self.profile) is not Path:
+            raise TypeError("拉伸截面须为公共路径")
+        self.profile.require_loop()
+
+
+@dataclass(frozen=True)
+class Revolve:
+    profile: Path  # (radius, z), full turn about local z
+
+    def __post_init__(self):
+        if type(self.profile) is not Path:
+            raise TypeError("旋转截面须为公共路径")
+        self.profile.require_loop()
+
+
+@dataclass(frozen=True)
+class Sweep:
+    path: Path
+    radius_m: float  # circular section normal to the tangent
+
+    def __post_init__(self):
+        _positive(self, "radius_m")
+        if type(self.path) is not Path:
+            raise TypeError("扫掠中心线须为公共路径")
+        first = self.path.segments[0]
+        if len(first.position_m(first.parameter_range[0])) != 3:
+            raise ValueError("扫掠中心线须为三维")
+
+
+@dataclass(frozen=True)
+class ExactSolid:
+    """Immutable external part, in its declared local frame. No file I/O here."""
+    source_id: str
+    version: str
+    member: str
+
+    def __post_init__(self):
+        for value in (self.source_id, self.version, self.member):
+            if type(value) is not str or not value.strip():
+                raise ValueError("外部精确实体须给出来源、版本和成员")
+
+
+@dataclass(frozen=True)
+class Moved:
+    shape: "Solid"
+    placement: Placement
+
+    def __post_init__(self):
+        require_solid(self.shape)
+        if type(self.placement) is not Placement:
+            raise TypeError("形体变换须为刚体位姿")
+
+
+@dataclass(frozen=True)
+class Boolean:
+    operation: str
+    base: "Solid"
+    tools: tuple["Solid", ...]
+
+    def __post_init__(self):
+        object.__setattr__(self, "tools", tuple(self.tools))
+        if type(self.operation) is not str or self.operation not in ("difference", "union", "intersection") or not self.tools:
+            raise ValueError("布尔运算需要操作及非空工具")
+        for shape in (self.base, *self.tools):
+            require_solid(shape)
+
+
+Solid = Box | Cylinder | EllipticCylinder | Frustum | Extrude | Revolve | Sweep | ExactSolid | Moved | Boolean
+
+
+def require_solid(shape):
+    if type(shape) not in Solid.__args__:
+        raise TypeError("需要通用实体定义")
+
+
+def half_widths(shape):
+    if isinstance(shape, Box):
+        return shape.width_m / 2, shape.depth_m / 2
+    if isinstance(shape, Cylinder):
+        return shape.radius_m, shape.radius_m
+    if isinstance(shape, EllipticCylinder):
+        return shape.x_radius_m, shape.y_radius_m
+    raise ValueError(f"{type(shape).__name__} 无固定截面")
+
+
+def bored(outer, inner):
+    """Through bore sharing the base centre and axis."""
+    if (type(outer) is not type(inner) or outer.length_m != inner.length_m
+            or any(i >= o for i, o in zip(half_widths(inner), half_widths(outer)))):
+        raise ValueError("同形通孔须严格小于外截面且贯穿全长")
+    return Boolean("difference", outer, (inner,))
+
+
+def bore(shape):
+    """Recognize the coaxial through cut, independently of names and grouping."""
+    if isinstance(shape, Boolean) and shape.operation == "difference":
+        hole = shape.tools[0]
+        if (isinstance(hole, (Box, Cylinder, EllipticCylinder)) and type(hole) is type(shape.base)
+                and hole.length_m == shape.base.length_m):
+            return hole
+    return None
+
+
+def bounds_m(shape, pose):
+    """World axis-aligned envelope. For booleans this is a conservative box."""
+    if isinstance(shape, Moved):
+        return bounds_m(shape.shape, pose.compose(shape.placement))
+    if isinstance(shape, Boolean):
+        base = bounds_m(shape.base, pose)
+        if shape.operation == "difference":
+            return base
+        boxes = np.asarray([base, *(bounds_m(t, pose) for t in shape.tools)])
+        if shape.operation == "union":
+            return boxes[:, 0].min(axis=0), boxes[:, 1].max(axis=0)
+        return boxes[:, 0].max(axis=0), boxes[:, 1].min(axis=0)
+    if not isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum)):
+        raise ValueError(f"{type(shape).__name__} 的包络需使用精确造型内核")
+    u, v, w = pose.rotation.T
+    bottom = pose.translation_m
+    top = bottom + w * shape.length_m
+    if isinstance(shape, Frustum):
+        radial = np.hypot(u, v)
+        a, b = radial * shape.bottom_m, radial * shape.top_m
+    else:
+        rx, ry = half_widths(shape)
+        a = b = (np.abs(rx*u) + np.abs(ry*v) if isinstance(shape, Box) else np.hypot(rx*u, ry*v))
+    return np.minimum(bottom-a, top-b), np.maximum(bottom+a, top+b)
+
+
+def local_xyz(pose, x, y, z):
+    """Inverse transform of sparse grid axes or single points."""
+    values = tuple(q-d for q, d in zip((x, y, z), pose.translation_m))
+    return tuple(sum(c*q for c, q in zip(axis, values) if c) for axis in pose.rotation.T)
+
+
+def inside(shape, x, y, z, *, tolerance_m=None):
+    """Strict interior by default. A nonnegative tolerance includes grid boundary nodes."""
+    if isinstance(shape, Moved):
+        return inside(shape.shape, *local_xyz(shape.placement, x, y, z), tolerance_m=tolerance_m)
+    if isinstance(shape, Boolean):
+        result = inside(shape.base, x, y, z, tolerance_m=tolerance_m)
+        for tool in shape.tools:
+            if shape.operation == "difference":
+                # Preserve the bore wall on the grid, but clear both ends of a flush cut.
+                if tool is bore(shape):
+                    remove = inside(tool, x, y, tool.length_m/2, tolerance_m=-(tolerance_m or 0.))
+                else:
+                    remove = inside(tool, x, y, z, tolerance_m=tolerance_m or 0.)
+                result = result & np.logical_not(remove)
+            else:
+                other = inside(tool, x, y, z, tolerance_m=tolerance_m)
+                result = result | other if shape.operation == "union" else result & other
+        return result
+    tol = 0. if tolerance_m is None else tolerance_m
+    if isinstance(shape, Box):
+        radial = np.maximum(abs(x)-shape.width_m/2, abs(y)-shape.depth_m/2)
+    elif isinstance(shape, EllipticCylinder):
+        radial = (np.hypot(x/shape.x_radius_m, y/shape.y_radius_m)-1)*min(shape.x_radius_m, shape.y_radius_m)
+    elif isinstance(shape, (Cylinder, Frustum)):
+        radius = (shape.radius_m if isinstance(shape, Cylinder) else
+                  shape.bottom_m + (shape.top_m-shape.bottom_m)*z/shape.length_m)
+        radial = np.hypot(x, y)-radius
+    else:
+        raise ValueError(f"{type(shape).__name__} 的空间查询需使用精确造型内核")
+    if tolerance_m is None:
+        return (radial < 0) & (z > 0) & (z < shape.length_m)
+    return (radial <= tol) & (z >= -tol) & (z <= shape.length_m+tol)

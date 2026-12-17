@@ -146,7 +146,7 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
         raise ValueError("四极圆杆须位于求场区域内")
     pose = Placement(translation_m=(center_m, center_m, 0.))
     layout = Layout("rf", (Instance("rf_quad", geometry, pose),))
-    gem, groups = cylinder_gem(layout, pitch_m=pitch_m,
+    gem, groups = cylinder_gem(layout.electrode_geometry, pitch_m=pitch_m,
                                extent_m=(2*center_m, 2*center_m, geometry.rod_z_max_m+.002))
     if exit_plane is None:
         exit_plane = ObservationPlane.axial("rod_exit", geometry.rod_z_max_m-.0001, instance="rf_quad",

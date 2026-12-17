@@ -61,7 +61,9 @@ public final class GeometryRun {
             double h = number(p, prefix + "h");
             int bore = Integer.parseInt(p.getProperty(prefix + "bore"));
             int cuts = Integer.parseInt(p.getProperty(prefix + "cuts"));
-            String outer = bore + cuts == 0 ? body : "outer" + i;
+            double angle = number(p, prefix + "angle");
+            String local = angle == 0 ? body : "local" + i;
+            String outer = bore + cuts == 0 ? local : "outer" + i;
             profile(geom, outer, shape, x, y, z, h, number(p, prefix + "rx"), number(p, prefix + "ry"));
             if (bore + cuts > 0) {
                 String[] tools = new String[bore + cuts];
@@ -80,9 +82,19 @@ public final class GeometryRun {
                     cut.set("pos", new double[]{number(p, c + "px"), number(p, c + "py"), number(p, c + "pz")});
                     cut.set("size", new double[]{number(p, c + "sx"), number(p, c + "sy"), number(p, c + "sz")});
                 }
-                geom.create(body, "Difference");
-                geom.feature(body).selection("input").set(outer);
-                geom.feature(body).selection("input2").set(tools);
+                geom.create(local, "Difference");
+                geom.feature(local).selection("input").set(outer);
+                geom.feature(local).selection("input2").set(tools);
+            }
+            if (angle != 0) {
+                geom.create(body, "Rotate");
+                GeomFeature rotation = geom.feature(body);
+                rotation.selection("input").set(local);
+                rotation.set("pos", new double[]{x, y, z});
+                rotation.set("axistype", "cartesian");
+                rotation.set("axis", new double[]{number(p, prefix + "ax"), number(p, prefix + "ay"),
+                                                   number(p, prefix + "az")});
+                rotation.set("rot", angle);
             }
             String group = p.getProperty(prefix + "group");
             String groupTag = "group_" + group;
@@ -105,7 +117,16 @@ public final class GeometryRun {
                                 double z, double h, double rx, double ry) {
         geom.create(tag, shape);
         GeomFeature feature = geom.feature(tag);
-        if ("Cylinder".equals(shape)) {
+        if ("ECone".equals(shape)) {
+            feature.set("pos", new double[]{x, y, z});
+            feature.set("semiaxes", new double[]{rx, ry});
+            feature.set("rat", 1.0);
+            feature.set("h", h);
+        } else if ("Cylinder".equals(shape) || "Cone".equals(shape)) {
+            if ("Cone".equals(shape)) {
+                feature.set("specifytop", "radius");
+                feature.set("rtop", ry);
+            }
             feature.set("pos", new double[]{x, y, z});
             feature.set("r", rx);
             feature.set("h", h);
