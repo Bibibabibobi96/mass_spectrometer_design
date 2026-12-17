@@ -9,7 +9,7 @@ from msdesign.tracing.axial_exact import trace_axial
 from msdesign.analysis.beam import transmission
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import assemble, arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import three_zone
-from msdesign.components.single_reflection_tof import reflectron
+from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.fields.drive import PulseDrive
 from msdesign.geometry.electrodes import Electrode
 from msdesign.particles import particle_release
@@ -61,8 +61,8 @@ def historical():
     v = tof_design["electrodes_v"]
     c = tof_design["coordinate_convention"]
     n = tof_design["rings"]
-    tof = reflectron(drift_m=t["L_flight"], stages_m=(t["L_stage1"], t["L_stage2"]),
-                     potentials_v=(v["entgrid"], v["midgrid"], v["backplate"]),
+    tof = Reflectron(drift_m=t["L_flight"], stages_m=(t["L_stage1"], t["L_stage2"]),
+                     endpoint_voltages_v=(v["entgrid"], v["midgrid"], v["backplate"]),
                      center_m=tuple(value*1e-3 for value in c["reflectron_axis"]),
                      bore_radius_m=t["bore_r"], ring_radius_m=t["ring_outer_r"],
                      ring_thickness_m=t["ring_thickness"], ring_counts=(n["stage1_count"], n["stage2_count"]),

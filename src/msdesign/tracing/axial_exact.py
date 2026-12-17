@@ -8,6 +8,8 @@ import numpy as np
 
 from ..fields.drive import PulseDrive, StaticDrive
 from ..fields.electric import AxialField
+from ..physics.quantities import boolean, integer, real64
+from .axial_boundary import launch_zone
 from .observations import Observation, resolve_plane_index
 from .terminal import TerminalReason
 
@@ -48,14 +50,14 @@ class AxialTrace:
 
     def require_conditions(self, field, *, planes, voltage_drives, stop_s, backplate, stop_on):
         """Compare the actual propagation inputs, without reading any trajectory points."""
-        if self.stop_s != stop_s:
+        if self.stop_s != real64(stop_s):
             raise ValueError("轴向追踪的实验截止时刻不符")
         if self.voltage_drives != voltage_drives:
             raise ValueError("轴向追踪的电压驱动不符")
         if (not np.array_equal(self.field.edges_m, field.edges_m)
                 or not np.array_equal(self.field.ez_v_m, field.ez_v_m)):
             raise ValueError("轴向追踪的场段或电场不符")
-        if (self.observation.planes != planes or self.backplate != backplate
+        if (self.observation.planes != planes or self.backplate != boolean(backplate)
                 or self.stop_key != _stop_key(planes, stop_on)):
             raise ValueError("轴向追踪的观测面或停止条件不符")
 
@@ -64,6 +66,7 @@ def _stop_key(planes, stop_on):
     if stop_on is None:
         return None
     plane, direction = stop_on
+    direction = integer(direction)
     if direction not in (-1, 1):
         raise ValueError("停止面方向须取 -1 或 +1")
     return resolve_plane_index(planes, plane), direction
@@ -92,8 +95,10 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
     stops each particle at its first matching crossing. Only the outer upper domain face
     can be declared a backplate. This reference has no 3D solid collision solver.
     """
-    if not isfinite(stop_s) or np.any(source.time_s > stop_s):
+    stop_s = real64(stop_s)
+    if np.any(source.time_s > stop_s):
         raise ValueError("截止须有限且不早于出生")
+    backplate = boolean(backplate)
     planes = tuple(planes)
     if any(p.axis != "z" for p in planes):
         raise ValueError("轴向解析参考仅支持法向为 z 的观测面")
@@ -104,6 +109,13 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
     edges = field.edges_m
     breaks = sorted({t for d in drives if isinstance(d, PulseDrive) for t in (d.start_s, d.stop_s)})
     q_m = source.species.charge_to_mass_c_kg
+
+    def acceleration_at(zone, time_s):
+        if zone + 1 >= len(drives):
+            return field.ez_v_m[zone] * q_m
+        voltage = drives[zone].voltage_v(time_s) - drives[zone+1].voltage_v(time_s)
+        return voltage * (q_m / (edges[zone+1] - edges[zone]))
+
     rows, segments, terminals, turns = [], [], [], []
     reasons = []
     event_segments = []
@@ -111,24 +123,20 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
                                                    source.position_m, source.velocity_m_s):
         t, p, v = initial_t, initial_p.copy(), initial_v.copy()
         counts = {}
-        zone = int(np.searchsorted(edges, p[2], side="right" if v[2] >= 0 else "left")-1)
+        zone = None
         reason = TerminalReason.DURATION
         while t < stop_s:
+            if zone is None:
+                zone = launch_zone(edges, p[2], v[2], lambda i: acceleration_at(i, t))
             if not 0 <= zone < len(edges)-1:
                 reason = (TerminalReason.COLLISION if backplate and zone == len(edges)-1
                           else TerminalReason.DOMAIN_EXIT)
                 break
-            acceleration = field.ez_v_m[zone]*q_m
-            if zone+1 < len(drives):
-                acceleration = (float(drives[zone].voltage_v(t)) - float(drives[zone+1].voltage_v(t)))
-                acceleration *= q_m/(edges[zone+1]-edges[zone])
+            acceleration = acceleration_at(zone, t)
             end_drive = next((edge for edge in breaks if edge > t), inf)
             direction = int(np.sign(v[2] or acceleration))
             destination = zone + (direction > 0)
             edge = edges[destination]
-            if direction and p[2] == edge:
-                zone += direction
-                continue
             edge_dt, edge_speed = (_cross_time(p[2], edge, v[2], acceleration)
                                    if direction else (inf, 0.))
             turn_dt = -v[2]/acceleration if v[2]*acceleration < 0 else inf
@@ -200,6 +208,9 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
                     reason = (TerminalReason.COLLISION if backplate and direction > 0
                               else TerminalReason.DOMAIN_EXIT)
                     break
+            elif t == end_drive and v[2] == 0:
+                # The new drive determines the launch direction after a wait.
+                zone = None
         reasons.append(reason)
         terminals.append((int(pid), t, tuple(p), tuple(v), reason))
     columns = tuple(zip(*rows)) if rows else ((),)*7

@@ -6,7 +6,16 @@
 
 只取共轴示例仪器时，调用 [coaxial_example](coaxial.py)。几何投影、STEP 导出和飞行共用这份装配定义。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个参考粒子。
 
-**改压时保留基准。** 当前 `Instrument` 外层冻结，`drives` 字典仍可写。只用 `dataclasses.replace` 改名会共用这份字典，原地改候选的驱动也会改变原仪器的到达时刻。共轴示例可分别传入两组 `potentials_v` 构造。只换已有仪器的一路驱动时，用 `replace(original, drives={**original.drives, group: new_drive})`，保留其余驱动。
+**改压时保留基准。** `Instrument` 固定两个实例和各自位姿，按 OA 已定义的组名保存只读驱动表。显式驱动给出该组实际电压，未绑定的组使用部件静态电势。只改部件静态值不会改写已绑定的脉冲。共轴示例要联动两者时重新传入 `potentials_v` 构造。仅扫描一路脉冲时用 `dataclasses.replace`，其余驱动、实例与原出生均可复用。
+
+```python
+from dataclasses import replace
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
+
+original = coaxial_example()
+pulse = replace(original.drives["repeller"], amplitude_v=101.)
+candidate = replace(original, drives={**original.drives, "repeller": pulse})
+```
 
 另行复原[历史几何](../../../../research/oa_single_reflection_tof/run.py)时，旧版 3fe1abfe 的 43 个实体中，屏蔽壁与探测器相交约 307.45 mm³，点 (58, 0, −0.5) mm 同时落入两者。原装配未通过。独立示例冷读 10 个 STEP 实体，无体积交叠，屏蔽筒端盖与筒壁接触，最小正间隙 3 mm。历史 COMSOL 建域和重开均有 10 域，名称、组和边界框一致。仅凭这些无法确认开孔和选择映射。新增的体积及逐特征域检查仍待实际编译、建域和重开。SIMION 0.5 mm 投影逐点匹配 9084196 个节点。尚未证明真实场、有限网格、碰撞和完整轨迹一致。
 

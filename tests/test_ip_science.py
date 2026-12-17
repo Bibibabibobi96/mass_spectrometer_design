@@ -8,7 +8,9 @@ from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof impor
     local_position,
     ordered_arrivals,
 )
-from msdesign.components.ion_processor import functional_checks, occupancy_trigger, outcomes, region
+from msdesign.components.ion_processor import (
+    electrode_voltages_v, functional_checks, occupancy_trigger, outcomes, region,
+)
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease, particle_rng
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
@@ -18,6 +20,23 @@ from msdesign.tracing.observations import Observation
 def release():
     return ParticleRelease(ion(524, 1), [11, 23], [2, 5], [0, 2],
                            np.zeros((2, 3)), np.zeros((2, 3)))
+
+
+def test_ip_quench_uses_the_same_clock_for_scalar_types():
+    baseline = dict(electric=dict(rf_frequency_hz=np.float32(1e6), rf_quench_alignment="requested_time",
+                                  rf_peak_to_peak_v=100, guide_rf_peak_to_peak_v=40,
+                                  rf_quench_delay_cycles=1),
+                    clock=dict(epoch_us=0, rf_phase_rad=0),
+                    schedule=dict(capture_end_us=0, transfer_end_us=1, lift_end_us=2))
+    point = dict(hp_transfer_offset_v=0, capture_lp_offset_v=0, lift_v=10, guide_offset_v=0,
+                 extraction_pull_relative_v=-300, extraction_push_relative_v=300,
+                 hp_aux_transfer_relative_v=0, lp_outer_relative_v=0, lp_inner_relative_v=0,
+                 entrance_lens_v=0, end_lens_relative_v=0, extraction_shield_relative_v=0)
+    t = np.float32(2e-6)
+    before = electrode_voltages_v(baseline, point, t, quench_s=1e-6)
+    np.testing.assert_array_equal(before, electrode_voltages_v(baseline, point, float(t), quench_s=1e-6))
+    assert before[4] == pytest.approx(10.)
+    assert electrode_voltages_v(baseline, point, 2e-6, quench_s=1e-6)[4] == -290.
 
 
 def test_original_and_conditional_denominators():

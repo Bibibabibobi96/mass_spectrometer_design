@@ -12,6 +12,7 @@ import numpy as np
 from msdesign.components.ion_processor import electrode_voltages_v, region
 from msdesign.particles import ParticleRelease, particle_rng
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
+from msdesign.physics.quantities import integer, real64
 
 
 REFERENCE = "20261016_121423__sim__simion__ion-processor-thermal-n100-auto"
@@ -91,21 +92,23 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     baseline, point = inputs["baseline"], inputs["native_operating_point"]
     source_config = inputs["source"]
     if source_count is not None:
-        if type(source_count) is not int or source_count < 1:
+        source_count = integer(source_count)
+        if source_count < 1:
             raise ValueError("母群大小须为正整数")
-        source_config["mother_particle_count"] = source_count
-    electric = baseline["electric"]
+        source_config = source_config | {"mother_particle_count": source_count}
+    electric = baseline["electric"].copy()
     if rf_frequency_hz is not None:
-        electric["rf_frequency_hz"] = rf_frequency_hz
+        electric["rf_frequency_hz"] = real64(rf_frequency_hz)
     if rf_peak_to_peak_v is not None:
-        if not np.isfinite(rf_peak_to_peak_v) or rf_peak_to_peak_v < 0:
-            raise ValueError("单电极 RF 峰峰值须有限非负")
-        electric["rf_peak_to_peak_v"] = rf_peak_to_peak_v
+        electric["rf_peak_to_peak_v"] = real64(rf_peak_to_peak_v)
+    baseline = baseline | {"electric": electric}
     source = historical_source(source_config)
     species, parent = source.species, source.particle_id
     time = source_config["common_time_of_birth_s"]
     if primary_s is None:
         primary_s = (baseline["clock"]["epoch_us"] + baseline["schedule"]["extraction_start_us"]) / 1e6
+    else:
+        primary_s = real64(primary_s)
     frequency = electric["rf_frequency_hz"]
     waveforms = {"initial": electrode_voltages_v(baseline, point, time, quench_s=primary_s).tolist()}
     pulse = primary_s + electric["rf_quench_delay_cycles"] / frequency

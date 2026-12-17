@@ -203,7 +203,7 @@ print(first.particle_id.tolist(), first.tof_s(source)*1e9)
 
 ```python
 from msdesign.components.orthogonal_accelerator import three_zone
-from msdesign.components.single_reflection_tof import reflectron
+from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.tracing.axial_exact import trace_axial
 from msdesign.particles import particle_release
 from msdesign.physics import ion
@@ -215,7 +215,7 @@ def beam(z, speed):
 oa = three_zone(edges_m=(0., .005, .01, .02), potentials_v=(100., 70., 70., 0.))
 a = oa.trace(beam(.002, 0.), tracer=trace_axial, stop_s=20e-6)
 print(a.observation.select(plane="exit_grid", direction=1).velocity_m_s)
-mirror = reflectron(drift_m=.1, stages_m=(.08,), potentials_v=(0., 160.))
+mirror = Reflectron(drift_m=.1, stages_m=(.08,), endpoint_voltages_v=(0., 160.))
 b = mirror.trace(beam(0., 13891.388135), tracer=trace_axial, stop_s=40e-6)
 print(b.observation.select(plane="detector", direction=-1).time_s * 1e6)
 ```

@@ -43,6 +43,12 @@ assert tube.release_radius_m < tube.aperture_radius_m < tube.bore_radius_m
 
 def test_gun_release_and_ei_probability_and_counting():
     gun = ElectronGun()
+    assert replace(gun.geometry, turns=np.int32(5)) == gun.geometry
+    for turns in (True, 5.):
+        with pytest.raises(ValueError):
+            replace(gun.geometry, turns=turns)
+    with pytest.raises(ValueError):
+        replace(gun, temperature_k=True)
     release = gun.release(50000, np.random.default_rng(998), time_s=3e-7)
     assert release.species == electron()
     assert np.all(release.time_s == 3e-7)
@@ -62,6 +68,7 @@ def test_gun_release_and_ei_probability_and_counting():
         gun.utilization(sample, {0: "collected"}, {0: 70 * ELEMENTARY_CHARGE_C})
 
     tube = AperturedTube()
+    assert replace(tube, release_speed_m_s=np.float32(10000)).initial_energy_j == tube.initial_energy_j
     assert tube.initial_energy_j / ELEMENTARY_CHARGE_C == pytest.approx(0.0002842815)
     assert tube.first_event_probability() == pytest.approx(0.01980132669)
     assert tube.first_event_probability(0.2) == pytest.approx(0.03921056085)
@@ -74,6 +81,8 @@ def test_gun_release_and_ei_probability_and_counting():
     incoming = replace(incoming, weight=np.array([3., 1.]))
     event = IonizationEvent(0, 1e-7, (0, 0, 0.05), 40 * ELEMENTARY_CHARGE_C,
                             25 * ELEMENTARY_CHARGE_C, True)
+    with pytest.raises(ValueError):
+        replace(event, ionized=1)
     second = replace(event, time_s=2e-7, energy_before_j=25 * ELEMENTARY_CHARGE_C,
                      energy_after_j=10 * ELEMENTARY_CHARGE_C)
     terminal = {0: "collected", 1: "timeout"}

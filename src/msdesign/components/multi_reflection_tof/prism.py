@@ -1,10 +1,12 @@
 """Pure voltage selection and signed prism handoff measurements."""
 from dataclasses import dataclass
-from math import atan2, fsum, isfinite
+from math import atan2, fsum
 from typing import Literal
 
 import numpy as np
 from scipy.optimize import lsq_linear
+
+from ...physics.quantities import array64, integer, real64, vector
 
 Pair = tuple[float, float]
 
@@ -17,11 +19,14 @@ class PrismTarget:
     angle_tolerance_rad: float | None = None
 
     def __post_init__(self):
-        if not all(map(isfinite, (self.position_m, self.angle_rad))):
-            raise ValueError("invalid prism targets")
-        for value in (self.position_tolerance_m, self.angle_tolerance_rad):
-            if value is not None and (not isfinite(value) or value <= 0):
-                raise ValueError("invalid prism tolerance")
+        object.__setattr__(self, "position_m", real64(self.position_m))
+        object.__setattr__(self, "angle_rad", real64(self.angle_rad))
+        for name in ("position_tolerance_m", "angle_tolerance_rad"):
+            if getattr(self, name) is not None:
+                value = real64(getattr(self, name))
+                if value <= 0:
+                    raise ValueError("invalid prism tolerance")
+                object.__setattr__(self, name, value)
 
 
 @dataclass(frozen=True)
@@ -35,21 +40,21 @@ class PrismPolicy:
     rank_tolerance: float = 1e-8
 
     def __post_init__(self):
-        seed = np.asarray(self.seed_v)
-        bounds = np.asarray(self.bounds_v)
-        scales = np.asarray(self.residual_scales)
-        if (seed.shape != (2,) or bounds.shape != (2, 2)
-                or not np.isfinite(seed).all() or not np.isfinite(bounds).all()
-                or np.any(bounds[:, 0] > seed) or np.any(bounds[:, 1] < seed)
-                or np.any(bounds[:, 0] >= bounds[:, 1])):
+        seed = vector(self.seed_v, 2)
+        bounds = tuple(vector(pair, 2) for pair in self.bounds_v)
+        if len(bounds) != 2 or any(lo >= hi or not lo <= v <= hi for v, (lo, hi) in zip(seed, bounds)):
             raise ValueError("invalid prism voltage bounds or seed")
-        if (type(self.max_flights) is not int or self.max_flights < 1
+        object.__setattr__(self, "seed_v", seed)
+        object.__setattr__(self, "bounds_v", bounds)
+        object.__setattr__(self, "max_flights", integer(self.max_flights))
+        object.__setattr__(self, "active_axes", tuple(map(integer, self.active_axes)))
+        object.__setattr__(self, "residual_scales", vector(self.residual_scales, 2))
+        object.__setattr__(self, "relative_steps", vector(self.relative_steps, 3))
+        object.__setattr__(self, "rank_tolerance", real64(self.rank_tolerance))
+        if (self.max_flights < 1
                 or len(set(self.active_axes)) != len(self.active_axes)
-                or not set(self.active_axes) <= {0, 1} or scales.shape != (2,)
-                or not np.isfinite(scales).all() or np.any(scales <= 0)
-                or len(self.relative_steps) != 3
-                or not all(isfinite(step) and step > 0 for step in self.relative_steps)
-                or not isfinite(self.rank_tolerance) or not 0 < self.rank_tolerance < 1):
+                or not set(self.active_axes) <= {0, 1} or min(self.residual_scales) <= 0
+                or min(self.relative_steps) <= 0 or not 0 < self.rank_tolerance < 1):
             raise ValueError("invalid prism search controls")
 
 
@@ -62,12 +67,14 @@ class PrismTrial:
     angle_rad: float | None = None
 
     def __post_init__(self):
-        if (len(self.voltages_v) != 2 or not all(map(isfinite, self.voltages_v))
-                or not self.field_id or self.status not in
+        object.__setattr__(self, "voltages_v", vector(self.voltages_v, 2))
+        for name in ("position_m", "angle_rad"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, real64(getattr(self, name)))
+        if (not self.field_id or self.status not in
                 {"valid", "truncated", "invalid", "flown", "not_started", "unknown"}):
             raise ValueError("invalid prism trial identity")
-        if self.status == "valid" and any(
-                value is None or not isfinite(value) for value in (self.position_m, self.angle_rad)):
+        if self.status == "valid" and None in (self.position_m, self.angle_rad):
             raise ValueError("valid prism trial needs complete finite residual inputs")
 
 
@@ -82,7 +89,8 @@ class PrismDecision:
 
 def forward_angle_rad(vy_m_s: float, vz_m_s: float) -> float:
     """Signed orientation at an outward, positive-z reference crossing."""
-    if not isfinite(vy_m_s) or not isfinite(vz_m_s) or vz_m_s <= 0:
+    vy_m_s, vz_m_s = real64(vy_m_s), real64(vz_m_s)
+    if vz_m_s <= 0:
         raise ValueError("prism reference requires positive finite axial velocity")
     return atan2(vy_m_s, vz_m_s)
 
@@ -90,18 +98,18 @@ def forward_angle_rad(vy_m_s: float, vz_m_s: float) -> float:
 def prism_response_settings(basis, voltages_v, *, reference_charge_state, settings_v=None):
     """Map physical P1/P2 electrode voltages to a steady 10 kV-normalized response."""
     axes = ("15", "16")  # zero-based analyzer vector entries for electrodes 16 and 17
-    pair = np.asarray(voltages_v, dtype=np.float64)
+    pair = array64(voltages_v)
+    reference_charge_state = integer(reference_charge_state)
     if (reference_charge_state not in (-1, 1) or pair.shape != (2,)
-            or not np.isfinite(pair).all()
             or pair[0] * reference_charge_state <= 0 or pair[1] * reference_charge_state >= 0):
         raise ValueError("prism electrode polarity disagrees with the reference ion")
     if basis.get("phase") != "steady" or tuple(basis.get("axes", ())) != axes:
         raise ValueError("response basis disagrees with path-ordered prism electrodes")
-    baseline, *endpoints = basis["voltages"]
+    baseline, *endpoints = ({key: real64(value) for key, value in row.items()}
+                            for row in basis["voltages"])
     keys = set(map(str, range(len(baseline))))
     if (not set(axes) <= keys or len(endpoints) != 2
-            or any(set(row) != keys or not all(map(isfinite, row.values()))
-                   for row in (baseline, *endpoints))):
+            or any(set(row) != keys for row in (baseline, *endpoints))):
         raise ValueError("invalid electrode voltage vectors")
     steps = []
     for axis, endpoint in zip(axes, endpoints, strict=True):
@@ -113,7 +121,7 @@ def prism_response_settings(basis, voltages_v, *, reference_charge_state, settin
     if not np.isfinite(mapped).all():
         raise ValueError("prism response settings overflow")
     if settings_v is not None:
-        supplied = np.asarray(settings_v, dtype=np.float64)
+        supplied = array64(settings_v)
         if supplied.shape != (3,) or not np.allclose(mapped, supplied, rtol=0, atol=1e-8):
             raise ValueError("native response settings disagree with electrode voltages")
     return tuple(map(float, mapped))

@@ -1,4 +1,3 @@
-from dataclasses import replace
 import re
 import sys
 
@@ -82,16 +81,9 @@ def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
 
 
 def test_two_electrodes_in_different_groups_cannot_share_nodes():
-    instrument = coaxial_example()
-    (oa_name, oa, oa_pose), (tof_name, tof, tof_pose) = instrument.instances
-    repeller = oa.electrodes[0]
-    detector = replace(repeller, name="detector", group="common_ground")
-    small = replace(instrument, instances=(
-        (oa_name, replace(oa, electrodes=(repeller,)), oa_pose),
-        (tof_name, replace(tof, electrodes=(detector,)), tof_pose),
-    ))
+    overlapping = coaxial_example(detector_z_m=0., detector_center_m=(0., 0.))
     with pytest.raises(ValueError, match="tof/detector shares nodes"):
-        project_sr(small, pitch_m=.001)
+        project_sr(overlapping, pitch_m=.001)
 
 
 def test_changed_grid_voltage_and_pitch(projection):

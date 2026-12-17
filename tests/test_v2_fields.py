@@ -1,3 +1,4 @@
+from dataclasses import replace
 from math import pi, sqrt
 
 import numpy as np
@@ -27,7 +28,9 @@ def test_static_response_fixed_once_and_domains():
                            solid=lambda point: point[0] < 0.00025)
     basis = ResponseBasis((protected, GridDomain("gap", axes, fixed, per_volt)))
     point = [0.00075, 0.0005, 0.0005]
-    a = basis.at_voltages([12.0, 5.0])
+    settings = [12.0, 5.0]
+    a = basis.at_voltages(settings)
+    settings[0] = 0.
     b = basis.at_voltages([1.0, 4.0])
     again = basis.at_voltages([12.0, 5.0])
     for field, difference_v in ((a, 12.0), (b, 2.0), (again, 12.0)):
@@ -38,10 +41,43 @@ def test_static_response_fixed_once_and_domains():
     assert a.sample([0.0005, 0.0005, 0.0005], 0.0).electric_v_m.tolist() == [0, 0, 0]
     assert a.sample([0.0, 0.0005, 0.0005], 0.0).status == FieldStatus.SOLID
     assert a.sample([0.002, 0.0005, 0.0005], 0.0).status == FieldStatus.OUTSIDE
+    alternate = replace(basis.domains[1], fixed_v_m=fixed * 2)
+    changed = replace(a, basis=ResponseBasis((alternate,)))
+    assert changed.sample(point, 0.).electric_v_m[2] == pytest.approx(17000.)
+    assert a.sample(point, 0.).electric_v_m[2] == pytest.approx(12000.)
+    with pytest.raises(ValueError):
+        replace(a, fields_v_m=changed.fields_v_m)
+    with pytest.raises(ValueError):
+        basis.at_voltages([True, 5])
     fixed[0, 0, 0] = np.nan
+    assert basis.at_voltages([12., 5.]).sample(point, 0.).status == FieldStatus.VALID
+    idle = basis.at_voltages([0, 0])
+    assert np.shares_memory(idle.fields_v_m[1], basis.domains[1].fixed_v_m)
+    for data in (basis.domains[1].axes_m[0], basis.domains[1].per_volt,
+                 idle.fields_v_m[1], a.fields_v_m[1]):
+        with pytest.raises(ValueError):
+            data.setflags(write=True)
     missing = ResponseBasis((GridDomain("gap", axes, fixed, per_volt),)).at_voltages([0, 0])
     assert missing.sample(point, 0.0).status == FieldStatus.MISSING
     assert missing.sample([0.001, 0.001, 0.001], 0.0).status == FieldStatus.VALID
+    per_volt[0, 0, 0, 0] = np.nan
+    partial = ResponseBasis((GridDomain("gap", axes, basis.domains[1].fixed_v_m, per_volt),))
+    assert partial.at_voltages([0, 1]).sample(point, 0.).status == FieldStatus.VALID
+    assert partial.at_voltages([1, 0]).sample(point, 0.).status == FieldStatus.MISSING
+
+
+def test_drive_uses_the_represented_time_before_comparison_or_phase():
+    t = np.array([2e-6, 12e-6, .10000003], dtype=np.float32)
+    pulse = PulseDrive(np.float32(100), 2e-6, 12e-6)
+    assert float(t[0]) < pulse.start_s and pulse.voltage_v(t)[0] == 0.
+    for drive in (pulse, RFDrive(np.float32(70), np.float32(1.1e6)), StaticDrive(12)):
+        assert drive.voltage_v(t).dtype == np.float64
+        np.testing.assert_array_equal(drive.voltage_v(t), drive.voltage_v(t.astype(np.float64)))
+        for bad in ([True, 1], np.nan, np.inf):
+            with pytest.raises(ValueError):
+                drive.voltage_v(bad)
+    with pytest.raises(ValueError):
+        StaticDrive(False)
 
 
 def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):

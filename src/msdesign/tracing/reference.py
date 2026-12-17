@@ -1,11 +1,11 @@
 """真空静态轴向参考追踪，逐段定位 DOP853 事件。"""
 
-from math import isfinite
-
 import numpy as np
 
 from ..fields.electric import AxialField
 from ..geometry.shapes import ObservationPlane
+from ..physics.quantities import integer, real64
+from .axial_boundary import launch_zone
 from .observations import Observation
 from .terminal import TerminalReason
 
@@ -14,24 +14,12 @@ def _advance(particle, velocity, field, plane, direction, duration_s, charge_to_
     edges = field.edges_m
     state = np.concatenate((particle, velocity))
     z = state[2]
-    if z < edges[0] or z > edges[-1]:
+    segment = launch_zone(edges, z, state[5], lambda i: charge_to_mass * field.ez_v_m[i])
+    if not 0 <= segment < len(field.ez_v_m):
         return 0.0, state, TerminalReason.DOMAIN_EXIT
-    # 从界面出生且速度为零时，取两侧一致的加速方向。
-    right = int(np.searchsorted(edges, z, side="right") - 1)
-    left = int(np.searchsorted(edges, z, side="left") - 1)
-    if state[5] == 0:
-        left_ez = field.ez_v_m[left] if left >= 0 else None
-        right_ez = field.ez_v_m[right] if right < len(field.ez_v_m) else None
-        accelerations = [charge_to_mass * value for value in (left_ez, right_ez)
-                         if value is not None]
-        if len(set(np.sign(accelerations))) > 1:
-            raise ValueError("参考追踪不支持在场突变面静止出生且两侧加速度方向不一致")
-        sign = np.sign(accelerations[0])
-        if sign == 0:
-            return 0.0, state, TerminalReason.STATIONARY
-    else:
-        sign = np.sign(state[5])
-    segment = right if sign > 0 else left
+    sign = np.sign(state[5] or charge_to_mass * field.ez_v_m[segment])
+    if sign == 0:
+        return 0.0, state, TerminalReason.STATIONARY
     elapsed = 0.0
     while 0 <= segment < len(field.ez_v_m):
         edge = edges[segment + int(sign > 0)]
@@ -89,13 +77,17 @@ def trace_reference(source, *, field, plane_z_m, direction, duration_s=None, sto
 
     if not isinstance(field, AxialField):
         raise TypeError("轴向参考追踪仅支持静态分段轴向场 AxialField")
+    direction = integer(direction)
     if direction not in {-1, 1} or (duration_s is None) == (stop_s is None):
         raise ValueError("方向须取 -1 或 +1，且须指定一个截止时刻或持续时间")
-    if duration_s is not None and (not isfinite(duration_s) or duration_s <= 0):
+    duration_s = None if duration_s is None else real64(duration_s)
+    stop_s = None if stop_s is None else real64(stop_s)
+    if duration_s is not None and duration_s <= 0:
         raise ValueError("持续时间须为有限正值")
-    if stop_s is not None and (not isfinite(stop_s) or np.any(source.time_s > stop_s)):
+    if stop_s is not None and np.any(source.time_s > stop_s):
         raise ValueError("截止须有限且不早于出生")
     plane = ObservationPlane("exit", plane_z_m)
+    plane_z_m = plane.z_m
     if not field.edges_m[0] <= plane_z_m <= field.edges_m[-1] and not any(
         np.isclose(plane_z_m, field.edges_m[[0, -1]], rtol=8e-16, atol=0)
     ):
@@ -130,7 +122,9 @@ def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32)
     geometry = field.geometry
     if plane.axis != "z" or not geometry.z_min_m < plane.z_m <= geometry.z_max_m:
         raise ValueError("参考四极出口须为理想域内沿 z 的观测面")
-    if not isfinite(duration_s) or duration_s <= 0 or steps_per_period < 4:
+    duration_s = real64(duration_s)
+    steps_per_period = integer(steps_per_period)
+    if duration_s <= 0 or steps_per_period < 4:
         raise ValueError("持续时间须为有限正值，且每周期至少四步")
 
     def exit_plane(_, state):

@@ -1,11 +1,11 @@
 """四极圆杆几何与独立的理想双曲四极空间响应。"""
 
 from dataclasses import dataclass
-from math import isfinite
 
 import numpy as np
 
 from ...fields.drive import RFDrive
+from ...physics.quantities import real64, vector
 
 
 @dataclass(frozen=True)
@@ -18,9 +18,9 @@ class CircularQuadrupole:
     rod_z_max_m: float
 
     def __post_init__(self):
-        values = (self.inscribed_radius_m, self.rod_radius_m, self.rod_z_min_m, self.rod_z_max_m)
-        if (not all(map(isfinite, values)) or min(values[:2]) <= 0
-                or self.rod_z_min_m >= self.rod_z_max_m):
+        for name in ("inscribed_radius_m", "rod_radius_m", "rod_z_min_m", "rod_z_max_m"):
+            object.__setattr__(self, name, real64(getattr(self, name)))
+        if min(self.inscribed_radius_m, self.rod_radius_m) <= 0 or self.rod_z_min_m >= self.rod_z_max_m:
             raise ValueError("四极几何须有有限正半径和非空的轴向区间")
         if np.sqrt(2) * (self.inscribed_radius_m + self.rod_radius_m) <= 2 * self.rod_radius_m:
             raise ValueError("相邻的圆杆相交")
@@ -40,8 +40,9 @@ class IdealQuadrupole:
     z_max_m: float
 
     def __post_init__(self):
-        if (not all(map(isfinite, (self.inscribed_radius_m, self.z_min_m, self.z_max_m)))
-                or self.inscribed_radius_m <= 0 or self.z_min_m >= self.z_max_m):
+        for name in ("inscribed_radius_m", "z_min_m", "z_max_m"):
+            object.__setattr__(self, name, real64(getattr(self, name)))
+        if self.inscribed_radius_m <= 0 or self.z_min_m >= self.z_max_m:
             raise ValueError("理想四极须有有限正孔径和非空轴向区间")
 
     def driven_by(self, drive: RFDrive):
@@ -53,15 +54,19 @@ class DrivenQuadrupole:
     geometry: IdealQuadrupole
     drive: RFDrive
 
+    def __post_init__(self):
+        if not isinstance(self.geometry, IdealQuadrupole) or not isinstance(self.drive, RFDrive):
+            raise ValueError("理想四极模型需要孔径几何和 RF 驱动")
+
     def potential_v(self, position_m, time_s):
-        x, y, _ = position_m
+        x, y, _ = vector(position_m, 3)
         return self.drive.voltage_v(time_s) * (x * x - y * y) / self.geometry.inscribed_radius_m**2
 
     def electric_v_m(self, position_m, time_s):
-        x, y, _ = position_m
+        x, y, _ = vector(position_m, 3)
         scale = 2 * self.drive.voltage_v(time_s) / self.geometry.inscribed_radius_m**2
         return np.array([-scale * x, scale * y, 0.0])
 
     def clearance_m(self, position_m):
-        x, y, _ = position_m
+        x, y, _ = vector(position_m, 3)
         return self.geometry.inscribed_radius_m - np.hypot(x, y)

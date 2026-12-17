@@ -1,11 +1,17 @@
 """Place an OA and a single-reflection analyzer on the experiment clock."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 
 import numpy as np
 
+from ...components.orthogonal_accelerator.acceleration import ThreeZone
+from ...components.single_reflection_tof.ion_mirror import Reflectron
+from ...fields.drive import PulseDrive, StaticDrive
 from ...fields.electric import AxialField
 from ...geometry.placement import Placement
+from ...physics.quantities import real64
 from ...tracing.observations import parent_indices
 
 
@@ -13,7 +19,24 @@ from ...tracing.observations import parent_indices
 class Instrument:
     name: str
     instances: tuple
-    drives: dict
+    drives: Mapping[str, StaticDrive | PulseDrive]
+
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("装配名称须为非空字符串")
+        instances = tuple(tuple(entry) for entry in self.instances)
+        (oa_name, oa, front), (tof_name, tof, rear) = instances
+        if ((oa_name, tof_name) != ("oa", "tof") or not isinstance(oa, ThreeZone)
+                or not isinstance(tof, Reflectron) or not isinstance(front, Placement)
+                or not isinstance(rear, Placement)):
+            raise ValueError("装配须按 oa、tof 提供三区加速器、单反射分析器及各自位姿")
+        drives = dict(self.drives)
+        if not drives.keys() <= oa.potentials_v.keys() or any(
+            not isinstance(drive, (StaticDrive, PulseDrive)) for drive in drives.values()
+        ):
+            raise ValueError("须为已有 OA 电势组指定静态或脉冲驱动")
+        object.__setattr__(self, "instances", instances)
+        object.__setattr__(self, "drives", MappingProxyType(drives))
 
     def trace(self, source, *, tracer, stop_s):
         """Ideal piecewise field for aligned, adjoining OA and TOF domains."""
@@ -46,7 +69,7 @@ def assemble(accelerator, downstream, *, name, placement=None, oa_placement=None
     """Bind the physical instances and OA group drives to their shared clock."""
     identity = Placement(np.eye(3), np.zeros(3))
     return Instrument(name, (("oa", accelerator, oa_placement or identity),
-                             ("tof", downstream, placement or identity)), dict(drives or {}))
+                             ("tof", downstream, placement or identity)), drives or {})
 
 
 def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_vz_m_s=None,
@@ -58,7 +81,8 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
         column_name, delta, variable, unit = "position_m", delta_z_m, "birth_z_m", "s/m"
     else:
         column_name, delta, variable, unit = "velocity_m_s", delta_vz_m_s, "birth_vz_m_s", "s²/m"
-    if not np.isfinite(delta) or delta <= 0 or crossing is None:
+    delta = real64(delta)
+    if delta <= 0 or crossing is None:
         raise ValueError("须指定有限正扰动和唯一过面序号")
     axial_field, options = instrument._axial_inputs()
     by_scale = []

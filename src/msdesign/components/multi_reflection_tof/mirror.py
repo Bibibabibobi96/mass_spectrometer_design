@@ -1,8 +1,10 @@
 """Axial mirror energy and ideal piecewise-linear electrostatic reflection."""
 from dataclasses import dataclass
-from math import isfinite, sqrt
+from math import sqrt
 
 import numpy as np
+
+from ...physics.quantities import array64, integer, real64
 
 
 @dataclass(frozen=True)
@@ -14,7 +16,7 @@ class Reflection:
 
 
 def axial_energy_j(species, velocity_m_s: float) -> float:
-    return 0.5 * species.mass_kg * velocity_m_s ** 2
+    return 0.5 * species.mass_kg * real64(velocity_m_s) ** 2
 
 
 def reflect(species, axial_velocity_m_s: float, distance_m, potential_v) -> Reflection:
@@ -24,12 +26,11 @@ def reflect(species, axial_velocity_m_s: float, distance_m, potential_v) -> Refl
     barrier is required except at the exact edge of a segment; a flat segment
     at zero speed is not an isolated turn.
     """
-    distance = np.asarray(distance_m, dtype=float)
-    potential = np.asarray(potential_v, dtype=float)
+    distance, potential = array64(distance_m), array64(potential_v)
+    axial_velocity_m_s = real64(axial_velocity_m_s)
     if (distance.shape != potential.shape or distance.ndim != 1 or len(distance) < 2
             or distance[0] != 0 or np.any(np.diff(distance) <= 0)
-            or not np.isfinite(distance).all() or not np.isfinite(potential).all()
-            or not isfinite(axial_velocity_m_s) or axial_velocity_m_s <= 0):
+            or axial_velocity_m_s <= 0):
         raise ValueError("invalid axial mirror profile or incoming velocity")
     energy = axial_energy_j(species, axial_velocity_m_s)
     remaining = energy - species.charge_c * (potential - potential[0])
@@ -47,10 +48,11 @@ def reflect(species, axial_velocity_m_s: float, distance_m, potential_v) -> Refl
 
 def period_slopes_per_v(period_s, energies_v, *, step_v: float):
     """Normalized period slopes at declared energy nodes, using the same profile."""
-    if not isfinite(step_v) or step_v <= 0:
+    step_v = real64(step_v)
+    if step_v <= 0:
         raise ValueError("mirror difference step must be positive")
     return tuple((period_s(energy + step_v) - period_s(energy - step_v))
-                 / (2 * step_v * period_s(energy)) for energy in energies_v)
+                 / (2 * step_v * period_s(energy)) for energy in map(real64, energies_v))
 
 @dataclass(frozen=True)
 class SampledMirrorPeriod:
@@ -68,11 +70,11 @@ def sampled_period(z_m, ez_v_m, axial_energy_v: float, *, quadrature_order=16):
     from scipy.optimize import brentq
     from scipy.special import roots_legendre
 
-    z, ez = (np.asarray(column, dtype=float) for column in (z_m, ez_v_m))
+    z, ez = array64(z_m), array64(ez_v_m)
+    axial_energy_v, quadrature_order = real64(axial_energy_v), integer(quadrature_order)
     if (z.ndim != 1 or len(z) < 3 or ez.shape != z.shape or np.count_nonzero(z == 0) != 1
-            or not z[0] < 0 < z[-1] or not np.isfinite(z).all() or not np.isfinite(ez).all()
-            or np.any(np.diff(z) <= 0) or not isfinite(axial_energy_v) or axial_energy_v <= 0
-            or type(quadrature_order) is not int or quadrature_order < 2):
+            or not z[0] < 0 < z[-1] or np.any(np.diff(z) <= 0)
+            or axial_energy_v <= 0 or quadrature_order < 2):
         raise ValueError("invalid sampled mirror axis")
     mid = int(np.flatnonzero(z == 0)[0])
     nodes, weights = roots_legendre(quadrature_order)

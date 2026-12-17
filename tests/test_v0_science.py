@@ -26,6 +26,37 @@ def source(species, z=0.0, birth=0.0, vz=0.0):
                                       velocity_m_s=[[0, 0, vz]])
 
 
+def test_physical_inputs_are_promoted_before_arithmetic_and_ids_stay_exact():
+    species = physics.ion(np.float32(100), np.int32(-1))
+    assert species == physics.ion(100, -1)
+    assert type(species.charge_to_mass_c_kg) is float
+    for bad in (True, np.bool_(True), "100", 100j, np.nan, np.inf):
+        with pytest.raises(ValueError):
+            physics.ion(bad, 1)
+    for bad in (True, 1., 0):
+        with pytest.raises(ValueError):
+            physics.ion(100, bad)
+    high = 2**53 + 1
+    assert particles.ids([np.uint64(high), 2]).tolist() == [high, 2]
+    for bad in ([True, 2], [1., 2], np.array([2**63], dtype=np.uint64), [2**63]):
+        with pytest.raises(ValueError):
+            particles.ids(bad)
+    positions = np.zeros((1, 3), dtype=np.float64)
+    baseline = replace(source(species), position_m=positions)
+    positions[0, 2] = .002
+    changed = replace(baseline, position_m=positions)
+    assert baseline.position_m[0, 2] == 0 and changed.position_m[0, 2] == .002
+    for name in ("particle_id", "time_s", "weight", "velocity_m_s"):
+        column = getattr(baseline, name)
+        assert np.shares_memory(column, getattr(changed, name))
+        with pytest.raises(ValueError):
+            column.setflags(write=True)
+    with pytest.raises(ValueError):
+        replace(baseline, position_m=[[0, True, 0]])
+    with pytest.raises(ValueError):
+        replace(baseline, weight=np.array([1+0j]))
+
+
 @pytest.mark.parametrize("scale,birth", [(1.0, 0.0), (0.5, 0.0), (0.6, 0.0), (1.0, 3e-6)])
 def test_two_zone(scale, birth):
     release = source(physics.ion(100, 1), z=scale * 0.001, birth=birth)
@@ -102,6 +133,12 @@ def counted_observation():
 
 def test_transmission_counting():
     release, obs = counted_observation()
+    with pytest.raises(ValueError):
+        replace(obs, complete=1)
+    with pytest.raises(ValueError):
+        obs.select(plane="exit", direction=True)
+    with pytest.raises(ValueError):
+        obs.select(plane="exit", direction=1, crossing=1.)
     assert transmission(release, obs) == 0.25
     assert obs.tof_s(release) == pytest.approx([3e-6, 5e-6, 6e-6])
     assert obs.select(plane=("fixture", "exit"), direction=1, crossing=2).particle_id.tolist() == [17]
@@ -119,13 +156,17 @@ def test_transmission_counting():
 def test_parquet_offline(tmp_path):
     pytest.importorskip("pyarrow")
     release, obs = counted_observation()
+    high = 2**53
+    release = replace(release, particle_id=[high + 1, 23, high])
+    obs = replace(obs, source=release, particle_id=[23, high + 1, high + 1])
     data = tmp_path / "counted"
     write_observations(data, release, obs)
     with pytest.raises(FileExistsError):
         write_observations(data, release, obs)
     assert {file.name for file in data.iterdir()} == {"particles.parquet", "events.parquet"}
     loaded_release, loaded_obs = read_observations(data)
-    assert np.array_equal(loaded_release.particle_id, [17, 23, 41])
+    assert loaded_release.particle_id.tolist() == [high + 1, 23, high]
+    assert loaded_obs.particle_id.tolist() == [23, high + 1, high + 1]
     assert loaded_obs.terminal_reason[-1] == TerminalReason.LOST
     assert loaded_obs.planes == obs.planes
     assert transmission(loaded_release, loaded_obs) == 0.25

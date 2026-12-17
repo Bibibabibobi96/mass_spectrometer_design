@@ -18,8 +18,12 @@ def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
     assert compact.return_velocity_m_s == initial.return_velocity_m_s == -speed
     assert compact.entrance_axial_energy_j == initial.entrance_axial_energy_j
 
-    edge = geometry.StripeEdge((0, 0, 0, 0, 1, 1, 1, 1),
-                               ((0, .03), (.1, .04), (.2, .08), (.3, .04)), 4)
+    points = [[0, .03], [.1, .04], [.2, .08], [.3, .04]]
+    edge = geometry.StripeEdge([0, 0, 0, 0, 1, 1, 1, 1], points, np.int32(4))
+    points[1][1] = .08
+    assert edge.points_m[1] == (.1, .04)
+    with pytest.raises(ValueError):
+        replace(edge, knots=(0., 1.))
     compact_edge = edge.scaled(.6)
     assert compact_edge.knots == edge.knots
     assert compact_edge.z_m(.12) == pytest.approx(.6 * edge.z_m(.2))
@@ -31,7 +35,12 @@ def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
 
 def test_prism_preserves_spent_count_separately_from_field_fit():
     target = prism.PrismTarget(0, 0, .0001, .01)
-    policy = prism.PrismPolicy((2., -2.), ((1., 3.), (-3., -1.)), max_flights=3)
+    seed, limits = [2, -2], [[1, 3], [-3, -1]]
+    policy = prism.PrismPolicy(seed, limits, max_flights=3)
+    seed[0] = limits[0][1] = 4
+    assert policy.seed_v == (2., -2.) and policy.bounds_v[0] == (1., 3.)
+    with pytest.raises(ValueError):
+        replace(policy, active_axes=[False, 1])
     old = prism.PrismTrial((1., -1.), "previous", "valid", .1, .1)
     failure = prism.PrismTrial((2., -2.), "current", "not_started")
     capped = replace(failure, status="truncated")

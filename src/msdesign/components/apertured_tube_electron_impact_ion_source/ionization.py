@@ -1,13 +1,14 @@
 """SI design and primary-electron collision accounting for the apertured tube."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 import json
-from math import expm1, isfinite
+from math import expm1
 from pathlib import Path
 
 import numpy as np
 
 from ...particles.release import ParticleRelease
+from ...physics.quantities import boolean, integer, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 
 
@@ -19,6 +20,13 @@ class IonizationEvent:
     energy_before_j: float
     energy_after_j: float
     ionized: bool
+
+    def __post_init__(self):
+        object.__setattr__(self, "parent_id", integer(self.parent_id))
+        object.__setattr__(self, "position_m", vector(self.position_m, 3))
+        for name in ("time_s", "energy_before_j", "energy_after_j"):
+            object.__setattr__(self, name, real64(getattr(self, name)))
+        object.__setattr__(self, "ionized", boolean(self.ionized))
 
 
 @dataclass(frozen=True)
@@ -40,8 +48,8 @@ class AperturedTube:
     release_speed_m_s: float = 10000.0
 
     def __post_init__(self):
-        if not all(map(isfinite, asdict(self).values())):
-            raise ValueError("Tube parameters must be finite.")
+        for parameter in fields(self):
+            object.__setattr__(self, parameter.name, real64(getattr(self, parameter.name)))
         if not (0 < self.release_radius_m < self.aperture_radius_m < self.bore_radius_m
                 and 0 < self.thickness_m < self.length_m
                 and 0 < self.release_start_m < self.release_start_m + self.release_length_m
@@ -62,13 +70,14 @@ class AperturedTube:
 
     def first_event_probability(self, length_m=None):
         """Ideal straight path with constant gas and continually eligible energy."""
-        length = self.length_m if length_m is None else length_m
-        if not isfinite(length) or length < 0:
+        length = self.length_m if length_m is None else real64(length_m)
+        if length < 0:
             raise ValueError("Path length must be finite and nonnegative.")
         return -expm1(-self.neutral_density_m3 * self.cross_section_m2 * length)
 
     def release(self, count, rng, *, time_s=0.0):
-        if type(count) is not int or count < 0:
+        count, time_s = integer(count), real64(time_s)
+        if count < 0:
             raise ValueError("Release count must be a nonnegative integer.")
         radius = self.release_radius_m * np.sqrt(rng.random(count))
         angle = rng.uniform(0, 2 * np.pi, count)
@@ -121,11 +130,11 @@ class AperturedTube:
         ionizations = []
         all_events = tuple(events)
         for event in all_events:
+            if not isinstance(event, IonizationEvent):
+                raise TypeError("Expected an IonizationEvent.")
             p = event.parent_id
             before, after = event.energy_before_j, event.energy_after_j
-            if (p not in birth or len(event.position_m) != 3
-                    or not all(map(isfinite, (event.time_s, *event.position_m, before, after)))
-                    or event.time_s < birth[p] or event.time_s <= last_time.get(p, float("-inf"))
+            if (p not in birth or event.time_s < birth[p] or event.time_s <= last_time.get(p, float("-inf"))
                     or min(before, after) < 0):
                 raise ValueError("Invalid collision state, parent or time.")
             last_time[p] = event.time_s

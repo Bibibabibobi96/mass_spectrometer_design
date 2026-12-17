@@ -1,7 +1,24 @@
 """SI geometry for extruded circular and rectangular electrode bodies."""
 
 from dataclasses import dataclass
-from math import hypot, isfinite
+from math import hypot
+from numbers import Real
+
+from ..physics.quantities import real64, vector
+
+
+def _profile(value):
+    if isinstance(value, Real):
+        radius = real64(value)
+        if radius <= 0:
+            raise ValueError("圆形半径须为正")
+        return radius
+    if value is None:
+        raise ValueError("须指定外截面")
+    widths = vector(value, 2)
+    if min(widths) <= 0:
+        raise ValueError("矩形半宽须为正")
+    return widths
 
 
 @dataclass(frozen=True)
@@ -19,28 +36,30 @@ class Electrode:
     cuts_m: tuple[tuple[tuple[float, float, float], tuple[float, float, float]], ...] = ()
 
     def __post_init__(self):
-        if (len(self.center_m) != 2 or not all(map(isfinite, (*self.center_m, self.z_min_m, self.z_max_m)))
-                or self.z_min_m >= self.z_max_m):
+        if not all(isinstance(value, str) and value.strip() for value in (self.name, self.group)):
+            raise ValueError("实体名称和电势组须为非空字符串")
+        object.__setattr__(self, "center_m", vector(self.center_m, 2))
+        object.__setattr__(self, "z_min_m", real64(self.z_min_m))
+        object.__setattr__(self, "z_max_m", real64(self.z_max_m))
+        if self.z_min_m >= self.z_max_m:
             raise ValueError("实体中心须有限且轴向跨度须为正")
-        for profile in (self.outer, self.inner):
-            if profile is not None:
-                widths = profile if isinstance(profile, tuple) else (profile,)
-                if len(widths) not in (1, 2) or not all(isfinite(x) and x > 0 for x in widths):
-                    raise ValueError("截面尺寸须为有限正值")
+        object.__setattr__(self, "outer", _profile(self.outer))
         if self.inner is not None:
+            object.__setattr__(self, "inner", _profile(self.inner))
             if isinstance(self.outer, tuple) != isinstance(self.inner, tuple):
                 raise ValueError("内外截面类型须一致")
             outer = self.outer if isinstance(self.outer, tuple) else (self.outer,)
             inner = self.inner if isinstance(self.inner, tuple) else (self.inner,)
             if not all(i < o for i, o in zip(inner, outer, strict=True)):
                 raise ValueError("内截面须严格小于外截面")
-        for center, size in self.cuts_m:
-            if (len(center) != 3 or len(size) != 3 or not all(map(isfinite, center))
-                    or not all(isfinite(x) and x > 0 for x in size)):
-                raise ValueError("切除盒须指定有限中心和正尺寸")
+        cuts = tuple((vector(center, 3), vector(size, 3)) for center, size in self.cuts_m)
+        if any(min(size) <= 0 for _, size in cuts):
+            raise ValueError("切除盒须指定有限中心和正尺寸")
+        object.__setattr__(self, "cuts_m", cuts)
 
     def contains(self, point_m):
         """Strict interior, excluding the boundary and through-holes."""
+        point_m = vector(point_m, 3)
         x, y, z = point_m
         dx, dy = x - self.center_m[0], y - self.center_m[1]
 

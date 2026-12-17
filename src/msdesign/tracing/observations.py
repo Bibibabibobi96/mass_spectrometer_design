@@ -6,6 +6,7 @@ import numpy as np
 
 from ..geometry.shapes import ObservationPlane
 from ..particles.release import ParticleRelease, ids, numeric
+from ..physics.quantities import boolean, integer
 from .terminal import TerminalReason
 
 
@@ -44,7 +45,8 @@ class Observation:
 
     def __post_init__(self):
         planes = tuple(self.planes)
-        directions = tuple(self.directions)
+        directions = tuple(map(integer, self.directions))
+        object.__setattr__(self, "complete", boolean(self.complete))
         if not planes or len({(p.instance, p.name) for p in planes}) != len(planes):
             raise ValueError("观测面须按实例和面名唯一")
         if not directions or not set(directions) <= {-1, 1}:
@@ -52,8 +54,9 @@ class Observation:
         object.__setattr__(self, "planes", planes)
         object.__setattr__(self, "directions", directions)
         object.__setattr__(self, "terminal_reason", tuple(map(TerminalReason, self.terminal_reason)))
-        count = len(ids(self.particle_id))
-        for column in ("particle_id", "plane_index", "direction", "crossing"):
+        object.__setattr__(self, "particle_id", ids(self.particle_id))
+        count = len(self.particle_id)
+        for column in ("plane_index", "direction", "crossing"):
             array = ids(getattr(self, column))
             if len(array) != count:
                 raise ValueError("各事件列必须等长")
@@ -67,6 +70,9 @@ class Observation:
         self._validate_selection()
 
     def _validate_selection(self):
+        for name in ("selected_plane", "selected_direction", "selected_crossing"):
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, integer(getattr(self, name)))
         if self.selected_plane is not None and not 0 <= self.selected_plane < len(self.planes):
             raise ValueError("所选面未观测")
         if self.selected_direction is not None and self.selected_direction not in self.directions:

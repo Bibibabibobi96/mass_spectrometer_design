@@ -4,28 +4,30 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..physics.quantities import array64, immutable, integer
 from ..physics.species import Species
 
 
 def ids(values):
-    array = np.asarray(values)
-    if array.ndim != 1 or (array.size and array.dtype.kind not in "iu"):
+    if not isinstance(values, np.ndarray):
+        try:
+            values = np.fromiter(map(integer, values), dtype=np.int64)
+        except OverflowError as error:
+            raise ValueError("粒子 ID 超出 int64") from error
+    if values.ndim != 1 or values.dtype.kind not in "iu":
         raise ValueError("粒子 ID 须为一维整数列")
-    if array.dtype.kind == "u" and np.any(array > np.iinfo(np.int64).max):
+    if values.dtype.kind == "u" and np.any(values > np.iinfo(np.int64).max):
         raise ValueError("粒子 ID 超出 int64")
-    result = array.astype(np.int64, copy=True)
-    result.setflags(write=False)
-    return result
+    return immutable(values.astype(np.int64, copy=False))
 
 
 def numeric(values, shape):
-    result = np.array(values, dtype=np.float64, copy=True)
-    if result.size == 0 and shape[0] == 0:
+    result = array64(values)
+    if result.shape == (0,) and shape[0] == 0:
         result = result.reshape(shape)
-    if result.shape != shape or not np.isfinite(result).all():
+    if result.shape != shape:
         raise ValueError(f"列须为有限数值且形状为 {shape}")
-    result.setflags(write=False)
-    return result
+    return immutable(result)
 
 
 @dataclass(frozen=True)

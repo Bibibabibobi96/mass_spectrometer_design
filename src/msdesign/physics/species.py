@@ -1,8 +1,8 @@
 """以 CODATA 2018 的固定值定义统一的 SI 物性常量。"""
 
 from dataclasses import dataclass
-from math import isfinite
-from numbers import Integral
+
+from .quantities import integer, real64
 
 ELEMENTARY_CHARGE_C = 1.602176634e-19
 ATOMIC_MASS_KG = 1.66053906660e-27
@@ -16,7 +16,11 @@ class Species:
     charge_c: float
 
     def __post_init__(self):
-        if not isfinite(self.mass_kg) or self.mass_kg <= 0 or not isfinite(self.charge_c):
+        if not isinstance(self.kind, str) or not self.kind.strip():
+            raise ValueError("物种类别须为非空字符串")
+        object.__setattr__(self, "mass_kg", real64(self.mass_kg))
+        object.__setattr__(self, "charge_c", real64(self.charge_c))
+        if self.mass_kg <= 0:
             raise ValueError("质量须为有限正值，电荷须为有限值")
 
     @property
@@ -25,9 +29,10 @@ class Species:
 
 
 def ion(mass_u: float, charge_state: int) -> Species:
-    if isinstance(charge_state, bool) or not isinstance(charge_state, Integral) or charge_state == 0:
+    charge_state = integer(charge_state)
+    if charge_state == 0:
         raise ValueError("离子电荷态须为非零整数")
-    return Species("ion", mass_u * ATOMIC_MASS_KG, charge_state * ELEMENTARY_CHARGE_C)
+    return Species("ion", real64(mass_u) * ATOMIC_MASS_KG, charge_state * ELEMENTARY_CHARGE_C)
 
 
 def electron() -> Species:

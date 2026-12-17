@@ -1,6 +1,6 @@
 """SI design and test-particle physics for the transverse tungsten filament gun."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from math import cos, pi, sin
 import json
 from pathlib import Path
@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from ...particles.release import ParticleRelease
+from ...physics.quantities import integer, real64
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 
 BOLTZMANN_J_K = 1.380649e-23
@@ -39,9 +40,13 @@ class GunGeometry:
     tool_overshoot_m: float = 0.0002
 
     def __post_init__(self):
-        if not all(np.isfinite(v) and v > 0 for v in asdict(self).values()):
-            raise ValueError("Geometry dimensions must be finite and positive.")
-        if type(self.turns) is not int or self.pitch_m <= 2 * self.wire_radius_m:
+        for dimension in fields(self):
+            convert = integer if dimension.name == "turns" else real64
+            value = convert(getattr(self, dimension.name))
+            if value <= 0:
+                raise ValueError("Geometry dimensions must be finite and positive.")
+            object.__setattr__(self, dimension.name, value)
+        if self.pitch_m <= 2 * self.wire_radius_m:
             raise ValueError("The filament must have whole, separated turns.")
         if self.center_z_m + self.coil_radius_m + self.wire_radius_m >= (
             self.cavity_reference_m + self.cavity_gap_m
@@ -62,6 +67,10 @@ class GunGeometry:
         return -self.skirt_m, ceiling, top, anode, anode + self.anode_thickness_m
 
     def filament_center_m(self, turns_from_start, *, handedness=1):
+        turns_from_start = real64(turns_from_start)
+        handedness = integer(handedness)
+        if handedness not in (-1, 1):
+            raise ValueError("Handedness must be -1 or +1.")
         theta = 2 * pi * turns_from_start - pi * self.turns
         return (self.pitch_m * (turns_from_start - self.turns / 2),
                 self.coil_radius_m * cos(theta),
@@ -77,10 +86,10 @@ class ElectronGun:
     anode_v: float = 70.0
 
     def __post_init__(self):
-        if not np.isfinite(self.temperature_k) or self.temperature_k <= 0:
+        for name in ("temperature_k", "cathode_v", "wehnelt_v", "anode_v"):
+            object.__setattr__(self, name, real64(getattr(self, name)))
+        if self.temperature_k <= 0:
             raise ValueError("Emission temperature must be finite and positive.")
-        if not all(map(np.isfinite, (self.cathode_v, self.wehnelt_v, self.anode_v))):
-            raise ValueError("Electrode potentials must be finite.")
 
     def snapshot(self, stage):
         model = {"stage": stage, "geometry": asdict(self.geometry), "material": "tungsten",
@@ -114,7 +123,8 @@ class ElectronGun:
 
     def release(self, count, rng, *, time_s=0.0):
         """Uniform swept lateral area and flux-weighted Maxwellian velocities."""
-        if type(count) is not int or count < 0:
+        count, time_s = integer(count), real64(time_s)
+        if count < 0:
             raise ValueError("Release count must be a nonnegative integer.")
         g = self.geometry
         theta = rng.uniform(-pi * g.turns, pi * g.turns, count)

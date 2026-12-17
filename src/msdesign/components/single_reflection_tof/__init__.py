@@ -1,3 +1,3 @@
-from .ion_mirror import Reflectron, reflectron
+from .ion_mirror import Reflectron
 
-__all__ = ["Reflectron", "reflectron"]
+__all__ = ["Reflectron"]
