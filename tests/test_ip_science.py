@@ -3,10 +3,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import (
-    IP_COMPATIBLE_FRAME,
-    ordered_arrivals,
-)
+from msdesign.analysis.beam import ordered_arrivals
+from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import (
     electrode_drives, functional_checks, occupancy_trigger, outcomes, region,
 )
@@ -51,11 +49,15 @@ def test_ip_quench_uses_the_same_clock_for_scalar_types():
 
 def test_original_and_conditional_denominators():
     summary = outcomes(release(), captured_ids=[11], extracted_ids=[11])
-    assert summary["fractions"] == (0.5, 0.5, 1)
-    assert summary["weighted_fractions"] == (2 / 7, 2 / 7, 1)
-    assert outcomes(release(), captured_ids=[11, 23], extracted_ids=[23],
-                    capture_axial_m=[0.13, 0.14], hp_interval_m=(0.03, 0.13))["counts"] == (2, 1, 1)
-    assert outcomes(release(), captured_ids=[11], extracted_ids=[23])["fractions"] == (0.5, 0.5, 0)
+    assert summary.captured.count_ratio_to(summary.population) == .5
+    assert summary.capture_fraction == summary.extraction_fraction == 2/7
+    assert summary.conditional_extraction_fraction == 1.
+    separate = outcomes(release(), captured_ids=[11, 23], extracted_ids=[23],
+                        capture_axial_m=[0.13, 0.14], hp_interval_m=(0.03, 0.13))
+    assert separate.captured == (1, 2.) and separate.extracted == (1, 5.)
+    assert separate.conditional_extraction_fraction == 0.
+    zero = outcomes(replace(release(), weight=[0, 1]), captured_ids=[11], extracted_ids=[11, 23])
+    assert zero.both.count_ratio_to(zero.captured) == 1. and zero.conditional_extraction_fraction is None
     with pytest.raises(ValueError):
         outcomes(release(), captured_ids=[11], extracted_ids=[99])
 
@@ -68,12 +70,16 @@ def test_ip_six_functional_conditions():
         "minimum_extraction_mean_energy_ev": 3500, "maximum_extraction_mean_energy_ev": 4500,
     }
 
-    def check(axial, hp=ELEMENTARY_CHARGE_C):
+    def check(axial, hp=ELEMENTARY_CHARGE_C, metrics=metrics):
         return functional_checks(metrics, acceptance, hp_mean_energy_j=hp, axial_sigma_m=0.002,
                                  extraction_energy_j=4500 * ELEMENTARY_CHARGE_C,
                                  pre_extraction_axial_m=axial, lp_interval_m=(0.13, 0.21))
 
     assert len(check([0.17])) == 6 and all(check([0.17]).values())
+    for weights, expected in (([19, 1], True), ([1, 19], False), ([0, 0], None)):
+        subset = outcomes(replace(release(), weight=weights), captured_ids=[11], extracted_ids=[11])
+        result = check([.17], metrics=subset)
+        assert result["capture"] is result["extraction"] is expected
     assert check(None)["lp_occupation"] is None
     for axial in ([], [0.13], [0.21], [0.17, 0.22]):
         assert check(axial)["lp_occupation"] is False
@@ -186,6 +192,20 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     with pytest.raises(ValueError, match="母群"):
         automatic(release(), wrong_group, **options)
 
+    def replay(source, *, quench_s):
+        state = dict(source=source, prefix=prefix)
+        if quench_s is None:
+            return dict(state, occupancy=PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3))))
+        plane = ObservationPlane.axial("out", 0.)
+        ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in source.particle_id)
+        rows = [(11, 3., plane.center_m, plane.normal, 0, 1, 1)]
+        return dict(state, observation=Observation.from_crossings(source, (plane,), rows, ends, method="sample"))
+
+    result = automatic(release(), replay, **(options | {"selections": [dict(plane="out", direction=1)]}))
+    stage, = result["interfaces"]
+    assert stage["arrived"] == dict(count=1, weight=2.)
+    assert stage["cumulative_fraction"] == stage["conditional_fraction"] == 2/7
+
 
 def test_bath_masks_and_random_restart():
     points = [[0.03, 0, 0], [0.13, 0, 0], [0.13, 0, 0.002], [1, 0, 0]]
@@ -250,20 +270,32 @@ def test_pose_and_common_prefix_counterexamples():
 
 def test_joint_directed_apertures_and_time_order():
     planes = tuple(ObservationPlane.axial(name, 0, radius_m=.1) for name in ("rf_ip", "ip_mr"))
-    selections = ({"plane": "rf_ip", "direction": 1}, {"plane": "ip_mr", "direction": 1})
+    selections = tuple(dict(plane=p.key, direction=1, crossing=1) for p in planes)
 
-    def counts(clock, x=0, direction=1, complete=True):
+    def stages(clock, x=0, direction=1, complete=True, path=selections):
         events = [(11, 3, [0,0,0], [0,0,1], 0, 1, 1)]
         if planes[1].in_aperture([x,0,0]):
             events.append((11, clock, [x,0,0], [0,0,direction], 1, direction, 1))
         obs = Observation(planes, (-1, 1), *zip(*events),
                           (TrackEnd(11, StopReason.PLANE, complete=True),
                            TrackEnd(23, StopReason.DOMAIN_EXIT, complete=complete)), method="fixture", source=release())
-        return ordered_arrivals(release(), obs, selections)
+        return ordered_arrivals(release(), obs, path)
 
-    assert counts(4) == (1, 1)
-    assert counts(4, x=.2) == counts(4, direction=-1) == (1, 0)
+    first, second = stages(4)
+    assert first.population == first.entered == (2, 7.)
+    assert first.arrived == second.entered == second.arrived == (1, 2.)
+    assert first.cumulative_fraction == second.cumulative_fraction == 2/7
+    assert first.conditional_fraction == 2/7 and second.conditional_fraction == 1.
+    missed = stages(4, x=.2)
+    assert missed == stages(4, direction=-1)
+    assert missed[1].conditional_fraction == missed[1].cumulative_fraction == 0.
+    absent = stages(4, path=[dict(s, crossing=2) for s in selections])
+    assert absent[1].conditional_fraction is None and absent[1].cumulative_fraction == 0.
+    with pytest.raises(ValueError, match="重复"):
+        stages(4, path=selections*2)
+    with pytest.raises(ValueError, match="过面序号"):
+        stages(4, path=[{"plane": "rf_ip", "direction": 1}])
     with pytest.raises(ValueError, match="反向"):
-        counts(2)
+        stages(2)
     with pytest.raises(ValueError, match="完整"):
-        counts(3, complete=False)
+        stages(3, complete=False)

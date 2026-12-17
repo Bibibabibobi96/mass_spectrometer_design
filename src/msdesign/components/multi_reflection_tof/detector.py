@@ -29,18 +29,17 @@ def detector_focus(arrivals, *, offset_m, reference_ids,
     offset_m = real64(offset_m)
     if len(indices) != 3 or offset_m < 0:
         raise ValueError("detector needs three distinct declared references and a nonnegative offset")
-    selected = arrivals.event_mask()
+    plane, direction, _ = arrivals.event_scope()
+    if plane.radius_m is None and plane.half_widths_m is None:
+        raise ValueError("探测器入射面须有有限孔径")
     events = []
     for row in indices:
-        found = np.flatnonzero(selected & (arrivals.parent_rows == row))
+        found = np.flatnonzero(arrivals.parent_rows == row)
         if len(found) != 1:
             raise ValueError("detector needs a unique selected arrival per reference particle")
         event = found[0]
-        plane = arrivals.planes[arrivals.plane_index[event]]
         end = arrivals.ends[row]
-        if plane.radius_m is None and plane.half_widths_m is None:
-            raise ValueError("探测器入射面须有有限孔径")
-        if (arrivals.direction[event] != -1 or end.reason is not StopReason.CONTACT
+        if (direction != -1 or end.reason is not StopReason.CONTACT
                 or end.last is None or end.last.time_s != end.stop_s or end.last.time_s < arrivals.time_s[event]
                 or not plane.in_aperture(end.last.position_m)
                 or abs(plane.signed_distance_m(end.last.position_m)+offset_m) >= 1e-8):

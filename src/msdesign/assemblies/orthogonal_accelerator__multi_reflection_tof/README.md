@@ -4,7 +4,7 @@
 
 [注入实现](injection.py) 的 `injection_from_oa(source, obs, placement)` 接收原出生母群、已经选择的 OA 有效面和方向，以及从当前坐标到 MR 入口系的刚体变换。不要仅凭两个面同名就接续。
 
-1. 核对面中心、传播方向和孔径。先明确选取的穿面序号。函数在所选事件中按时间取每个 ID 的第一次，按原母群顺序建立 `entrance`。
+1. 核对面中心、传播方向和孔径。只接受未按序号筛选或明确选择 `crossing=1` 的观测。函数取每个 ID 的首次有效穿面，按原母群顺序建立 `entrance`。
 2. 位置做旋转和平移，速度只旋转。入口出生列记录实际过面时刻。检查速度大小、角度和 MR 电势基准，不能在接口无依据地重置能量或 RF 相位。
 3. `MRLaunch.source` 仍保存真实出生。`launch.tof_s(mr_observation)` 先核对 MR 观测绑定的 `entrance`，按 ID 减原出生时刻。`mr_observation.tof_s()` 仅给出从 MR 入口起算的时间。对未到入口者保留全程分母。
 

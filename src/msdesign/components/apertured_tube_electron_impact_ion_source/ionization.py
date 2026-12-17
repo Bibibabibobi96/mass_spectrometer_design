@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ...analysis.population import event_totals
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder, bored
@@ -153,17 +154,14 @@ class AperturedTube:
                 ionizing_rows.append(row)
             elif after > before:
                 raise ValueError("A cold-gas collision cannot increase the primary kinetic energy.")
-        total_weight = float(release.weight.sum())
-        ionizing_parents = np.unique(np.asarray(ionizing_rows, dtype=np.intp))
+        totals = event_totals(release, parent_rows=ionizing_rows)
         return {
             "collisions": len(all_events),
-            "ionizations": len(ionizing_rows),
-            "ionizing_parents": len(ionizing_parents),
-            "weighted_yield": (float(release.weight[ionizing_rows].sum()) / total_weight
-                               if total_weight > 0 else None),
-            "weighted_ionizing_parent_fraction": (
-                float(release.weight[ionizing_parents].sum()) / total_weight if total_weight > 0 else None
-            ),
+            "population": totals.population,
+            "ionizations": totals.events.count,
+            "ionizing_parents": totals.parents.count,
+            "weighted_yield": totals.event_yield,
+            "weighted_ionizing_parent_fraction": totals.parent_fraction,
             "extractable_ions": None,
             "events": all_events,
             "terminal": dict(terminal),

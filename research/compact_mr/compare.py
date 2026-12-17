@@ -3,6 +3,7 @@
 import numpy as np
 from scipy.fft import dstn, idstn
 from msdesign.adapters.simion.regional import potential_block, potential_nodes
+from msdesign.analysis.comparison import event_sequence
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store import read_observations
 from msdesign.particles import ids
@@ -76,7 +77,6 @@ def local_fields(base, scale):
 
 def _observation_scope(obs, scale):
     """将观测定义放到同一尺寸下，面表顺序不参与对应。"""
-    obs.require_recorded_window()
     planes = tuple(p.scaled(scale) for p in obs.planes)
     selected = None if obs.selected_plane is None else planes[obs.selected_plane]
     return frozenset(planes), frozenset(obs.directions), selected, obs.selected_direction, obs.selected_crossing
@@ -95,17 +95,15 @@ def compare(original, compact, *, scale=.6):
         raise ValueError("缩尺观测面、孔径或事件选择范围不符")
     for attr in ("weight","velocity_m_s","time_s"):
         np.testing.assert_array_equal(getattr(a,attr)[rows],getattr(b,attr))
-    def order(obs):
-        keys = [(obs.planes[j].instance,obs.planes[j].name,pid,d,k)
-                for j,pid,d,k in zip(obs.plane_index,obs.particle_id,obs.direction,obs.crossing,strict=True)]
-        indices = sorted(range(len(keys)), key=lambda i: (obs.particle_id[i], obs.time_s[i], keys[i]))
-        return indices,[keys[i] for i in indices]
-    i,first = order(x)
-    j,second = order(y)
-    if first!=second or not first:
+    i, first = event_sequence(x)
+    j, second = event_sequence(y)
+    if first != second or not first:
         raise ValueError("对应事件次序不同或无数据")
-    ratios = y.tof_s()[j]/x.tof_s()[i]
-    return dict(events=len(first),max_ratio_error=float(np.max(abs(ratios-scale))),
+    original_tof, compact_tof = x.tof_s()[i], y.tof_s()[j]
+    if np.any(original_tof <= 0) or np.any(compact_tof <= 0):
+        raise ValueError("缩尺比较需要正飞行时间")
+    ratios = compact_tof / original_tof
+    return dict(events=len(i),max_ratio_error=float(np.max(abs(ratios-scale))),
                 max_position_error_m=float(np.max(abs(y.position_m[j]/scale-x.position_m[i]))),
                 max_velocity_error_m_s=float(np.max(abs(y.velocity_m_s[j]-x.velocity_m_s[i]))))
 

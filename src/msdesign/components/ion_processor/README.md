@@ -6,7 +6,7 @@
 
 `occupancy_trigger(snapshots, window_s=闭区间, capture_mask=区域布尔表)` 接收[同刻快照](../../tracing/README.md)，区域判定按快照的时刻和粒子列排列。按 ID 对齐原权重，等权用计数，不等权用 `fsum` 减少换序造成的舍入误差。返回触发时刻、逐时刻人数与占据权重。
 
-`outcomes` 分别给出计数和权重。全程捕获、全程引出以原母群为分母，条件引出以捕获者为分母，分子取捕获与引出的交集。分母为零时保留未知。高压区捕获用局部轴坐标闭区间。`functional_checks` 的低压占据要求引出前样本处于开区间内，还需单独核对捕获率、引出率、高压区平均动能、轴向展宽和引出平均能量。缺坐标不能从能量倒推占据。
+`outcomes` 保留原母群 `population`、捕获 `captured`、引出 `extracted` 和交集 `both` 的人数与权重。`capture_fraction`、`extraction_fraction` 和六项判定中的两项效率使用原母群总权重。`conditional_extraction_fraction` 用交集权重除以捕获权重。分母为零时保留未知。按人数核对旧报告用 `count_ratio_to`。高压区捕获用局部轴坐标闭区间。`functional_checks` 的低压占据要求引出前样本处于开区间内，还需单独核对捕获率、引出率、高压区平均动能、轴向展宽和引出平均能量。缺坐标不能从能量倒推占据。
 
 ## 历史证据
 

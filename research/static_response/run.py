@@ -7,7 +7,8 @@ import numpy as np
 from msdesign.adapters import simion
 from msdesign.adapters.simion.geometry import plate_gem
 from msdesign.adapters.simion.probes import read_field_samples
-from msdesign.analysis.beam import terminal_counts, transmission
+from msdesign.analysis.beam import terminal_counts
+from msdesign.analysis.comparison import paired_arrivals
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.electric import AxialField
 from msdesign.fields.plates import Plate
@@ -47,15 +48,13 @@ def _against_reference(source, observation, path, voltage, duration_s=DURATION_S
     for plane in observation.planes:
         obs = observation.select(plane=plane, direction=1)
         expected = reference.observation.select(plane=plane, direction=1)
-        i, j = obs.event_rows_in_birth_order(), expected.event_rows_in_birth_order()
-        observed_time, reference_time = obs.tof_s()[i], expected.tof_s()[j]
-        observed_speed, reference_speed = obs.velocity_m_s[i], expected.velocity_m_s[j]
+        pairs = paired_arrivals(expected, obs).require_all()
+        delta_v = obs.velocity_m_s[pairs.right_rows] - expected.velocity_m_s[pairs.left_rows]
         # 2 ns 步上恒加速线性内插的事件误差上限远低于 1 ns。
-        np.testing.assert_allclose(observed_time, reference_time, atol=1e-9, rtol=0)
-        np.testing.assert_allclose(observed_speed, reference_speed, atol=5., rtol=0)
-        timing_errors.extend(abs(observed_time-reference_time))
-        velocity_errors.extend(abs(observed_speed-reference_speed).ravel())
-        assert transmission(source, obs) == 1.
+        np.testing.assert_allclose(pairs.delta_time_s, 0., atol=1e-9, rtol=0)
+        np.testing.assert_allclose(delta_v, 0., atol=5., rtol=0)
+        timing_errors.extend(abs(pairs.delta_time_s))
+        velocity_errors.extend(abs(delta_v).ravel())
     return dict(potential_error_v=float(max(abs(actual_v-expected_v))),
                 field_error_v_m=float(np.max(abs(actual_field-expected_field))),
                 time_error_s=float(max(timing_errors)), velocity_error_m_s=float(max(velocity_errors)),

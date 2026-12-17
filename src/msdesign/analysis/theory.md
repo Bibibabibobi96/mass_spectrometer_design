@@ -1,25 +1,57 @@
-# 从事件计算束流指标
+# 从观测到束流统计
 
-[beam.py](beam.py) 只读内存中的出生与观测。先选定实例、有效面、方向、穿面次序和窗口。以母群 $P$ 和满足条件的唯一 ID 集 $H$ 计算 $\eta=\sum_{i\in H}w_i/\sum_{i\in P}w_i$。
+只用内存中的出生、事件、终态或已对应的数值。面和孔径、有效方向、探测条件、控制时刻与合格线由专业调用者确定。研究说明比较对象、时间零点、窗口和随机条件。分析函数不读文件，不启动追踪，不按软件名、部件名或面名猜测物理意义。
 
-加权传输率按满足条件的唯一母粒子计算。原始权重为 1、2、1，只有第一个粒子正向穿过指定面两次，则记录窗口内的传输率为 1/4。截断、ID 对不上或分母无效要查明原因。碰撞时间、估计入射时间和有效穿面时间应分开解释。
+## 分母与到达
 
-`transmission` 只回答已记录窗口内的到达比例。`final_transmission` 还要逐个确认正权重粒子是否最终满足所选事件。已满足者计入，即使随后损失。对其余粒子，只接受[终态](../tracing/README.md)中有明确依据的 `TrackEnd.loss` 作为已确定未到达的依据。单凭在别处停算、离域、接触、静止或到时限，不能排除以后到达，函数会指出未决 ID 和停止原因。
+从原始观测选择实例、面名、方向，按问题选择穿面序号。所有穿面统计要求窗口记录完整。已知缺测或只有终态时，不能把空事件表解释成零到达。完整记录仍需另查漏检和数值精度。
 
-**逐粒子终态统计。** [terminal_counts(obs)](beam.py) 按状态、停止原因、损失、边界种类、目标、身份依据和反射标记分组，逐组返回 `count` 和原母群 `weight` 之和。筛选穿面不改变分母。统计具体吸收电极时只取 `loss == Loss.ABSORBED` 且目标已确认的电极行，未定位损失单列。没有终态事件的粒子照常进入相应组。
+| 要回答的问题 | 调用和分母 |
+|---|---|
+| 有多少母粒子通过，发生多少次事件 | [`arrival_totals(source, selected)`](beam.py) 给出 `population`、`parents`、`events` 三组 `count` 和 `weight`。原出生按行与观测核对，计数保留零权重粒子 |
+| 截止时通过的比例 | `transmission` 返回唯一通过者权重除以原母群权重，即 `parent_fraction`。正分母且无人通过才可报零。总权重为零时，明细中的比例为 `None`，要求单值则报错 |
+| 此后会不会再通过 | `final_transmission` 只接受已通过或有明确 `TrackEnd.loss` 的正权重粒子。先通过后损失仍计入。别处停算、离域、接触、静止或到时限本身不能排除以后到达，未决时报出 ID 和原因 |
+| 各种终态各有多少 | `terminal_counts(obs)` 遍历所有出生，按状态、原因、损失、边界种类、目标、身份依据和反射标记分组。可单独统计终态。统计吸收电极须有明确吸收和电极身份，未定位者单列 |
+| 连续飞行中每一段通过多少 | `ordered_arrivals(source, obs, selections)` 从同一份观测依次选取，每项明确给 `plane`、`direction`、`crossing`。每阶段保留原母群、实际进入者和到达者。`cumulative_fraction` 以原母群为分母，`conditional_fraction` 以前一阶段到达者为分母。第一段从原出生算起。下游缺上游、时间倒置或重复选择同一事件均拒绝 |
 
-**终态与出生配对。** 窗口和最终统计都需要绑定了原母群的观测。过面事件按 `obs.parent_rows` 取原权重，同一粒子多次命中只计一次。终态按出生行序解释。单独调换母群行序、更改出生条件或换成另一个具名母群都会被拒绝。
+例如原权重为 1、2、1，只有首粒子正向穿过指定面两次。`parent_fraction` 为 1/4，`event_yield` 为 2/4。事件产额可超过 1。碰撞、估计入射和有效穿面各用自己的事件定义。电离等独立事件由专业模型核对，再用原母群 `rows_for(..., coverage="events")` 得到行号，交给 [`event_totals(source, parent_rows=rows)`](population.py)。禁止直接用 ID 当行号。唯一子集用 `coverage="subset"`，用 `tally` 分别保留权重和人数，明确选 `weight_ratio_to` 或 `count_ratio_to`。
 
-例如 ID 17、83 权重分别为 1、3，17 已通过，83 到时限仍在飞行。窗口传输率为 25%，最终值未知。旧实现只交换母群两行就会误报最终值为 25%。重读不能识别写入前已经错配且没有独立证据的旧数据。
+## 束斑、时间和能量分布
+
+每行是一个样本。先确定要按粒子还是按事件计量。束流通常按粒子选一次到达，电离次数可以按事件累计。相同粒子的多次穿面不增加独立样本数。不可按事件顺序套用出生顺序的权重。
+
+```python
+from msdesign.analysis.beam import arrival_totals
+from msdesign.analysis.population import moments
+
+first = obs.select(plane=("tof", "detector"), direction=-1, crossing=1)
+totals = arrival_totals(source, first)
+if totals.parents.weight:
+    weights = source.weight[first.parent_rows]
+    spot = moments(first.position_m, weights=weights)
+    delay = moments(first.time_s - trigger_s, weights=weights)
+    print(totals, spot.sigma, delay.mean[0], delay.sigma[0])
+```
+
+`moments` 每列为一个量，返回样本人数与权重、均值向量、总体协方差矩阵和总体标准差。用 $\sum w$ 归一化，零权重不影响矩。`effective_count` 为 $(\sum w)^2/\sum w^2$，只描述权重集中程度。`weighted_quantiles` 对一维样本和指定的 `probabilities` 取累计权重首次达到该比例的观测值，等权也如此。两端取正权重的极值。空样本或全零权重没有分布。
+
+上例束斑是实验系三轴的分量。需要探测面内分量时先投影到指定局部轴。`first.tof_s()` 是各粒子从出生算起的年龄，统一触发延迟按共同实验时刻相减。报告条件展宽时同时给原分母和通过比例，避免将孔径筛掉束尾误判为聚焦改善。接受度另需入射相空间、采样密度和通过条件。
 
 ## 比较两组工况
 
-先按完整母群报告各自分母、失去和新增的 ID，再用共同 ID 做成对残差。局部条件效率分母是实际进入该段者。接受度应说明入射相空间、采样密度和通过条件，窄源的高传输率不足以给出接受域。多次事件产额可以大于 1，不能用唯一母粒子比例替代。
+[`paired_arrivals(left, right)`](comparison.py) 用于同一出生母群、同一有效面和同一方向及穿面序号。两组可换行，按 ID 对齐后核对母群名、物种、权重、出生时刻、位置和速度。若同向有多次穿面，须先选定同一次。两组都要有完整记录，研究还须核实实验时钟、截止要求和采样条件可比。
+
+1. 先报告 `population` 和左右各自的 `left`、`right`，再列 `only_left_ids`、`only_right_ids`、`neither_ids`。单边未到达不能直接判作物理损失。
+2. `common_ids`、`weights` 和两侧的 `left_rows`、`right_rows` 按左侧出生顺序对应。`delta_time_s` 为右减左。只在共同样本上计算残差的加权偏移和展宽，另报逐粒子最大误差。没有共同样本时保留两边比例，不报残差为零。全员参考对照加 `.require_all()`，零权重也不能漏。
+3. 改变出生状态或几何的受控实验，专业调用者先核对完整母群和声明的变换。多面多次事件可用 `event_sequence(obs)` 取得单次记录内按 ID、时刻和事件键排序的行号与键。核对键序列后再比较对应量。相同键不能证明两组物理条件相同。
 
 ## 峰宽与分辨率
 
-以下为分辨率分析方法。对同一标定时基，以有效时间 $T=t_\mathrm{det}-t_0$、时间半高全宽 $W$ 和局部标定 $m/z\propto T^2$，微分可得窄峰近似 $R=T/(2W)$。非平方标定用实际局部斜率换算。不要把注入等待、逐粒子最大误差或标准差代入半高全宽。
+[峰形计算](peaks.py) 需要说明时间零点或质荷比标定、窗口、权重、背景和分箱依据。
 
-写清时间零点、权重、窗口、分箱或拟合模型、背景与多峰处理。只有近似高斯时才用 $W\approx2.355\sigma$。目标 $R_\min$ 给出允许宽度 $T/(2R_\min)$。若基准已超出，先查模型。独立高斯展宽可按方差合成，相关误差需保留协方差。整体时间偏移另作标定误差处理。
+- 有原始粒子样本时用 `histogram(values, weights=..., edges=...)`。边界须覆盖所给样本，区间左闭右开，最后一箱含右端点。`density` 为各箱权重除以箱宽，保留原权重尺度。截取窗口时另报剔除范围和权重。
+- `half_height(axis, signal, background=...)` 接收已有曲线，也可用上面的 `centers` 和 `density`。以常数背景至唯一峰顶的中点为半高，左右分别线性内插，`fwhm` 为两交点之差。要求两侧都有低于半高的样本，拒绝平顶、半高平台、半高区分裂或峰内回折。检查分箱敏感性、噪声、肩峰和样本量，几何检查无法证明单峰模型成立。
+- `gaussian_fwhm(sigma)` 只给高斯模型宽度 $2\sqrt{2\ln 2}\,\sigma$。样本极差、最大误差、标准差和三条参考轨迹的焦面斜率都不能直接报作实测半高全宽。
+- `square_law_resolution(effective_time_s=T, time_fwhm_s=W)` 只给局部 $m/z\propto T^2$ 时窄峰的时间等效分辨率 $T/(2W)$，其中 $T=t_\mathrm{det}-t_0$ 用标定零点。其他标定按实际局部斜率换算。直接在质荷比轴测峰时用声明的质荷比除以该轴峰宽，单独标明口径。
 
-[旧仓时间误差预算](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/docs/science/TOF_ERROR_BUDGET.md)
+目标 $R_\min$ 对应的允许时间宽度为 $T/(2R_\min)$。基准已超出时先查模型。独立高斯展宽可按方差合成，相关项保留协方差，共同偏移另作标定误差处理。[旧仓时间误差预算](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/docs/science/TOF_ERROR_BUDGET.md)

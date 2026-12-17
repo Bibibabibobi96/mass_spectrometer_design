@@ -12,7 +12,9 @@ from msdesign.adapters.simion.probes import read_field_samples
 from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
 from msdesign.physics.quantities import real64
-from msdesign.analysis.beam import terminal_counts, transmission
+from msdesign.analysis.beam import arrival_totals, terminal_counts
+from msdesign.analysis.comparison import paired_arrivals
+from msdesign.analysis.population import moments
 from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.drive import DriveTable, RFDrive
@@ -61,13 +63,12 @@ def _clock_error(tracks, drive):
     return float(max(errors))
 
 
-def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
+def _check_case(work, source, selected, drive, *, tracks=None, geometry=RODS,
                 pitch_m=PITCH_M, center_m=CENTER_M, max_step_s=STEP_S, duration_s=DURATION_S):
     xy, z = sample_axes(geometry, pitch_m, center_m)
     field = _sampled_field(work, xy, z, drive)
     tracks = tracks if tracks is not None else simion.read_trajectories(work, source)
     simion.require_tracks(work, source, tracks)
-    observation.source.require_same_births(source)
     clock = _clock_error(tracks, drive)
     peak = pi/2 if drive.waveform == "sine" else 0.
     peak_time = drive.time_zero_s + (peak-drive.phase_rad)/(2*pi*drive.frequency_hz)
@@ -80,23 +81,23 @@ def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
     ratio = actual[:2]/expected[:2]
     assert np.all((ratio > .25) & (ratio < 1.75)), (actual, expected)
 
-    exit_plane, = observation.planes
-    selected = observation.select(plane=exit_plane, direction=1)
-    event_rows = selected.event_rows_in_birth_order()
+    exit_plane, _, _ = selected.event_scope()
     times = {track.particle_id: track.time_s for track in tracks.tracks}
 
     def integrate(step):
         result = trace_field(source, field, planes=(exit_plane,), stop_on=(exit_plane.key, 1),
                              duration_s=duration_s, max_step_s=step, sample_times_s=times)
         arrivals = result.observation.select(plane=exit_plane, direction=1)
-        return arrivals.time_s[arrivals.event_rows_in_birth_order()], result.tracks
+        return arrivals, result.tracks
 
     ref_exit, reference = integrate(max_step_s / 4)
     coarse_exit, coarse = integrate(max_step_s)
-    np.testing.assert_allclose(ref_exit, coarse_exit, atol=2e-10, rtol=0.)
-    observed = selected.time_s[event_rows]
+    convergence = paired_arrivals(ref_exit, coarse_exit).require_all()
+    np.testing.assert_allclose(convergence.delta_time_s, 0., atol=2e-10, rtol=0.)
+    pairs = paired_arrivals(ref_exit, selected).require_all()
     # The comparison includes interpolation of a finite field and discrete native steps.
-    np.testing.assert_allclose(observed, ref_exit, atol=3e-9, rtol=0.)
+    np.testing.assert_allclose(pairs.delta_time_s, 0., atol=3e-9, rtol=0.)
+    timing = moments(pairs.delta_time_s, weights=pairs.weights)
     position_errors, speed_errors, step_errors = [], [], []
     for track, fine, rough in zip(tracks.tracks, reference, coarse, strict=True):
         count = np.searchsorted(track.time_s, min(fine.end.stop_s, rough.end.stop_s))
@@ -109,14 +110,14 @@ def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
     assert max(position_errors) < 10e-6
     assert max(speed_errors) < 20.0
     assert max(step_errors) < 0.1e-6
-    assert transmission(source, selected) == 1.
     steps = [float(np.diff(t.time_s).max()) for t in tracks.tracks]
     return dict(clock_error_v=clock, finite_to_ideal_field_ratio=ratio.tolist(),
-                time_error_s=float(max(abs(observed-ref_exit))), position_error_m=float(max(position_errors)),
+                time_error_s=float(max(abs(pairs.delta_time_s))), position_error_m=float(max(position_errors)),
+                time_bias_s=float(timing.mean[0]), time_sigma_s=float(timing.sigma[0]),
                 velocity_error_m_s=float(max(speed_errors)), reference_step_error_m=float(max(step_errors)),
-                observed_max_step_s=max(steps), particle_max_step_s=steps, transmission=1.,
-                exit_position_m=selected.position_m[event_rows].tolist(),
-                terminal_counts=[row._asdict() for row in terminal_counts(observation)])
+                observed_max_step_s=max(steps), particle_max_step_s=steps,
+                exit_position_m=selected.position_m[pairs.right_rows].tolist(),
+                terminal_counts=[row._asdict() for row in terminal_counts(selected)])
 
 
 def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENTER_M,
@@ -167,8 +168,11 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
         result = dict(work=str(work), amplitude_v=rf.amplitude_v, phase_rad=rf.phase_rad, polarity=rf.polarity,
                       frequency_hz=rf.frequency_hz, time_zero_s=rf.time_zero_s, waveform=rf.waveform,
                       wall_s=perf_counter()-started, observation=observation)
+        selected = observation.select(plane=exit_plane, direction=1)
+        totals = arrival_totals(source, selected)
+        result.update(population=totals.population, arrivals=totals.parents, transmission=totals.parent_fraction)
         if compare_reference:
-            result.update(_check_case(work, source, observation, rf, tracks=tracks[0],
+            result.update(_check_case(work, source, selected, rf, tracks=tracks[0],
                           geometry=geometry, center_m=center_m, pitch_m=pitch_m,
                           max_step_s=max_step_s, duration_s=duration_s))
         results.append(result)

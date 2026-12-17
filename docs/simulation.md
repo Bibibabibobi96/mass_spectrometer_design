@@ -106,7 +106,7 @@
 
 计算加权传输率时，只有分母有效、窗口记录完整且通过的总权重为零，才能报告该窗口传输率为零。计算失败、正常算完但没有有效候选、测得的指标未达目标，分别说明原因。
 
-例如 100 个等权离子在完整观测窗内有 80 个通过，15 个在通过前损失，另 5 个未通过且仍在飞行。窗口传输率为 80%，最终传输率尚未确定。现有[传输率计算](../src/msdesign/analysis/beam.py)中 `transmission` 返回窗口比例，`final_transmission` 对这种未决情况报错。观测覆盖不足时，两者都不能报零。
+例如 100 个等权离子在完整观测窗内有 80 个通过，15 个在通过前损失，另 5 个未通过且仍在飞行。窗口传输率为 80%，最终传输率尚未确定。[分母与到达](../src/msdesign/analysis/theory.md#分母与到达)中 `transmission` 返回窗口比例，`final_transmission` 对这种未决情况报错。观测覆盖不足时，两者都不能报零。
 
 ### 结果如何保存和读取
 
@@ -135,15 +135,16 @@ write_observations("oa_run", source, obs)
 
 ```python
 from msdesign.store import read_observations
-from msdesign.analysis.beam import transmission
+from msdesign.analysis.beam import arrival_totals
 
 source, obs = read_observations("oa_run")
-print(transmission(source, obs))
+totals = arrival_totals(source, obs)
+print(totals.population, totals.parents, totals.parent_fraction)
 first = obs.select(plane=obs.planes[0], direction=1, crossing=1)
 print(first.particle_id.tolist(), first.tof_s()*1e9)
 ```
 
-首页示例应读出 1.0、ID 17 和约 1417.357 ns。例中取第一个面的首次正向事件，分析其他实验时按实际实例、面名、方向和穿面次序选择。
+首页示例应读出母群和通过者各 1 粒子、传输率 1.0、ID 17 和约 1417.357 ns。例中取第一个面的首次正向事件，分析其他实验时按实际实例、面名、方向和穿面次序选择。
 
 ## 修改参数与恢复工况
 

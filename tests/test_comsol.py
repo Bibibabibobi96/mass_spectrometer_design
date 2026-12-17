@@ -431,7 +431,7 @@ def test_imported_polyhedron_uses_final_vertices_even_when_kernel_box_is_padded(
 def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_path):
     from msdesign.adapters.comsol import WallBinding, read_terminal
     from msdesign.adapters.comsol.terminal import _binding
-    from msdesign.analysis.beam import terminal_counts
+    from msdesign.analysis.beam import arrival_totals, terminal_counts
     from msdesign.particles import ParticleRelease
     from msdesign.physics import ion
     from msdesign.store import read_observations, write_observations
@@ -476,6 +476,8 @@ def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_
     _, cold = read_observations(tmp_path/"cold", planes=())
     assert cold.ends == obs.ends and not cold.complete
     groups = terminal_counts(cold)
+    with pytest.raises(ValueError, match="覆盖不足"):
+        arrival_totals(source, cold)
     assert sum(g.count for g in groups) == 4 and sum(g.weight for g in groups) == 14
     assert [(g.target,g.weight) for g in groups if g.loss] == [(("mirror","plate"),2)]
     with pytest.raises(ValueError, match="不符"):

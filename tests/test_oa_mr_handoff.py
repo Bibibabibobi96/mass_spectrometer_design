@@ -25,6 +25,8 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     oa_obs = trace.observation.select(plane=plane, direction=1)
     placement = Placement([[1, 0, 0], [0, 0, 1], [0, -1, 0]], [.1, -.02, .03])
     launch = injection_from_oa(source, oa_obs, placement)
+    with pytest.raises(ValueError, match="第一次"):
+        injection_from_oa(source, oa_obs.select(plane=plane, direction=1, crossing=2), placement)
     x, y, z = oa_obs.position_m[0]
     vx, vy, vz = oa_obs.velocity_m_s[0]
     assert launch.source is source and launch.oa_observation is oa_obs
@@ -106,6 +108,13 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     scaled = replace(obs, planes=(compact,), position_m=obs.position_m*.6, time_s=obs.time_s*.6)
     write_observations(tmp_path / "scaled", source, scaled)
     assert compare(tmp_path / "detector", tmp_path / "scaled")["max_ratio_error"] == pytest.approx(0.)
+    write_observations(tmp_path / "instant", source, replace(obs, time_s=[0.]))
+    with pytest.raises(ValueError, match="正飞行时间"):
+        compare(tmp_path / "instant", tmp_path / "scaled")
+    extra = replace(scaled, particle_id=[11])
+    write_observations(tmp_path / "other_id", source, extra)
+    with pytest.raises(ValueError, match="次序"):
+        compare(tmp_path / "detector", tmp_path / "other_id")
     from msdesign.tracing.terminal import BoundaryEvent
     identified = replace(scaled.ends[1], stop_s=1e-6,
                          boundary=BoundaryEvent(1e-6, "electrode", "grid", ("A","rod")))

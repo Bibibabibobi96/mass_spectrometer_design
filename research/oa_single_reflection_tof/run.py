@@ -4,7 +4,8 @@ from pathlib import Path
 import json
 
 import numpy as np
-from msdesign.analysis.beam import transmission
+from msdesign.analysis.beam import arrival_totals
+from msdesign.analysis.population import moments
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import assemble, arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import Reflectron
@@ -82,6 +83,9 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     instrument, source = demonstration(**parameters)
     result = instrument.trace(source, tracer=tracer, stop_s=stop_s)
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
+    totals = arrival_totals(source, arrival)
+    if totals.parents.count != totals.events.count:
+        raise ValueError("束斑与时间展宽须选定每粒子一次穿面")
     print(instrument.layout.name)
     pulse = instrument.drives["repeller"]
     birth_tof = arrival.tof_s()
@@ -89,10 +93,14 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     for pid, time, age, delay in zip(arrival.particle_id, arrival.time_s, birth_tof, pulse_tof, strict=True):
         print(dict(particle_id=int(pid), pulse_id=1, arrival_time_s=float(time),
                    tof_from_birth_s=float(age), tof_from_pulse_s=float(delay)))
-    if len(pulse_tof):
+    print("window", totals, "weighted transmission", totals.parent_fraction)
+    if totals.parents.weight:
+        sigma = moments(np.column_stack((birth_tof, pulse_tof, arrival.position_m)),
+                        weights=source.weight[arrival.parent_rows]).sigma
+        print("weighted population sigma", dict(from_birth_s=float(sigma[0]),
+              from_pulse_s=float(sigma[1]), world_xyz_m=sigma[2:].tolist()))
         print("sample ranges (s)", dict(from_birth=float(np.ptp(birth_tof)),
                                          from_pulse=float(np.ptp(pulse_tof))))
-    print("observed weight / release weight", transmission(source, arrival))
     for event_plane, event_direction in ((("oa", "exit_grid"), 1), (("tof", "mirror_entrance"), 1),
                                          (("tof", "mirror_entrance"), -1), (("tof", "detector"), -1)):
         events = result.observation.select(plane=event_plane, direction=event_direction, crossing=1)

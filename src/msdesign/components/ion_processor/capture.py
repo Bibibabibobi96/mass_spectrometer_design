@@ -1,10 +1,12 @@
 """气浴区域、占据触发、捕获与引出判据。"""
 
 from math import fsum
+from typing import NamedTuple
 
 import numpy as np
 
-from ...physics.quantities import array64, vector
+from ...analysis.population import Tally, tally
+from ...physics.quantities import array64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C
 from ...tracing.snapshots import SampleStatus
 
@@ -51,7 +53,26 @@ def occupancy_trigger(snapshots, *, window_s, capture_mask):
     return trigger, counts, weighted
 
 
-def outcomes(source, *, captured_ids, extracted_ids, capture_axial_m=None, hp_interval_m=None):
+class CaptureOutcomes(NamedTuple):
+    population: Tally
+    captured: Tally
+    extracted: Tally
+    both: Tally
+
+    @property
+    def capture_fraction(self):
+        return self.captured.weight_ratio_to(self.population)
+
+    @property
+    def extraction_fraction(self):
+        return self.extracted.weight_ratio_to(self.population)
+
+    @property
+    def conditional_extraction_fraction(self):
+        return self.both.weight_ratio_to(self.captured)
+
+
+def outcomes(source, *, captured_ids, extracted_ids, capture_axial_m=None, hp_interval_m=None) -> CaptureOutcomes:
     """Count capture and extraction from the original release.
 
     With positions, keep capture events in the closed HP interval. When both
@@ -68,35 +89,27 @@ def outcomes(source, *, captured_ids, extracted_ids, capture_axial_m=None, hp_in
             raise ValueError("HP 轴向边界无效")
         captured = captured[(start <= axial) & (axial <= end)]
     both = np.intersect1d(captured, extracted, assume_unique=True)
-    counts = len(source.particle_id), len(captured), len(extracted)
-    weights = float(source.weight.sum()), *(float(source.weight[rows].sum()) for rows in (captured, extracted))
-
-    def fractions(totals, both):
-        population, capture, extraction = totals
-        return (capture / population if population else None,
-                extraction / population if population else None,
-                both / capture if capture else None)
-
-    return {"counts": counts, "weights": weights, "fractions": fractions(counts, len(both)),
-            "weighted_fractions": fractions(weights, float(source.weight[both].sum()))}
+    return CaptureOutcomes(tally(source.weight), tally(source.weight[captured]),
+                           tally(source.weight[extracted]), tally(source.weight[both]))
 
 
 def functional_checks(metrics, acceptance, *, hp_mean_energy_j, axial_sigma_m, extraction_energy_j,
                       pre_extraction_axial_m=None, lp_interval_m=None):
     """Evaluate six conditions. Capture IDs must have passed the closed HP interval."""
-    for value in (hp_mean_energy_j, axial_sigma_m, extraction_energy_j):
-        if value is not None and (not np.isfinite(value) or value < 0):
-            raise ValueError("动能和标准差须有限且非负")
+    hp_mean_energy_j, axial_sigma_m, extraction_energy_j = (
+        None if v is None else real64(v) for v in (hp_mean_energy_j, axial_sigma_m, extraction_energy_j))
+    if any(v is not None and v < 0 for v in (hp_mean_energy_j, axial_sigma_m, extraction_energy_j)):
+        raise ValueError("动能和标准差须有限且非负")
     lp_occupation = None
     if pre_extraction_axial_m is not None:
-        axial = np.asarray(pre_extraction_axial_m, dtype=np.float64)
-        if axial.ndim != 1 or not np.isfinite(axial).all() or lp_interval_m is None:
+        axial = array64(pre_extraction_axial_m)
+        if axial.ndim != 1 or lp_interval_m is None:
             raise ValueError("LP 占据需要有限局部轴坐标和边界")
-        start, end = lp_interval_m
-        if not np.isfinite([start, end]).all() or start >= end:
+        start, end = vector(lp_interval_m, 2)
+        if start >= end:
             raise ValueError("LP 轴向边界无效")
         lp_occupation = bool(axial.size and np.all((start < axial) & (axial < end)))
-    capture, extraction, _ = metrics["fractions"]
+    capture, extraction = metrics.capture_fraction, metrics.extraction_fraction
     return {
         "capture": None if capture is None else capture >= acceptance["minimum_capture_fraction"],
         "extraction": None if extraction is None else extraction >= acceptance["minimum_extraction_fraction"],

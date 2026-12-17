@@ -10,6 +10,7 @@ from statistics import NormalDist
 
 import numpy as np
 
+from msdesign.analysis.population import moments
 from msdesign.components.ion_processor import electrode_drives, region
 from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
@@ -190,7 +191,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
         },
         "rng_seed": rng_seed, "sample_group": sample_group,
         "waveforms_v": waveforms, "gas_boundary_labels": masks,
-        "source_mean_energy_j": float(source_energy.mean()),
+        "source_mean_energy_j": float(moments(source_energy, weights=source.weight).mean[0]),
         "fixed_relative_speed_sampling": {
             "relative_speed_m_s": relative_speed, "rate_per_s": rate,
             "samples": len(uniform), "mean_unit_optical_depth": float(unit_depth.mean()),

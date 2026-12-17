@@ -4,10 +4,8 @@ import json
 
 import numpy as np
 
-from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import (
-    IP_COMPATIBLE_FRAME,
-    ordered_arrivals,
-)
+from msdesign.analysis.beam import ordered_arrivals
+from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import occupancy_trigger
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
@@ -37,7 +35,7 @@ def automatic(source, trace, *, candidate_times_s, window_s, in_capture_region, 
         grid, window_s=window_s, capture_mask=in_capture_region(grid.position_m))
     result = {"source_count": len(source.particle_id), "trigger_s": trigger,
               "occupancy_count": count.tolist(), "occupancy_weight": weight.tolist(),
-              "interface_counts": None}
+              "interfaces": None}
     if trigger is None:
         return result
     compare = prepare_prefix_check(source, preflight["prefix"], before_s=trigger,
@@ -48,7 +46,11 @@ def automatic(source, trace, *, candidate_times_s, window_s, in_capture_region, 
     compare(formal["prefix"])
     selections = tuple(selections)
     if selections:
-        result["interface_counts"] = ordered_arrivals(source, formal["observation"], selections)
+        stages = ordered_arrivals(source, formal["observation"], (dict(crossing=1, **s) for s in selections))
+        result["interfaces"] = [dict(plane=s.plane, direction=s.direction, crossing=s.crossing,
+                                     population=s.population._asdict(), entered=s.entered._asdict(),
+                                     arrived=s.arrived._asdict(), cumulative_fraction=s.cumulative_fraction,
+                                     conditional_fraction=s.conditional_fraction) for s in stages]
     return result
 
 

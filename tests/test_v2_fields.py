@@ -118,6 +118,8 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     from msdesign.compute import flight
     from msdesign.adapters.simion.geometry import native_gem, plate_gem
     from msdesign.geometry.layout import Instance, Layout
+    from msdesign.tracing.observations import Observation
+    from msdesign.tracing.terminal import TrackEnd
     from research.rf_drive_scan import run as rf
     from research.static_response import run as dc
 
@@ -138,7 +140,13 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
 
     run = SimpleNamespace(simion=tmp_path / "offline.exe", fingerprint=lambda _: "fixture", native=native)
     monkeypatch.setattr(rf.simion, "native_inputs", lambda *args, **kwargs: {"seed": "fixture"})
-    monkeypatch.setattr(flight, "extract", lambda work, *args, **kwargs: str(work))
+    def recorded(work, source, planes, **kwargs):
+        ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in source.particle_id)
+        rows = [(source.particle_id[0], k*1e-5, planes[0].center_m, planes[0].normal, 0, 1, k)
+                for k in (1, 2)]
+        return Observation.from_crossings(source, planes, rows, ends, method=str(work))
+
+    monkeypatch.setattr(flight, "extract", recorded)
     seed = tmp_path / "seed.iob"
     drives = (RFDrive(70., 1.1e6, waveform=w) for w in ("sine", "cosine"))
     with pytest.raises(ValueError, match="连续射频"):
@@ -148,10 +156,12 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     a, b = rf.run_case(run, seed, drives=drives)["results"]
     assert (a["waveform"], b["waveform"]) == ("sine", "cosine")
     assert a["work"] != b["work"]
+    assert a["population"] == (2, 4.) and a["arrivals"] == (1, 1.)
+    assert a["transmission"] == b["transmission"] == .25
 
     scan = dc.run_case(run, seed, voltages_v=iter((30., 60., 30.)), fresh_a=True)
     assert scan["voltages_v"] == (30., 60., 30., 30.)
-    assert scan["work"] == scan["observations"]
+    assert scan["work"] == [obs.method for obs in scan["observations"]]
     first, second, reused, independent = scan["work"]
     assert first == reused and len({first, second, independent}) == 3
 

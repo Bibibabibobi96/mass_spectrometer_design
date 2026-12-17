@@ -61,6 +61,7 @@ def test_gun_release_and_ei_probability_and_counting():
     collected = gun.utilization(sample, {0: "collected", 1: "timeout", 2: "collected"},
                                 {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C})
     assert collected["collection_fraction"] == pytest.approx(3 / 7)
+    assert collected["population"] == (3, 7.)
     assert collected["usable_fraction"] == pytest.approx(2 / 7)
     assert gun.utilization(sample, collected["terminal"],
                            {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C},
@@ -68,6 +69,9 @@ def test_gun_release_and_ei_probability_and_counting():
                            )["usable_fraction"] == pytest.approx(1 / 7)
     with pytest.raises(ValueError, match="母群"):
         gun.utilization(sample, {0: "collected"}, {0: 70 * ELEMENTARY_CHARGE_C})
+    with pytest.raises(ValueError):
+        gun.utilization(sample, collected["terminal"], {0: True, 2: 0.})
+    assert gun.utilization(sample, {0: "lost", 1: "timeout", 2: "lost"}, {})["usable_fraction"] == 0.
 
     tube = AperturedTube()
     assert replace(tube, release_speed_m_s=np.float32(10000)).initial_energy_j == tube.initial_energy_j
@@ -91,6 +95,7 @@ def test_gun_release_and_ei_probability_and_counting():
     report = tube.summarize(incoming, [event, second], terminal)
     assert (report["collisions"], report["ionizations"], report["ionizing_parents"]) == (2, 2, 1)
     assert report["weighted_yield"] == 1.5
+    assert report["population"] == (2, 4.)
     assert report["weighted_ionizing_parent_fraction"] == 0.75
     assert report["extractable_ions"] is None
     assert report["terminal"] == terminal

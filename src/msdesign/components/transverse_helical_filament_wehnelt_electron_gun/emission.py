@@ -7,9 +7,10 @@ from pathlib import Path
 
 import numpy as np
 
+from ...analysis.population import tally
 from ...particles.release import ParticleRelease, ids
 from ...particles.sampling import particle_rngs
-from ...physics.quantities import real64
+from ...physics.quantities import array64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 
 from .geometry import GunGeometry
@@ -112,19 +113,19 @@ class ElectronGun:
             raise ValueError("Terminal outcomes must cover the emitted population.")
         collected = {p for p, outcome in outcomes.items() if outcome == "collected"}
         rows = release.rows_for(collected_energy_j, coverage="subset")
-        if set(collected_energy_j) != collected or any(
-            not np.isfinite(energy) or energy < 0 for energy in collected_energy_j.values()
-        ):
+        energies = array64(list(collected_energy_j.values()))
+        if set(collected_energy_j) != collected or energies.shape != rows.shape or np.any(energies < 0):
             raise ValueError("Collected electrons require finite kinetic energies.")
-        low, high = usable_energy_window_j
-        if not np.isfinite([low, high]).all() or not 0 <= low <= high:
+        low, high = vector(usable_energy_window_j, 2)
+        if not 0 <= low <= high:
             raise ValueError("Usable energy window must be finite, ordered and nonnegative.")
-        denominator = float(release.weight.sum())
+        population = tally(release.weight)
         weights = release.weight[rows]
-        usable = [low <= e <= high for e in collected_energy_j.values()]
+        usable = (low <= energies) & (energies <= high)
         return {
             "terminal": dict(outcomes),
+            "population": population,
             "usable_energy_window_j": (low, high),
-            "collection_fraction": float(weights.sum()) / denominator if denominator else None,
-            "usable_fraction": float(weights[usable].sum()) / denominator if denominator else None,
+            "collection_fraction": tally(weights).weight_ratio_to(population),
+            "usable_fraction": tally(weights[usable]).weight_ratio_to(population),
         }

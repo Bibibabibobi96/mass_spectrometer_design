@@ -166,7 +166,8 @@ class Observation:
         return replace(self, selected_plane=index, selected_direction=direction, selected_crossing=crossing,
                        **{column: getattr(self, column)[mask] for column in columns})
 
-    def event_mask(self):
+    def event_scope(self):
+        """Return the definition shared by every row, including an empty selection."""
         plane = self.selected_plane
         direction = self.selected_direction
         if plane is None and len(self.planes) == 1:
@@ -175,7 +176,7 @@ class Observation:
             direction = self.directions[0]
         if plane is None or direction is None:
             raise ValueError("须先选定唯一的有效面和方向")
-        return self._mask(plane, direction, self.selected_crossing)
+        return self.planes[plane], direction, self.selected_crossing
 
     def _mask(self, plane, direction, crossing):
         mask = (self.plane_index == plane) & (self.direction == direction)

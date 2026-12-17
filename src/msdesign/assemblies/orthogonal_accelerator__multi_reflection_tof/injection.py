@@ -25,10 +25,11 @@ def injection_from_oa(source, obs, placement: Placement) -> MRLaunch:
     """在已选 OA 面上取每个母粒子的首次有效事件，并刚体变换至 MR 坐标。"""
     obs.require_recorded_window()
     obs.source.require_same_births(source)
-    hits = np.flatnonzero(obs.event_mask())
-    by_time = hits[np.argsort(obs.time_s[hits], kind="stable")]
-    parents, first = np.unique(obs.parent_rows[by_time], return_index=True)
-    events = by_time[first]
+    if obs.event_scope()[2] not in (None, 1):
+        raise ValueError("入口要求第一次有效穿面")
+    events = np.flatnonzero(obs.crossing == 1)
+    events = events[np.argsort(obs.parent_rows[events])]
+    parents = obs.parent_rows[events]
     entrance = ParticleRelease(
         species=source.species, cohort=source.cohort,
         particle_id=obs.particle_id[events], weight=source.weight[parents],

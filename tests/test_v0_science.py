@@ -7,7 +7,10 @@ import numpy as np
 import pytest
 
 from msdesign import particles, physics, tracing
-from msdesign.analysis.beam import final_transmission, transmission
+from msdesign.analysis.beam import arrival_totals, final_transmission, transmission
+from msdesign.analysis.comparison import event_sequence, paired_arrivals
+from msdesign.analysis.peaks import gaussian_fwhm, half_height, histogram, square_law_resolution
+from msdesign.analysis.population import event_totals, moments, tally, weighted_quantiles
 from msdesign.components import orthogonal_accelerator as oa
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
@@ -211,7 +214,23 @@ def test_transmission_counting():
         obs.select(plane="exit", direction=True)
     with pytest.raises(ValueError):
         obs.select(plane="exit", direction=1, crossing=1.)
-    assert transmission(release, obs.select(plane="exit", direction=1)) == 0.25
+    forward = obs.select(plane="exit", direction=1)
+    totals = arrival_totals(release, forward)
+    assert totals == ((3, 4.), (1, 1.), (2, 2.))
+    assert totals.event_yield == .5 and totals.parent_fraction == transmission(release, forward) == .25
+    with pytest.raises(ValueError, match="唯一"):
+        arrival_totals(release, obs)
+    with pytest.raises(ValueError, match="重复穿面"):
+        paired_arrivals(forward, forward)
+    order, keys = event_sequence(obs)
+    assert order == [1, 2, 0] and keys[1] == (17, ("fixture", "exit"), 1, 2)
+    zero = replace(release, weight=[0, 0, 0])
+    assert arrival_totals(zero, replace(forward, source=zero)).parent_fraction is None
+    with pytest.raises(ValueError, match="总权重"):
+        transmission(zero, replace(forward, source=zero))
+    for rows in ([-1], [3], [True]):
+        with pytest.raises(ValueError):
+            event_totals(release, parent_rows=rows)
     for bad in (dict(method=""), dict(ends=obs.ends[::-1]), dict(crossing=[1, 1, 1]),
                 dict(direction=[1, 1, 1]), dict(directions=[1]),
                 dict(ends=(replace(obs.ends[0], stop_s=6e-6), *obs.ends[1:]))):
@@ -234,6 +253,90 @@ def test_transmission_counting():
         transmission(replace(release, cohort="another"), obs)
     with pytest.raises(ValueError, match="出生"):
         replace(obs, time_s=[0, 6e-6, 7e-6])
+
+
+def test_paired_arrivals_preserve_missing_arms_and_birth_order():
+    high = 2**53
+    source = particles.ParticleRelease(physics.ion(100, 1), [high+1, high, 23, 99, 0], [3, 1, 2, 0, 4],
+                                       np.arange(5)*1e-6, np.zeros((5, 3)), np.zeros((5, 3)), cohort="scan")
+    plane = ObservationPlane.axial("gate", .01, "arm", radius_m=.002)
+
+    def arrival(group, times):
+        events = [(pid, t*1e-6, plane.center_m, plane.normal, 0, 1, 1) for pid, t in times.items()]
+        ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in group.particle_id)
+        obs = Observation.from_crossings(group, (plane,), events, ends, method="sample")
+        return obs.select(plane=plane, direction=1, crossing=1)
+
+    left = arrival(source, {23: 7, high: 6, high+1: 5})
+    right = arrival(source.batch(source.particle_id[::-1]), {high+1: 8, 99: 9, high: 5})
+    pairs = paired_arrivals(left, right)
+    assert (pairs.population, pairs.left, pairs.right) == ((5, 10.), (3, 6.), (3, 4.))
+    assert pairs.only_left_ids.tolist() == [23] and pairs.only_right_ids.tolist() == [99]
+    assert pairs.neither_ids.tolist() == [0] and pairs.common_ids.tolist() == [high+1, high]
+    assert pairs.left_rows.tolist() == [2, 1] and pairs.right_rows.tolist() == [0, 2]
+    assert pairs.weights.tolist() == [3., 1.] and pairs.delta_time_s == pytest.approx([3e-6, -1e-6])
+    with pytest.raises(ValueError, match="恰有一个"):
+        pairs.require_all()
+    empty = arrival(source, {})
+    assert not paired_arrivals(left, empty).common_ids.size
+    for changed in (replace(empty, planes=(replace(plane, radius_m=.001),)),
+                    replace(empty, selected_direction=-1), replace(empty, selected_crossing=2),
+                    replace(empty, ends=(replace(empty.ends[0], complete=False), *empty.ends[1:])),
+                    arrival(source.batch([high, high+1]), {})):
+        with pytest.raises(ValueError):
+            paired_arrivals(left, changed)
+    for change in (dict(cohort="other"), dict(weight=source.weight[::-1]),
+                   dict(time_s=source.time_s+1e-9), dict(position_m=source.position_m+.001)):
+        with pytest.raises(ValueError, match="母群"):
+            paired_arrivals(left, arrival(replace(source, **change), {}))
+
+
+def test_population_moments_keep_small_clock_spreads_and_correlations():
+    t = 2.**40
+    step = np.spacing(t)
+    beam = moments([[t, 4], [t+step, 0], [0, 0]], weights=[1, 3, 0])
+    assert beam.sample == (3, 4.) and beam.effective_count == pytest.approx(1.6)
+    assert beam.mean.tolist() == [t+step, 1.]
+    assert beam.sigma == pytest.approx([step*sqrt(3)/4, sqrt(3)])
+    assert beam.covariance[0, 1] == pytest.approx(-.75*step)
+    assert moments([3], weights=[1]).sigma.tolist() == [0.]
+    with pytest.raises(ValueError):
+        beam.mean.setflags(write=True)
+    for w in ([1], [1, -1], [0, 0], [1, True], [np.nan, 1], [1e308, 1e308]):
+        with pytest.raises(ValueError):
+            moments([1, 2], weights=w)
+    assert tally([1e16, 1, 1]) == tally([1, 1, 1e16])
+    assert weighted_quantiles([8, 1, 4, 9], weights=[2, 1, 1, 0],
+                              probabilities=[0, .5, .51, 1]).tolist() == [1, 4, 8, 8]
+    assert weighted_quantiles([3, 5], weights=[1, 1], probabilities=[.5]).tolist() == [3]
+    with pytest.raises(ValueError):
+        weighted_quantiles([1], weights=[1], probabilities=[1.1])
+
+
+def test_half_height_uses_density_background_and_an_explicit_time_origin():
+    h = histogram([0, 1, 2, 3, 5], weights=[1, 2, 5, 2, 1], edges=np.arange(6.))
+    assert h.sample == (5, 11.) and h.density.tolist() == [1, 2, 5, 2, 1]
+    assert histogram([1, 3], weights=[2, 2], edges=[0, 1, 3]).density.tolist() == [0, 2]
+    peak = half_height(h.centers*1e-9, h.density, background=1)
+    assert peak.level == 3 and peak.fwhm == pytest.approx(4e-9/3, abs=1e-22)
+    assert square_law_resolution(effective_time_s=20e-6, time_fwhm_s=peak.fwhm) == pytest.approx(7500)
+    # A sampled 4 ns Gaussian. Changing the bins changes the interpolated width.
+    errors = []
+    for pitch in (1e-9, .25e-9):
+        n = round(64e-9/pitch)
+        x = np.arange(-n, n+1)*pitch
+        profile = histogram(x, weights=np.exp(-.5*(x/4e-9)**2), edges=(np.arange(-n, n+2)-.5)*pitch)
+        gaussian = half_height(profile.centers, profile.density, background=0.)
+        errors.append(abs(gaussian.fwhm/gaussian_fwhm(4e-9)-1))
+    assert errors[1] < 1e-4 and errors[0] > 1e-3
+    for signal in ([0, 1, 1, 0], [0, 2, 1], [0, 4, 0, 3, 0], [0, 4, 3, 3.5, 0],
+                   [0, 1, 1, 2, 0], [0, 0, 0], [0, np.nan, 0]):
+        with pytest.raises(ValueError):
+            half_height(np.arange(len(signal)), signal, background=0)
+    with pytest.raises(ValueError):
+        histogram([-1], weights=[1], edges=[0, 1])
+    with pytest.raises(ValueError):
+        square_law_resolution(effective_time_s=1., time_fwhm_s=0.)
 
 
 def test_parquet_offline(tmp_path, monkeypatch):
@@ -274,19 +377,32 @@ def test_parquet_offline(tmp_path, monkeypatch):
         read_observations(data, source=other)
     code = """
 import sys
-for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.adapters', 'research', 'cadquery'):
+for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.adapters',
+                'msdesign.compute', 'msdesign.execution', 'research', 'cadquery'):
     sys.modules[package] = None
 sys.modules['msdesign.tracing.reference'] = None
 sys.modules['msdesign.tracing.field'] = None
 sys.modules['scipy.integrate'] = None
 from msdesign.particles import particle_rng
 assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
-from msdesign.store import read_observations
+sys.modules['msdesign.store'] = None
+sys.modules['msdesign.tracing'] = None
+from msdesign.analysis.population import moments
+from msdesign.analysis.peaks import half_height
+assert half_height([-1, 0, 1], [0, 1, 0], background=0).fwhm == 1
+del sys.modules['msdesign.tracing']
 from msdesign.analysis.beam import transmission
+from msdesign.analysis.comparison import paired_arrivals
+del sys.modules['msdesign.store']
+from msdesign.store import read_observations
 from msdesign.tracing.motion import SampledTrack
 from msdesign.tracing.snapshots import PositionSnapshots
 from msdesign.tracing.crossings import observe_tracks
 source, obs = read_observations(sys.argv[1])
+selected = obs.select(plane="exit", direction=1, crossing=1)
+pairs = paired_arrivals(selected, selected)
+assert pairs.common_ids.tolist() == [2**53+1]
+assert moments(pairs.delta_time_s, weights=pairs.weights).mean[0] == 0.
 first = source.batch([obs.ends[0].particle_id])
 end = obs.ends[0]
 track = SampledTrack([first.time_s[0], end.stop_s], [first.position_m[0], end.last.position_m],
