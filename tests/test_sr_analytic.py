@@ -15,7 +15,7 @@ from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.axial_exact import trace_axial
-from msdesign.tracing.reference import trace_reference
+from msdesign.tracing.reference import trace_axial_reference
 from msdesign.tracing.terminal import StopReason
 from research.oa_single_reflection_tof.run import demonstration, historical
 
@@ -77,14 +77,14 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
         with pytest.raises(ValueError, match="加速度方向"):
             trace_axial(source, field, planes=(plane,), stop_s=1e-5)
         with pytest.raises(ValueError, match="加速度方向"):
-            trace_reference(source, field=field, plane_z_m=plane.z_m, direction=1, stop_s=1e-5)
+            trace_axial_reference(source, field, planes=(plane,), stop_s=1e-5)
 
     for z, sign, strength in ((0., 1, 200.), (0., -1, 100.), (.001, -1, 200.)):
         field = AxialField(edges, [sign*100., sign*200.])
         target = replace(plane, center_m=(0., 0., z+sign*.0005))
         births = release(z, 0.)
         exact = trace_axial(births, field, planes=(target,), stop_s=1e-5)
-        ref = trace_reference(births, field=field, plane_z_m=target.z_m, direction=sign, stop_s=1e-5)
+        ref = trace_axial_reference(births, field, planes=(target,), stop_s=1e-5).observation
         expected = np.sqrt(.001 / (strength * births.species.charge_to_mass_c_kg))
         assert exact.observation.time_s == pytest.approx([expected], abs=1e-14)
         assert ref.time_s == pytest.approx([expected], abs=1e-14)
@@ -93,8 +93,8 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
     waiting = trace_axial(source, flat, planes=(plane,), stop_s=1e-5)
     assert waiting.observation.ends[0].stop_s == 1e-5 and len(waiting.segments) == 1
     assert not len(waiting.observation.time_s)
-    assert trace_reference(source, field=flat, plane_z_m=plane.z_m, direction=1,
-                           stop_s=1e-5).ends[0].reason is StopReason.STATIONARY
+    reference = trace_axial_reference(source, flat, planes=(plane,), stop_s=1e-5)
+    assert reference.observation.ends == waiting.observation.ends
     drives = (PulseDrive(-.2, 2e-6, 9e-6), PulseDrive(-.1, 2e-6, 9e-6), StaticDrive(0))
     field = AxialVoltages(edges, drives)
     assert field.breaks_s == (2e-6, 9e-6)
@@ -109,13 +109,14 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
         trace_axial(source, opposed, planes=(plane,), stop_s=1e-5)
 
 
-def test_reflection_oracle_tangent_and_reentry():
+@pytest.mark.parametrize("tracer", [trace_axial, trace_axial_reference])
+def test_reflection_oracle_tangent_and_reentry(tracer):
     mirror = Reflectron(drift_m=.1, stages_m=(.08,), endpoint_voltages_v=(0., 160.))
     source = release(0., 13891.388135)
     tangent_z = .1 + source.velocity_m_s[0,2]**2/(2*2000*source.species.charge_to_mass_c_kg)
     tangent = ObservationPlane.axial("touch", tangent_z)
-    result = trace_axial(source, mirror.field, planes=(*mirror.planes, tangent),
-                         stop_s=40e-6, backplate=True)
+    result = tracer(source, mirror.field, planes=(*mirror.planes, tangent),
+                    stop_s=40e-6, end_electrodes=(mirror.backplate,))
     obs = result.observation
     detector = obs.select(plane="detector", direction=-1, crossing=1)
     assert detector.time_s[0] == pytest.approx(28.794818496e-6, abs=2e-10)
@@ -138,6 +139,8 @@ def test_two_stages_and_backplate(energy, turn_zone):
     result = mirror.trace(source, tracer=trace_axial, stop_s=1e-4)
     if turn_zone is None:
         assert result.observation.ends[0].reason is StopReason.CONTACT
+        assert result.observation.ends[0].boundary.target == ("tof", "reflectron_backplate")
+        assert result.observation.ends[0].status == "stopped"
         assert result.observation.ends[0].loss is None
         assert result.observation.ends[0].last.position_m[2] == pytest.approx(.2)
         detector = result.observation.select(plane="detector", direction=-1)
@@ -157,14 +160,17 @@ def test_effective_radius(x, count):
     assert result.observation.ends[0].reason == (StopReason.PLANE if count else StopReason.DOMAIN_EXIT)
 
 
-def test_coincident_backplate_contact_records_crossing_and_does_not_infer_absorption():
+@pytest.mark.parametrize("tracer", [trace_axial, trace_axial_reference])
+def test_coincident_backplate_contact_records_crossing_and_does_not_infer_absorption(tracer):
     field = AxialField([0., .01], [0.])
     plane = ObservationPlane.axial("watch", .01, "rear")
     source = release(.005, 1000.)
     for stop in (None, (plane.key, 1)):
-        trace = trace_axial(source, field, planes=(plane,), stop_s=1e-5, backplate=True, stop_on=stop)
+        trace = tracer(source, field, planes=(plane,), stop_s=1e-5,
+                       end_electrodes=(replace(plane, name="plate"),), stop_on=stop)
         end, = trace.observation.ends
         assert end.reason is StopReason.CONTACT and end.loss is None
+        assert end.boundary.target == ("rear", "plate") and end.boundary.basis == "model"
         assert end.last.time_s == end.stop_s == trace.observation.time_s[0]
         assert trace.segments[0].state(end.stop_s) == end.last
         with pytest.raises(ValueError, match="外推"):
@@ -172,14 +178,15 @@ def test_coincident_backplate_contact_records_crossing_and_does_not_infer_absorp
         assert final_transmission(source, trace.observation.select(plane=plane, direction=1)) == 1.
 
 
-def test_directed_stop_and_downstream_outcome():
+@pytest.mark.parametrize("tracer", [trace_axial, trace_axial_reference])
+def test_directed_stop_and_downstream_outcome(tracer):
     source = release(.008, -1000.)
     field = AxialField([0., .01], [0.])
     planes = (ObservationPlane.axial("detector", .006, "first"), ObservationPlane.axial("detector", .005, "second"),
               ObservationPlane.axial("coincident", .005), ObservationPlane.axial("later", .004))
 
     def trace(stop_on=None, observed=planes):
-        return trace_axial(source, field, planes=observed, stop_s=6e-6, stop_on=stop_on)
+        return tracer(source, field, planes=observed, stop_s=6e-6, stop_on=stop_on)
 
     for stop in (None, (("second", "detector"), 1)):
         full = trace(stop)
@@ -223,6 +230,14 @@ def test_oa_divided_energy_focus_and_signed_particle():
 def test_cutoff_and_clock():
     instrument, source = demonstration()
     long = instrument.trace(source, tracer=trace_axial, stop_s=60e-6)
+    check = instrument.trace(source, tracer=trace_axial_reference, stop_s=60e-6)
+    assert check.observation.method != long.observation.method
+    for column in ("particle_id", "plane_index", "direction", "crossing"):
+        np.testing.assert_array_equal(getattr(check.observation, column), getattr(long.observation, column))
+    np.testing.assert_allclose(check.observation.time_s, long.observation.time_s, rtol=0, atol=1e-16)
+    assert [t.zone for t in check.turns] == [t.zone for t in long.turns]
+    with pytest.raises(ValueError, match="追踪方法"):
+        arrival_slope(instrument, source, tracer=trace_axial, stop_s=60e-6, base_trace=check, delta_z_m=1e-5)
     assert all(e.reason is StopReason.PLANE for e in long.observation.ends)
     short = instrument.trace(source, tracer=trace_axial, stop_s=11e-6)
     assert all(e.reason is StopReason.DURATION for e in short.observation.ends)
@@ -284,23 +299,75 @@ def test_historical_membership():
     assert historical().layout.containing((.058,0.,-.0005)) == (("oa","shield_wall"),("tof","detector"))
 
 
+@pytest.mark.parametrize("tracer", [trace_axial, trace_axial_reference])
 @pytest.mark.parametrize("birth", [0., 80e-6])
-def test_clock_origin_preserves_near_critical_events(birth):
+def test_clock_origin_preserves_near_critical_events(birth, tracer):
     q_m = ion(100., 1).charge_to_mass_c_kg
     mirror = Reflectron(drift_m=.1, stages_m=(.05, .05), endpoint_voltages_v=(0., 100., 200.))
     for energy, reason in ((200.-1e-8, StopReason.DOMAIN_EXIT),
                            (200., StopReason.CONTACT),
                            (200.+1e-8, StopReason.CONTACT)):
         source = release(0., np.sqrt(2*energy*q_m), t=birth)
-        flight = mirror.trace(source, tracer=trace_axial, stop_s=birth+100e-6)
+        flight = mirror.trace(source, tracer=tracer, stop_s=birth+100e-6)
         assert flight.observation.ends[0].reason is reason
     mirror = Reflectron(drift_m=.1, stages_m=(.08,), endpoint_voltages_v=(0., 160.))
     close_planes = tuple(ObservationPlane.axial(name, .11+offset) for name, offset in
                          (("below", -1e-13), ("touch", 0.), ("above", 1e-13)))
     source = release(0., np.sqrt(40*q_m), t=birth)
-    obs = trace_axial(source, mirror.field, planes=close_planes, stop_s=birth+100e-6).observation
+    obs = tracer(source, mirror.field, planes=close_planes, stop_s=birth+100e-6).observation
     assert obs.plane_index.tolist() == [0, 0]
     assert obs.direction.tolist() == [1, -1]
+
+
+@pytest.mark.parametrize("tracer", [trace_axial, trace_axial_reference])
+def test_multi_pass_stops_only_on_requested_occurrence(tracer):
+    source = release(-.0005, 1000., t=7e-6)
+    field = AxialField([-.002, -.001, .001, .002], [2000., 0., -2000.])
+    gate = ObservationPlane.axial("again", 0., "arbitrary")
+    trace = tracer(source, field, planes=(gate,), duration_s=40e-6, stop_on=(gate.key, 1, 3))
+    obs = trace.observation
+    assert obs.direction.tolist() == [1, -1, 1, -1, 1]
+    assert obs.crossing.tolist() == [1, 1, 2, 2, 3]
+    assert [turn.zone for turn in trace.turns] == [2, 0, 2, 0]
+    assert obs.ends[0].reason == "plane" and obs.ends[0].status == "active"
+    period = 4e-6 + 4*1000/(2000*source.species.charge_to_mass_c_kg)
+    assert obs.ends[0].stop_s == pytest.approx(7.5e-6+2*period, abs=1e-16)
+    with pytest.raises(ValueError, match="序号"):
+        tracer(source, field, planes=(gate,), duration_s=1e-6, stop_on=(gate, 1, 0))
+
+
+@pytest.mark.parametrize("tracer", [trace_axial, trace_axial_reference])
+def test_stopping_at_a_switch_is_not_necessarily_a_turn(tracer):
+    a = 1000.*ion(100, 1).charge_to_mass_c_kg
+    source = release(-.5*a*1e-12, a*1e-6)
+    target = ObservationPlane.axial("zero", 0.)
+    for after in (-20., 0., 20.):
+        brake = PulseDrive(-20.-after, 0., 1e-6, after)
+        field = AxialVoltages([-.01, .01], (brake, StaticDrive(0)))
+        flight = tracer(source, field, planes=(target,), stop_s=2e-6)
+        assert not flight.observation.time_s.size
+        assert len(flight.turns) == int(after < 0)
+        assert flight.segments[0].end.velocity_m_s[2] == 0.
+        assert flight.observation.ends[0].last.velocity_m_s[2] == pytest.approx(a*1e-6*after/20)
+
+
+def test_named_end_electrodes_are_independent_of_observations(tmp_path):
+    from msdesign.store import read_observations, write_observations
+
+    field = AxialField([0., .01], [0.])
+    plate = ObservationPlane.axial("arbitrary", 0., "left", radius_m=.001)
+    source = release(.005, -1000.)
+    flight = trace_axial(source, field, end_electrodes=(plate,), stop_s=10e-6)
+    assert not flight.observation.planes
+    end, = flight.observation.ends
+    assert end.boundary.target == plate.key and end.loss is None
+    write_observations(tmp_path/"contact", source, flight.observation)
+    assert read_observations(tmp_path/"contact")[1].ends == (end,)
+    outside = release(.005, -1000., x=.002)
+    miss = trace_axial(outside, field, end_electrodes=(plate,), stop_s=10e-6)
+    assert miss.observation.ends[0].boundary.target == ("axial", "z-")
+    with pytest.raises(ValueError, match="有效域"):
+        trace_axial(release(-.001, 1000.), field, stop_s=1e-6)
 
 
 @pytest.mark.parametrize(("duration_us", "expected"), [(5, 0.), (10, 1.), (15, 1.)])
@@ -320,7 +387,7 @@ def test_cutoff_agrees_across_techniques(tmp_path, duration_us, expected):
     stop_s = 80e-6+duration_us*1e-6
     observations = (
         trace_axial(source, field, planes=(plane,), stop_s=stop_s).observation,
-        trace_reference(source, field=field, plane_z_m=.01, direction=1, stop_s=stop_s),
+        trace_axial_reference(source, field, planes=(plane,), stop_s=stop_s).observation,
         read_flight(tmp_path, source, (plane,)),
     )
     for obs in observations:

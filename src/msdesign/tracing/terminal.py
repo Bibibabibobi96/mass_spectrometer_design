@@ -53,6 +53,7 @@ class BoundaryKind(StrEnum):
 
 
 class Attribution(StrEnum):
+    MODEL = "model"
     SELECTION = "selection"
     GRID = "grid"
     DOMAIN = "domain"
@@ -152,10 +153,12 @@ class TrackEnd:
         return self.status, self.reason, self.loss, *detail
 
     @classmethod
-    def at_state(cls, particle_id, reason, time_s, position_m, velocity_m_s, *, loss=None):
+    def at_state(cls, particle_id, reason, time_s, position_m, velocity_m_s, *, loss=None,
+                 status=ParticleStatus.UNKNOWN, boundary=None):
         """For a solved stop with complete motion up to that state."""
         state = State(time_s, position_m, velocity_m_s)
-        return cls(particle_id, reason, complete=True, last=state, stop_s=state.time_s, loss=loss)
+        return cls(particle_id, reason, complete=True, last=state, stop_s=state.time_s,
+                   loss=loss, status=status, boundary=boundary)
 
 
 def checked_ends(source, ends):

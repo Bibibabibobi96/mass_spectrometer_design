@@ -1,78 +1,9 @@
-"""Event-driven reference for spatially and temporally piecewise constant Ez."""
+"""Stable closed-form roots in piecewise uniform, possibly pulsed axial fields."""
 
-from dataclasses import dataclass
 from math import copysign, inf, isfinite, sqrt
 from sys import float_info
 
-import numpy as np
-
-from ..fields.electric import AxialField, AxialVoltages
-from ..physics.quantities import boolean, integer, real64
-from .axial_boundary import launch_zone
-from .observations import Observation, resolve_plane_index
-from .terminal import State, StopReason, TrackEnd
-
-
-@dataclass(frozen=True)
-class Segment:
-    particle_id: int
-    zone: int
-    start_s: float
-    end_s: float
-    position_m: tuple
-    velocity_m_s: tuple
-    acceleration_m_s2: float
-
-    def state(self, time_s):
-        time_s = real64(time_s)
-        if not self.start_s <= time_s <= self.end_s:
-            raise ValueError("解析段不能向记录范围外推算")
-        return State(time_s, *self._state_after(time_s - self.start_s))
-
-    def _state_after(self, dt):
-        position = np.asarray(self.position_m) + np.asarray(self.velocity_m_s)*dt
-        position[2] += self.acceleration_m_s2*dt*dt/2
-        velocity = np.asarray(self.velocity_m_s).copy()
-        velocity[2] += self.acceleration_m_s2*dt
-        return position, velocity
-
-
-@dataclass(frozen=True)
-class Turn:
-    particle_id: int
-    state: State
-    zone: int
-
-
-@dataclass(frozen=True)
-class AxialTrace:
-    observation: Observation
-    segments: tuple[Segment, ...]
-    turns: tuple[Turn, ...]
-    field: AxialField | AxialVoltages
-    stop_s: float
-    backplate: bool
-    stop_key: tuple[int, int] | None
-
-    def require_conditions(self, field, *, planes, stop_s, backplate, stop_on):
-        """Compare the actual propagation inputs, without reading any trajectory points."""
-        if self.stop_s != real64(stop_s):
-            raise ValueError("轴向追踪的实验截止时刻不符")
-        if self.field != field:
-            raise ValueError("轴向追踪的场段、电场或电压驱动不符")
-        if (self.observation.planes != planes or self.backplate != boolean(backplate)
-                or self.stop_key != _stop_key(planes, stop_on)):
-            raise ValueError("轴向追踪的观测面或停止条件不符")
-
-
-def _stop_key(planes, stop_on):
-    if stop_on is None:
-        return None
-    plane, direction = stop_on
-    direction = integer(direction)
-    if direction not in (-1, 1):
-        raise ValueError("停止面方向须取 -1 或 +1")
-    return resolve_plane_index(planes, plane), direction
+from .axial import ballistic, propagate
 
 
 def _cross_time(z, target, velocity, acceleration):
@@ -90,126 +21,36 @@ def _cross_time(z, target, velocity, acceleration):
     return (2*dz/denominator if denominator else inf), speed
 
 
-def trace_axial(source, field, *, planes, stop_s, backplate=False, stop_on=None):
-    """Exact axial segments with ballistic transverse motion and exclusive birth-plane events.
+def _advance(start, acceleration, edge, deadline, planes):
+    t, z, vz = start.time_s, start.position_m[2], start.velocity_m_s[2]
+    direction = vz or acceleration
+    edge_dt, speed = _cross_time(z, edge, vz, acceleration) if direction else (inf, 0.)
+    turn_dt = -vz/acceleration if vz*acceleration < 0 else inf
+    if isfinite(edge_dt) and not speed:
+        edge_dt = turn_dt
+    physical = min(edge_dt, turn_dt)
+    # A physical endpoint can round to the represented deadline on the absolute clock.
+    dt = physical if t + physical == deadline else min(physical, deadline-t)
+    point, velocity = ballistic(start, acceleration, dt)
+    if dt == edge_dt:
+        point[2], velocity[2] = edge, speed
+    elif dt == turn_dt:
+        velocity[2] = 0.
 
-    stop_s is an absolute experiment cutoff. An optional (plane, direction) pair
-    stops each particle at its first matching crossing. Only the outer upper domain face
-    can be declared a backplate. This reference has no 3D solid collision solver.
-    """
-    stop_s = real64(stop_s)
-    if np.any(source.time_s > stop_s):
-        raise ValueError("截止须有限且不早于出生")
-    backplate = boolean(backplate)
-    planes = tuple(planes)
-    if any(p.normal != (0., 0., 1.) for p in planes):
-        raise ValueError("轴向解析参考仅支持法向为 z 的观测面")
-    stop_key = _stop_key(planes, stop_on)
-    if type(field) not in (AxialField, AxialVoltages):
-        raise ValueError("轴向解析追踪须使用时空分段常量场")
-    edges = field.edges_m
-    breaks = field.breaks_s
-    q_m = source.species.charge_to_mass_c_kg
+    crossings = []
+    for i, plane in enumerate(planes):
+        if direction*(plane.z_m-z) <= 0:
+            continue
+        elapsed, axial_speed = _cross_time(z, plane.z_m, vz, acceleration)
+        if not axial_speed or elapsed > physical or (elapsed > dt and t + elapsed != deadline):
+            continue
+        p, v = ballistic(start, acceleration, elapsed)
+        p[2], v[2] = plane.z_m, axial_speed
+        crossings.append((elapsed, i, p, v))
+    return dt, point, velocity, crossings
 
-    def acceleration_at(zone, time_s):
-        return field.ez_at(zone, time_s) * q_m
 
-    rows, segments, terminals, turns = [], [], [], []
-    for pid, initial_t, initial_p, initial_v in zip(source.particle_id, source.time_s,
-                                                   source.position_m, source.velocity_m_s):
-        t, p, v = initial_t, initial_p.copy(), initial_v.copy()
-        counts = {}
-        zone = None
-        reason = StopReason.DURATION
-        while t < stop_s:
-            if zone is None:
-                zone = launch_zone(edges, p[2], v[2], lambda i: acceleration_at(i, t))
-            if not 0 <= zone < len(edges)-1:
-                reason = (StopReason.CONTACT if backplate and zone == len(edges)-1
-                          else StopReason.DOMAIN_EXIT)
-                break
-            acceleration = acceleration_at(zone, t)
-            end_drive = next((edge for edge in breaks if edge > t), inf)
-            direction = int(np.sign(v[2] or acceleration))
-            destination = zone + (direction > 0)
-            edge = edges[destination]
-            edge_dt, edge_speed = (_cross_time(p[2], edge, v[2], acceleration)
-                                   if direction else (inf, 0.))
-            turn_dt = -v[2]/acceleration if v[2]*acceleration < 0 else inf
-            # A solid backplate wins over a turn. Grazing a transparent
-            # interface leaves the particle in the incoming zone.
-            touches_backplate = backplate and destination == len(edges)-1 and direction > 0
-            grazing_edge = isfinite(edge_dt) and not edge_speed
-            if grazing_edge:
-                edge_dt = turn_dt
-            deadline = min(end_drive, stop_s)
-            deadline_dt = deadline - t
-            physical_dt = min(edge_dt, turn_dt)
-            # If a physical endpoint rounds to the represented deadline,
-            # include it. Its state still uses the local flight duration.
-            at_deadline = t + physical_dt == deadline
-            dt = physical_dt if at_deadline else min(physical_dt, deadline_dt)
-            at_edge = dt == edge_dt and (not grazing_edge or touches_backplate)
-            at_turn = dt == turn_dt and not at_edge
-            step_end = deadline if at_deadline or dt == deadline_dt else min(t + dt, deadline)
-            if step_end <= t:
-                raise ArithmeticError("实验时钟分辨率不足以区分连续事件")
-            segment = Segment(int(pid), zone, t, step_end, tuple(p), tuple(v), acceleration)
-            new_p, new_v = segment._state_after(dt)
-            if at_edge or (at_turn and grazing_edge):
-                new_p[2] = edge
-            if at_edge:
-                new_v[2] = edge_speed
-            if at_turn:
-                new_v[2] = 0.
-            common = []
-            for index, plane in enumerate(planes):
-                if direction*(plane.z_m - p[2]) <= 0:
-                    continue
-                crossing_dt, axial_speed = _cross_time(p[2], plane.z_m, v[2], acceleration)
-                in_window = crossing_dt <= dt or (
-                    step_end == deadline and t + crossing_dt == deadline
-                    and crossing_dt <= physical_dt
-                )
-                if not in_window or direction*axial_speed <= 0:
-                    continue
-                location, speed = segment._state_after(crossing_dt)
-                location[2] = plane.z_m
-                speed[2] = axial_speed
-                if plane.in_aperture(location):
-                    common.append((crossing_dt, index, location, speed))
-            arrival_dt = inf
-            for crossing_dt, index, location, speed in sorted(common, key=lambda row: row[:2]):
-                if crossing_dt > arrival_dt:
-                    break
-                crossing_t = min(t + crossing_dt, step_end)
-                key = (index, direction)
-                counts[key] = counts.get(key, 0) + 1
-                rows.append((pid, crossing_t, location, speed, index, direction, counts[key]))
-                if key == stop_key:
-                    step_end = crossing_t
-                    new_p, new_v = location, speed
-                    arrival_dt = crossing_dt
-            segments.append(Segment(int(pid), zone, t, step_end, tuple(p), tuple(v), acceleration))
-            t, p, v = step_end, new_p, new_v
-            if isfinite(arrival_dt):
-                reason = (StopReason.CONTACT if touches_backplate and arrival_dt == edge_dt
-                          else StopReason.PLANE)
-                break
-            if at_turn:
-                turns.append(Turn(int(pid), State(t, p, v), zone))
-            if at_edge:
-                zone += direction
-                if not 0 <= zone < len(edges)-1:
-                    reason = (StopReason.CONTACT if backplate and direction > 0
-                              else StopReason.DOMAIN_EXIT)
-                    break
-            elif t == end_drive and v[2] == 0:
-                # The new drive determines the launch direction after a wait.
-                zone = None
-        terminals.append(TrackEnd.at_state(pid, reason, t, p, v))
-    columns = tuple(zip(*rows)) if rows else ((),)*7
-    observation = Observation(planes, (-1, 1), *columns, tuple(terminals),
-                              method="exact_piecewise_axial", source=source)
-    return AxialTrace(observation, tuple(segments), tuple(turns),
-                      field=field, stop_s=stop_s, backplate=backplate, stop_key=stop_key)
+def trace_axial(source, field, *, planes=(), stop_s=None, duration_s=None, end_electrodes=(), stop_on=None):
+    """Propagate exact constant-acceleration segments, including waits and reversals."""
+    return propagate(source, field, planes, stop_s, duration_s, end_electrodes, stop_on,
+                     advance=_advance, method="exact_piecewise_axial")

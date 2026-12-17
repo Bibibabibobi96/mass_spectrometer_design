@@ -15,7 +15,7 @@ from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.physics.quantities import real64
-from msdesign.tracing import trace_reference
+from msdesign.tracing import trace_axial_reference
 
 GAP_M, WIDTH_M = .01, .004
 CONVERGENCE_V = 1e-7
@@ -42,11 +42,11 @@ def _against_reference(source, observation, path, voltage, duration_s=DURATION_S
     np.testing.assert_allclose(actual_v, expected_v, atol=2e-3, rtol=0)
     np.testing.assert_allclose(actual_field, expected_field, atol=10.0, rtol=0)
     field = AxialField([0., GAP_M], [field_vector[2]])
+    reference = trace_axial_reference(source, field, planes=observation.planes, duration_s=duration_s)
     timing_errors, velocity_errors = [], []
     for plane in observation.planes:
         obs = observation.select(plane=plane, direction=1)
-        expected = trace_reference(source, field=field, plane_z_m=plane.z_m,
-                                   direction=1, duration_s=duration_s)
+        expected = reference.observation.select(plane=plane, direction=1)
         i, j = obs.event_rows_in_birth_order(), expected.event_rows_in_birth_order()
         observed_time, reference_time = obs.tof_s()[i], expected.tof_s()[j]
         observed_speed, reference_speed = obs.velocity_m_s[i], expected.velocity_m_s[j]

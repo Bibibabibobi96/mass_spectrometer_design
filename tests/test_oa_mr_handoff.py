@@ -20,8 +20,9 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
         position_m=[[.0001, .0002, .001]], velocity_m_s=[[3, 5, 0]],
     )
     field = two_zone_field(gaps_m=(.004, .006), potentials_v=(100, 50, 0), drift_m=.002)
-    oa_obs = tracing.trace_reference(source, field=field, plane_z_m=.012, direction=1,
-                                     duration_s=5e-6)
+    plane = ObservationPlane.axial("exit", field.edges_m[-1], "oa")
+    trace = tracing.trace_axial_reference(source, field, planes=(plane,), duration_s=5e-6)
+    oa_obs = trace.observation.select(plane=plane, direction=1)
     placement = Placement([[1, 0, 0], [0, 0, 1], [0, -1, 0]], [.1, -.02, .03])
     launch = injection_from_oa(source, oa_obs, placement)
     x, y, z = oa_obs.position_m[0]

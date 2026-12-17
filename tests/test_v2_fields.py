@@ -198,11 +198,64 @@ def test_missed_observation_aperture_is_not_a_physical_loss():
     source = ParticleRelease(physics.ion(100, 1), [1], [1.], [0.], [[.002,0,.001]], [[0,0,1000.]])
     field = IdealQuadrupole(.004, 0., .01).driven_by(RFDrive(0., 1e6))
     plane = ObservationPlane.axial("monitor", .006, radius_m=.001)
-    obs = tracing.trace_rf_reference(source, field=field, plane=plane, duration_s=10e-6)
+    trace = tracing.trace_field(source, field, planes=(plane,), stop_on=(plane.key, 1),
+                                max_step_s=field.drive.period_s/32, duration_s=10e-6)
+    obs = trace.observation.select(plane=plane, direction=1)
     assert transmission(source, obs) == 0.
-    assert obs.ends[0].reason is StopReason.PLANE and obs.ends[0].loss is None
+    assert obs.ends[0].reason is StopReason.DOMAIN_EXIT and obs.ends[0].loss is None
+    assert obs.ends[0].stop_s == pytest.approx(9e-6)
+    assert obs.ends[0].boundary.target == ("multipole", "z+")
     with pytest.raises(ValueError, match="结局未知"):
         final_transmission(source, obs)
+
+
+def test_pulsed_sampled_motion_uses_absolute_edges_not_output_spacing():
+    axis = [-.02, .02]
+    zero = np.zeros((2, 2, 2, 3))
+    key = ("foreign", "pulse")
+    domain = GridDomain("bore", (axis,)*3, zero, {key: zero+[0., 0., 1.]})
+    field = ResponseBasis((domain,)).driven_by(DriveTable({key: PulseDrive(100., 2e-6, 4e-6)}))
+    big = 2**53+1
+    src = particles.ParticleRelease(physics.ion(100, 1), [big, 3], [1., 1.], [1e-6, 3e-6],
+                                    [[0.,0.,0.]]*2, [[0.,0.,0.]]*2)
+    options = dict(max_step_s=9e-6, stop_s=6e-6)
+    sample = {3: [4e-6, 5e-6], big: [2e-6, 3e-6, 4e-6]}
+    flight = tracing.trace_field(src, field, sample_times_s=sample, **options)
+    first, second = flight.tracks
+    assert first.particle_id == big and first.time_s[0] == 1e-6
+    a = 100.*src.species.charge_to_mass_c_kg
+    np.testing.assert_allclose(first.velocity_m_s[:,2], a*1e-6*np.array([0,0,1,2,2]), atol=1e-10, rtol=0)
+    np.testing.assert_allclose(second.velocity_m_s[:,2], a*1e-6*np.array([0,1,1,1]), atol=1e-10, rtol=0)
+    assert first.position_m[-1,2] == pytest.approx(6e-12*a, abs=1e-15)
+    assert flight.observation.ends == tracing.trace_field(src, field, **options).observation.ends
+    assert not flight.observation.planes
+    with pytest.raises(ValueError, match="母群"):
+        tracing.trace_field(src, field, sample_times_s={3: []}, **options)
+    missing = replace(domain, fixed_v_m=zero+np.nan)
+    with pytest.raises(ValueError, match="missing"):
+        tracing.trace_field(src, ResponseBasis((missing,)).at_voltages({key: 0}), **options)
+
+
+def test_magnetic_rotation_crosses_oriented_plane_again_with_original_id():
+    field = UniformField(FieldSample(FieldStatus.VALID, [0., 0., 0.], [0., 0., 1.]))
+    plane = ObservationPlane("side", (0., 0., 0.), "sector", normal=(1., 0., 0.))
+    src = particles.ParticleRelease(physics.ion(100, 1), [91], [1.], [3e-6],
+                                    [[0.,0.,0.]], [[1000.,0.,0.]])
+    omega = src.species.charge_to_mass_c_kg
+    period = 2*pi/omega
+    options = dict(max_step_s=period/24, planes=(plane,), stop_on=(plane, -1, 2), duration_s=2*period)
+    with pytest.raises(ValueError, match="磁场"):
+        tracing.trace_field(src, field, **options)
+    with pytest.raises(ValueError, match="零电场"):
+        tracing.trace_field(src, UniformField(FieldSample(FieldStatus.VALID, magnetic_t=[0.,0.,1.])),
+                            magnetic=True, **options)
+    result = tracing.trace_field(src, field, magnetic=True, **options)
+    obs = result.observation
+    assert obs.direction.tolist() == [-1, 1, -1]
+    assert obs.crossing.tolist() == [1, 1, 2]
+    assert obs.end_for(91).stop_s == pytest.approx(3e-6+1.5*period, abs=1e-15)
+    assert obs.position_m[-1,1] == pytest.approx(-2000./omega, abs=1e-12)
+    assert obs.velocity_m_s[-1] == pytest.approx([-1000., 0., 0.], abs=1e-7)
 
 
 def test_electric_drive_and_same_basis():
@@ -282,9 +335,13 @@ def test_ideal_rf_with_independent_rk45(amplitude, phase):
                           atol=[1e-16, 1e-10, 1e-16, 1e-10])
     assert reference.success
     ref_x, ref_vx, ref_y, ref_vy = reference.y[:, -1]
-    obs = tracing.trace_rf_reference(release, field=field, plane=plane, duration_s=8e-6)
-    fine = tracing.trace_rf_reference(release, field=field, plane=plane, duration_s=8e-6,
-                                      steps_per_period=64)
+    def integrate(steps):
+        flight = tracing.trace_field(release, field, planes=(plane,), stop_on=(plane.key, 1),
+                                     duration_s=8e-6, max_step_s=wave.period_s/steps, aperture_loss=True)
+        assert flight.tracks is None
+        return flight.observation.select(plane=plane, direction=1)
+
+    obs, fine = integrate(32), integrate(64)
     assert obs.particle_id.tolist() == [17]
     assert obs.direction.tolist() == [1]
     assert obs.plane_index.tolist() == [0]

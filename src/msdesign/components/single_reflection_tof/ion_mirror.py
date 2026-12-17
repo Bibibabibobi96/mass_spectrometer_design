@@ -119,6 +119,12 @@ class Reflectron:
         return (*mirror, detector)
 
     @property
+    def backplate(self):
+        """Axial model of the end electrode. Only a specified outer radius limits it."""
+        return ObservationPlane.axial("reflectron_backplate", self.edges_m[-1], instance="tof",
+                                      center_xy_m=self.center_m, radius_m=self.ring_radius_m)
+
+    @property
     def ideal_grids(self):
         names = ("reflectron_entry_grid", "reflectron_midgrid")[:len(self.stages_m)]
         return tuple(IdealGrid(p, group) for p, group in zip(self.planes[:-1], names, strict=True))
@@ -172,4 +178,5 @@ class Reflectron:
     def trace(self, source, *, tracer, stop_s):
         has_detector = self.detector_thickness_m is not None
         return tracer(source, self.field, planes=self.planes, stop_s=stop_s,
-                      backplate=True, stop_on=(("tof", "detector"), -1) if has_detector else None)
+                      end_electrodes=(self.backplate,),
+                      stop_on=(("tof", "detector"), -1) if has_detector else None)

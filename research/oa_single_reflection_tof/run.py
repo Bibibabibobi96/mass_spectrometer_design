@@ -4,8 +4,6 @@ from pathlib import Path
 import json
 
 import numpy as np
-from msdesign.tracing.axial_exact import trace_axial
-
 from msdesign.analysis.beam import transmission
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import assemble, arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import three_zone
@@ -14,6 +12,7 @@ from msdesign.fields.drive import PulseDrive
 from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
+from msdesign.tracing import trace_axial
 
 HISTORICAL = "frozen_3fe1abfe"
 
@@ -78,10 +77,10 @@ def demonstration(*, source=None, **parameters):
 
 
 def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction=-1, crossing=1,
-             delta_z_m=1e-5, max_memory_bytes=None, **parameters):
+             delta_z_m=1e-5, tracer=trace_axial, max_memory_bytes=None, **parameters):
     """Run the baseline once. Set delta_z_m=None to skip the four perturbed flights."""
     instrument, source = demonstration(**parameters)
-    result = instrument.trace(source, tracer=trace_axial, stop_s=stop_s)
+    result = instrument.trace(source, tracer=tracer, stop_s=stop_s)
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
     print(instrument.layout.name)
     pulse = instrument.drives["repeller"]
@@ -102,7 +101,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
           [(turn.particle_id, turn.state.time_s, turn.state.position_m[2], turn.zone) for turn in result.turns])
     if delta_z_m is not None:
         print("d(arrival time)/d(birth z), fixed birth time and velocity",
-              arrival_slope(instrument, source, delta_z_m=delta_z_m, tracer=trace_axial,
+              arrival_slope(instrument, source, delta_z_m=delta_z_m, tracer=tracer,
                             stop_s=stop_s, plane=plane, direction=direction, crossing=crossing,
                             base_trace=result))
     projection = None

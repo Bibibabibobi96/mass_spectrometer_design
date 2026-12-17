@@ -5,7 +5,6 @@ from math import ceil, pi, sqrt
 from time import perf_counter
 
 import numpy as np
-from scipy.integrate import solve_ivp
 
 from msdesign.adapters import simion
 from msdesign.adapters.simion.geometry import native_gem
@@ -21,6 +20,7 @@ from msdesign.fields.response import GridDomain, ResponseBasis
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
+from msdesign.tracing import trace_field
 
 RODS = CircularQuadrupole(.004, .004 * 1.148, .001, .009)
 CENTER_M = .015
@@ -61,37 +61,14 @@ def _clock_error(tracks, drive):
     return float(max(errors))
 
 
-def _reference(track, source, index, field, stop_step_s, exit_plane):
-    q_m = source.species.charge_to_mass_c_kg
-    y0 = np.r_[source.position_m[index], source.velocity_m_s[index]]
-
-    def rhs(t, state):
-        electric = field.sample(state[:3], t).electric_v_m
-        if electric is None:
-            raise ValueError("四极参考轨迹超出有效采样场")
-        return np.r_[state[3:], q_m * electric]
-
-    def exit_event(t, state):
-        return state[2]-exit_plane.z_m
-
-    exit_event.direction = 1
-    exit_event.terminal = True
-    end = float(track.time_s[-1])
-    solution = solve_ivp(rhs, (track.time_s[0], end), y0, method="DOP853",
-                         rtol=1e-10, atol=(5e-13, 5e-13, 5e-13, 1e-8, 1e-8, 1e-8),
-                         max_step=stop_step_s, events=exit_event, dense_output=True)
-    if not solution.success or len(solution.t_events[0]) != 1:
-        raise AssertionError("有限圆杆参考轨迹没有越过出口")
-    return solution
-
-
 def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
-                pitch_m=PITCH_M, center_m=CENTER_M, max_step_s=STEP_S):
+                pitch_m=PITCH_M, center_m=CENTER_M, max_step_s=STEP_S, duration_s=DURATION_S):
     xy, z = sample_axes(geometry, pitch_m, center_m)
     field = _sampled_field(work, xy, z, drive)
     tracks = tracks if tracks is not None else simion.read_trajectories(work, source)
+    simion.require_tracks(work, source, tracks)
+    observation.source.require_same_births(source)
     clock = _clock_error(tracks, drive)
-    track_by_particle = tracks.tracks
     peak = pi/2 if drive.waveform == "sine" else 0.
     peak_time = drive.time_zero_s + (peak-drive.phase_rad)/(2*pi*drive.frequency_hz)
     ideal = IdealQuadrupole(geometry.inscribed_radius_m, z[0], z[-1]).driven_by(drive)
@@ -106,29 +83,36 @@ def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
     exit_plane, = observation.planes
     selected = observation.select(plane=exit_plane, direction=1)
     event_rows = selected.event_rows_in_birth_order()
-    time_errors, position_errors, speed_errors, step_errors = [], [], [], []
-    for index, track in enumerate(track_by_particle):
-        reference = _reference(track, source, index, field, max_step_s / 4, exit_plane)
-        coarse = _reference(track, source, index, field, max_step_s, exit_plane)
-        ref_exit = reference.t_events[0][0]
-        np.testing.assert_allclose(ref_exit, coarse.t_events[0][0], atol=2e-10, rtol=0.)
-        obs_time = selected.time_s[event_rows[index]]
-        # 阈值涵盖同一空间解再次插值和飞行步离散；不比较理想杆轨迹的绝对值。
-        np.testing.assert_allclose(obs_time, ref_exit, atol=3e-9, rtol=0.)
-        time_errors.append(abs(obs_time-ref_exit))
-        samples = track.time_s < min(ref_exit, coarse.t_events[0][0])
-        t = track.time_s[samples]
-        independently_integrated = reference.sol(t).T
-        position_errors.append(np.max(abs(track.position_m[samples]-independently_integrated[:, :3])))
-        speed_errors.append(np.max(abs(track.velocity_m_s[samples]-independently_integrated[:, 3:])))
-        step_errors.append(np.max(abs(reference.sol(t)[:3]-coarse.sol(t)[:3])))
+    times = {track.particle_id: track.time_s for track in tracks.tracks}
+
+    def integrate(step):
+        result = trace_field(source, field, planes=(exit_plane,), stop_on=(exit_plane.key, 1),
+                             duration_s=duration_s, max_step_s=step, sample_times_s=times)
+        arrivals = result.observation.select(plane=exit_plane, direction=1)
+        return arrivals.time_s[arrivals.event_rows_in_birth_order()], result.tracks
+
+    ref_exit, reference = integrate(max_step_s / 4)
+    coarse_exit, coarse = integrate(max_step_s)
+    np.testing.assert_allclose(ref_exit, coarse_exit, atol=2e-10, rtol=0.)
+    observed = selected.time_s[event_rows]
+    # The comparison includes interpolation of a finite field and discrete native steps.
+    np.testing.assert_allclose(observed, ref_exit, atol=3e-9, rtol=0.)
+    position_errors, speed_errors, step_errors = [], [], []
+    for track, fine, rough in zip(tracks.tracks, reference, coarse, strict=True):
+        count = np.searchsorted(track.time_s, min(fine.end.stop_s, rough.end.stop_s))
+        before = slice(0, count)
+        np.testing.assert_array_equal(track.time_s[before], fine.time_s[before])
+        np.testing.assert_array_equal(track.time_s[before], rough.time_s[before])
+        position_errors.append(np.max(abs(track.position_m[before]-fine.position_m[before])))
+        speed_errors.append(np.max(abs(track.velocity_m_s[before]-fine.velocity_m_s[before])))
+        step_errors.append(np.max(abs(fine.position_m[before]-rough.position_m[before])))
     assert max(position_errors) < 10e-6
     assert max(speed_errors) < 20.0
     assert max(step_errors) < 0.1e-6
     assert transmission(source, selected) == 1.
-    steps = [float(np.diff(t.time_s).max()) for t in track_by_particle]
+    steps = [float(np.diff(t.time_s).max()) for t in tracks.tracks]
     return dict(clock_error_v=clock, finite_to_ideal_field_ratio=ratio.tolist(),
-                time_error_s=float(max(time_errors)), position_error_m=float(max(position_errors)),
+                time_error_s=float(max(abs(observed-ref_exit))), position_error_m=float(max(position_errors)),
                 velocity_error_m_s=float(max(speed_errors)), reference_step_error_m=float(max(step_errors)),
                 observed_max_step_s=max(steps), particle_max_step_s=steps, transmission=1.,
                 exit_position_m=selected.position_m[event_rows].tolist(),
@@ -185,6 +169,7 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
                       wall_s=perf_counter()-started, observation=observation)
         if compare_reference:
             result.update(_check_case(work, source, observation, rf, tracks=tracks[0],
-                          geometry=geometry, center_m=center_m, pitch_m=pitch_m, max_step_s=max_step_s))
+                          geometry=geometry, center_m=center_m, pitch_m=pitch_m,
+                          max_step_s=max_step_s, duration_s=duration_s))
         results.append(result)
     return dict(source=source, field=str(field), results=results)

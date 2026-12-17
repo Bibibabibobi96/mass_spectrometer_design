@@ -41,6 +41,13 @@ class Observation:
     parent_rows: np.ndarray = field(init=False, repr=False, compare=False)
 
     @classmethod
+    def from_crossings(cls, source, planes, rows, ends, *, method):
+        """Complete two-direction recording, including a possible end-only request."""
+        columns = tuple(zip(*rows, strict=True)) if rows else ((),)*7
+        return cls(planes, (-1, 1) if planes else (), *columns, tuple(ends),
+                   method=method, source=source)
+
+    @classmethod
     def from_ends(cls, source, ends, *, method):
         """End-only extraction makes no claim about observation planes or crossings."""
         return cls(planes=(), directions=(), particle_id=(), time_s=(), position_m=(), velocity_m_s=(),

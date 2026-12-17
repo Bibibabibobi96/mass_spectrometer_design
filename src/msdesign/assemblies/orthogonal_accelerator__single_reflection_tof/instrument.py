@@ -63,7 +63,9 @@ class Instrument:
         check_connection(exit_grid, entrance, position_tolerance_m=1e-12, angular_tolerance_rad=0.)
         boundaries = (*oa.voltage_drives(self.drives), *(StaticDrive(v) for v in tof.endpoint_voltages_v))
         field = AxialVoltages(np.r_[oa_edges, tof_edges[1:]], boundaries)
-        return field, dict(planes=self.layout.planes, backplate=True, stop_on=(("tof", "detector"), -1))
+        plate = tof.backplate.placed(rear.placement, instance=rear.name)
+        return field, dict(planes=self.layout.planes, end_electrodes=(plate,),
+                           stop_on=((rear.name, "detector"), -1))
 
 
 def assemble(accelerator, downstream, *, name, placement=None, oa_placement=None, drives=None):
@@ -89,6 +91,7 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
     by_scale = []
     original_ids = set(source.particle_id.tolist())
     common_ids = original_ids.copy()
+    method = None
     for step in (0., -delta, delta, -delta/2, delta/2):
         births = source
         if step:
@@ -97,21 +100,27 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
             births = replace(source, **{column_name: column})
         if step == 0. and base_trace is not None:
             trace = base_trace
-            trace.require_conditions(axial_field, stop_s=stop_s, **options)
         else:
             trace = tracer(births, axial_field, stop_s=stop_s, **options)
+        trace.require_conditions(axial_field, stop_s=stop_s, **options)
+        if method is not None and trace.observation.method != method:
+            raise ValueError("基准与扰动须采用同一追踪方法")
+        method = trace.observation.method
         trace.observation.require_recorded_window()
         arrivals = trace.observation.select(plane=plane, direction=direction, crossing=crossing)
         arrivals.source.require_same_births(births)
         accepted = dict(zip(arrivals.particle_id.tolist(), arrivals.time_s.tolist(), strict=True))
         if len(accepted) != len(arrivals.particle_id):
             raise ValueError("同一粒子的指定穿面事件重复，不能计算到达时间斜率")
-        branches = {
-            pid: (tuple(segment.zone for segment in trace.segments
-                        if segment.particle_id == pid and segment.start_s < time),
-                  tuple(turn.zone for turn in trace.turns if turn.particle_id == pid and turn.state.time_s < time))
-            for pid, time in accepted.items()
-        }
+        branches = {pid: ([], []) for pid in accepted}
+        for segment in trace.segments:
+            pid = segment.particle_id
+            if pid in accepted and segment.start_s < accepted[pid]:
+                branches[pid][0].append(segment.zone)
+        for turn in trace.turns:
+            pid = turn.particle_id
+            if pid in accepted and turn.state.time_s < accepted[pid]:
+                branches[pid][1].append(turn.zone)
         by_scale.append((accepted, branches))
         common_ids &= accepted.keys()
     base, minus, plus, half_minus, half_plus = by_scale

@@ -67,6 +67,4 @@ def observe_tracks(source, tracks, planes, *, method):
             for time, point, velocity, sign in sampled_crossings(track, plane, include_cutoff=True):
                 counts[sign] += 1
                 rows.append((track.particle_id, time, point, velocity, index, sign, counts[sign]))
-    columns = tuple(zip(*rows)) if rows else ((),)*7
-    return Observation(planes, (-1, 1), *columns, tuple(t.end for t in tracks),
-                       method=method, source=source)
+    return Observation.from_crossings(source, planes, rows, (t.end for t in tracks), method=method)

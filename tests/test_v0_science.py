@@ -70,8 +70,9 @@ def test_two_zone(scale, birth):
     release = source(physics.ion(100, 1), z=scale * 0.001, birth=birth)
     field = oa.two_zone_field(gaps_m=(scale * 0.004, scale * 0.006),
                               potentials_v=(100, 50, 0), drift_m=scale * 0.002)
-    obs = tracing.trace_reference(release, field=field, plane_z_m=scale * 0.012, direction=1,
-                                  duration_s=5e-6)
+    plane = ObservationPlane.axial("out", field.edges_m[-1])
+    trace = tracing.trace_axial_reference(release, field, planes=(plane,), duration_s=5e-6)
+    obs = trace.observation.select(plane=plane, direction=1)
     first_speed = sqrt(2 * E * 37.5 / (100 * U))
     exit_speed = sqrt(2 * E * 87.5 / (100 * U))
     expected = scale * (2 * 0.003 / first_speed + 2 * 0.006 / (first_speed + exit_speed)
@@ -88,8 +89,9 @@ def test_two_zone(scale, birth):
                                                (physics.electron(), ME, -1)])
 def test_signed_uniform(species, mass, sign):
     release = source(species)
-    obs = tracing.trace_reference(release, field=AxialField([-0.001, 0.001], [100.0]),
-                                  plane_z_m=sign * 0.0001, direction=sign, duration_s=5e-6)
+    plane = ObservationPlane.axial("probe", sign * 0.0001)
+    obs = tracing.trace_axial_reference(release, AxialField([-.001, .001], [100.]),
+                                        planes=(plane,), duration_s=5e-6).observation
     expected_tof = sqrt(2 * 0.0001 * mass / (100.0 * E))
     assert obs.particle_id.tolist() == [17]
     assert obs.direction.tolist() == [sign]
@@ -100,11 +102,13 @@ def test_signed_uniform(species, mass, sign):
 def test_birth_on_plane_and_boundary_crossing():
     field = AxialField([0, 0.004, 0.01], [0, 0])
     release = source(physics.ion(100, 1), z=0.004, vz=1000)
-    obs = tracing.trace_reference(release, field=field, plane_z_m=0.004, direction=1, duration_s=1e-5)
+    plane = ObservationPlane.axial("grid", .004)
+    obs = tracing.trace_axial_reference(release, field, planes=(plane,), duration_s=1e-5).observation
+    obs = obs.select(plane=plane, direction=1)
     assert transmission(release, obs) == 0
     assert obs.ends[0].reason is StopReason.DOMAIN_EXIT
     release = source(physics.ion(100, 1), vz=1000)
-    obs = tracing.trace_reference(release, field=field, plane_z_m=0.004, direction=1, duration_s=1e-5)
+    obs = tracing.trace_axial_reference(release, field, planes=(plane,), duration_s=1e-5).observation
     assert obs.crossing.tolist() == [1]
     assert obs.time_s[0] == pytest.approx(4e-6)
 
@@ -114,8 +118,9 @@ def test_final_transmission_keeps_terminal_order():
         species=physics.ion(100, 1), particle_id=[17, 83], weight=[1, 3], time_s=[0, 0],
         position_m=np.zeros((2, 3)), velocity_m_s=[[0, 0, 1000], [0, 0, 500]],
     )
-    obs = tracing.trace_reference(release, field=AxialField([0, .002], [0]),
-                                  plane_z_m=.001, direction=1, duration_s=1.5e-6)
+    plane = ObservationPlane.axial("exit", .001)
+    obs = tracing.trace_axial_reference(release, AxialField([0, .002], [0]),
+                                        planes=(plane,), duration_s=1.5e-6).observation
     selected = obs.select(plane="exit", direction=1)
     assert transmission(release, selected) == .25
     with pytest.raises(ValueError, match="结局未知"):
@@ -272,6 +277,7 @@ import sys
 for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.adapters', 'research', 'cadquery'):
     sys.modules[package] = None
 sys.modules['msdesign.tracing.reference'] = None
+sys.modules['msdesign.tracing.field'] = None
 sys.modules['scipy.integrate'] = None
 from msdesign.particles import particle_rng
 assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
@@ -288,6 +294,10 @@ track = SampledTrack([first.time_s[0], end.stop_s], [first.position_m[0], end.la
 grid = PositionSnapshots.from_tracks(first, [track], [end.stop_s])
 assert grid.position_m[0, 0, 2] == .01
 assert not observe_tracks(first, [track], obs.planes, method="linear").time_s.size
+from msdesign.tracing import trace_axial
+from msdesign.fields.electric import AxialField
+flight = trace_axial(first, AxialField([-.1, .1], [0.]), duration_s=1e-6)
+assert flight.observation.ends[0].particle_id == 2**53+1
 print(transmission(source, obs.select(plane="exit", direction=1)))
 """
     result = subprocess.run([sys.executable, "-c", code, str(data)], cwd=tmp_path,

@@ -204,7 +204,7 @@ print(first.particle_id.tolist(), first.tof_s()*1e9)
 ```python
 from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import Reflectron
-from msdesign.tracing.axial_exact import trace_axial
+from msdesign.tracing import trace_axial
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 
@@ -220,7 +220,7 @@ b = mirror.trace(beam(0., 13891.388135), tracer=trace_axial, stop_s=40e-6)
 print(b.observation.select(plane="detector", direction=-1).time_s * 1e6)
 ```
 
-联合示例使用同一批出生粒子。保留研究目录结构，在含 `research/` 的目录运行 `python -m research.oa_single_reflection_tof.run`，应看到 ID 1、2、3 的负向到达、各自 TOF 和斜率，以及历史冲突点。固定出生时间和速度，仅改变初始 z。这里没有引入 z 与初速的相关性。
+联合示例使用同一批出生粒子。保留研究目录结构，在含 `research/` 的目录运行 `python -m research.oa_single_reflection_tof.run`，应看到 ID 1、2、3 的负向到达、各自 TOF 和斜率，以及历史冲突点。固定出生时间和速度，仅改变初始 z。这里没有引入 z 与初速的相关性。需要独立数值对照时，向同一 `run_case` 传 `tracer=trace_axial_reference`，从 `msdesign.tracing` 导入。基准与四次扰动一起换算法。
 
 ## 同时调整 OA 电压与投影格距
 
