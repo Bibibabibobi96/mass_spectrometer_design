@@ -36,6 +36,12 @@ class TerminalEvidence:
         extent = (self.shape-1)*self.step
         self.upper = self.origin+extent
         self.lower = self.origin-np.where(data.get("mirror", [False]*3), extent, 0.)
+        self.workbench = None
+        if "workbench_mm" in data:
+            box = np.asarray(data["workbench_mm"], dtype=float)*1e-3
+            if box.shape != (2,3) or not np.isfinite(box).all() or np.any(box[0] >= box[1]):
+                raise ValueError("SIMION 工作台范围无效")
+            self.workbench = box
         self.nodes = None
 
     def _labels(self):
@@ -78,6 +84,21 @@ class TerminalEvidence:
         basis = Attribution.AMBIGUOUS if keys else Attribution.UNKNOWN
         return BoundaryEvent(time, BoundaryKind.UNKNOWN, basis)
 
+    def workbench_exit(self, time, point, velocity, dt):
+        # -3 proves termination. Only identify a side within the last attempted
+        # step's outward travel. Do not append the rejected step to the track.
+        if self.workbench is None:
+            return None
+        sides = []
+        for bound, sign, direction in zip(self.workbench, "-+", (-1, 1)):
+            speed = direction*velocity
+            distance = direction*(bound-point)
+            for j in np.flatnonzero((speed > 0) & (distance >= -1e-15) & (distance <= speed*dt+1e-15)):
+                sides.append("xyz"[j]+sign)
+        if len(sides) == 1:
+            return BoundaryEvent(time, BoundaryKind.OUTER, Attribution.DOMAIN, ("workbench", sides[0]))
+        return BoundaryEvent(time, BoundaryKind.OUTER, Attribution.AMBIGUOUS if sides else Attribution.UNKNOWN)
+
     def exit(self, times, points):
         """Last inside-to-outside crossing of this PA, interpolated from accepted steps."""
         inside = np.flatnonzero(np.all((points >= self.lower) & (points <= self.upper), axis=1))
@@ -96,7 +117,7 @@ class TerminalEvidence:
 
 
 def terminal(evidence, i, pid, endpoint, times, points, tof_us, velocity):
-    kind, instance, splat, rollback = endpoint
+    kind, instance, splat, rollback, attempted_us = endpoint
     status, boundary, reason = ParticleStatus.UNKNOWN, None, StopReason.UNKNOWN
     if evidence:
         t, slot, code = evidence.ends[i+1]
@@ -114,7 +135,9 @@ def terminal(evidence, i, pid, endpoint, times, points, tof_us, velocity):
         reason, status = StopReason.CONTACT, ParticleStatus.STOPPED
         boundary = (evidence.contact(times[-1], points[-1]) if evidence and instance == 1
                     else BoundaryEvent(times[-1], BoundaryKind.UNKNOWN, Attribution.UNKNOWN))
-    elif splat == -3 and instance == 0:
+    elif splat == -3:
         reason, status = StopReason.DOMAIN_EXIT, ParticleStatus.STOPPED
+        if evidence:
+            boundary = evidence.workbench_exit(times[-1], points[-1], velocity, (attempted_us-tof_us)*1e-6)
     return TrackEnd(pid, reason, complete=True, status=status, boundary=boundary,
                     last=State(times[-1], points[-1], velocity), stop_s=None if rollback else times[-1])

@@ -50,7 +50,7 @@ public final class GeometryRun {
         model.component("comp1").geom().create("geom1", 3);
         GeomSequence geom = model.component("comp1").geom("geom1");
         geom.lengthUnit("m");
-        geom.label(p.getProperty("definition"));
+        geom.comments(p.getProperty("definition"));
         int count = Integer.parseInt(p.getProperty("bodies"));
         for (int i = 0; i < count; i++) {
             String prefix = "b" + i + ".";
@@ -143,7 +143,7 @@ public final class GeometryRun {
                         java.nio.charset.StandardCharsets.UTF_8));
                 f.set("unit", "current");
                 f.set("check", "on");
-                for (String prop : new String[]{"deletedetails", "simplify", "fixerrors", "healedges",
+                for (String prop : new String[]{"deletedetails", "simplify", "fixerrors", "healedges", "minimizetol",
                                                 "fillholes", "keepbnd", "knit"}) f.set(prop, "off");
             } else {
                 double a = number(p, k+"rx"), b = number(p, k+"ry"), h = number(p, k+"h");
@@ -251,14 +251,17 @@ public final class GeometryRun {
     private static void writeGeometry(Model model, Path output, Properties inputs) throws IOException {
         var comp = model.component("comp1");
         GeomSequence geom = comp.geom("geom1");
-        if (!"m".equals(geom.lengthUnit()) || !geom.label().matches("[0-9a-f]{64}")) {
+        String definition = geom.comments();
+        if (definition == null || definition.isEmpty()) definition = geom.label();  // Earlier MPH files stored the digest in the label.
+        if (!"m".equals(geom.lengthUnit()) || !definition.matches("[0-9a-f]{64}")) {
             throw new IllegalStateException("Missing SI geometry or definition binding.");
         }
         try (BufferedWriter writer = Files.newBufferedWriter(output)) {
             writer.write("{\"length_unit\":\"m\",\"domains\":" + geom.getNDomains()
-                    + ",\"bounds_m\":" + Arrays.toString(geom.getBoundingBox())
-                    + ",\"definition\":\"" + geom.label() + "\",\"features\":{");
+                    + ",\"kernel_bounds_m\":" + Arrays.toString(geom.getBoundingBox())
+                    + ",\"definition\":\"" + definition + "\",\"features\":{");
             String separator = "";
+            double[][] vertices = null;
             for (String tag : geom.feature().tags()) {
                 if (!tag.matches("(body|grid)[0-9]+")) continue;
                 String label = geom.feature(tag).label();
@@ -284,6 +287,14 @@ public final class GeometryRun {
                     writer.write(",\"area_m2\":" + measure.getArea());
                 }
                 String prefix = tag.charAt(0) + tag.substring(4);
+                if (inputs.containsKey(prefix + ".vertices_m")) {
+                    if (vertices == null) vertices = geom.getVertexCoord();
+                    int[] points = comp.selection("geom1_" + tag + "_pnt").entities(0);
+                    double[][] xyz = new double[points.length][3];
+                    for (int i=0; i<points.length; i++) for (int j=0; j<3; j++)
+                        xyz[i][j] = vertices[j][points[i]-1];
+                    writer.write(",\"vertices_m\":" + Arrays.deepToString(xyz));
+                }
                 if (inputs.containsKey(prefix + ".edge_check")) {
                     int[] edges = comp.selection("geom1_" + tag + "_edg").entities(1);
                     writer.write(",\"edge_bounds_m\":" + Arrays.toString(edgeBounds(geom, edges)));
@@ -292,7 +303,7 @@ public final class GeometryRun {
                 String[] objects = geom.feature(tag).objectNames();
                 if (objects.length != 1) throw new IllegalStateException("Expected one object for " + tag);
                 double[] box = geom.obj(objects[0]).getBoundingBox();
-                writer.write(",\"bounds_m\":" + Arrays.toString(box)
+                writer.write(",\"kernel_bounds_m\":" + Arrays.toString(box)
                         + ",\"sample_bounds_m\":" + Arrays.toString(measure.getBoundingBox()) + "}");
                 separator = ",";
             }

@@ -82,10 +82,7 @@ public final class ModelRun {
         component.geom(GEOMETRY).run();
 
         component.physics().create("es", "Electrostatics", GEOMETRY);
-        component.material().create("mat1", "Common");
-        component.material("mat1").propertyGroup("def").set(
-            "relpermittivity", new String[]{"1", "0", "0", "0", "1", "0", "0", "0", "1"}
-        );
+        // The native Free Space domain supplies vacuum permittivity.
         selectPlate(component, "leftFace", "-gap*1e-5", "gap*1e-5");
         selectPlate(component, "rightFace", "gap*(1-1e-5)", "gap*(1+1e-5)");
         addPotential(component, "left", "leftFace", "leftVoltage");

@@ -13,7 +13,7 @@ from ...geometry.curves import Arc, Helix, bezier_spans
 from ...geometry.electrodes import definition_signature, grid_members, members
 from ...geometry.placement import Placement
 from ...geometry.solids import (
-    Boolean, Box, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved,
+    Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved,
     Revolve, SolidMeasure, Sweep, bore, half_widths,
 )
 from ...physics.quantities import real64
@@ -98,6 +98,8 @@ def _ruled_volume(s):
     """Analytic cases where all coordinate extrema occur on edges."""
     if isinstance(s, Moved):
         return _ruled_volume(s.shape)
+    if isinstance(s, ConvexPolyhedron):
+        return s.volume_m3
     if isinstance(s, Box):
         return s.width_m*s.depth_m*s.length_m
     if isinstance(s, (Cylinder, EllipticCylinder)):
@@ -143,6 +145,11 @@ def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, mea
             raise ValueError(f"{instance}/{b.name} 的 COMSOL 投影失败，{error}") from error
         values.update(_names(instance, b.name, electrode.group))
         volume = _ruled_volume(b.shape)
+        shape, pose = b.shape, b.placement
+        while isinstance(shape, Moved):
+            pose, shape = pose.compose(shape.placement), shape.shape
+        if isinstance(shape, ConvexPolyhedron):
+            values["vertices_m"] = _numbers(pose.position(shape.vertices_m).ravel())
         ref = measurements.get(key)
         if volume is not None:
             ref = SolidMeasure(b.bounds_m, volume, straight_generators=True)
@@ -193,7 +200,7 @@ def geometry_run(bin_dir, bytecode, work, projected, *, input_model=None, input_
                     raise ValueError(f"STEP 投影后已变更 {path}")
         settings = dict(values, operation="geometry-build")
     else:
-        settings = {k: v for k, v in projected[0].items() if k.endswith(".edge_check")}
+        settings = {k: v for k, v in projected[0].items() if k.endswith((".edge_check", ".vertices_m"))}
         settings["operation"] = "geometry-read"
     return _batch(bin_dir, bytecode, work, settings=settings, result="geometry.json",
                   input_model=input_model, input_identity=input_identity, fingerprint_model=fingerprint_model)
@@ -226,7 +233,9 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
     if not math.isfinite(atol_m) or atol_m < 0:
         raise ValueError("Geometry comparison tolerance must be finite and nonnegative.")
     report = json.loads(path.read_text(encoding="utf-8"))
-    bounds = tuple(map(real64, report["bounds_m"]))
+    if "kernel_bounds_m" not in report:
+        raise ValueError("缺少内核包络标记，请重开原始 MPH 提取")
+    bounds = tuple(map(real64, report["kernel_bounds_m"]))
     count = report["domains"]
     if (report["length_unit"] != "m" or type(count) is not int or count != settings["bodies"]
             or len(bounds) != 6 or any(lo >= hi for lo, hi in zip(bounds[::2], bounds[1::2]))):
@@ -245,7 +254,7 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
         if faces.intersection(ids):
             raise ValueError("Duplicate assembly boundary.")
         faces.update(ids)
-        measured = _native_box(item, tag, "bounds_m")
+        measured = _native_box(item, tag, "kernel_bounds_m")
         kernel_boxes.append(measured)
         reference = settings.get(prefix+"bounds")
         if reference:
@@ -258,6 +267,19 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
                 measured = _native_box(item, tag, "edge_bounds_m")
                 name = "grid/"+item["name"] if tag.startswith("grid") else item["name"]
                 edges[name] = measured
+                if prefix+"vertices_m" in settings:
+                    from scipy.spatial import cKDTree
+
+                    expected = np.fromstring(settings[prefix+"vertices_m"], sep=" ").reshape(-1, 3)
+                    actual = np.asarray(item.get("vertices_m"), dtype=float)
+                    if actual.shape != expected.shape:
+                        raise ValueError(f"{tag} 原生凸多面体顶点数不符")
+                    distance, index = cKDTree(actual).query(expected, p=np.inf)
+                    if max(distance) > atol_m or len(set(index)) != len(expected):
+                        raise ValueError(f"{tag} 原生凸多面体顶点与安装位置不符")
+                    measured = tuple(np.column_stack((actual.min(axis=0), actual.max(axis=0))).flat)
+                    if not np.allclose(measured, edges[name], atol=atol_m, rtol=0):
+                        raise ValueError(f"{tag} 顶点与边线包络不符")
             elif prefix+"sample_atol_m" in settings:
                 sample_boxes.append(measured)
                 measured = _native_box(item, tag, "sample_bounds_m")

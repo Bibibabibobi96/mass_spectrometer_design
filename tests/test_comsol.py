@@ -229,11 +229,11 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
                                     boundaries=[i+11])
     for tag, feature in features.items():
         prefix = tag[0]+tag[4:]+"."
-        feature["bounds_m"] = list(map(float, parameters[prefix+"bounds"].split()))
-        feature["edge_bounds_m"] = feature["bounds_m"].copy()
+        feature["kernel_bounds_m"] = list(map(float, parameters[prefix+"bounds"].split()))
+        feature["edge_bounds_m"] = feature["kernel_bounds_m"].copy()
         if tag.startswith("grid"):
             feature["area_m2"] = parameters[prefix+"area"]
-    report = dict(length_unit="m", domains=10, bounds_m=bounds, features=features,
+    report = dict(length_unit="m", domains=10, kernel_bounds_m=bounds, features=features,
                   definition=parameters["definition"])
     assert reopen.result.name == "geometry.json"
     reopen.result.write_text(json.dumps(report))
@@ -274,15 +274,15 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     assert verified["boundaries"]["grid/"+parameters["g0.name"]] == (11,)
     # A loose grid box can hide inside the assembly. Its own edge limits still have to match.
     grid = features["grid0"]
-    before = grid["bounds_m"][3]
-    grid["bounds_m"][3] += 471e-6
+    before = grid["kernel_bounds_m"][3]
+    grid["kernel_bounds_m"][3] += 471e-6
     reopen.result.write_text(json.dumps(report))
     assert verify_geometry(reopen.result, projected) == verified
     grid["edge_bounds_m"][3] += 2e-8
     reopen.result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="grid0"):
         verify_geometry(reopen.result, projected)
-    grid["edge_bounds_m"][3] = grid["bounds_m"][3] = before
+    grid["edge_bounds_m"][3] = grid["kernel_bounds_m"][3] = before
     reopen.result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="包络"):
         shifted = replace(device.ideal_grids[0].plane, center_m=(1e-5,0,.005))
@@ -395,6 +395,39 @@ def test_plate_evidence_accepts_receipt_without_staged_model(tmp_path, monkeypat
         audit_pair(solve, reopen)
 
 
+def test_imported_polyhedron_uses_final_vertices_even_when_kernel_box_is_padded(tmp_path):
+    from msdesign.adapters.comsol.geometry import projection, verify_geometry
+    from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
+    from msdesign.geometry.placement import Placement
+    from msdesign.geometry.solids import ConvexPolyhedron
+
+    step = tmp_path / "tip.step"
+    step.write_bytes(b"fixture for projection only")
+    hull = ConvexPolyhedron([(0,0,0),(.004,0,0),(0,.004,0),(0,0,.004)])
+    tip = Body("tip", hull, Placement(translation_m=[.060,0,0]))
+    geometry = ElectrodeSet.local("optics", [Electrode(tip, "v")])
+    settings, bounds = projection(geometry, placed_steps={("optics","tip"):step})
+    assert settings["b0.edge_check"] == "on" and bounds == (.060,.064,0,.004,0,.004)
+    vertices = tip.placement.position(hull.vertices_m)[::-1].tolist()
+    item = dict(name=settings["b0.name"], group=settings["b0.group"], domain=1,
+                group_domains=[1], boundaries=[1,2,3,4], volume_m3=.004**3/6,
+                vertices_m=vertices, edge_bounds_m=bounds)
+    report = dict(length_unit="m", domains=1, features={"body0":item}, definition=settings["definition"])
+    path = tmp_path/"geometry.json"
+    def verify():
+        path.write_text(json.dumps(report))
+        return verify_geometry(path, (settings,bounds))
+
+    for margin in (2.5e-6, .55e-6, 25e-6):
+        padded = tuple(x+(-margin if i%2==0 else margin) for i,x in enumerate(bounds))
+        report["kernel_bounds_m"] = item["kernel_bounds_m"] = padded
+        checked = verify()
+        assert checked["bounds_m"] == bounds and checked["kernel_bounds_m"] == padded
+    vertices[-1][1] += 1e-6  # Same six extrema, different vertex.
+    with pytest.raises(ValueError, match="顶点"):
+        verify()
+
+
 def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_path):
     from msdesign.adapters.comsol import WallBinding, read_terminal
     from msdesign.adapters.comsol.terminal import _binding
@@ -409,7 +442,8 @@ def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_
     wall = WallBinding("impact", (5,2), "Freeze", "electrode", ("mirror","plate"), absorbing=True)
     bounce = WallBinding("turn", (1,), "Bounce", "wall", ("guide","wall"))
     outlet = WallBinding("exit", (4,), "Stick", "outer", ("domain","x+"))
-    args = dict(native_ids=[3,2,1,4], epoch_s=1e-6, walls=(wall,bounce,outlet))
+    escape = WallBinding("sink", (6,7), "Disappear", "outer", ("domain","z+"))
+    args = dict(native_ids=[3,2,1,4], epoch_s=1e-6, walls=(wall,bounce,outlet,escape))
     _, binding = _binding(source, **args)
     first = [[i,0,0,0,1000,0,0,fs,0,0,0] for i,fs in enumerate((4,1,2,3),1)]
     last = [[1,*([None]*6),4,2e-6,None,None], [2,0,0,0,-1000,0,0,1,0,2,1e-6],
@@ -417,8 +451,9 @@ def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_
     for row in first+last:
         row[9:9] = [source.species.mass_kg, 1]
     path = tmp_path/"terminal.json"
-    def read():
-        path.write_text(json.dumps(dict(binding=binding, first_s=0, last_s=3e-6, frames=[first, last[::-1]])))
+    def read(*cells):
+        path.write_text(json.dumps(dict(binding=binding, first_s=0, last_s=3e-6,
+                                        frames=[first, last[::-1]], disappear=cells)))
         return read_terminal(path, source, **args)
     obs = read()
     frozen = obs.end_for(high)
@@ -428,6 +463,15 @@ def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_
     assert obs.end_for(24).status == "disappeared" and obs.end_for(24).reason == "unknown"
     assert obs.end_for(24).boundary is obs.end_for(24).loss is None
     assert obs.end_for(25).status == "stuck" and obs.end_for(25).reason == "domain_exit"
+    cell = [4,7,1,1]
+    for bad in ((cell,cell), ([1,5,1,1],), ([4,8,1,1],), ([4,7,2,1],), ([4,7,1,2],),
+                ([4,7,1,16],), ([4,7,1,1.5],)):
+        with pytest.raises(ValueError):
+            read(*bad)
+    obs = read(cell)
+    lost = obs.end_for(24)
+    assert lost.status == "disappeared" and lost.reason == "domain_exit" and lost.last is None
+    assert lost.boundary.target == ("domain","z+") and lost.boundary.time_s == lost.stop_s == 3e-6
     write_observations(tmp_path/"cold", source, obs)
     _, cold = read_observations(tmp_path/"cold", planes=())
     assert cold.ends == obs.ends and not cold.complete
@@ -435,7 +479,7 @@ def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_
     assert sum(g.count for g in groups) == 4 and sum(g.weight for g in groups) == 14
     assert [(g.target,g.weight) for g in groups if g.loss] == [(("mirror","plate"),2)]
     with pytest.raises(ValueError, match="不符"):
-        read_terminal(path, source, **dict(args, walls=(bounce,wall,outlet)))
+        read_terminal(path, source, **dict(args, walls=(bounce,wall,outlet,escape)))
     with pytest.raises(ValueError, match="重复"):
         _binding(source, **dict(args, walls=(wall,replace(bounce, faces=(2,)))))
     with pytest.raises(ValueError, match="吸收"):
@@ -450,3 +494,14 @@ def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_
     last[2][0] = 1
     with pytest.raises(ValueError, match="pidx"):
         read()
+
+
+def test_simultaneous_disappearances_share_a_face_without_sharing_ids():
+    from msdesign.adapters.comsol.terminal import WallBinding, _disappearances
+
+    wall = WallBinding("sink", (4,), "Disappear", "electrode", ("rod","x-"))
+    slots = [49, 48, 1]
+    cell = [1,4,3,1,48,49]
+    assert _disappearances([cell], slots, [wall]) == {1:1,48:1,49:1}
+    with pytest.raises(ValueError):
+        _disappearances([[1,4,3,48,49,49]], slots, [wall])

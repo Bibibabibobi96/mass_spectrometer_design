@@ -316,9 +316,9 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     inflated = list(box)
     inflated[0] -= 2.5e-6
     item = dict(name=definition["b0.name"], group=definition["b0.group"], domain=1, group_domains=[1],
-                volume_m3=definition["b0.volume"], boundaries=[1, 2], bounds_m=inflated, sample_bounds_m=box)
+                volume_m3=definition["b0.volume"], boundaries=[1, 2], kernel_bounds_m=inflated, sample_bounds_m=box)
     result = tmp_path/"geometry.json"
-    report = dict(length_unit="m", domains=1, bounds_m=inflated, features={"body0": item},
+    report = dict(length_unit="m", domains=1, kernel_bounds_m=inflated, features={"body0": item},
                   definition=definition["definition"])
     result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="包络"):
@@ -361,9 +361,9 @@ def test_step_edge_extrema_resolve_padding_without_trusting_rendering(tmp_path):
     edge = list(target)
     edge[3] -= 1e-10
     item = dict(name=params["b0.name"], group=params["b0.group"], domain=1, group_domains=[1],
-                volume_m3=params["b0.volume"], boundaries=[1, 2], bounds_m=raw,
+                volume_m3=params["b0.volume"], boundaries=[1, 2], kernel_bounds_m=raw,
                 edge_bounds_m=edge, sample_bounds_m=display)
-    report = dict(length_unit="m", domains=1, bounds_m=raw, features={"body0": item},
+    report = dict(length_unit="m", domains=1, kernel_bounds_m=raw, features={"body0": item},
                   definition=params["definition"])
     path = tmp_path/"geometry.json"
 
@@ -374,6 +374,10 @@ def test_step_edge_extrema_resolve_padding_without_trusting_rendering(tmp_path):
     result = check()
     assert result["bounds_checked"] and result["bounds_m"] == tuple(edge)
     assert result["kernel_bounds_m"] == tuple(raw) and not result["sample_bounds_m"]
+    report["bounds_m"] = report.pop("kernel_bounds_m")
+    with pytest.raises(ValueError, match="重开"):
+        check()
+    report["kernel_bounds_m"] = report.pop("bounds_m")
     # Even a plausible render cannot excuse a real overrun, missing edges or a clipped box.
     item["sample_bounds_m"] = target
     item["edge_bounds_m"] = raw

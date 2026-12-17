@@ -74,11 +74,34 @@ def _binding(source, native_ids, epoch_s, walls):
     return numbers, sha256(json.dumps(payload, allow_nan=False).encode()).hexdigest()
 
 
+def _blocks(numbers):
+    # A bit per native slot. Keep 48 exact bits below double's 53-bit integer limit.
+    return sorted({1 + (i-1)//48*48 for i in numbers})
+
+
+def _disappearances(cells, numbers, walls):
+    """Match exact native slots recorded at a wall, independent of output times."""
+    hits = {}
+    for wall, face, count, *slots in cells:
+        if (type(wall) is not int or not 1 <= wall <= len(walls)
+                or walls[wall-1].action != "Disappear" or type(face) is not int
+                or face not in walls[wall-1].faces or type(count) is not int
+                or not slots or count != len(slots)):
+            raise ValueError("COMSOL 消失壁面或命中计数不符")
+        for slot in slots:
+            if type(slot) is not int or slot in hits:
+                raise ValueError("消失粒子编号无效或重复命中")
+            hits[slot] = wall
+    if hits.keys() - set(numbers):
+        raise ValueError("壁面含母群外的 pidx")
+    return hits
+
+
 def terminal_request(run, bin_dir, bytecode, version, input_model, source, *, operation, native_ids,
                      epoch_s, walls, component, physics_id, solution, dataset, study=None, step=None):
     """Return a key and command for Run.native(operation, ...). Only solve instruments a model."""
     walls = tuple(walls)
-    _, binding = _binding(source, native_ids, epoch_s, walls)
+    numbers, binding = _binding(source, native_ids, epoch_s, walls)
     if operation not in ("solve", "read") or Path(bytecode).stem != "TerminalRun":
         raise ValueError("须显式选择 TerminalRun 的 solve 或 read")
     settings = dict(operation="particle-"+operation, binding=binding, walls=len(walls),
@@ -86,6 +109,12 @@ def terminal_request(run, bin_dir, bytecode, version, input_model, source, *, op
                     solution=_tag(solution), dataset=_tag(dataset))
     if operation == "solve":
         settings.update(study=_tag(study), step=_tag(step))
+    if any(w.action == "Disappear" for w in walls):
+        idx = f"{physics_id}.pidx"
+        blocks = _blocks(numbers)
+        settings["blocks"] = " ".join(map(str, blocks))
+        for start in blocks:
+            settings[f"mask{start}"] = f"if({idx}>={start}&&{idx}<={start+47},2^({idx}-{start}),0)"
     for i, wall in enumerate(walls, 1):
         label = f"{i}  {wall.kind.value}  {' / '.join(wall.target)}  {wall.action}"
         settings[f"label{i}"] = b64encode(label.encode()).decode()
@@ -112,7 +141,7 @@ _STATUS = {1: ParticleStatus.ACTIVE, 2: ParticleStatus.FROZEN, 3: ParticleStatus
 _ACTION = {"Freeze": 2, "Stick": 3, "Disappear": 4}
 
 
-def _end(pid, row, walls, epoch, first, final):
+def _end(pid, row, walls, epoch, first, final, disappeared_at):
     fs, st = row[7:9]
     if fs not in _STATUS:
         raise ValueError("COMSOL 终态编号缺失或母粒子尚未释放")
@@ -126,6 +155,10 @@ def _end(pid, row, walls, epoch, first, final):
     boundary = loss = None
     if walls:
         index, hit = row[11:]
+        if disappeared_at is not None:
+            if fs != 4 or (index, hit) not in ((None, None), (disappeared_at, stop)):
+                raise ValueError("消失壁面与原生终态冲突")
+            index, hit = disappeared_at, stop
         if index not in (0, None):
             if index != int(index) or not 1 <= index <= len(walls):
                 raise ValueError("未知壁面编号")
@@ -169,6 +202,7 @@ def read_terminal(path, source, *, native_ids, epoch_s, walls):
     for lo, hi, values, tol in ((1, 4, source.position_m, 1e-12), (4, 7, source.velocity_m_s, 1e-8)):
         if not np.allclose(np.array([r[lo:hi] for r in born], dtype=float), values, atol=tol, rtol=0):
             raise ValueError("COMSOL 出生状态与母群不符")
-    ends = tuple(_end(pid, row, walls, epoch, first, final)
+    hits = _disappearances(data.get("disappear", ()), numbers, walls)
+    ends = tuple(_end(pid, row, walls, epoch, first, final, hits.get(row[0]))
                  for pid, row in zip(source.particle_id, end, strict=True))
-    return Observation.from_ends(source, ends, method="comsol_particle_status_v1")
+    return Observation.from_ends(source, ends, method="comsol_particle_status_v2")

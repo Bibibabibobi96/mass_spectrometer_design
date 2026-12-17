@@ -49,7 +49,7 @@ write(cfg.program, program)
 write(cfg.particles, particles)
 print('MSDESIGN_FLY_REQUESTED')
 io.stdout:flush()
-simion.command(string.format('fly --retain-trajectories=0 %q', cfg.iob))
+simion.command(string.format('fly %q', cfg.iob))
 assert(bytes(cfg.finished) == 'completed\n', 'missing native completion callback')
 print('MSDESIGN_COMMAND_COMPLETED')
 

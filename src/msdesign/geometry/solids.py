@@ -63,6 +63,7 @@ class ConvexPolyhedron:
     vertices_m: tuple
     planes: tuple = field(init=False, repr=False, compare=False)
     triangles: tuple = field(init=False, repr=False, compare=False)
+    volume_m3: float = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         from scipy.spatial import ConvexHull, QhullError
@@ -79,6 +80,7 @@ class ConvexPolyhedron:
         object.__setattr__(self, "vertices_m", points)
         object.__setattr__(self, "planes", tuple(map(tuple, hull.equations.tolist())))
         object.__setattr__(self, "triangles", tuple(map(tuple, hull.simplices.tolist())))
+        object.__setattr__(self, "volume_m3", hull.volume)
 
 
 @dataclass(frozen=True)

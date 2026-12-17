@@ -6,7 +6,6 @@ local function open_region(r, output)
   assert(p.dx_mm==r.pitch[1] and p.dy_mm==r.pitch[2] and p.dz_mm==r.pitch[3])
   if r.volts then
     p:fast_adjust(r.volts)
-    if output then p:save(output) end
     -- PA0 stores response electrodes on outer faces. Restore physical masks.
     local b = assert(simion.pas:open(r.boundary))
     assert(b.nx==p.nx and b.ny==p.ny and b.nz==p.nz)
@@ -27,13 +26,14 @@ local function open_region(r, output)
       end
     end
     b:close()
+    if output then p:save(output) end
   end
   r.pa=p
   print('MSDESIGN_LOADED '..r.path)
 end
 
 return function(regions, directory)
-  return function(inst,px,py,pz)
+  return function(inst,px,py,pz,probe)
     local s=inst.scale
     local x,y,z=px/s,py/s,pz/s
     for i,r in ipairs(regions) do
@@ -44,6 +44,9 @@ return function(regions, directory)
         local a,b,c=(x-o[1])/h[1],(y-o[2])/h[2],(z-o[3])/h[3]
         assert(r.pa:inside_vc(a,b,c),'outside regional PA')
         local ex,ey,ez=r.pa:field_vc(a,b,c)
+        if probe then
+          return r.pa:potential_vc(a,b,c),ex/(s*h[1]),ey/(s*h[2]),ez/(s*h[3])
+        end
         -- 1/s in E cancels s in world grid spacing. Axes are aligned.
         return -ex*inst.pa.dx_mm/h[1],-ey*inst.pa.dy_mm/h[2],-ez*inst.pa.dz_mm/h[3]
       end

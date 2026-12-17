@@ -77,7 +77,7 @@ def read_trajectories(work, source):
             if endpoints[i] is not None or (not track and kind != "birth"):
                 raise ValueError("SIMION particle callback order differs")
             if kind in ("duration", "terminal"):
-                if evidence and (last_step[i] != (instance, splat) or
+                if evidence and (last_step[i] is None or last_step[i][:2] != (instance, splat) or
                         (kind == "duration" and evidence.config.get("guard") and list(track[-7:]) != state)):
                     raise ValueError("终止缺少相符的原生步点")
                 # The duration stop is requested from Other_Actions after
@@ -90,10 +90,11 @@ def read_trajectories(work, source):
                     if has_rf:
                         voltages[i].pop()
                 track.extend(state)
-                endpoints[i] = kind, instance, splat, rollback
+                attempted_us = last_step[i][2] if last_step[i] else state[0]
+                endpoints[i] = kind, instance, splat, rollback, attempted_us
             elif (kind == "birth" and not track) or kind == "step":
                 if kind == "step":
-                    last_step[i] = instance, splat
+                    last_step[i] = instance, splat, state[0]
                 # Native Other_Actions can report the failed contact attempt
                 # at a later time than the last accepted state in Terminate.
                 if kind == "birth" or splat == 0:
@@ -131,7 +132,7 @@ def read_trajectories(work, source):
     return FlightTracks(work, source, tuple(result), tuple(rf) if has_rf else None)
 
 
-EXTRACTION_METHOD = "simion_accepted_step_linear_v5"
+EXTRACTION_METHOD = "simion_accepted_step_linear_v6"
 
 
 def require_tracks(work, source, tracks):

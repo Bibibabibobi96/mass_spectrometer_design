@@ -23,6 +23,9 @@ public final class TerminalRun {
             ModelNode c = m.component(p.getProperty("component"));
             var pt = c.physics(physics);
             int count = Integer.parseInt(p.getProperty("walls"));
+            String[][] hits = new String[count+1][];
+            if (!"NoneParticle".equals(pt.prop("ReuseParticleDegreesOfFreedom").getString("ReuseParticleDegreesOfFreedom")))
+                throw new IllegalStateException("Particle slot reuse invalidates terminal evidence");
             if (solve) {
                 pt.prop("StoreParticleStatusData").set("StoreParticleStatusData", true);
                 if (count > 0) for (String name : AUX) {
@@ -37,8 +40,13 @@ public final class TerminalRun {
             }
             if (!pt.prop("StoreParticleStatusData").getBoolean("StoreParticleStatusData"))
                 throw new IllegalStateException("Particle status was not stored");
-            if (count > 0 && !pt.feature("mswall").comments().equals(p.getProperty("binding")))
-                throw new IllegalStateException("Particle/wall binding differs from the solved model");
+            if (count > 0) for (String name : AUX) {
+                var aux = pt.feature(name);
+                if (!aux.isActive() || !name.equals(aux.getString("fieldVariableName"))
+                        || !"0".equals(aux.getString("R")) || !"WithRespectToTime".equals(aux.getString("Integrate"))
+                        || !aux.comments().equals(p.getProperty("binding")))
+                    throw new IllegalStateException("Particle/wall evidence differs "+name);
+            }
             for (int i=1; i<=count; i++) {
                 String[] fields = p.getProperty("wall"+i).split(",");
                 var wall = pt.feature(fields[0]);
@@ -49,8 +57,13 @@ public final class TerminalRun {
                 int[] actual = wall.selection().entities();
                 Arrays.sort(actual);
                 int[] expected = Arrays.stream(fields).skip(2).mapToInt(Integer::parseInt).toArray();
-                if (!wall.getString("WallCondition").equals(fields[1]) || !Arrays.equals(actual, expected))
+                if (!"Wall".equals(wall.getType()) || !"NoneCondition".equals(wall.getString("PrimaryParticleCondition"))
+                        || !wall.getString("WallCondition").equals(fields[1]) || !Arrays.equals(actual, expected))
                     throw new IllegalStateException("Wall selection or action differs " + fields[0]);
+                if (fields[1].equals("Disappear")) {
+                    hits[i] = accumulators(c, p, fields[0], i, solve);
+                    continue;
+                }
                 for (String aux : AUX) {
                     String value = aux.equals("mswall") ? Integer.toString(i) : "t/1[s]";
                     if (solve) {
@@ -72,13 +85,93 @@ public final class TerminalRun {
                 m.sol(sol).runAll(true);
                 m.save("particles.mph");
             } else {
-                read(m, p, physics, count);
+                read(m, p, physics, hits);
             }
         } finally { ModelUtil.remove("terminal"); }
         System.out.println("MSDESIGN_COMSOL_COMPLETE");
     }
 
-    private static void read(Model m, Properties p, String pt, int walls) throws Exception {
+    // Particle variables are discarded on Disappear. Each wall element instead keeps
+    // an independent count and the exact sum of distinct powers of two per block.
+    private static String[] accumulators(ModelNode c, Properties p, String tag, int number, boolean solve) {
+        String physics = p.getProperty("physics_id");
+        var wall = c.physics(physics).feature(tag);
+        String[] blocks = p.getProperty("blocks").split(" ");
+        String[] expr = new String[blocks.length+2];
+        expr[0] = "dom";
+        for (int j=1; j<expr.length; j++) {
+            String id = "mshit"+j, name = id+"_"+number;
+            String value = j==1 ? "1" : p.getProperty("mask"+blocks[j-2]);
+            if (solve) {
+                var a = wall.create(id, "BoundaryAccumulator", 2);
+                a.label(j==1 ? "Disappear count" : "Disappear slots from "+blocks[j-2]);
+                a.set("AccumulatorType","Count");
+                a.set("AccumulateOver","ParticleWallInteractions");
+                a.set("ParticleSelection","ReleaseFeature");
+                a.set("ReleaseFeature","All");
+                a.set("ComputeSmoothedAccumulatedVariable",false);
+                a.set("AccumulatedVariableName",name);
+                a.set("R",value);
+                a.set("StudyStep",p.getProperty("study")+"/"+p.getProperty("step"));
+            }
+            var a = wall.feature(id);
+            if (!a.isActive() || !"BoundaryAccumulator".equals(a.getType())
+                    || !"Count".equals(a.getString("AccumulatorType"))
+                    || !"ParticleWallInteractions".equals(a.getString("AccumulateOver"))
+                    || !"ReleaseFeature".equals(a.getString("ParticleSelection"))
+                    || !"All".equals(a.getString("ReleaseFeature")) || a.getBoolean("ComputeSmoothedAccumulatedVariable")
+                    || !name.equals(a.getString("AccumulatedVariableName")) || !value.equals(a.getString("R")))
+                throw new IllegalStateException("Disappearance evidence differs "+tag);
+            expr[j] = physics+"."+tag+"."+id+"."+name;
+        }
+        return expr;
+    }
+
+    private static void writeHits(Model m, Properties p, String[][] hits, int last, PrintWriter out) {
+        if (!p.containsKey("blocks")) return;
+        var ds = m.result().dataset().create("msfaces","Solution");
+        ds.set("solution",p.getProperty("solution"));
+        var c = m.component(p.getProperty("component"));
+        String sep = "";
+        for (int i=1; i<hits.length; i++) if (hits[i]!=null) {
+            var wall = c.physics(p.getProperty("physics_id")).feature(p.getProperty("wall"+i).split(",")[0]);
+            var eval = m.result().numerical().create("mse"+i,"Eval");
+            eval.set("data","msfaces");
+            eval.selection().geom(wall.selection().geom(),2);
+            eval.selection().set(wall.selection().entities());
+            eval.set("expr",hits[i]);
+            eval.set("solnum",new int[]{last});
+            eval.set("smooth","none");
+            eval.set("pattern","gauss");
+            eval.set("gporder",1);
+            double[][][] data = eval.getData();
+            String[] blocks = p.getProperty("blocks").split(" ");
+            for (int k=0;k<data[0][0].length;k++) {
+                long count = exact(data[1][0][k]);
+                if (count==0) continue;
+                out.print(sep+"["+i+","+exact(data[0][0][k])+","+count);
+                for (int j=0; j<blocks.length; j++) {
+                    long bits = exact(data[j+2][0][k]);
+                    while (bits!=0) {
+                        out.print(","+(Long.parseLong(blocks[j])+Long.numberOfTrailingZeros(bits)));
+                        bits &= bits-1;
+                        count--;
+                    }
+                }
+                if (count!=0) throw new IllegalStateException("Disappearance count mismatch");
+                out.print("]");
+                sep = ",";
+            }
+        }
+    }
+
+    private static long exact(double v) {
+        if (v<0 || v>=(1L<<48) || v!=(long)v)
+            throw new IllegalStateException("Invalid boundary accumulator");
+        return (long)v;
+    }
+
+    private static void read(Model m, Properties p, String pt, String[][] hits) throws Exception {
         String solution = p.getProperty("solution"), dataset = p.getProperty("dataset");
         var data = m.result().dataset(dataset);
         if (!"Particle".equals(data.getType()) || !solution.equals(data.getString("solution")))
@@ -92,7 +185,7 @@ public final class TerminalRun {
                          pt+".vz/1[m/s]",pt+".fs",pt+".st/1[s]",pt+".mp/1[kg]",pt+".Z",AUX[0],AUX[1]};
         ev.set("innerinput", "manual");
         ev.set("solnum", new int[]{1,times.length});
-        double[][][] a = new double[walls == 0 ? 11 : expr.length][][];
+        double[][][] a = new double[hits.length == 1 ? 11 : expr.length][][];
         for (int j=0;j<a.length;j++) {
             ev.set("expr", expr[j]);
             a[j] = ev.getReal();
@@ -114,6 +207,8 @@ public final class TerminalRun {
                 }
                 out.print("]");
             }
+            out.print("],\"disappear\":[");
+            writeHits(m, p, hits, times.length, out);
             out.println("]}");
             if (out.checkError()) throw new java.io.IOException("Terminal output incomplete");
         }

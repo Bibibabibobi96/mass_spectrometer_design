@@ -195,6 +195,8 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     assert '["births"]' not in config and '["velocities"]' not in config
     program = (tmp_path / "run.lua").read_text()
     assert "adjustable rf_amplitude_v = -70" in program and "adjustable rf_phase_rad = 0.25" in program
+    assert "sim_trajectory_image_control = 1" in program
+    assert "--retain-trajectories" not in (tmp_path / "launch.lua").read_text()
     assert "ion_vz_mm =" not in program and "ion_time_of_flight-ion_time_of_birth" in program
     assert "integrate_static" not in program and "segment.fast_adjust" not in program
     plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
@@ -267,6 +269,21 @@ def test_flight_inputs_follow_all_bytes(tmp_path):
         assert key()!=before, path
         path.write_bytes(b"old")
         assert key()==before
+
+
+def test_workbench_exit_can_coincide_with_a_live_pa_instance(tmp_path):
+    write_raw(tmp_path, [
+        ("birth", 1, 0, 1, 1), ("step", 1, 1.0000001, 2, 1, -3), ("terminal", 1, 1, 2, 1, -3),
+        ("birth", 2, 0, 0, 0), ("step", 2, 2, 0, 0), ("duration", 2, 2, 0, 0),
+    ])
+    config = dict(origin_m=[0]*3, duration_s=2e-6, scale=1, guard=True)
+    data = dict(shape=[3]*3, pitch_mm=[1]*3, workbench_mm=[[-1]*3,[2]*3],
+                ends=[[1,1,1,None],[2,2,1,None]])
+    (tmp_path/"config.lua").write_text(birth_binding(source())+"\n-- msdesign terminal "+json.dumps(config))
+    (tmp_path/"terminal.json").write_text(json.dumps(data))
+    end = simion.read_flight(tmp_path, source(), ()).end_for(17)
+    assert end.status == "stopped" and end.reason == "domain_exit"
+    assert end.boundary.target == ("workbench","x+") and end.boundary.time_s == end.stop_s == 3e-6
 
 
 def test_grid_identity_departure_and_ambiguous_contact(tmp_path):

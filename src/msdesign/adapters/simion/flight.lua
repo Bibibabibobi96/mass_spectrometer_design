@@ -20,12 +20,16 @@ local function record(kind, splat, instance)
 end
 function segment.load()
   sim_trajectory_quality = trajectory_quality
+  sim_trajectory_image_control = 1  -- View on, Retain off in the workbench itself.
   sim_repulsion = 'none'
   sim_grouped = 0
   sim_relativity = 0
 end
 local gradient
 function segment.initialize_run()
+  assert(sim_trajectory_quality == trajectory_quality and sim_trajectory_image_control == 1
+    and sim_repulsion == 'none' and sim_grouped == 0 and sim_relativity == 0,
+    'workbench trajectory settings differ from the requested flight')
   sim_segment_global = 1
   active, stopped, last_splat, last_instance = {}, {}, {}, {}
   -- A reopened workbench may fly interactively without overwriting published evidence.
@@ -44,18 +48,27 @@ function segment.initialize_run()
   samples:write('x_mm,y_mm,z_mm,potential_v,ex_v_mm,ey_v_mm,ez_v_mm\n')
   for _, point in ipairs(cfg.probes) do
     local instance = simion.wb.instances[assert(point[4])]
-    local pa = instance.pa
-    local x,y,z = instance:wb_to_pa_coords(point[1],point[2],point[3])
-    assert(pa:inside_vc(x,y,z), 'requested field point outside PA')
-    local v = pa:potential_vc(x,y,z)
-    local ex,ey,ez = pa:field_vc(x,y,z)
+    local v,ex,ey,ez
+    if gradient then
+      v,ex,ey,ez = gradient(instance,point[1],point[2],point[3],true)
+    else
+      local pa,scale = instance.pa,instance.scale
+      local x,y,z = instance:wb_to_pa_coords(point[1],point[2],point[3])
+      assert(pa:inside_vc(x,y,z), 'requested field point outside PA')
+      v = pa:potential_vc(x,y,z)
+      ex,ey,ez = pa:field_vc(x,y,z)
+      ex,ey,ez = ex/(pa.dx_mm*scale),ey/(pa.dy_mm*scale),ez/(pa.dz_mm*scale)
+    end
     samples:write(string.format('%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n',
-      point[1],point[2],point[3],v,ex/pa.dx_mm,ey/pa.dy_mm,ez/pa.dz_mm))
+      point[1],point[2],point[3],v,ex,ey,ez))
   end
   assert(samples:close())
   local p = simion.wb.instances[1].pa
+  local b = simion.wb.bounds
   terminal, separator = assert(io.open(here..'terminal.json','w')), ''
-  terminal:write(string.format('{"shape":[%d,%d,%d],"pitch_mm":[%.17g,%.17g,%.17g],',
+  terminal:write(string.format('{"workbench_mm":[[%.17g,%.17g,%.17g],[%.17g,%.17g,%.17g]],',
+    b.xl,b.yl,b.zl,b.xr,b.yr,b.zr))
+  terminal:write(string.format('"shape":[%d,%d,%d],"pitch_mm":[%.17g,%.17g,%.17g],',
     p.nx,p.ny,p.nz,p.dx_mm,p.dy_mm,p.dz_mm))
   terminal:write(string.format('"mirror":[%s,%s,%s],"ends":[',
     tostring(p.mirror_x),tostring(p.mirror_y),tostring(p.mirror_z)))

@@ -5,12 +5,19 @@
 [终态入口](terminal.py) 面向三维带电粒子、同刻释放、固定母群和不复用槽位的单时间解。输入 MPH 的释放、粒子属性、作用域、力、壁面与研究必须已明确。按出生行提供真实 `pidx`、实验时钟原点与壁面表，禁止按数组长度推配。实际原生编号由粒子求值返回，限正整数且小于 2⁵³，仓库 ID 始终保持 int64。
 
 1. 以 `compiled_class(..., "TerminalRun")` 取得[原生入口](TerminalRun.java)。`WallBinding.electrode` 从本模型经核对的几何选择取具体实体边界。独立壁面或出口明确给出节点、面号、处理动作、类别与目标。不同节点不得重复认领同一面。只有明确的吸收模型可声明 `absorbing=True`。
-2. `terminal_request(..., operation=op, ...)` 返回 `key, prepare, validate`，由调度者调用 `run.native(op, key, prepare, validate=validate)`。仅 `solve` 打开原生粒子状态记录、添加壁面编号与时刻辅助变量，并生成 `particles.mph`。打开模型可查粒子属性、释放节点、研究时间、粒子数据集、带序号与实例名的 Wall 选择和实际作用。仅 `read` 读取已存解，核对开关、绑定、启用、面号、动作和表达式。已存状态但没有壁面记录时用空壁面表，不补判实体。
-3. 离线 `read_terminal(path, source, native_ids=..., epoch_s=..., walls=...)` 读取 `terminal.json`。用 [Particle 求值](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_results.52.119.html) 的首末帧按编号配对，核对出生位置、速度、质量和电荷数。输出只含终态，不能声称轨迹或穿面完整。
+2. `terminal_request(..., operation=op, ...)` 返回 `key, prepare, validate`，由调度者调用 `run.native(op, key, prepare, validate=validate)`。只有 `solve` 打开原生状态记录并写入证据节点，保存 `particles.mph`。打开模型，按粒子属性、释放节点、研究时间、粒子数据集、带序号与实例名的 Wall 逐项核对。`read` 只读已存解，检查启用状态、实体选择、动作和表达式。只存了状态时用空壁面表，禁止按相邻位置补判。
+3. 离线 `read_terminal(path, source, native_ids=..., epoch_s=..., walls=...)` 读取 `terminal.json`。[Particle 求值](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_results.52.119.html) 的首末帧按编号配对，核对出生位置、速度、质量和电荷数。输出只含终态，不能声称轨迹或穿面完整。
 
-[状态量](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.02.html) `fs` 是最终状态，不能用作逐帧历史。活动粒子取末帧。冻结可保留非零速度，黏附位置可能随壁移动，不能把末帧贴回碰壁时刻。消失时允许位置、速度和壁面号失效，保留有依据的停止时刻。反射事件单列，出口按模型指定。参见[壁面作用](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.38.html)。
+[状态量](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.02.html) `fs` 是最终状态，不能用作逐帧历史。活动粒子取末帧。冻结可保留非零速度，黏附位置可能随壁移动，不能把末帧贴回碰壁时刻。反射事件单列，出口按模型指定。参见[壁面作用](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.38.html)。
 
-6.4 七粒子六面模型重开后区分了两个同名不同实例的冻结接触、指定出口、反射后在飞、黏附、消失和未碰壁在飞。消失粒子的停止时刻可读，实体未知。实测 `100[u]` 读回 1.660538782×10⁻²⁵ kg，与本仓 100 u 相差约 0.17 ppm。要对齐母群须将给定质量显式写成 kg，不能放宽阈值掩盖差异。分时释放、次级粒子、多解和完整碰壁历史未验证。
+### 消失时怎样知道撞到哪一面
+
+- Freeze、Stick、Bounce 更新粒子携带的 `mswall` 和 `msclock`。Disappear 会把坐标、速度和这两个变量一起清空。保留真实 Disappear，用原生 `st` 给停止时刻，不改成冻结，不靠末帧位置或相同时间配对。
+- 在每个指定消失壁的 [Accumulator 子节点](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.07.html) 核对 Count、Particle-wall interactions、所有释放、关闭平滑。第一个累计命中次数。其余按原生 `pidx` 每 48 个编号一组，每个粒子占一个二进制位，单次命中贡献对应的 2 的幂。槽位不复用、碰壁即消失，求和能在双精度整数范围内无损区分同一网格元上同时命中的粒子。每壁额外变量数随编号分组数增长，大母群先评估网格和内存。
+- 读取同一解的末时刻，每个壁面单元取一阶高斯点，无平滑。摘要 `disappear` 每行依次为壁面表序号（从 1 起）、原生面号、命中数、逐个原生粒子号。核验整数、计数、面归属、唯一性、母群与状态后，按对应关系还原原始 ID 与目标。无命中证据时只保留可证状态。旧解丢掉的编号不能靠重读恢复。
+- 6.4 桌面重开七粒子六面模型，核对了六个选择、粒子属性、从文件释放、状态记录和瞬态时间表。第六道壁的面 4 保持 Disappear，原生粒子 6 在约 5 µs 从 z+ 离域。另用 51 粒子复验，49 个同时命中同一单元，1 个同时在另一壁消失，1 个仍在飞行。命中时刻位于两个输出时刻之间。
+
+实测 `100[u]` 读回 1.660538782×10⁻²⁵ kg，与本仓 100 u 相差约 0.17 ppm。要对齐母群须将给定质量显式写成 kg，不能放宽阈值掩盖差异。分时释放、次级粒子、多解和完整碰壁历史未验证。
 
 ## 从已有解读什么
 
