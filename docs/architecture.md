@@ -217,6 +217,6 @@ flowchart TD
 
 上图表达目标职责。当前有些研究入口仍直接使用适配器，负责区域输入或身份计算。执行和存储仍认识具体软件的标记和文件名，部分适配器仍含仪器驱动选择或解析对照。新增调用不照搬这些分工。现有具名示例可能同时给出几何和演示驱动，不能据此认定已有独立的标准工况。
 
-实体交付、SIMION 的 GEM 与节点投影、COMSOL 的直接建域与分件导入均接收独立的 [ElectrodeSet](../src/msdesign/geometry/README.md#电极与投影)。理想栅独立传入。当前已核对离线转换与 CAD 读回，新增商业软件原生建域、离散、碰撞及求场效果待验。
+实体交付、SIMION 的 GEM 与节点投影、COMSOL 的直接建域与分件导入均接收独立的 [ElectrodeSet](../src/msdesign/geometry/README.md#电极与投影)。理想栅独立传入。已在代表性实体上核对 COMSOL 建域与重开、SIMION 原生节点与编号。具体覆盖见 [COMSOL 几何](../src/msdesign/adapters/comsol/modeling.md#几何改动)和 [SIMION 投影](../src/msdesign/adapters/simion/README.md#选择几何入口)。几何验证不证明场收敛、碰撞或栅面透过率。
 
 身份规则也未全部落实。例如现有 SIMION 请求可能因电压写成 `70` 或 `70.0` 而得到不同标识，原生数值文本却相同。标识不同不能单独证明需要重新计算。修改前从专业页进入具名模块，沿实际调用确认影响范围。

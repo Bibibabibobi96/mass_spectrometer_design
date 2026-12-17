@@ -10,7 +10,7 @@ from ...fields.drive import PulseDrive, StaticDrive
 from ...geometry.electrodes import grid_members, members
 from ...geometry.solids import bore, inside, local_xyz
 from ...physics.quantities import real64, vector
-from .geometry import group_numbers
+from .geometry import StlProjection, group_numbers
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
@@ -224,30 +224,66 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
                         grid_counts, ideal_groups, unsupported)
 
 
-def convert_geometry(run, projection):
-    """只转换节点投影，逐层核实 SIMION 原生电极编号和空节点。"""
-    from hashlib import sha256
+def _array_spec(projection):
+    """Only decode the two pa_define layouts emitted by this adapter."""
+    if isinstance(projection, GridProjection):
+        return projection.gem, projection.groups, projection.nodes.shape, projection.pitch_m
+    if isinstance(projection, StlProjection):
+        gem, groups = projection.gem, projection.groups
+    else:
+        gem, groups = projection
+    fields = gem.split("pa_define(", 1)[1].split(")", 1)[0].split(",")
+    shape = tuple(map(int, fields[:3]))
+    pitch = tuple(float(v)*1e-3 for v in fields[7:10])
+    return gem, groups, shape, pitch
+
+
+def verify_geometry(path, projection):
+    """Stream a newly converted PA#. Return counts by electrode group, excluding free nodes."""
     import struct
 
+    _, groups, shape, pitch_m = _array_spec(projection)
+    if set(groups.values()) != set(range(1, len(groups)+1)):
+        raise ValueError("电势组与 GEM 编号不一一对应")
+    counts = np.zeros(len(groups)+1, dtype=np.int64)
+    with path.open("rb") as stream:
+        mode,sym,maximum,nx,ny,nz,flags,*pitch = struct.unpack("<iidiiiiddd",stream.read(56))
+        if (mode,sym,nx,ny,nz)!=(-2,1,*shape) or flags & 7 or not 0 < maximum < np.inf:
+            raise ValueError("原生网格与完整三维装配不符")
+        np.testing.assert_allclose(pitch,np.multiply(pitch_m, 1000),rtol=0,atol=1e-12)
+        for z in range(nz):
+            data = np.frombuffer(stream.read(nx*ny*8),dtype="<f8").reshape(ny,nx)
+            if isinstance(projection, GridProjection):
+                expected = projection.nodes[:,:,z].T
+                np.testing.assert_array_equal(data,np.where(expected,expected+2*maximum,0.))
+            labels = data[data != 0] - 2*maximum
+            if not np.all((labels >= 1) & (labels < len(counts)) & (labels == np.floor(labels))):
+                raise ValueError(f"PA 第 {z} 层出现未映射的电极或非零自由节点")
+            counts += np.bincount(labels.astype(int), minlength=len(counts))
+        if stream.read(1):
+            raise ValueError("PA 多出未映射的节点")
+    result = {key: int(counts[i]) for key, i in groups.items()}
+    for key, n in result.items():
+        if not n:
+            raise ValueError(f"电势组 {key} 在原生网格中消失")
+    return result
+
+
+def convert_geometry(run, projection):
+    """Convert generated GEM without Refine or Fly. Validate before publication."""
+    from hashlib import sha256
+
     binary = _absolute(run.simion)
-    key = sha256((run.fingerprint(binary)+projection.gem).encode("ascii")).hexdigest()
+    gem, _, shape, _ = _array_spec(projection)
+    key = sha256((run.fingerprint(binary)+gem).encode("ascii")).hexdigest()
 
     def prepare(work):
+        if isinstance(projection, StlProjection):
+            projection.require_field_support()
         path = work/"geometry.gem"
-        _write(path,projection.gem)
+        _write(path,gem)
         return [binary,"--nogui","--noprompt","gem2pa",path,work/"geometry.pa#"]
 
-    def verify(work):
-        with (work/"geometry.pa#").open("rb") as stream:
-            mode,sym,maximum,nx,ny,nz,flags,*pitch = struct.unpack("<iidiiiiddd",stream.read(56))
-            if (mode,sym,nx,ny,nz)!=(-2,1,*projection.nodes.shape) or flags & 7:
-                raise ValueError("原生网格与完整三维装配不符")
-            np.testing.assert_allclose(pitch,np.multiply(projection.pitch_m, 1000),rtol=0,atol=1e-12)
-            for section in projection.nodes.transpose(2,1,0):
-                data = np.frombuffer(stream.read(nx*ny*8),dtype="<f8").reshape(ny,nx)
-                np.testing.assert_array_equal(data,np.where(section,section+2*maximum,0.))
-            if stream.read(1):
-                raise ValueError("PA 多出未映射的节点")
-    pa_bytes = 56 + 8*int(projection.nodes.size)
-    return run.native("prepare", "grid-gem/"+key, prepare, validate=verify,
-                      space={run.root: pa_bytes+len(projection.gem)})
+    return run.native("prepare", "grid-gem/"+key, prepare,
+                      validate=lambda work: verify_geometry(work/"geometry.pa#", projection),
+                      space={run.root: 56 + 8*prod(shape) + len(gem)})

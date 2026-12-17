@@ -110,6 +110,27 @@ def test_explicit_ideal_grids_include_ground_and_shared_metal_group(volts, tmp_p
         project(instrument, ideal_grids=grids, pitch_m=.0006)
 
 
+def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
+    import struct
+    from msdesign.adapters.simion.grid import verify_geometry
+    header = "pa_define(3,3,3,planar,none,electrostatic,,0.5,0.5,0.25,surface=none)"
+    groups = {("a","first"):1, ("b","first"):2}
+    path = tmp_path/"geometry.pa#"
+    data = np.zeros((3,3,3), dtype="<f8")
+    data[0,0,0] = 200001
+    def write(label):
+        data[1,2,2] = 200000 + label
+        path.write_bytes(struct.pack("<iidiiiiddd", -2,1,100000,3,3,3,1600,.5,.5,.25)+data.tobytes())
+    write(2)
+    assert verify_geometry(path, (header,groups)) == dict.fromkeys(groups,1)
+    write(1)
+    with pytest.raises(ValueError, match="消失"):
+        verify_geometry(path, (header,groups))
+    write(3)
+    with pytest.raises(ValueError, match="未映射"):
+        verify_geometry(path, (header,groups))
+
+
 def test_two_electrodes_in_different_groups_cannot_share_nodes():
     overlapping = coaxial_example(detector_z_m=0., detector_center_m=(0., 0.))
     with pytest.raises(ValueError, match="tof/detector shares nodes"):

@@ -5,7 +5,7 @@ from functools import cached_property
 from itertools import groupby
 
 import numpy as np
-from scipy.interpolate import BSpline, insert
+from scipy.interpolate import BSpline, PPoly, insert
 
 from ..physics.quantities import array64, integer, real64, vector
 from .placement import scale_factor
@@ -201,7 +201,7 @@ class Path:
             raise ValueError("截面须为二维闭合轮廓")
 
 
-def bezier_spans(curve):
+def bezier_spans(curve, *, split_extrema=False):
     """Bézier controls in source order. Insert knots, never fit sampled data."""
     if type(curve) is Line:
         return ((curve.start_m, curve.end_m),)
@@ -211,11 +211,20 @@ def bezier_spans(curve):
         raise TypeError("需要直线、多项式或非有理夹持样条")
     spline, degree = curve._spline, curve.degree
     knots, counts = np.unique(curve.knots, return_counts=True)
-    for t, count in zip(knots[1:-1], counts[1:-1]):
+    cuts = dict(zip(knots[1:-1], counts[1:-1]))
+    if split_extrema and degree > 1:
+        # Some kernels bound Bézier edges by the poles. Put each extremum on an endpoint.
+        eps = 64*np.finfo(float).eps*max(abs(knots[0]), abs(knots[-1]))
+        for axis in spline.c.T:
+            piece = PPoly.from_spline((spline.t, axis, degree))
+            for t in piece.derivative().roots(discontinuity=False, extrapolate=False):
+                if knots[0]+eps < t < knots[-1]-eps and all(abs(t-k) > eps for k in cuts):
+                    cuts[t] = 0
+    for t, count in sorted(cuts.items()):
         if count < degree:
             spline = insert(t, spline, m=degree-int(count))
     return tuple(tuple(map(tuple, spline.c[i:i+degree+1].tolist()))
-                 for i in range(0, degree*(len(knots)-1), degree))
+                 for i in range(0, degree*(len(cuts)+1), degree))
 
 
 def polyline_m(path, *, deflection_m, max_segments=100000):

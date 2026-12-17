@@ -19,6 +19,10 @@
 
 节点投影先检查金属孔，再填[理想栅](https://simion.com/info/grid.html)。`required_bores` 明列必须贯通的「实例、实体」。同形通孔保留孔壁，齐平侧开口切除有效范围内的节点。中心线全空不能代替孔径、斜开口与薄壁检查。栅面必须垂直于一根网格轴、精确落在一层节点上，孔内及两侧邻层须空。按面独立报告孔内节点数，即使与金属共组或保持 0 V 也不能省略。真实丝网、单层栅和通孔的碰撞条件分开验证。
 
-直接构造和 STL 只接受显式的 `none` 或 [`fractional`](https://simion.com/info/surface_enhancement.html)。单层理想栅走节点入口。原生转换生成 `.pa-surf` 时，[场准备](prepare.lua)在改名、重开与细化后检查伴随文件，发布与飞行依赖保留它。新增路径的原生解析、表面与飞行效果待验。
+直接构造和 STL 只接受显式的 `none` 或 [`fractional`](https://simion.com/info/surface_enhancement.html)。单层理想栅走节点入口。原生转换生成 `.pa-surf` 时，[场准备](prepare.lua)在改名、重开与细化后检查伴随文件，发布与飞行依赖保留它。本轮只验证原生几何转换及伴随文件生成，未验证细化、表面插值或飞行。
+
+**几何验证。** 给 [convert_geometry](grid.py) 传上述任一入口的完整返回值。只运行 `gem2pa`。首次发布前逐层核对 PA 头、格距、自由节点、编号及缺组。节点投影逐点比较，解析或 STL 投影还需按独立形状核对实心区、孔道与边界。单看编号和节点数可能漏掉同组中消失的零件。只复核已有 PA# 用 `verify_geometry(path, projection)`。
+
+在 SIMION 8.2.0.11 上实测，`surface=none` 的实体外边界要用 `within_inside_or_on`。普通 `within` 会向外扩展，EI 的两块极板在 0.2 mm 格距下曾多填 1104 个节点。椭圆柱 `cylinder` 从给定端面向负 z 延伸，必须把起始面放在局部 z 等于长度的位置。否则与锥台取交只剩端面。修正后，EI、RF、倾斜双四极杆和九件对照的独立节点检查均通过。
 
 准备请求与飞行请求分开。`preparation_key` 看实际几何文本、程序、电压与求解条件。`flight_key` 绑定飞行输入，离线提取的面不改变此处的 Fly。

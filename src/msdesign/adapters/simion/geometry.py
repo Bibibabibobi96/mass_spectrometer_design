@@ -94,7 +94,8 @@ def _atoms(shape, pose, tol):
         a, b = half_widths(shape)
         text = f"box3d({_mm((-a,-b,0,a,b,shape.length_m))})"
     elif isinstance(shape, EllipticCylinder):
-        text = f"cylinder(0,0,0,{_mm((*half_widths(shape), shape.length_m))})"
+        # GEM cylinder extends from the specified z towards negative z.
+        text = f"cylinder(0,0,{_mm((shape.length_m, *half_widths(shape), shape.length_m))})"
     elif isinstance(shape, Frustum):
         h = shape.length_m
         coords = _mm((0,0, 0,shape.bottom_m, h,shape.top_m, h,0, 0,0))
@@ -159,7 +160,7 @@ def _terms(shape, pose, tol, negative=False):
     return [list(chain.from_iterable(choice)) for choice in product(*parts)]
 
 
-def _native_member(instance, electrode, label, frame, extent, deflection_m):
+def _native_member(instance, electrode, label, frame, extent, deflection_m, surface):
     origin = -frame.translation_m
     body = electrode.body
     try:
@@ -172,12 +173,14 @@ def _native_member(instance, electrode, label, frame, extent, deflection_m):
         terms = _terms(body.shape, frame.compose(body.placement), deflection_m)
     except ValueError as error:
         raise ValueError(f"{instance}/{body.name}，{error}") from error
+    # Plain within in surface=none expands the electrode by up to half a grid step.
+    include = "within_inside_or_on" if surface == "none" else "within"
     for term in terms:
         positive = " ".join(s for op,s in term if op == "within")
         holes = "".join(f" {op} {{ {s} }}" for op,s in term if op != "within")
         if not positive:
             raise ValueError("GEM 填充缺少有界实体")
-        yield f"e({label}) {{ fill {{ within {{ {positive} }}{holes} }} }}"
+        yield f"e({label}) {{ fill {{ {include} {{ {positive} }}{holes} }} }}"
 
 
 def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, deflection_m=None, ideal_grids=None):
@@ -194,7 +197,7 @@ def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, d
     frame = Placement(translation_m=-origin)
     for instance, electrode in bodies:
         label = groups[instance, electrode.group]
-        lines.extend(_native_member(instance, electrode, label, frame, extent, deflection_m))
+        lines.extend(_native_member(instance, electrode, label, frame, extent, deflection_m, surface))
     return "\n".join(lines)+"\n", groups
 
 
@@ -235,7 +238,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
     for instance, e in bodies:
         if (instance, e.body.name) not in keys:
             label = groups[instance, e.group]
-            lines.extend(_native_member(instance, e, label, frame, extent, deflection_m))
+            lines.extend(_native_member(instance, e, label, frame, extent, deflection_m, surface))
             continue
         i = len(files)+1
         row = index["members"][i-1]

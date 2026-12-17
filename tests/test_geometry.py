@@ -264,7 +264,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     with pytest.raises(ValueError, match="deflection_m"):
         native_gem(geometry, **options)
     gem, _ = native_gem(geometry, deflection_m=1e-6, **options)
-    assert "revolve_zx()" in gem and "cylinder(" in gem and "extrude_xy(" in gem
+    assert "revolve_zx()" in gem and "cylinder(0,0,5,1,2,5)" in gem and "extrude_xy(" in gem
     path = export_step(geometry, tmp_path/"assembly", mode="package")
     parts = cold_read(path, geometry, atol_m3=1e-16)
     assert 0 < parts["fixture", "2"].Volume() < parts["fixture", "1"].Volume()
@@ -295,6 +295,25 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     measured = {("imported","spline"):(bounds_m(solid), solid.Volume()*1e-9)}
     imported = projection(copy, sources=source, measurements=measured)
     assert imported[0]["b0.shape"] == "Import" and imported[1][0] == pytest.approx(.058)
+    from msdesign.adapters.comsol.geometry import verify_geometry
+    definition, box = imported
+    inflated = list(box)
+    inflated[0] -= 2.5e-6
+    item = dict(name=definition["b0.name"], group=definition["b0.group"], domain=1, group_domains=[1],
+                volume_m3=definition["b0.volume"], boundaries=[1, 2], bounds_m=inflated, sample_bounds_m=box)
+    result = tmp_path/"geometry.json"
+    report = dict(length_unit="m", domains=1, bounds_m=inflated, features={"body0": item},
+                  definition=definition["definition"])
+    result.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="包络"):
+        verify_geometry(result, imported)
+    sampled = projection(copy, sources=source, measurements=measured, sample_atol_m={("imported","spline"):1e-7})
+    checked = verify_geometry(result, sampled)
+    assert not checked["bounds_checked"] and checked["sample_bounds_m"][item["name"]] == box
+    item["sample_bounds_m"] = [box[0]+9.88e-7, *box[1:]]
+    result.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="包络"):
+        verify_geometry(result, sampled)
     out.write_bytes(b"replaced")
     with pytest.raises(ValueError, match="变更"):
         geometry_run(None, None, tmp_path, imported)
@@ -307,6 +326,11 @@ def test_knot_insertion_and_adaptive_subdivision_preserve_definition():
     assert len(spans) == 2
     for span, mid in zip(spans, (.2,.7)):
         np.testing.assert_allclose(np.array([1,3,3,1])@span/8, edge.position_m(mid), atol=1e-17)
+    monotone = bezier_spans(edge, split_extrema=True)
+    controls = np.asarray(monotone)
+    dense = edge.position_m(np.linspace(0.,1.,10001))
+    np.testing.assert_allclose(controls.min(axis=(0,1)), dense.min(axis=0), atol=1e-10)
+    np.testing.assert_allclose(controls.max(axis=(0,1)), dense.max(axis=0), atol=1e-10)
     path = Path((edge,))
     line = polyline_m(path, deflection_m=1e-6)
     assert len(line) > len(polyline_m(path, deflection_m=1e-4))
@@ -328,6 +352,7 @@ def test_convex_half_spaces_and_nested_boolean_gem():
     geo = ElectrodeSet.local("field", [Electrode(Body("cut", shape),"g")])
     gem, _ = native_gem(geo, pitch_m=.00025, origin_m=(-.005,-.005,0.), extent_m=(.01,.01,.01),
                         surface="none", ideal_grids=())
+    assert "within_inside_or_on" in gem
     assert gem.count("half_space(") == 4 and "notin_inside { cylinder3d(5,5,-7,5,5,14,1)" in gem
     pytest.importorskip("cadquery")
     from msdesign.adapters.cadquery import placed_solids

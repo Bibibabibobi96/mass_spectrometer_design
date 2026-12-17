@@ -5,16 +5,16 @@ import json
 from pathlib import Path
 
 from msdesign.adapters.comsol import compiled_class, batch_key
-from msdesign.adapters.comsol.geometry import geometry_run, projection, verify_geometry
+from msdesign.adapters.comsol.geometry import geometry_result, geometry_run, projection
 from msdesign.execution import Run
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
 
 def run_geometry(run, bin_dir, cache, version, *, geometry, ideal_grids=(), sources=None,
-                 measurements=None, input_model=None, space_bytes=None):
+                 placed_steps=None, measurements=None, sample_atol_m=None, input_model=None, space_bytes=None):
     action = "prepare" if input_model is None else "read"
     projected = projection(geometry, ideal_grids=ideal_grids, sources=sources,
-                           placed_steps=placed_steps, measurements=measurements)
+                           placed_steps=placed_steps, measurements=measurements, sample_atol_m=sample_atol_m)
     digest = run.fingerprint(input_model) if input_model is not None else None
     bytecode = compiled_class(run, bin_dir, cache, version, "GeometryRun")
     key = batch_key(bin_dir, bytecode, version, f"geometry-{action}",
@@ -27,7 +27,7 @@ def run_geometry(run, bin_dir, cache, version, *, geometry, ideal_grids=(), sour
 
     summary = {}
     def validate(work):
-        summary.update(verify_geometry(work / "geometry.json", projected))
+        summary.update(geometry_result(work, projected, reopened=input_model is not None))
 
     if input_model is not None:
         space_bytes = max(space_bytes or 0, Path(input_model).stat().st_size)

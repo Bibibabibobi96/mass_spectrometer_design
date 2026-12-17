@@ -232,18 +232,26 @@ public final class GeometryRun {
                 int[] faces = comp.selection("geom1_" + tag + "_bnd").entities(2);
                 writer.write(separator + "\"" + tag + "\":{\"name\":\"" + pair[0] + "\",\"group\":\""
                         + pair[1] + "\",\"boundaries\":" + Arrays.toString(faces));
+                var measure = comp.measure();
                 if (tag.startsWith("body")) {
                     int[] ids = comp.selection("geom1_" + tag + "_dom").entities(3);
                     if (ids.length != 1) {
                         throw new IllegalStateException("Expected one domain for " + tag);
                     }
-                    var measure = comp.measure();
                     measure.selection().geom(3).set(ids);
                     int[] groupIds = comp.selection("geom1_group_" + pair[1] + "_dom").entities(3);
                     writer.write(",\"domain\":" + ids[0] + ",\"volume_m3\":" + measure.getVolume()
                             + ",\"group_domains\":" + Arrays.toString(groupIds));
+                } else {
+                    measure.selection().geom(2).set(faces);
+                    writer.write(",\"area_m2\":" + measure.getArea());
                 }
-                writer.write("}");
+                // Component measurements use rendering vertices. Query the actual geometry object.
+                String[] objects = geom.feature(tag).objectNames();
+                if (objects.length != 1) throw new IllegalStateException("Expected one object for " + tag);
+                double[] box = geom.obj(objects[0]).getBoundingBox();
+                writer.write(",\"bounds_m\":" + Arrays.toString(box)
+                        + ",\"sample_bounds_m\":" + Arrays.toString(measure.getBoundingBox()) + "}");
                 separator = ",";
             }
             writer.write("}}\n");

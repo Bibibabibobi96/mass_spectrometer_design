@@ -149,7 +149,7 @@ def test_fixed_release_audit(tmp_path, defect):
         with pytest.raises(ValueError):
             compare.audit(java, tmp_path)
 
-def test_comsol_geometry_projection_matches_demonstration(tmp_path):
+def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch):
     from msdesign.adapters.comsol.geometry import geometry_run, projection, verify_geometry
     from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
@@ -194,15 +194,44 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
     for i in range(4):
         features[f"grid{i}"] = dict(name=parameters[f"g{i}.name"], group=parameters[f"g{i}.group"],
                                     boundaries=[i+11])
+    for tag, feature in features.items():
+        prefix = tag[0]+tag[4:]+"."
+        feature["bounds_m"] = list(map(float, parameters[prefix+"bounds"].split()))
+        if tag.startswith("grid"):
+            feature["area_m2"] = parameters[prefix+"area"]
     report = dict(length_unit="m", domains=10, bounds_m=bounds, features=features,
                   definition=parameters["definition"])
     assert reopen.result.name == "geometry.json"
     reopen.result.write_text(json.dumps(report))
     verified = verify_geometry(reopen.result, projected)
     assert verified["domains"] == 10 and verified["bounds_checked"] and not verified["unchecked_volumes"]
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from research.comsol_particles import run_geometry as study
+    monkeypatch.setattr(study, "compiled_class", lambda *args: bytecode)
+
+    class Run:
+        root = tmp_path
+        fingerprint = None  # Geometry build reads no input MPH.
+
+        def native(self, kind, key, prepare, *, validate, space):
+            assert kind == "prepare"
+            work = tmp_path/"native"
+            prepare(work)
+            (work/"geometry.json").write_text(json.dumps(report))
+            log = work/"process.log"
+            log.write_bytes(b"MSDESIGN_COMSOL_LOAD_NS=32\nMSDESIGN_COMSOL_COMPLETE\n")
+            with pytest.raises(ValueError, match="重开"):
+                validate(work)
+            log.write_bytes(b"MSDESIGN_COMSOL_COMPLETE\n")
+            validate(work)
+            return work
+
+    _, checked = study.run_geometry(Run(), bin_dir, tmp_path, "6.4", geometry=instrument.electrode_geometry,
+                                    ideal_grids=device.ideal_grids, space_bytes=1024)
+    assert checked == verified
     assert verified["domain_ids"][parameters["b1.name"]] == 2
     assert verified["boundaries"]["grid/"+parameters["g0.name"]] == (11,)
-    with pytest.raises(ValueError, match="definition"):
+    with pytest.raises(ValueError, match="包络"):
         shifted = replace(device.ideal_grids[0].plane, center_m=(1e-5,0,.005))
         grids = (replace(device.ideal_grids[0], plane=shifted), *device.ideal_grids[1:])
         verify_geometry(reopen.result, projection(instrument.electrode_geometry, ideal_grids=grids))
@@ -216,6 +245,11 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
     replacement = replace(instrument, instances=(replace(part, component=changed), *instrument.instances[1:]))
     with pytest.raises(ValueError, match="volume"):
         verify_geometry(reopen.result, projection(replacement.electrode_geometry))
+    features["grid0"]["area_m2"] *= 2
+    reopen.result.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="面积"):
+        verify_geometry(reopen.result, projected)
+    features["grid0"]["area_m2"] = parameters["g0.area"]
     features["grid0"]["boundaries"] = [1]
     reopen.result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="boundary"):
