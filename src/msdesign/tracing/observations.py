@@ -6,7 +6,7 @@ import numpy as np
 
 from ..geometry.shapes import ObservationPlane
 from ..particles.release import ParticleRelease, ids, numeric
-from ..physics.quantities import boolean, integer
+from ..physics.quantities import boolean, immutable, integer
 from .terminal import TerminalReason
 
 
@@ -41,7 +41,8 @@ class Observation:
     selected_direction: int | None = None
     selected_crossing: int | None = None
     method: str = "exact"
-    source: ParticleRelease | None = field(default=None, kw_only=True, repr=False, compare=False)
+    source: ParticleRelease = field(kw_only=True, repr=False, compare=False)
+    parent_rows: np.ndarray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         planes = tuple(self.planes)
@@ -67,6 +68,14 @@ class Observation:
         if (np.any(self.plane_index < 0) or np.any(self.plane_index >= len(planes))
                 or not set(self.direction) <= {-1, 1} or np.any(self.crossing < 1)):
             raise ValueError("事件面索引、方向或过面序号无效")
+        if not isinstance(self.source, ParticleRelease):
+            raise ValueError("观测必须绑定出生母群")
+        if len(self.terminal_reason) != len(self.source.particle_id):
+            raise ValueError("每个母粒子须有一个终止原因")
+        rows = self.source.rows_for(self.particle_id, coverage="events")
+        if np.any(self.time_s < self.source.time_s[rows]):
+            raise ValueError("事件早于相应粒子的出生时间")
+        object.__setattr__(self, "parent_rows", immutable(rows))
         self._validate_selection()
 
     def _validate_selection(self):
@@ -91,12 +100,13 @@ class Observation:
                 or self.selected_direction is not None and direction != self.selected_direction
                 or self.selected_crossing is not None and crossing != self.selected_crossing):
             raise ValueError("已选事件不能用于更换观测条件，请从原始结果重新选择")
-        selected = replace(self, selected_plane=index, selected_direction=direction,
-                           selected_crossing=crossing)
-        mask = selected.event_mask()
+        direction = integer(direction)
+        crossing = None if crossing is None else integer(crossing)
+        mask = self._mask(index, direction, crossing)
         columns = ("particle_id", "time_s", "position_m", "velocity_m_s",
                    "plane_index", "direction", "crossing")
-        return replace(selected, **{column: getattr(selected, column)[mask] for column in columns})
+        return replace(self, selected_plane=index, selected_direction=direction, selected_crossing=crossing,
+                       **{column: getattr(self, column)[mask] for column in columns})
 
     def event_mask(self):
         plane = self.selected_plane
@@ -107,31 +117,23 @@ class Observation:
             direction = self.directions[0]
         if plane is None or direction is None:
             raise ValueError("须先选定唯一的有效面和方向")
+        return self._mask(plane, direction, self.selected_crossing)
+
+    def _mask(self, plane, direction, crossing):
         mask = (self.plane_index == plane) & (self.direction == direction)
-        if self.selected_crossing is not None:
-            mask &= self.crossing == self.selected_crossing
+        if crossing is not None:
+            mask &= self.crossing == crossing
         mask[mask] = self.planes[plane].contains(self.position_m[mask])
         return mask
 
-    def tof_s(self, source):
-        index = parent_indices(source, self)
-        return self.time_s - source.time_s[index]
+    def event_rows_in_birth_order(self):
+        """Invert the event mapping only for a one-to-one measurement."""
+        n = len(self.source.particle_id)
+        rows = np.full(n, -1, dtype=np.intp)
+        rows[self.parent_rows] = np.arange(len(self.parent_rows))
+        if len(self.parent_rows) != n or np.any(rows < 0):
+            raise ValueError("逐粒子对照要求每个母粒子恰有一个事件")
+        return rows
 
-
-def parent_indices(source, observation, *, require_terminal_order=False):
-    """Events carry IDs, but terminal reasons follow the original release order."""
-    if observation.source is not None:
-        observation.source.require_same_births(source)
-    elif require_terminal_order:
-        raise ValueError("终态缺少出生母群依据，构造 Observation 时须指定 source")
-    if len(observation.terminal_reason) != len(source.particle_id):
-        raise ValueError("每个母粒子须有一个终止原因")
-    by_id = {particle_id: index for index, particle_id in enumerate(source.particle_id)}
-    try:
-        index = np.fromiter((by_id[particle_id] for particle_id in observation.particle_id),
-                            dtype=np.intp, count=len(observation.particle_id))
-    except KeyError as error:
-        raise ValueError(f"事件 ID 无法对应母群：{error.args[0]}") from error
-    if np.any(observation.time_s < source.time_s[index]):
-        raise ValueError("事件早于相应粒子的出生时间")
-    return index
+    def tof_s(self):
+        return self.time_s - self.source.time_s[self.parent_rows]

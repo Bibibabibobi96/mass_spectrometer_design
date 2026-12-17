@@ -6,21 +6,23 @@ import numpy as np
 import pytest
 
 from msdesign.adapters import simion
+from msdesign.adapters.simion.requests import birth_binding
 from msdesign.analysis.beam import transmission
 from msdesign.fields.drive import RFDrive
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.particles import particle_release
+from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.terminal import TerminalReason
 
 
 def source():
-    return particle_release(species=ion(100., 1), particle_id=[17, 83], weight=[1., 3.],
+    return ParticleRelease(species=ion(100., 1), particle_id=[17, 83], weight=[1., 3.],
                             time_s=[2e-6, 3e-6], position_m=[[.001, 0., 0.], [0., 0., 0.]],
                             velocity_m_s=[[1000., 0., 0.], [0., 0., 0.]])
 
 
 def write_raw(work, rows):
+    (work / "config.lua").write_text(birth_binding(source()) + "\nreturn {}\n")
     (work / "fly_started").write_bytes(b"started\n")
     (work / "fly_completed").write_bytes(b"completed\n")
     with (work / "trajectory.csv").open("w", newline="") as stream:
@@ -40,6 +42,11 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     plane = ObservationPlane("cross", .001, axis="x")
     mother = source()
     tracks = simion.read_trajectories(tmp_path, mother)
+    other = replace(mother, particle_id=[2**53, 2**53 + 1])
+    with pytest.raises(ValueError, match="槽位"):
+        simion.read_trajectories(tmp_path, other)
+    with pytest.raises(ValueError, match="母群"):
+        simion.read_flight(tmp_path, other, (plane,), tracks=tracks)
     with pytest.raises(ValueError, match="母群"):
         simion.read_flight(tmp_path, mother, (plane,), tracks=tracks[::-1])
     obs = simion.read_flight(tmp_path, mother, (plane,), tracks=tracks)
@@ -49,6 +56,11 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     np.testing.assert_array_equal(report.particle_id, [17])
     np.testing.assert_allclose(report.time_s, [6.5e-6], rtol=0., atol=1e-16)
     assert obs.select(plane=plane, direction=-1).particle_id.size == 0
+    (tmp_path / "config.lua").write_text("return {}\n")
+    with pytest.raises(ValueError, match="槽位"):
+        simion.read_trajectories(tmp_path, mother)
+    (tmp_path / "config.lua").write_text(birth_binding(other) + "\nreturn {}\n")
+    assert [t.particle_id for t in simion.read_trajectories(tmp_path, other)] == [2**53, 2**53 + 1]
 
 
 def test_failed_contact_callback_does_not_replace_accepted_terminal_time(tmp_path):
@@ -79,7 +91,7 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     from msdesign.store import write_observations
     work = tmp_path / "attempt"
     work.mkdir()
-    for name in ("trajectory.csv", "fly_started", "fly_completed"):
+    for name in ("config.lua", "trajectory.csv", "fly_started", "fly_completed"):
         (tmp_path/name).rename(work/name)
     mother = source()
     requested = (ObservationPlane("x", .0015, axis="x"),)
@@ -124,6 +136,7 @@ def test_rf_wire_holds_native_birth_zero_and_absolute_clock_config(tmp_path):
     assert cmd[-2:] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
     assert (tmp_path / "run.fly2").read_text().count("tob=0") == len(mother.particle_id)
     config = (tmp_path / "config.lua").read_text()
+    assert config.splitlines()[0] == birth_binding(mother)
     assert '["births"]={2,3}' in config
     assert '["waveform"]="sine"' in config
     assert '["phase"]=0.25' in config

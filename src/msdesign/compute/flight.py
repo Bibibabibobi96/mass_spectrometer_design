@@ -37,11 +37,15 @@ def extract(work, source, planes, *, tracer, tracks=None):
     path = folder / f"{work.name}-{variant}"
     if path.exists():
         try:
-            return read_observations(path, attempt=work.name, source=source,
-                                     planes=planes, method=method)[1]
+            _, obs = read_observations(path, attempt=work.name, source=source,
+                                       planes=planes, method=method)
         except ObservationCoverageMismatch:
             # 仅在试次、母群与方法相符而覆盖不足时补提取。
             pass
+        else:
+            if tracks is not None:
+                tracer.require_tracks(work, source, tracks)
+            return obs
     obs = tracer.read_flight(work, source, planes, tracks=tracks)
     folder.mkdir(exist_ok=True)
     tmp = folder / uuid4().hex

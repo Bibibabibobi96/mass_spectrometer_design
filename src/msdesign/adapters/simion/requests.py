@@ -60,6 +60,11 @@ def _digest(values):
                              separators=(",", ":")).encode()).hexdigest()
 
 
+def birth_binding(source):
+    """Bind the one-based SIMION ordinals to the supplied ordered release, outside Lua arithmetic."""
+    return "-- msdesign ordered births sha256 " + source.birth_digest
+
+
 def preparation_key(executable, gem_text, voltages, convergence, *, identify=fingerprint):
     binary = _absolute(executable)
     return _digest((str(binary), identify(binary), gem_text, voltages, convergence,
@@ -75,7 +80,8 @@ def flight_key(executable, *, seed_iob, carrier_pa, source, planes=(), dependenc
                                      static_terms=conditions.get("static_terms", ()),
                                      regions=conditions.get("regions", ()))
     return _digest((binary, executable_identity or identify(binary), _absolute(seed_iob), _absolute(carrier_pa),
-                    dependencies, source, conditions, program_ids or programs(conditions.get("regional", False))))
+                    dependencies, source.birth_digest, conditions,
+                    program_ids or programs(conditions.get("regional", False))))
 
 
 def _field_gem(gem):
@@ -164,7 +170,7 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
     if rf is not None:
         cfg["rf"] = dict(amplitude=rf.amplitude_v, omega=2*pi*rf.frequency_hz*1e-6,
                          epoch=rf.time_zero_s*1e6, phase=rf.phase_rad, waveform=rf.waveform)
-    _write(work / "config.lua", "return " + _wire(cfg) + "\n")
+    _write(work / "config.lua", birth_binding(source) + "\nreturn " + _wire(cfg) + "\n")
     _write(work / "run.fly2", "\n".join(lines) + "\n")
     _resource(work, "flight.lua", "run.lua")
     _resource(work, "launch.lua")

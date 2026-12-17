@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
+from ...particles.release import id64
 from .batch import Batch, _batch, _info
 
 
@@ -90,12 +91,11 @@ def read_particles(path: Path | str) -> Iterator[ParticleState]:
                     time = float(row[2])
                     if not math.isfinite(time) or time <= previous_time or row[2] != frame[0][1]:
                         raise ValueError("粒子储存时刻须严格递增，同一快照必须同刻。")
-                    native_id = float(row[4])
                     identity = None
-                    if not math.isnan(native_id):
-                        if not native_id.is_integer() or native_id < 0 or int(native_id) in ids:
+                    if row[4] != "NaN":
+                        identity = id64(int(row[4]))
+                        if identity < 0 or identity in ids:
                             raise ValueError("粒子 ID 无效或同一时刻重复。")
-                        identity = int(native_id)
                         ids.add(identity)
                     x, y, z, vx, vy, vz = map(float, row[5:])
                     yield ParticleState(index, time, slot, identity, (x, y, z), (vx, vy, vz))

@@ -14,7 +14,7 @@ from msdesign.tracing.observations import Observation
 
 
 def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
-    source = particles.particle_release(
+    source = particles.ParticleRelease(
         species=physics.ion(100, 1), time_s=[2e-6], particle_id=[17], weight=[2.5],
         position_m=[[.0001, .0002, .001]], velocity_m_s=[[3, 5, 0]],
     )
@@ -31,8 +31,10 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     assert launch.entrance.velocity_m_s[0] == pytest.approx([vx, vz, -vy])
     assert launch.entrance.particle_id.tolist() == [17]
     assert launch.entrance.weight.tolist() == [2.5]
-    mr_obs = replace(oa_obs, time_s=oa_obs.time_s + 4e-6)
-    assert launch.tof_s(mr_obs) == pytest.approx(4e-6 + oa_obs.tof_s(source))
+    mr_obs = replace(oa_obs, source=launch.entrance, time_s=oa_obs.time_s + 4e-6)
+    with pytest.raises(ValueError, match="母群"):
+        launch.tof_s(oa_obs)
+    assert launch.tof_s(mr_obs) == pytest.approx(4e-6 + oa_obs.tof_s())
     with pytest.raises(ValueError, match="覆盖不足"):
         injection_from_oa(source, replace(oa_obs, complete=False), placement)
 
@@ -45,7 +47,7 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
                              center_m=(0.5, 0.25), half_widths_m=(0.125, 0.0625))
     assert plane.contains((0.625, 0.125, 0.3125))
     assert not plane.contains((0.625, 0.125, 0.375))
-    source = particles.particle_release(
+    source = particles.ParticleRelease(
         species=physics.ion(100, 1), time_s=[0, 0], particle_id=[10, 11], weight=[1, 3],
         position_m=np.zeros((2, 3)), velocity_m_s=np.zeros((2, 3)),
     )
@@ -63,6 +65,12 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     scaled = replace(obs, planes=(compact,), position_m=obs.position_m*.6, time_s=obs.time_s*.6)
     write_observations(tmp_path / "scaled", source, scaled)
     assert compare(tmp_path / "detector", tmp_path / "scaled")["max_ratio_error"] == pytest.approx(0.)
+    reversed_source = source.batch([11, 10])
+    reordered = replace(scaled, source=reversed_source, terminal_reason=scaled.terminal_reason[::-1])
+    write_observations(tmp_path / "reordered", reversed_source, reordered)
+    assert compare(tmp_path / "detector", tmp_path / "reordered")["max_ratio_error"] == pytest.approx(0.)
+    with pytest.raises(ValueError, match="母群"):
+        transmission(reversed_source, scaled)
 
     wider = replace(scaled, planes=(replace(compact, half_widths_m=(.1, .1)),))
     write_observations(tmp_path / "wider", source, wider)

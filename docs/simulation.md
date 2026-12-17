@@ -140,7 +140,7 @@ from msdesign.analysis.beam import transmission
 source, obs = read_observations("oa_run")
 print(transmission(source, obs))
 first = obs.select(plane=obs.planes[0], direction=1, crossing=1)
-print(first.particle_id.tolist(), first.tof_s(source)*1e9)
+print(first.particle_id.tolist(), first.tof_s()*1e9)
 ```
 
 首页示例应读出 1.0、ID 17 和约 1417.357 ns。例中取第一个面的首次正向事件，分析其他实验时按实际实例、面名、方向和穿面次序选择。
@@ -205,11 +205,11 @@ print(first.particle_id.tolist(), first.tof_s(source)*1e9)
 from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.tracing.axial_exact import trace_axial
-from msdesign.particles import particle_release
+from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 
 def beam(z, speed):
-    return particle_release(species=ion(100., 1), particle_id=[19], weight=[1.],
+    return ParticleRelease(species=ion(100., 1), particle_id=[19], weight=[1.],
         time_s=[0.], position_m=[[0., 0., z]], velocity_m_s=[[0., 0., speed]])
 
 oa = three_zone(edges_m=(0., .005, .01, .02), potentials_v=(100., 70., 70., 0.))
@@ -271,7 +271,7 @@ for grid_v, pitch in [(30., .0005), (70., .0004)]:
 python -m research.ip_extraction.run OLD_CHECKOUT READONLY_SNAPSHOT.sqlite
 ```
 
-[IP 示例](../research/ip_extraction/run.py)留出原工况第 18 至 49 个粒子，共 32 个，乱序补齐后与整批抽样对比。独立重复可传 `--sample-group A` 或 `replay(root, catalog, sample_group="A")`，下一组换用不同名称。该选项只改变离线抽样序列，不改变历史出生母群。改参示例 `replay(root, catalog, source_count=10, rf_frequency_hz=4e6, rf_peak_to_peak_v=600., primary_s=.008, rng_seed=19)` 只有 10 个粒子，不覆盖缺批恢复。
+[IP 示例](../research/ip_extraction/run.py)留出原工况第 18 至 49 个粒子，共 32 个，乱序补齐后与整批抽样对比。该示例固定默认样本组 `ip-extraction`，不能用它复现早期未指定样本组的随机序列。独立重复可传 `--sample-group A` 或 `replay(root, catalog, sample_group="A")`，下一组换用不同名称。该选项只改变离线抽样序列，不改变历史出生母群。改参示例 `replay(root, catalog, source_count=10, rf_frequency_hz=4e6, rf_peak_to_peak_v=600., primary_s=.008, rng_seed=19)` 只有 10 个粒子，不覆盖缺批恢复。
 
 ### RF → IP → MR 联合离线示例
 

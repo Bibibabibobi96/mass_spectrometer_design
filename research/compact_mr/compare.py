@@ -5,6 +5,7 @@ import numpy as np
 from scipy.fft import dstn, idstn
 from msdesign.adapters.simion.regional import potential_block
 from msdesign.store import read_observations
+from msdesign.particles import ids
 from msdesign.components.multi_reflection_tof.geometry import scale_points
 from msdesign.components.orthogonal_accelerator import focus_distance_m
 
@@ -19,10 +20,17 @@ def oa_reference(base):
     pose = oa["oa_pose"]
     placement = Placement(pose["rotation"],np.asarray(pose["translation_mm"])*.001)
     births = pq.read_table(base/"0189/initial_states.parquet").to_pylist()
-    original = {p["particle_id"]:p for p in pq.read_table(base/"0870/initial_states.parquet").to_pylist()}
-    exits = {p["particle_id"]:p for p in pq.read_table(base/"0189/events.parquet").to_pylist()
-             if p["surface_id"]=="oa_focus_exit"}
-    assert set(exits)==set(original)=={p["particle_id"] for p in births}
+    def by_id(records):
+        keys = ids(row["particle_id"] for row in records)
+        if len(np.unique(keys)) != len(keys):
+            raise ValueError("历史 OA 对照要求每个 ID 恰有一行")
+        return dict(zip(keys, records, strict=True))
+
+    original = by_id(pq.read_table(base/"0870/initial_states.parquet").to_pylist())
+    exits = by_id([p for p in pq.read_table(base/"0189/events.parquet").to_pylist()
+                   if p["surface_id"]=="oa_focus_exit"])
+    if not exits.keys() == original.keys() == by_id(births).keys():
+        raise ValueError("历史 OA 对照缺少出生或出口记录")
     z,t,v = [],[],[]
     for row in births:
         pid = row["particle_id"]
@@ -82,13 +90,15 @@ def _observation_scope(obs, scale):
 def compare(original, compact, *, scale=.6):
     a,x = read_observations(original)
     b,y = read_observations(compact)
-    if a.species != b.species or x.terminal_reason != y.terminal_reason:
-        raise ValueError("物种或逐粒子终止原因不符")
-    np.testing.assert_allclose(scale_points(a.position_m, factor=scale), b.position_m, rtol=0, atol=1e-15)
+    rows = a.rows_for(b.particle_id, coverage="complete")
+    if (a.cohort != b.cohort or a.species != b.species
+            or tuple(x.terminal_reason[i] for i in rows) != y.terminal_reason):
+        raise ValueError("母群、物种或逐粒子终止原因不符")
+    np.testing.assert_allclose(scale_points(a.position_m[rows], factor=scale), b.position_m, rtol=0, atol=1e-15)
     if _observation_scope(x, scale) != _observation_scope(y, 1.):
         raise ValueError("缩尺观测面、孔径或事件选择范围不符")
-    for attr in ("particle_id","weight","velocity_m_s","time_s"):
-        np.testing.assert_array_equal(getattr(a,attr),getattr(b,attr))
+    for attr in ("weight","velocity_m_s","time_s"):
+        np.testing.assert_array_equal(getattr(a,attr)[rows],getattr(b,attr))
     def order(obs):
         keys = [(obs.planes[j].instance,obs.planes[j].name,pid,d,k)
                 for j,pid,d,k in zip(obs.plane_index,obs.particle_id,obs.direction,obs.crossing,strict=True)]
@@ -98,7 +108,7 @@ def compare(original, compact, *, scale=.6):
     j,second = order(y)
     if first!=second or not first:
         raise ValueError("对应事件次序不同或无数据")
-    ratios = y.tof_s(b)[j]/x.tof_s(a)[i]
+    ratios = y.tof_s()[j]/x.tof_s()[i]
     return dict(events=len(first),max_ratio_error=float(np.max(abs(ratios-scale))),
                 max_position_error_m=float(np.max(abs(y.position_m[j]/scale-x.position_m[i]))),
                 max_velocity_error_m_s=float(np.max(abs(y.velocity_m_s[j]-x.velocity_m_s[i]))))

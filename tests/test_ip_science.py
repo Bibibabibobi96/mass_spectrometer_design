@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -12,7 +14,7 @@ from msdesign.components.ion_processor import (
     electrode_voltages_v, functional_checks, occupancy_trigger, outcomes, region,
 )
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.particles import ParticleRelease, particle_rng
+from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.tracing.observations import Observation
 
@@ -74,11 +76,34 @@ def test_ip_six_functional_conditions():
 def test_occupancy_no_birth_before_clock_and_no_default_trigger():
     p = np.full((2, 2, 3), np.nan)
     mask = lambda position: position[..., 0] > 0
-    result = occupancy_trigger(release(), p, [0, 1], window_s=(0, 1), in_capture_region=mask)
+    def trigger(order):
+        return occupancy_trigger(release(), p, [0, 1], particle_ids=order,
+                                 window_s=(0, 1), in_capture_region=mask)
+
+    result = trigger([11, 23])
     assert result[0] is None
     p[1, 1] = [1, 0, 0]
     with pytest.raises(ValueError, match="出生"):
-        occupancy_trigger(release(), p, [0, 1], window_s=(0, 1), in_capture_region=mask)
+        trigger([11, 23])
+    assert trigger([23, 11])[2].tolist() == [0, 2]
+    for wrong in ([11], [11, 11], [11, 99]):
+        with pytest.raises(ValueError):
+            trigger(wrong)
+
+    # A different floating-point reduction order can change the selected time.
+    beam = ParticleRelease(ion(524, 1), [1, 2, 3, 4], [1e16, 1, 1, 2], [0]*4,
+                           np.zeros((4, 3)), np.zeros((4, 3)))
+    samples = np.zeros((2, 4, 3))
+    samples[0, [0, 1, 2], 0] = samples[1, [0, 3], 0] = 1.
+    def choose(order):
+        return occupancy_trigger(beam, samples[:, order], [1., 2.], particle_ids=beam.particle_id[order],
+                                 window_s=(1, 2), in_capture_region=mask)
+
+    first, _, weights = choose([0, 1, 2, 3])
+    second, _, permuted = choose([0, 1, 3, 2])
+    assert first == second == 1.
+    np.testing.assert_array_equal(weights, [1e16 + 2, 1e16 + 2])
+    np.testing.assert_array_equal(weights, permuted)
 
 
 def test_replay_needs_complete_preflight_and_keeps_original_samples():
@@ -91,7 +116,8 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
         calls.append(quench_s)
         if quench_s is not None:
             position[0] += 1.e-6
-        return dict(occupancy_complete=True, occupancy_time_s=[2.],
+        return dict(source=source, occupancy_particle_id=source.particle_id,
+                    occupancy_complete=True, occupancy_time_s=[2.],
                     occupancy_position_m=np.ones((1, 2, 3)), prefix=prefix, observations=())
 
     options = dict(window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
@@ -106,6 +132,16 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     with pytest.raises(ValueError, match="状态偏差"):
         automatic(release(), trace, **options)
     assert calls == [None, 2.]
+    calls.clear()
+    with pytest.raises(ValueError, match="出生"):
+        automatic(release(), trace, **(options | {"required_prefix_keys": [(23, 1.)]}))
+    assert calls == [None]
+
+    def wrong_group(source, *, quench_s):
+        return {"source": replace(source, cohort="independent")}
+
+    with pytest.raises(ValueError, match="母群"):
+        automatic(release(), wrong_group, **options)
 
 
 def test_bath_masks_and_random_restart():
@@ -113,20 +149,21 @@ def test_bath_masks_and_random_restart():
     labels = region(points, guide_end_m=0.03, hp_end_m=0.13, radius_m=0.002,
                     query_min_m=[0, -0.01, -0.01], query_max_m=[0.2, 0.01, 0.01])
     assert labels.tolist() == ["hp", "lp", "vacuum", "unavailable"]
-    from msdesign.components.ion_processor import particle_rng as old_rng
-    random = old_rng(100, 23, "collision")
-    assert random.random() == 0.2138993126988531
+    random = particle_rng(100, 23, "collision", sample_group="A")
+    assert random.random() == 0.6594797819220152
     random.random(5)
     state = random.bit_generator.state
-    restored = particle_rng(100, 23, "collision")
+    restored = particle_rng(100, 23, "collision", sample_group="A")
     restored.bit_generator.state = state
     np.testing.assert_array_equal(random.random(7), restored.random(7))
-    assert particle_rng(100, 23, "collision").random() != particle_rng(100, 23, "source").random()
+    assert particle_rng(100, 23, "source", sample_group="A").random() != 0.6594797819220152
 
     def draws(group, batch):
         return {int(i): particle_rng(100, i, "collision", sample_group=group).random() for i in batch}
 
     original = draws("A", release().particle_id)
+    batch = particle_rngs(100, [23, 11], "collision", sample_group="A")
+    assert [rng.random() for rng in batch] == [original[23], original[11]]
     assert original == draws("A", [23]) | draws("A", [11])
     assert original[23] != draws("B", [23])[23]
     with pytest.raises(ValueError, match="样本组"):
@@ -144,18 +181,18 @@ def test_pose_and_common_prefix_counterexamples():
         check_connection(end, (IP_COMPATIBLE_FRAME, point, [0, -1, 0]),
                          position_tolerance_m=0, angular_tolerance=0)
     p = [(11, 1, point, [0, 0, 1])]
-    check_prefix(p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
+    check_prefix(release(), p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
                  required_keys=[(11, 1)])
     with pytest.raises(ValueError, match="预先规定"):
-        check_prefix(p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
-                     required_keys=[(11, 1), (12, 1)])
+        check_prefix(release(), p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
+                     required_keys=[(11, 1), (11, 1.5)])
     with pytest.raises(ValueError, match="状态偏差"):
-        check_prefix(p, [(11, 1, point, [0, 0, -1])], before_s=2,
+        check_prefix(release(), p, [(11, 1, point, [0, 0, -1])], before_s=2,
                      position_atol_m=0, velocity_atol_m_s=0, required_keys=[(11, 1)])
     for vector in (0, [np.inf] * 3):
         with pytest.raises(ValueError, match="有限三维"):
             bad = [(11, 1, vector, [0, 0, 1])]
-            check_prefix(bad, bad, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
+            check_prefix(release(), bad, bad, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
                          required_keys=[(11, 1)])
 
 
@@ -164,7 +201,7 @@ def test_joint_directed_apertures_and_time_order():
         return Observation(
             (ObservationPlane(name, 0, radius_m=0.1),), (-1, 1), True,
             [11], [clock], [[x, 0, 0]], [[0, 0, direction]], [0], [direction], [1],
-            ("observed", terminal),
+            ("observed", terminal), source=release(),
         )
 
     selections = ({"plane": "rf_ip", "direction": 1}, {"plane": "ip_mr", "direction": 1})

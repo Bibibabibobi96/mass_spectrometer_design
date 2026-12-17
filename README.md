@@ -11,13 +11,13 @@ from msdesign import particles, physics, tracing
 from msdesign.components import orthogonal_accelerator as oa
 from msdesign.analysis.beam import transmission
 
-source = particles.particle_release(
+source = particles.ParticleRelease(
     species=physics.ion(mass_u=100., charge_state=1),
     particle_id=[17], weight=[1.], time_s=[0.],
     position_m=[[0., 0., .001]], velocity_m_s=[[0., 0., 0.]])
 field = oa.two_zone_field(gaps_m=(.004, .006), potentials_v=(100., 50., 0.), drift_m=.002)
 obs = tracing.trace_reference(source, field=field, plane_z_m=.012, direction=1, duration_s=5e-6)
-print(obs.tof_s(source)[0]*1e9, obs.velocity_m_s[0, 2], transmission(source, obs))
+print(obs.tof_s()[0]*1e9, obs.velocity_m_s[0, 2], transmission(source, obs))
 ```
 
 预期约 **1417.357 ns、12994.204 m/s、1.0**。该粒子从第一段内部静止出生，实际经历 87.5 V 的电势降。本例仅覆盖真空、静态、沿轴单调运动。要比较更多粒子，请保留完整出生母群。

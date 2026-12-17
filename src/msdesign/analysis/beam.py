@@ -2,7 +2,6 @@
 
 import numpy as np
 
-from ..tracing.observations import parent_indices
 from ..tracing.terminal import TerminalReason
 
 
@@ -23,8 +22,8 @@ def _transmission(source, obs, *, final):
     total = np.sum(source.weight)
     if not np.isfinite(total) or total <= 0:
         raise ValueError("传输率不可计算：母群总权重无效")
-    event_parents = parent_indices(source, obs, require_terminal_order=final)
-    arrived = np.unique(event_parents[obs.event_mask()])
+    obs.source.require_same_births(source)
+    arrived = np.unique(obs.parent_rows[obs.event_mask()])
     if final:
         # A stop at another plane, domain exit or contact alone cannot rule out arrival.
         unresolved = (np.asarray(obs.terminal_reason) != TerminalReason.LOST) & (source.weight > 0)

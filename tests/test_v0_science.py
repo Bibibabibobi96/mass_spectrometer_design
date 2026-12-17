@@ -21,7 +21,7 @@ ME = 9.1093837015e-31
 
 
 def source(species, z=0.0, birth=0.0, vz=0.0):
-    return particles.particle_release(species=species, particle_id=[17], weight=[1.0],
+    return particles.ParticleRelease(species=species, particle_id=[17], weight=[1.0],
                                       time_s=[birth], position_m=[[0, 0, z]],
                                       velocity_m_s=[[0, 0, vz]])
 
@@ -68,7 +68,7 @@ def test_two_zone(scale, birth):
     exit_speed = sqrt(2 * E * 87.5 / (100 * U))
     expected = scale * (2 * 0.003 / first_speed + 2 * 0.006 / (first_speed + exit_speed)
                         + 0.002 / exit_speed)
-    assert abs(obs.tof_s(release)[0] - expected) < 2e-10
+    assert abs(obs.tof_s()[0] - expected) < 2e-10
     assert abs(obs.time_s[0] - (birth + expected)) < 2e-10
     assert abs(obs.velocity_m_s[0, 2] - exit_speed) < 2e-4
     assert obs.particle_id.tolist() == [17]
@@ -102,7 +102,7 @@ def test_birth_on_plane_and_boundary_crossing():
 
 
 def test_final_transmission_keeps_terminal_order():
-    release = particles.particle_release(
+    release = particles.ParticleRelease(
         species=physics.ion(100, 1), particle_id=[17, 83], weight=[1, 3], time_s=[0, 0],
         position_m=np.zeros((2, 3)), velocity_m_s=[[0, 0, 1000], [0, 0, 500]],
     )
@@ -119,7 +119,7 @@ def test_final_transmission_keeps_terminal_order():
 
 
 def counted_observation():
-    release = particles.particle_release(
+    release = particles.ParticleRelease(
         species=physics.ion(100, 1), particle_id=[17, 23, 41], weight=[1, 2, 1],
         time_s=[1e-6, 2e-6, 3e-6], position_m=np.zeros((3, 3)), velocity_m_s=np.zeros((3, 3)),
     )
@@ -131,6 +131,29 @@ def counted_observation():
     return release, obs
 
 
+def test_batch_rows_preserve_exact_ids_and_original_denominator():
+    release, _ = counted_observation()
+    low, high = -(2**63), 2**63 - 1
+    release = replace(release, cohort="beam", particle_id=[high, low, 0])
+    part = release.batch([0, high])
+    assert part.particle_id.tolist() == [0, high] and part.cohort == "beam"
+    assert part.time_s.tolist() == [3e-6, 1e-6]
+    assert release.batch(release.particle_id) is release
+    assert release.rows_for([low, low, 0], coverage="events").tolist() == [1, 1, 2]
+    assert release.rows_for([0, high, low], coverage="complete").tolist() == [2, 0, 1]
+    assert release.batch([]).velocity_m_s.shape == (0, 3)
+    for wrong in ([low, low], [1], [True]):
+        with pytest.raises(ValueError):
+            release.batch(wrong)
+    with pytest.raises(ValueError, match="缺少 ID"):
+        release.rows_for(part.particle_id, coverage="complete")
+    with pytest.raises(ValueError, match="母群"):
+        release.require_same_births(part)
+    assert release.birth_digest == replace(release).birth_digest
+    assert release.birth_digest != replace(release, cohort="second").birth_digest
+    assert release.birth_digest != release.batch([low, 0, high]).birth_digest
+
+
 def test_transmission_counting():
     release, obs = counted_observation()
     with pytest.raises(ValueError):
@@ -140,24 +163,30 @@ def test_transmission_counting():
     with pytest.raises(ValueError):
         obs.select(plane="exit", direction=1, crossing=1.)
     assert transmission(release, obs) == 0.25
-    assert obs.tof_s(release) == pytest.approx([3e-6, 5e-6, 6e-6])
+    with pytest.raises(ValueError, match="恰有一个"):
+        obs.event_rows_in_birth_order()  # Three events for three particles, but one is absent.
+    reordered = replace(obs, particle_id=release.particle_id[[2, 0, 1]])
+    assert reordered.event_rows_in_birth_order().tolist() == [1, 2, 0]
+    assert obs.tof_s() == pytest.approx([3e-6, 5e-6, 6e-6])
     assert obs.select(plane=("fixture", "exit"), direction=1, crossing=2).particle_id.tolist() == [17]
     assert transmission(release, obs.select(plane="exit", direction=1, crossing=3)) == 0
     with pytest.raises(ValueError, match="覆盖不足"):
         transmission(release, replace(obs, complete=False))
     with pytest.raises(ValueError, match="ID"):
         transmission(release, replace(obs, particle_id=[99, 17, 17]))
-    unbound = replace(obs, source=None)
-    assert transmission(release, unbound) == 0.25
     with pytest.raises(ValueError, match="母群"):
-        final_transmission(release, unbound)
+        replace(obs, source=None)
+    with pytest.raises(ValueError, match="母群"):
+        transmission(replace(release, cohort="another"), obs)
+    with pytest.raises(ValueError, match="出生"):
+        replace(obs, time_s=[0, 6e-6, 7e-6])
 
 
 def test_parquet_offline(tmp_path):
     pytest.importorskip("pyarrow")
     release, obs = counted_observation()
     high = 2**53
-    release = replace(release, particle_id=[high + 1, 23, high])
+    release = replace(release, particle_id=[high + 1, 23, high], cohort="first")
     obs = replace(obs, source=release, particle_id=[23, high + 1, high + 1])
     data = tmp_path / "counted"
     write_observations(data, release, obs)
@@ -165,6 +194,9 @@ def test_parquet_offline(tmp_path):
         write_observations(data, release, obs)
     assert {file.name for file in data.iterdir()} == {"particles.parquet", "events.parquet"}
     loaded_release, loaded_obs = read_observations(data)
+    assert loaded_release.cohort == "first" and loaded_obs.source is loaded_release
+    with pytest.raises(ValueError, match="母群"):
+        read_observations(data, source=replace(release, cohort="second"))
     assert loaded_release.particle_id.tolist() == [high + 1, 23, high]
     assert loaded_obs.particle_id.tolist() == [23, high + 1, high + 1]
     assert loaded_obs.terminal_reason[-1] == TerminalReason.LOST

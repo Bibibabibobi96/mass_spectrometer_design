@@ -3,7 +3,8 @@
 import numpy as np
 
 from ...geometry.placement import Placement
-from ...particles.release import ids
+from ...particles.release import id64
+from ...physics.quantities import real64, vector
 
 
 IP_COMPATIBLE_FRAME = Placement([[0, 0, -1], [1, 0, 0], [0, -1, 0]], [0, 0, 0.0098])
@@ -34,54 +35,53 @@ def check_connection(upstream, downstream, *, position_tolerance_m, angular_tole
 
 def ordered_arrivals(source, observations, selections):
     """Require the selected interfaces to occur in forward order for every original ID."""
-    last = dict(zip(source.particle_id, source.time_s, strict=True))
+    last = source.time_s
     counts = []
     for observation, selection in zip(observations, selections, strict=True):
         observation.require_recorded_window()
         selected = observation.select(crossing=1, **selection)
-        selected.tof_s(source)
+        selected.source.require_same_births(source)
         plane = selected.planes[selected.selected_plane]
         if np.any(selected.velocity_m_s[:, plane.axis_index] * selected.selected_direction <= 0):
             raise ValueError("观测事件方向与真实速度不一致")
-        current = {}
-        for particle, time in zip(selected.particle_id, selected.time_s, strict=True):
-            if particle in current or particle not in last or time < last[particle]:
-                raise ValueError("跨段事件重复、缺少上游事件或时序反向")
-            current[particle] = time
-        last = current
-        counts.append(len(last))
+        rows = selected.parent_rows
+        if len(np.unique(rows)) != len(rows) or not np.all(selected.time_s >= last[rows]):
+            raise ValueError("跨段事件重复、缺少上游事件或时序反向")
+        last = np.full_like(last, np.nan)
+        last[rows] = selected.time_s
+        counts.append(len(rows))
     return tuple(counts)
 
 
-def prepare_prefix_check(first, *, before_s, position_atol_m, velocity_atol_m_s, required_keys):
+def prepare_prefix_check(source, first, *, before_s, position_atol_m, velocity_atol_m_s, required_keys):
     """先核实预飞的触发前采样，返回只需接收重放采样的比较函数。"""
-    if (not np.isfinite([before_s, position_atol_m, velocity_atol_m_s]).all()
-            or min(position_atol_m, velocity_atol_m_s) < 0):
+    before_s, position_atol_m, velocity_atol_m_s = map(real64, (before_s, position_atol_m, velocity_atol_m_s))
+    if min(position_atol_m, velocity_atol_m_s) < 0:
         raise ValueError("前缀截止时刻与公差须有限，且公差非负")
 
-    def key_at(particle, time):
-        if not np.isfinite(time):
-            raise ValueError("公共前缀时刻无效")
-        return int(ids([particle])[0]), time
+    expected = [(id64(pid), real64(t)) for pid, t in required_keys]
+    rows = source.rows_for((pid for pid, _ in expected), coverage="events")
+    if any(t < source.time_s[row] for (_, t), row in zip(expected, rows, strict=True)):
+        raise ValueError("前缀采样时刻早于出生")
+    required = {key for key in expected if key[1] < before_s}
+    if not required or len(set(expected)) != len(expected):
+        raise ValueError("须预先规定非空、唯一的触发前公共采样")
 
     def prefix(rows):
         result = {}
         for particle, time, position, velocity in rows:
-            key = key_at(particle, time)
+            key = id64(particle), real64(time)
             if time < before_s:
                 if key in result:
                     raise ValueError("公共前缀包含重复 ID/时刻")
-                if any(np.shape(vector) != (3,) or not np.isfinite(vector).all()
-                       for vector in (position, velocity)):
-                    raise ValueError("公共前缀状态须为有限三维向量")
-                # 重放可能复用追踪器的工作数组，保留当时的三个分量。
-                result[key] = tuple(position), tuple(velocity)
+                try:
+                    result[key] = vector(position, 3), vector(velocity, 3)
+                except ValueError as error:
+                    raise ValueError("公共前缀状态须为有限三维向量") from error
         return result
 
     left = prefix(first)
-    expected = [key_at(particle, time) for particle, time in required_keys]
-    required = {key for key in expected if key[1] < before_s}
-    if len(set(expected)) != len(expected) or left.keys() != required:
+    if left.keys() != required:
         raise ValueError("预飞采样与预先规定的公共采样不符")
 
     def compare(second):
@@ -96,8 +96,8 @@ def prepare_prefix_check(first, *, before_s, position_atol_m, velocity_atol_m_s,
     return compare
 
 
-def check_prefix(first, second, *, before_s, position_atol_m, velocity_atol_m_s, required_keys):
+def check_prefix(source, first, second, *, before_s, position_atol_m, velocity_atol_m_s, required_keys):
     """两份记录都已有时，按原 ID 和绝对采样时刻比较触发前的位置与速度。"""
-    compare = prepare_prefix_check(first, before_s=before_s, position_atol_m=position_atol_m,
+    compare = prepare_prefix_check(source, first, before_s=before_s, position_atol_m=position_atol_m,
                                    velocity_atol_m_s=velocity_atol_m_s, required_keys=required_keys)
     compare(second)

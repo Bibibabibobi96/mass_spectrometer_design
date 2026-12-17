@@ -2,13 +2,15 @@
 
 import csv
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
 
+from ...particles.release import ParticleRelease, id64
 from ...tracing.observations import Observation
 from ...tracing.terminal import TerminalReason
+from .requests import birth_binding
 
 
 @dataclass(frozen=True)
@@ -19,14 +21,19 @@ class Trajectory:
     velocity_m_s: np.ndarray
     terminal_reason: TerminalReason
     rf_voltage_v: np.ndarray | None = None
+    source: ParticleRelease = field(kw_only=True, repr=False, compare=False)
+    work: Path = field(kw_only=True, repr=False)
 
 
 def read_trajectories(work, source):
     """验证完整原生证据和真实初始相空间，按母粒子顺序返回 SI 轨迹。"""
-    work = Path(work)
+    work = Path(work).absolute()
     if (work / "fly_started").read_bytes() != b"started\n" or (
             work / "fly_completed").read_bytes() != b"completed\n":
         raise ValueError("SIMION Fly 标记不完整")
+    with (work / "config.lua").open(encoding="ascii") as config:
+        if config.readline().rstrip() != birth_binding(source):
+            raise ValueError("SIMION 槽位与出生母群的对应依据缺失或不符")
     tracks = [array("d") for _ in source.particle_id]
     endpoints = [None] * len(tracks)
     voltages = [array("d") for _ in tracks]
@@ -97,11 +104,27 @@ def read_trajectories(work, source):
             reason = TerminalReason.UNKNOWN
         result.append(Trajectory(int(source.particle_id[i]), source.time_s[i]+elapsed[keep],
                                  position[keep], velocity[keep], reason,
-                                 np.asarray(voltages[i])[keep] if has_rf else None))
+                                 np.asarray(voltages[i])[keep] if has_rf else None, source=source, work=work))
     return tuple(result)
 
 
 EXTRACTION_METHOD = "simion_accepted_step_linear_v2"
+
+
+def require_tracks(work, source, tracks):
+    """Cached terminal evidence must come from this same flight and ordered release."""
+    work = Path(work).absolute()
+    if len(tracks) != len(source.particle_id):
+        raise ValueError("轨迹未覆盖完整母群")
+    if not tracks:
+        return
+    bound = tracks[0].source
+    source.require_same_births(bound)
+    for track, pid in zip(tracks, source.particle_id, strict=True):
+        if track.work != work:
+            raise ValueError("轨迹与所选试次不符")
+        if track.source is not bound or id64(track.particle_id) != pid:
+            raise ValueError("轨迹 ID 与出生母群行序不符")
 
 
 def read_flight(work, source, planes, *, tracks=None):
@@ -109,10 +132,10 @@ def read_flight(work, source, planes, *, tracks=None):
     ids, times, points, velocities, plane_indices, directions, crossings = ([] for _ in range(7))
     if tracks is None:
         tracks = read_trajectories(work, source)
+    else:
+        require_tracks(work, source, tracks)
     reasons = []
-    for track, particle_id in zip(tracks, source.particle_id, strict=True):
-        if track.particle_id != particle_id:
-            raise ValueError("轨迹 ID 与出生母群行序不符")
+    for track in tracks:
         reasons.append(track.terminal_reason)
         for index, plane in enumerate(planes):
             axis = plane.axis_index

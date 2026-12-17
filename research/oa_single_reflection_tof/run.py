@@ -12,7 +12,7 @@ from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.fields.drive import PulseDrive
 from msdesign.geometry.electrodes import Electrode
-from msdesign.particles import particle_release
+from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 
 HISTORICAL = "frozen_3fe1abfe"
@@ -84,7 +84,7 @@ def demonstration(*, source=None, **parameters):
         repeller_z, first_grid_z = oa.field.edges_m[:2]
         gap = first_grid_z - repeller_z
         birth_positions = [[0., 0., repeller_z+fraction*gap] for fraction in (.2, .4, .6)]
-        source = particle_release(
+        source = ParticleRelease(
             species=ion(100., 1), particle_id=[1, 2, 3], weight=[1., 2., 1.],
             time_s=[0., .5e-6, 1e-6], position_m=oa_placement.position(birth_positions),
             velocity_m_s=oa_placement.velocity([[235., 0., 0.]]*3),
@@ -100,7 +100,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
     print(instrument.name)
     pulse = instrument.drives["repeller"]
-    birth_tof = arrival.tof_s(source)
+    birth_tof = arrival.tof_s()
     pulse_tof = arrival.time_s - pulse.start_s
     for pid, time, age, delay in zip(arrival.particle_id, arrival.time_s, birth_tof, pulse_tof, strict=True):
         print(dict(particle_id=int(pid), pulse_id=1, arrival_time_s=float(time),
@@ -112,7 +112,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     for event_plane, event_direction in ((("oa", "exit_grid"), 1), (("tof", "mirror_entrance"), 1),
                                          (("tof", "mirror_entrance"), -1), (("tof", "detector"), -1)):
         events = result.observation.select(plane=event_plane, direction=event_direction, crossing=1)
-        print(event_plane, event_direction, dict(zip(events.particle_id.tolist(), events.time_s.tolist())))
+        print(event_plane, event_direction, list(zip(events.particle_id.tolist(), events.time_s.tolist(), strict=True)))
     print("turning points (ID, time in s, z in m, zone)",
           [(pid, float(t), float(p[2]), zone) for pid, t, p, zone in result.turns])
     if delta_z_m is not None:

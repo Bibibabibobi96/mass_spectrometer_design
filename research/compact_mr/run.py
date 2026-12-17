@@ -163,7 +163,7 @@ def release(base, scale):
     species = physics.ion(524,1)
     if not np.allclose(table["mass_kg"],species.mass_kg,atol=0,rtol=1e-14) or set(table["charge_state"])!={1}:
         raise ValueError("不匹配的 OA 物种")
-    return particles.particle_release(species=species,particle_id=table["particle_id"],
+    return particles.ParticleRelease(species=species,particle_id=table["particle_id"],
         weight=table["weight"],time_s=table["time_s"],velocity_m_s=table["velocity_m_s"],
         position_m=geometry.scale_points(table["position_m"],factor=scale))
 
@@ -235,11 +235,10 @@ def measure(stage, inputs, parent, run, *, recent=None):
         hits = [t.particle_id for t in tracks if t.terminal_reason==TerminalReason.COLLISION
                 and plane.contains(t.position_m[-1])
                 and abs(t.position_m[-1,2]-plane.z_m+face["offset_m"]*s)<1e-8]
-        focus = detector.detector_focus(source,zip(arrivals.particle_id,arrivals.time_s),
-            collision_ids=hits,reference_ids=source.particle_id.tolist(),coverage_complete=obs.complete)
+        focus = detector.detector_focus(arrivals, collision_ids=hits, reference_ids=source.particle_id)
         return dict(result,mode="extracted",attempt=ident,field=parent.result["field"],
                     target_k=parent.result["target_k"],scale=s,
-                    tof_s=arrivals.tof_s(source).tolist(),**asdict(focus))
+                    tof_s=arrivals.tof_s()[arrivals.event_rows_in_birth_order()].tolist(),**asdict(focus))
 
     protocol = load(base/"0870/tracing_protocol.json")
     z = {name:row["center_mm"][2]*.001*s for name,row in protocol["plane_observation_authority"].items()}

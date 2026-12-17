@@ -12,7 +12,6 @@ from ...fields.drive import PulseDrive, StaticDrive
 from ...fields.electric import AxialField
 from ...geometry.placement import Placement
 from ...physics.quantities import real64
-from ...tracing.observations import parent_indices
 
 
 @dataclass(frozen=True)
@@ -101,7 +100,7 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
             trace = tracer(births, axial_field, stop_s=stop_s, **options)
         trace.observation.require_recorded_window()
         arrivals = trace.observation.select(plane=plane, direction=direction, crossing=crossing)
-        parent_indices(births, arrivals, require_terminal_order=True)
+        arrivals.source.require_same_births(births)
         accepted = dict(zip(arrivals.particle_id.tolist(), arrivals.time_s.tolist(), strict=True))
         if len(accepted) != len(arrivals.particle_id):
             raise ValueError("同一粒子的指定穿面事件重复，不能计算到达时间斜率")

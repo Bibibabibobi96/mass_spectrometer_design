@@ -144,7 +144,7 @@ def test_ideal_rf_with_independent_rk45(amplitude, phase):
     birth = [.29e-6, .64e-6]
     coordinates = [[.035e-3, -.012e-3, .0001], [radius * .99, 0, .0001]]
     velocities = [[1, -3, vz], [2000, 0, vz]]
-    release = particles.particle_release(
+    release = particles.ParticleRelease(
         species=physics.ion(100, 1), time_s=birth, particle_id=[17, 41], weight=[2, 1],
         position_m=coordinates, velocity_m_s=velocities,
     )

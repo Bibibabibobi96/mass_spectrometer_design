@@ -83,13 +83,13 @@ def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
     rows = [
         [window, index, index * 1e-6, slot, identity, 0, 0, index * 1e-3, 0, 0, 1000]
         for window, index in ((0, 1), (0, 2), (1, 2), (1, 3))
-        for slot, identity in ((0, 71), (1, 19))
+        for slot, identity in ((0, 2**53), (1, 2**53 + 1))
     ]
     with path.open("w", newline="") as file:
         csv.writer(file).writerows([header, *rows])
     observations = list(read_particles(path))
     assert [row.solution_index for row in observations] == [1, 1, 2, 2, 3, 3]
-    assert [row.particle_id for row in observations] == [71, 19] * 3
+    assert [row.particle_id for row in observations] == [2**53, 2**53 + 1] * 3
 
     rows[5][7] = "NaN"
     with path.open("w", newline="") as file:

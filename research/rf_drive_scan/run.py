@@ -15,7 +15,7 @@ from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.drive import RFDrive
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.particles import particle_release
+from msdesign.particles import ParticleRelease
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 
 RODS = CircularQuadrupole(.004, .004 * 1.148, .001, .009)
@@ -116,14 +116,14 @@ def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
 
     exit_plane, = observation.planes
     selected = observation.select(plane=exit_plane, direction=1)
-    np.testing.assert_array_equal(selected.particle_id, source.particle_id)
+    event_rows = selected.event_rows_in_birth_order()
     time_errors, position_errors, speed_errors, step_errors = [], [], [], []
     for index, track in enumerate(track_by_particle):
         reference = _reference(track, source, index, field, drive, max_step_s / 4, exit_plane)
         coarse = _reference(track, source, index, field, drive, max_step_s, exit_plane)
         ref_exit = reference.t_events[0][0]
         np.testing.assert_allclose(ref_exit, coarse.t_events[0][0], atol=2e-10, rtol=0.)
-        obs_time = selected.time_s[index]
+        obs_time = selected.time_s[event_rows[index]]
         # 阈值涵盖同一空间解再次插值和飞行步离散；不比较理想杆轨迹的绝对值。
         np.testing.assert_allclose(obs_time, ref_exit, atol=3e-9, rtol=0.)
         time_errors.append(abs(obs_time-ref_exit))
@@ -142,7 +142,7 @@ def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
                 time_error_s=float(max(time_errors)), position_error_m=float(max(position_errors)),
                 velocity_error_m_s=float(max(speed_errors)), reference_step_error_m=float(max(step_errors)),
                 observed_max_step_s=max(steps), particle_max_step_s=steps, transmission=1.,
-                exit_position_m=selected.position_m.tolist(),
+                exit_position_m=selected.position_m[event_rows].tolist(),
                 terminal=[str(reason) for reason in observation.terminal_reason])
 
 
@@ -163,7 +163,7 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
         species = ion(100., 1)
         speed = sqrt(4*ELEMENTARY_CHARGE_C/species.mass_kg)
         z0 = geometry.rod_z_min_m+.0001
-        source = particle_release(species=species, particle_id=[17, 83], weight=[1., 3.],
+        source = ParticleRelease(species=species, particle_id=[17, 83], weight=[1., 3.],
                                   time_s=[.23e-6, .61e-6],
                                   position_m=[[center_m+.00004, center_m+.00003, z0],
                                               [center_m-.000035, center_m+.000045, z0]],

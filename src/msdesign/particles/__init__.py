@@ -1,4 +1,4 @@
-from .release import ParticleRelease, particle_release, ids, numeric
-from .sampling import particle_rng
+from .release import ParticleRelease, ids
+from .sampling import particle_rng, particle_rngs
 
-__all__ = ["ParticleRelease", "particle_release", "ids", "numeric", "particle_rng"]
+__all__ = ["ParticleRelease", "ids", "particle_rng", "particle_rngs"]

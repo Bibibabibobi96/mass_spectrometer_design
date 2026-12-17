@@ -10,7 +10,7 @@ from msdesign.analysis.beam import transmission
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.particles import particle_release
+from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing import trace_reference
 
@@ -66,12 +66,14 @@ def _against_reference(source, observation, path, voltage, duration_s=DURATION_S
         obs = observation.select(plane=plane, direction=1)
         expected = trace_reference(source, field=field, plane_z_m=plane.z_m,
                                    direction=1, duration_s=duration_s)
-        np.testing.assert_array_equal(obs.particle_id, expected.particle_id)
+        i, j = obs.event_rows_in_birth_order(), expected.event_rows_in_birth_order()
+        observed_time, reference_time = obs.tof_s()[i], expected.tof_s()[j]
+        observed_speed, reference_speed = obs.velocity_m_s[i], expected.velocity_m_s[j]
         # 2 ns 步上恒加速线性内插的事件误差上限远低于 1 ns。
-        np.testing.assert_allclose(obs.tof_s(source), expected.tof_s(source), atol=1e-9, rtol=0)
-        np.testing.assert_allclose(obs.velocity_m_s, expected.velocity_m_s, atol=5., rtol=0)
-        timing_errors.extend(abs(obs.tof_s(source)-expected.tof_s(source)))
-        velocity_errors.extend(abs(obs.velocity_m_s-expected.velocity_m_s).ravel())
+        np.testing.assert_allclose(observed_time, reference_time, atol=1e-9, rtol=0)
+        np.testing.assert_allclose(observed_speed, reference_speed, atol=5., rtol=0)
+        timing_errors.extend(abs(observed_time-reference_time))
+        velocity_errors.extend(abs(observed_speed-reference_speed).ravel())
         assert transmission(source, obs) == 1.
     return dict(potential_error_v=float(max(abs(actual_v-expected_v))),
                 field_error_v_m=float(np.max(abs(actual_field-expected_field))),
@@ -94,7 +96,7 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
     fixed, unit = prepare(run, namespace=namespace, pitch_mm=pitch_m*1000, executable_identity=binary)
     basis_elapsed = perf_counter()-started
     if source is None:
-        source = particle_release(species=ion(100., 1), particle_id=[17, 83],
+        source = ParticleRelease(species=ion(100., 1), particle_id=[17, 83],
                                   weight=[1., 3.], time_s=[0.35e-6, 0.65e-6],
                                   position_m=[[.002, .002, .001], [.001, .003, .0015]],
                                   velocity_m_s=[[0., 0., 1000.], [0., 0., 1100.]])

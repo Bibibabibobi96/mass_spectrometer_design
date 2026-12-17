@@ -49,12 +49,12 @@ def test_gun_release_and_ei_probability_and_counting():
             replace(gun.geometry, turns=turns)
     with pytest.raises(ValueError):
         replace(gun, temperature_k=True)
-    release = gun.release(50000, np.random.default_rng(998), time_s=3e-7)
+    release = gun.release(range(50000), seed=998, sample_group="thermal", time_s=3e-7)
     assert release.species == electron()
     assert np.all(release.time_s == 3e-7)
     energy_j = 0.5 * electron().mass_kg * np.sum(release.velocity_m_s ** 2, axis=1)
     assert energy_j.mean() == pytest.approx(2 * 1.380649e-23 * gun.temperature_k, rel=0.02)
-    sample = gun.release(3, np.random.default_rng(998))
+    sample = gun.release(range(3), seed=998, sample_group="thermal")
     sample = replace(sample, weight=np.array([2., 4., 1.]))
     collected = gun.utilization(sample, {0: "collected", 1: "timeout", 2: "collected"},
                                 {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C})
@@ -64,7 +64,7 @@ def test_gun_release_and_ei_probability_and_counting():
                            {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C},
                            usable_energy_window_j=(75 * ELEMENTARY_CHARGE_C, 85 * ELEMENTARY_CHARGE_C)
                            )["usable_fraction"] == pytest.approx(1 / 7)
-    with pytest.raises(ValueError, match="cover"):
+    with pytest.raises(ValueError, match="母群"):
         gun.utilization(sample, {0: "collected"}, {0: 70 * ELEMENTARY_CHARGE_C})
 
     tube = AperturedTube()
@@ -75,7 +75,7 @@ def test_gun_release_and_ei_probability_and_counting():
     assert replace(tube, neutral_density_m3=2e19).first_event_probability() == pytest.approx(0.03921056085)
     assert replace(tube, neutral_density_m3=0).first_event_probability() == 0
 
-    incoming = tube.release(2, np.random.default_rng(997))
+    incoming = tube.release(range(2), seed=997, sample_group="primary")
     assert np.all(np.hypot(*incoming.position_m[:, :2].T) < tube.release_radius_m)
     assert np.array_equal(incoming.velocity_m_s[:, 2], [10000., 10000.])
     incoming = replace(incoming, weight=np.array([3., 1.]))
@@ -98,9 +98,22 @@ def test_gun_release_and_ei_probability_and_counting():
         tube.summarize(incoming, [replace(event, position_m=(0.01, 0, 0.05))], terminal)
     with pytest.raises(ValueError, match="nonzero gas"):
         replace(tube, neutral_density_m3=0).summarize(incoming, [event], terminal)
-    with pytest.raises(ValueError, match="cover"):
+    with pytest.raises(ValueError, match="母群"):
         tube.summarize(incoming, [], {})
-    assert tube.summarize(gun.release(0, np.random.default_rng(0)), [], {})["weighted_yield"] is None
+    assert tube.summarize(gun.release([], seed=0, sample_group="empty"), [], {})["weighted_yield"] is None
+
+
+@pytest.mark.parametrize("model", [ElectronGun(), AperturedTube()])
+def test_source_draws_are_independent_of_splitting_and_order(model):
+    with pytest.raises(ValueError, match="样本组"):
+        model.release([], seed=998, sample_group="")
+    pids = [2**53 + 1, 0, -5, 2**53, 12]
+    original = model.release(pids, seed=998, sample_group="A")
+    for subset in ([0], pids[::-1], [12, 2**53, -5]):
+        batch = model.release(subset, seed=998, sample_group="A")
+        original.batch(subset).require_same_births(batch)
+    independent = model.release(pids, seed=998, sample_group="B")
+    assert not np.array_equal(independent.position_m, original.position_m)
 
 
 def test_electron_source_step_cold_read(tmp_path):

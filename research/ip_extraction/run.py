@@ -10,7 +10,7 @@ from statistics import NormalDist
 import numpy as np
 
 from msdesign.components.ion_processor import electrode_voltages_v, region
-from msdesign.particles import ParticleRelease, particle_rng
+from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
 from msdesign.physics.quantities import integer, real64
 
@@ -18,6 +18,7 @@ from msdesign.physics.quantities import integer, real64
 REFERENCE = "20261016_121423__sim__simion__ion-processor-thermal-n100-auto"
 REFERENCE_SUMMARY_SHA256 = "64ae5fa03a1865c761392c6455190bf22ff05282827e49c62c60df2731839049"
 BOLTZMANN_J_K = 1.380649e-23
+SAMPLE_GROUP = "ip-extraction"
 
 
 def radical_inverse(index, base):
@@ -54,7 +55,8 @@ def historical_source(source_config):
         vel[i, 0] = np.sqrt(2 * (mean_j + sigma_j * draw) / species.mass_kg)
         vel[i, 1:] = [thermal * normal.inv_cdf(radical_inverse(i, base)) for base in (11, 13)]
     return ParticleRelease(species, np.arange(1, count + 1, dtype=np.int64), np.ones(count),
-                           np.full(count, source_config["common_time_of_birth_s"]), pos, vel)
+                           np.full(count, source_config["common_time_of_birth_s"]), pos, vel,
+                           cohort="ip-thermal-cylinder")
 
 
 def read_inputs(root):
@@ -81,7 +83,7 @@ def locate_reference(catalog):
 
 
 def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
-           rf_peak_to_peak_v=None, primary_s=None, rng_seed=524, sample_group=None):
+           rf_peak_to_peak_v=None, primary_s=None, rng_seed=524, sample_group=SAMPLE_GROUP):
     """Compute an offline condition using defaults from legacy configuration."""
     inputs, digests = read_inputs(root)
     archived_summary = Path("docs/history/projects/dual_pressure_rectilinear_ion_processor"
@@ -120,17 +122,17 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     })
 
     def batch(particle_ids):
-        return {int(i): particle_rng(rng_seed, i, "offline_collision_draw_check",
-                                     sample_group=sample_group).random(4).tolist()
-                for i in particle_ids}
+        streams = particle_rngs(rng_seed, particle_ids, "offline_collision_draw_check",
+                                sample_group=sample_group)
+        return np.array([rng.random(4) for rng in streams]).reshape(-1, 4)
 
     whole = batch(parent)
     first, missing, last = parent[:17], parent[17:49], parent[49:]
-    recovered = batch(last[::-1]) | batch(first[::-1])
-    if set(missing) & recovered.keys() or set(recovered) | set(missing) != set(parent):
-        raise RuntimeError("缺批计划与母群不闭合")
-    recovered.update(batch(missing[::-1]))
-    if recovered != whole:
+    parts = last[::-1], first[::-1], missing[::-1]
+    restored_rows = source.rows_for(np.concatenate(parts), coverage="complete")
+    recovered = np.empty_like(whole)
+    recovered[restored_rows] = np.concatenate([batch(part) for part in parts])
+    if not np.array_equal(recovered, whole):
         raise RuntimeError("随机流依赖调度")
 
     gas = inputs["gas_environment"]
@@ -208,6 +210,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("old_checkout", type=Path)
     parser.add_argument("catalog", type=Path)
-    parser.add_argument("--sample-group")
+    parser.add_argument("--sample-group", default=SAMPLE_GROUP)
     options = parser.parse_args()
     print(json.dumps(replay(options.old_checkout, options.catalog, sample_group=options.sample_group), indent=2))

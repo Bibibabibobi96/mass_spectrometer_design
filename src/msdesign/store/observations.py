@@ -8,9 +8,9 @@ from uuid import uuid4
 import numpy as np
 
 from ..geometry.shapes import ObservationPlane
-from ..particles.release import particle_release
+from ..particles.release import ParticleRelease
 from ..physics.species import Species
-from ..tracing.observations import Observation, parent_indices
+from ..tracing.observations import Observation
 
 _UNITS = {"position_m": "m", "velocity_m_s": "m/s", "time_s": "s",
           "mass_kg": "kg", "charge_c": "C", "weight": "1"}
@@ -34,7 +34,7 @@ def write_observations(path, source, obs, *, attempt=None):
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    parent_indices(source, obs, require_terminal_order=True)
+    obs.source.require_same_births(source)
     metadata = {
         "result_id": uuid4().hex,
         "attempt": attempt,
@@ -42,6 +42,7 @@ def write_observations(path, source, obs, *, attempt=None):
         "units": _UNITS,
         "clock": "experiment",
         "species": asdict(source.species),
+        "cohort": source.cohort,
         "observation": {
             "planes": [asdict(plane) for plane in obs.planes],
             "directions": obs.directions,
@@ -106,7 +107,8 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     if attempt is not None and particle_meta.get("attempt") != attempt:
         raise ValueError("观测与原始试次不符")
     terminal = particles.pop("terminal_reason")
-    stored = particle_release(species=Species(**particle_meta["species"]), **particles)
+    stored = ParticleRelease(species=Species(**particle_meta["species"]),
+                             cohort=particle_meta.get("cohort"), **particles)
     if source is None:
         source = stored
     else:
@@ -114,7 +116,6 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     spec = particle_meta["observation"]
     spec["planes"] = [ObservationPlane(**plane) for plane in spec["planes"]]
     obs = Observation(**spec, **events, terminal_reason=terminal, source=source)
-    parent_indices(source, obs)
     if method is not None and method != obs.method:
         raise ValueError("事件提取方法不符")
     if planes is not None and (obs.planes != tuple(planes) or obs.directions != (-1, 1)

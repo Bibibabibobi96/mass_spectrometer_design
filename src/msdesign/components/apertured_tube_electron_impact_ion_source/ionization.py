@@ -7,8 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from ...particles.release import ParticleRelease
-from ...physics.quantities import boolean, integer, real64, vector
+from ...particles.release import ParticleRelease, id64, ids
+from ...particles.sampling import particle_rngs
+from ...physics.quantities import boolean, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 
 
@@ -22,7 +23,7 @@ class IonizationEvent:
     ionized: bool
 
     def __post_init__(self):
-        object.__setattr__(self, "parent_id", integer(self.parent_id))
+        object.__setattr__(self, "parent_id", id64(self.parent_id))
         object.__setattr__(self, "position_m", vector(self.position_m, 3))
         for name in ("time_s", "energy_before_j", "energy_after_j"):
             object.__setattr__(self, name, real64(getattr(self, name)))
@@ -75,18 +76,21 @@ class AperturedTube:
             raise ValueError("Path length must be finite and nonnegative.")
         return -expm1(-self.neutral_density_m3 * self.cross_section_m2 * length)
 
-    def release(self, count, rng, *, time_s=0.0):
-        count, time_s = integer(count), real64(time_s)
-        if count < 0:
-            raise ValueError("Release count must be a nonnegative integer.")
-        radius = self.release_radius_m * np.sqrt(rng.random(count))
-        angle = rng.uniform(0, 2 * np.pi, count)
+    def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None):
+        particle_ids, time_s = ids(particle_ids), real64(time_s)
+        count = len(particle_ids)
+        draws = np.empty((count, 3))
+        streams = particle_rngs(seed, particle_ids, "tube_release", sample_group=sample_group)
+        for row, rng in enumerate(streams):
+            draws[row] = rng.random(3)
+        radius = self.release_radius_m * np.sqrt(draws[:, 0])
+        angle = 2 * np.pi * draws[:, 1]
         position = np.column_stack((radius * np.cos(angle), radius * np.sin(angle),
-                                    self.release_start_m + self.release_length_m * rng.random(count)))
+                                    self.release_start_m + self.release_length_m * draws[:, 2]))
         velocity = np.zeros((count, 3))
         velocity[:, 2] = self.release_speed_m_s
-        return ParticleRelease(electron(), np.arange(count), np.ones(count),
-                               np.full(count, time_s), position, velocity)
+        return ParticleRelease(electron(), particle_ids, np.ones(count),
+                               np.full(count, time_s), position, velocity, cohort=cohort)
 
     def snapshot(self):
         return {
@@ -119,25 +123,22 @@ class AperturedTube:
         """
         if release.species != electron():
             raise ValueError("The admission population must contain electrons.")
-        birth = dict(zip(release.particle_id, release.time_s, strict=True))
-        weight = dict(zip(release.particle_id, release.weight, strict=True))
-        if set(terminal) != set(birth):
-            raise ValueError("Terminal outcomes must cover the admission population.")
+        release.rows_for(terminal, coverage="complete")
         if any(outcome not in {"collected", "wall", "backscatter", "timeout", "unknown"}
                for outcome in terminal.values()):
             raise ValueError("Invalid terminal outcome.")
         last_time = {}
-        ionizations = []
+        ionizing_rows = []
         all_events = tuple(events)
-        for event in all_events:
-            if not isinstance(event, IonizationEvent):
-                raise TypeError("Expected an IonizationEvent.")
-            p = event.parent_id
+        if any(not isinstance(event, IonizationEvent) for event in all_events):
+            raise TypeError("Expected an IonizationEvent.")
+        rows = release.rows_for((event.parent_id for event in all_events), coverage="events")
+        for event, row in zip(all_events, rows, strict=True):
             before, after = event.energy_before_j, event.energy_after_j
-            if (p not in birth or event.time_s < birth[p] or event.time_s <= last_time.get(p, float("-inf"))
+            if (event.time_s < release.time_s[row] or event.time_s <= last_time.get(row, float("-inf"))
                     or min(before, after) < 0):
                 raise ValueError("Invalid collision state, parent or time.")
-            last_time[p] = event.time_s
+            last_time[row] = event.time_s
             x, y, z = event.position_m
             if (not 0 < z < self.length_m or np.hypot(x, y) >= self.bore_radius_m
                     or not self.neutral_density_m3 or not self.cross_section_m2):
@@ -145,19 +146,19 @@ class AperturedTube:
             if event.ionized:
                 if before < self.primary_loss_j or abs(before - after - self.primary_loss_j) > self.primary_loss_j * 1e-10:
                     raise ValueError("Ionization violates the threshold or primary energy loss.")
-                ionizations.append(event)
+                ionizing_rows.append(row)
             elif after > before:
                 raise ValueError("A cold-gas collision cannot increase the primary kinetic energy.")
-        total_weight = sum(weight.values())
-        ionizing_parents = {event.parent_id for event in ionizations}
+        total_weight = float(release.weight.sum())
+        ionizing_parents = np.unique(np.asarray(ionizing_rows, dtype=np.intp))
         return {
             "collisions": len(all_events),
-            "ionizations": len(ionizations),
+            "ionizations": len(ionizing_rows),
             "ionizing_parents": len(ionizing_parents),
-            "weighted_yield": (sum(weight[event.parent_id] for event in ionizations) / total_weight
+            "weighted_yield": (float(release.weight[ionizing_rows].sum()) / total_weight
                                if total_weight > 0 else None),
             "weighted_ionizing_parent_fraction": (
-                sum(weight[p] for p in ionizing_parents) / total_weight if total_weight > 0 else None
+                float(release.weight[ionizing_parents].sum()) / total_weight if total_weight > 0 else None
             ),
             "extractable_ions": None,
             "events": all_events,

@@ -12,6 +12,7 @@ from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof impor
 )
 from msdesign.components.ion_processor import occupancy_trigger
 from msdesign.particles import ParticleRelease
+from msdesign.physics.quantities import boolean
 from msdesign.physics import ion
 
 
@@ -23,25 +24,23 @@ def automatic(source, trace, *, window_s, in_capture_region, selections,
     states sampled on the same prefix grid and complete interface observations.
     """
     preflight = trace(source, quench_s=None)
-    if not preflight["occupancy_complete"]:
+    source.require_same_births(preflight["source"])
+    if not boolean(preflight["occupancy_complete"]):
         raise ValueError("自动选时需要完整占据采样")
     trigger, count, weight = occupancy_trigger(
         source, preflight["occupancy_position_m"], preflight["occupancy_time_s"],
-        window_s=window_s, in_capture_region=in_capture_region,
+        particle_ids=preflight["occupancy_particle_id"], window_s=window_s, in_capture_region=in_capture_region,
     )
     result = {"source_count": len(source.particle_id), "trigger_s": trigger,
               "occupancy_count": count.tolist(), "occupancy_weight": weight.tolist(),
               "interface_counts": None}
     if trigger is None:
         return result
-    required_prefix_keys = tuple(required_prefix_keys)
-    births = dict(zip(source.particle_id, source.time_s, strict=True))
-    if any(particle not in births or time < births[particle] for particle, time in required_prefix_keys):
-        raise ValueError("前缀采样须对应原母群及出生后的绝对时刻")
-    compare = prepare_prefix_check(preflight["prefix"], before_s=trigger,
+    compare = prepare_prefix_check(source, preflight["prefix"], before_s=trigger,
                                    position_atol_m=position_atol_m, velocity_atol_m_s=velocity_atol_m_s,
                                    required_keys=required_prefix_keys)
     formal = trace(source, quench_s=trigger)
+    source.require_same_births(formal["source"])
     compare(formal["prefix"])
     selections = tuple(selections)
     counts = ordered_arrivals(source, formal["observations"], selections)
@@ -72,7 +71,8 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
     def trace(release, *, quench_s):
         if release is not source:
             raise RuntimeError("正式追踪替换了原始释放")
-        return {"occupancy_complete": True, "occupancy_position_m": restored,
+        return {"source": release, "occupancy_particle_id": release.particle_id,
+                "occupancy_complete": True, "occupancy_position_m": restored,
                 "occupancy_time_s": [1e-6, 2e-6, 3e-6], "prefix": prefix, "observations": ()}
 
     result = automatic(source, trace, window_s=window_s,

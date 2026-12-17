@@ -64,17 +64,19 @@ def test_direct_dependencies_reuse_prefix_and_resolve_only_requested_stages(tmp_
 
 
 def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, monkeypatch):
+    from dataclasses import replace
     from types import SimpleNamespace
     import numpy as np
     from research.compact_mr import run as mr
     from msdesign.particles import ParticleRelease
     from msdesign.physics import ion
+    from msdesign.store import read_observations
 
     source = ParticleRelease(ion(524,1),[11,22,33],[1,1,1],[0,0,0],
                              [[0,0,z] for z in (.9,1,1.1)],[[0,0,-1]]*3)
     tracks = tuple(mr.simion.Trajectory(pid,np.array([0.,2.]),
-                   np.array([position,[0.,0.,-.1]]),source.velocity_m_s,
-                   mr.TerminalReason.COLLISION)
+                   np.array([position,[0.,0.,-.1]]),source.velocity_m_s[:2],
+                   mr.TerminalReason.COLLISION, source=source, work=tmp_path/"stripe")
                    for pid,position in zip(source.particle_id,source.position_m,strict=True))
     stripe = SimpleNamespace(result={"attempt":"stripe","field":"published.pa","target_k":1.})
     (tmp_path/"stripe").mkdir()
@@ -92,6 +94,14 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     assert result["attempt"] == "stripe"
     assert len(result["tof_s"]) == 3
     assert len(list((tmp_path/"observations").iterdir())) == 1
+    # Cached arrivals must not be combined with collision evidence from another flight.
+    mixed = (replace(tracks[0], work=tmp_path/"other"), *tracks[1:])
+    with pytest.raises(ValueError, match="试次"):
+        mr.measure("detector_measurement",config,stripe,Run(tmp_path),recent={"stripe":mixed})
+    arrivals = read_observations(next((tmp_path/"observations").iterdir()))[1]
+    with pytest.raises(ValueError, match="终态"):
+        mr.detector.detector_focus(replace(arrivals, terminal_reason=("lost", "collision", "collision")),
+                                   collision_ids=source.particle_id, reference_ids=source.particle_id)
 
 
 def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):

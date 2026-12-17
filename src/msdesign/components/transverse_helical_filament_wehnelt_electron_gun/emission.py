@@ -7,7 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ...particles.release import ParticleRelease
+from ...particles.release import ParticleRelease, ids
+from ...particles.sampling import particle_rngs
 from ...physics.quantities import integer, real64
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 
@@ -121,52 +122,53 @@ class ElectronGun:
             raise ValueError("Stored gun stage contradicts its construction parameters.")
         return data["stage"], model
 
-    def release(self, count, rng, *, time_s=0.0):
+    def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None):
         """Uniform swept lateral area and flux-weighted Maxwellian velocities."""
-        count, time_s = integer(count), real64(time_s)
-        if count < 0:
-            raise ValueError("Release count must be a nonnegative integer.")
+        particle_ids, time_s = ids(particle_ids), real64(time_s)
+        count = len(particle_ids)
         g = self.geometry
-        theta = rng.uniform(-pi * g.turns, pi * g.turns, count)
-        azimuth = rng.uniform(0, 2 * pi, count)
         slope = g.pitch_m / (2 * pi)
+        correction = g.wire_radius_m * g.coil_radius_m / (slope**2 + g.coil_radius_m**2)
+        theta, azimuth, energy, first, second = np.empty((5, count))
+        streams = particle_rngs(seed, particle_ids, "filament_emission", sample_group=sample_group)
+        for i, rng in enumerate(streams):
+            theta[i] = rng.uniform(-pi * g.turns, pi * g.turns)
+            energy[i] = rng.exponential()
+            first[i], second[i] = rng.standard_normal(2)
+            # A rejected point consumes draws only for this particle.
+            while True:
+                angle = rng.uniform(0, 2 * pi)
+                if rng.random() * (1 + correction) <= 1 + correction * cos(angle):
+                    azimuth[i] = angle
+                    break
         tangent = np.column_stack((np.full(count, slope), -g.coil_radius_m * np.sin(theta),
                                    g.coil_radius_m * np.cos(theta)))
         tangent /= np.linalg.norm(tangent, axis=1)[:, None]
         radial = np.column_stack((np.zeros(count), np.cos(theta), np.sin(theta)))
         binormal = np.cross(tangent, radial)
-        correction = g.wire_radius_m * g.coil_radius_m / (slope**2 + g.coil_radius_m**2)
-        pending = rng.random(count) * (1 + correction) > 1 + correction * np.cos(azimuth)
-        while np.any(pending):
-            azimuth[pending] = rng.uniform(0, 2 * pi, np.count_nonzero(pending))
-            pending[pending] = (
-                rng.random(np.count_nonzero(pending)) * (1 + correction)
-                > 1 + correction * np.cos(azimuth[pending])
-            )
         normal = radial * np.cos(azimuth[:, None]) + binormal * np.sin(azimuth[:, None])
         center = np.column_stack((slope * theta, g.coil_radius_m * np.cos(theta),
                                   g.center_z_m + g.coil_radius_m * np.sin(theta)))
         species = electron()
         thermal_speed = np.sqrt(BOLTZMANN_J_K * self.temperature_k / species.mass_kg)
-        speed_normal = thermal_speed * np.sqrt(2 * rng.exponential(size=count))
-        tangential = rng.normal(0, thermal_speed, (2, count))
-        velocity = (normal * speed_normal[:, None] + tangent * tangential[0, :, None]
-                    + np.cross(normal, tangent) * tangential[1, :, None])
-        return ParticleRelease(species, np.arange(count), np.ones(count), np.full(count, time_s),
-                               center + g.wire_radius_m * normal, velocity)
+        velocity = thermal_speed * (normal * np.sqrt(2 * energy[:, None]) + tangent * first[:, None]
+                                    + np.cross(normal, tangent) * second[:, None])
+        return ParticleRelease(species, particle_ids, np.ones(count), np.full(count, time_s),
+                               center + g.wire_radius_m * normal, velocity, cohort=cohort)
 
     def utilization(self, release, outcomes, collected_energy_j, *,
                     usable_energy_window_j=(60 * ELEMENTARY_CHARGE_C, 75 * ELEMENTARY_CHARGE_C)):
         """Use all emitted particles in the denominator, retaining every terminal category."""
         if release.species != electron():
             raise ValueError("Emission must consist of electrons.")
-        weights = dict(zip(release.particle_id, release.weight, strict=True))
-        if set(weights) != set(outcomes) or any(
+        release.rows_for(outcomes, coverage="complete")
+        if any(
             result not in {"back_bombardment", "transmitted", "collected", "lost", "timeout"}
             for result in outcomes.values()
         ):
             raise ValueError("Terminal outcomes must cover the emitted population.")
         collected = {p for p, outcome in outcomes.items() if outcome == "collected"}
+        rows = release.rows_for(collected_energy_j, coverage="subset")
         if set(collected_energy_j) != collected or any(
             not np.isfinite(energy) or energy < 0 for energy in collected_energy_j.values()
         ):
@@ -174,11 +176,12 @@ class ElectronGun:
         low, high = usable_energy_window_j
         if not np.isfinite([low, high]).all() or not 0 <= low <= high:
             raise ValueError("Usable energy window must be finite, ordered and nonnegative.")
-        denominator = sum(weights.values())
-        usable = {p for p in collected if low <= collected_energy_j[p] <= high}
+        denominator = float(release.weight.sum())
+        weights = release.weight[rows]
+        usable = [low <= e <= high for e in collected_energy_j.values()]
         return {
             "terminal": dict(outcomes),
             "usable_energy_window_j": (low, high),
-            "collection_fraction": sum(weights[p] for p in collected) / denominator if denominator else None,
-            "usable_fraction": sum(weights[p] for p in usable) / denominator if denominator else None,
+            "collection_fraction": float(weights.sum()) / denominator if denominator else None,
+            "usable_fraction": float(weights[usable].sum()) / denominator if denominator else None,
         }

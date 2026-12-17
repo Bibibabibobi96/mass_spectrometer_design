@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from msdesign.adapters.simion import read_flight
+from msdesign.adapters.simion.requests import birth_binding
 from msdesign.analysis.beam import final_transmission, transmission
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import focus_distance_m, three_zone
@@ -13,7 +14,7 @@ from msdesign.fields.electric import AxialField
 from msdesign.geometry.electrodes import Electrode
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.particles import particle_release
+from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.axial_exact import trace_axial
 from msdesign.tracing.reference import trace_reference
@@ -22,7 +23,7 @@ from research.oa_single_reflection_tof.run import demonstration, historical
 
 
 def release(z, v, *, x=0., t=0., charge=1):
-    return particle_release(species=ion(100., charge), particle_id=[19], weight=[2.5],
+    return ParticleRelease(species=ion(100., charge), particle_id=[19], weight=[2.5],
                             time_s=[t], position_m=[[x, 0., z]], velocity_m_s=[[0., 0., v]])
 
 
@@ -310,6 +311,7 @@ def test_cutoff_agrees_across_techniques(tmp_path, duration_us, expected):
         encoding="ascii",
     )
     source = release(0., 1000., t=80e-6)
+    (tmp_path/"config.lua").write_text(birth_binding(source) + "\nreturn {}\n")
     field = AxialField([0., .02], [0.])
     plane = ObservationPlane("exit", .01)
     stop_s = 80e-6+duration_us*1e-6

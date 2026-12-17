@@ -1,6 +1,6 @@
 # 开孔长管电子轰击离子源（EI）
 
-[AperturedTube](ionization.py) 给出管体、释放体积和入射电子。先核对孔轴、电子出生范围、入射能量与方向。`first_event_probability` 用直线路径和恒截面，不能描述偏转后实际路程或能量依赖截面。
+[AperturedTube](ionization.py) 给出管体、释放体积和入射电子。`release` 按 ID 从 `tube_release` 过程抽取出生位置。先核对孔轴、电子出生范围、入射能量与方向。`first_event_probability` 用直线路径和恒截面，不能描述偏转后实际路程或能量依赖截面。
 
 `summarize` 对每个母电子按时序核对管内位置、事件能量损失与末态。逐次累加电离事件权重得到 `weighted_yield` 的分子；每位发生过电离的母电子只计一次得到 `weighted_ionizing_parent_fraction` 的分子。均除以全部入射电子权重。举例说，两个等权电子中只有一个沿途发生两次电离，产额为 1，发生电离的母电子比例为 1/2。
 
