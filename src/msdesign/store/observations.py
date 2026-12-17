@@ -11,11 +11,11 @@ from ..geometry.shapes import ObservationPlane
 from ..particles.release import ParticleRelease
 from ..physics.species import Species
 from ..tracing.observations import Observation
-from ..tracing.terminal import State, TrackEnd
+from ..tracing.terminal import BoundaryEvent, State, TrackEnd
 
 _UNITS = {"position_m": "m", "velocity_m_s": "m/s", "time_s": "s", "stop_s": "s",
           "mass_kg": "kg", "charge_c": "C", "weight": "1"}
-_FORMAT_VERSION = 3  # Separate per-birth coverage, stopping, loss and last reliable state.
+_FORMAT_VERSION = 4  # Status and last witnessed boundary survive offline selection.
 _METADATA = b"msdesign.observations"
 _VECTOR_COLUMNS = ("position_m", "velocity_m_s")
 
@@ -56,6 +56,8 @@ def write_observations(path, source, obs, *, attempt=None):
     integers, floats, vectors = pa.int64(), pa.float64(), pa.list_(pa.float64(), 3)
     last_state = pa.struct([("time_s", floats), ("position_m", pa.list_(floats)),
                             ("velocity_m_s", pa.list_(floats))])
+    boundary = pa.struct([("time_s", floats), ("kind", pa.string()), ("basis", pa.string()),
+                          ("target", pa.list_(pa.string())), ("reflected", pa.bool_())])
     particles = _table(pa, "particles", metadata, {
         "particle_id": source.particle_id,
         "weight": source.weight,
@@ -67,7 +69,10 @@ def write_observations(path, source, obs, *, attempt=None):
         "loss": [None if end.loss is None else end.loss.value for end in obs.ends],
         "complete": [end.complete for end in obs.ends],
         "last": [None if end.last is None else asdict(end.last) for end in obs.ends],
-    }, (integers, floats, floats, vectors, vectors, pa.string(), floats, pa.string(), pa.bool_(), last_state))
+        "status": [end.status.value for end in obs.ends],
+        "boundary": [None if end.boundary is None else asdict(end.boundary) for end in obs.ends],
+    }, (integers, floats, floats, vectors, vectors, pa.string(), floats, pa.string(), pa.bool_(), last_state,
+        pa.string(), boundary))
     events = _table(pa, "events", metadata, {
         "particle_id": obs.particle_id,
         "time_s": obs.time_s,
@@ -112,11 +117,13 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
         raise ValueError("母群和事件表来自不同结果或元数据不一致")
     if attempt is not None and particle_meta.get("attempt") != attempt:
         raise ValueError("观测与原始试次不符")
-    ends = tuple(TrackEnd(pid, reason, complete=complete, stop_s=stop, loss=loss,
+    ends = tuple(TrackEnd(pid, reason, complete=complete, stop_s=stop, loss=loss, status=status,
+                          boundary=BoundaryEvent(**event) if event is not None else None,
                           last=State(**last) if last is not None else None)
-                 for pid, reason, stop, loss, complete, last in zip(
+                 for pid, reason, stop, loss, complete, last, status, event in zip(
                      particles["particle_id"], particles.pop("stop_reason"), particles.pop("stop_s"),
-                     particles.pop("loss"), particles.pop("complete"), particles.pop("last"), strict=True))
+                     particles.pop("loss"), particles.pop("complete"), particles.pop("last"),
+                     particles.pop("status"), particles.pop("boundary"), strict=True))
     stored = ParticleRelease(species=Species(**particle_meta["species"]),
                              cohort=particle_meta.get("cohort"), **particles)
     if source is None:
@@ -128,8 +135,9 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     obs = Observation(**spec, **events, ends=ends, source=source)
     if method is not None and method != obs.method:
         raise ValueError("事件提取方法不符")
-    if planes is not None and (obs.planes != tuple(planes) or obs.directions != (-1, 1)
-            or not obs.complete or any(x is not None for x in
+    if planes is not None and (obs.planes != tuple(planes)
+            or (obs.planes and (obs.directions != (-1, 1) or not obs.complete))
+            or any(x is not None for x in
             (obs.selected_plane, obs.selected_direction, obs.selected_crossing))):
         raise ObservationCoverageMismatch("观测面或覆盖范围不符")
     return source, obs

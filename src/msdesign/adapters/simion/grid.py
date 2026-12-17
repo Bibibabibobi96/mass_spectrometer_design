@@ -11,7 +11,7 @@ from ...fields.drive import Channel, DriveTable
 from ...geometry.electrodes import grid_members, members
 from ...geometry.solids import bore, inside, local_xyz
 from ...physics.quantities import immutable, real64, vector
-from .geometry import StlProjection, group_numbers
+from .geometry import StlProjection, group_numbers, owner_map
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
@@ -178,7 +178,7 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
 
     grid_counts = {g.plane.key: _place_grid(nodes, g, groups[g.plane.instance, g.group], origin, pitch_m)
                    for g in grids}
-    gem = _node_gem(nodes, pitch_m)
+    gem = _node_gem(nodes, pitch_m) + owner_map(bodies, groups, origin, grids)
     if not drives:
         gem = f"{_GEOMETRY_ONLY_PREFIX}missing drives\n{gem}"
     elif unsupported:

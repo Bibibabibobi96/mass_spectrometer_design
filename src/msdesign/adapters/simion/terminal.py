@@ -1,0 +1,120 @@
+"""Translate witnessed SIMION callbacks. A PA slot, voltage or nearest body is not an ID."""
+
+import json
+from pathlib import Path
+import struct
+
+import numpy as np
+
+from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
+from ...store.assets import identity
+from ...tracing.terminal import (Attribution, BoundaryEvent, BoundaryKind, ParticleStatus, State,
+                                 StopReason, TrackEnd)
+
+
+class TerminalEvidence:
+    def __init__(self, path, header, source):
+        self.config = json.loads(header.removeprefix("-- msdesign terminal "))
+        data = json.loads(path.read_text(encoding="ascii"))
+        count = len(source.particle_id)
+        self.ends = {row[0]: row[1:4] for row in data["ends"]}
+        if len(data["ends"]) != count or self.ends.keys() != set(range(1, count+1)):
+            raise ValueError("SIMION 终态须覆盖每个原生槽位恰好一次")
+        if self.config.get("native_births"):
+            for i, _, _, _, birth, mass, charge in data["ends"]:
+                expected = (source.time_s[i-1]*1e6, source.species.mass_kg/ATOMIC_MASS_KG,
+                            source.species.charge_c/ELEMENTARY_CHARGE_C)
+                if not np.allclose((birth, mass, charge), expected, atol=0., rtol=2e-14):
+                    raise ValueError("SIMION 实际出生时钟、质量或电荷与母群不同")
+        self.shape = np.array(data["shape"], dtype=int)
+        self.pitch = np.array(data["pitch_mm"])*1e-3
+        self.step = self.pitch*self.config["scale"]
+        self.origin = np.array(self.config["origin_m"])
+        if any(x.shape != (3,) for x in (self.shape, self.pitch, self.origin)) or (
+                np.any(self.shape < 2) or not np.all(np.isfinite(self.origin+self.step) & (self.step > 0))):
+            raise ValueError("SIMION 需要三维直角坐标阵列")
+        extent = (self.shape-1)*self.step
+        self.upper = self.origin+extent
+        self.lower = self.origin-np.where(data.get("mirror", [False]*3), extent, 0.)
+        self.nodes = None
+
+    def _labels(self):
+        path = Path(self.config["labels"])
+        if identity(path) != self.config["stamp"]:
+            raise ValueError("原始电极编号阵列已变化")
+        with path.open("rb") as stream:
+            mode,sym,maximum,nx,ny,nz,flags,*pitch = struct.unpack("<iidiiiiddd",stream.read(56))
+        if ((mode,sym,nx,ny,nz) != (-2,1,*self.shape) or flags & 7 or not 0 < maximum < np.inf
+                or not np.allclose(pitch, self.pitch*1000, rtol=0, atol=1e-12)):
+            raise ValueError("编号阵列与工作台不符")
+        self.maximum = maximum
+        self.nodes = np.memmap(path, dtype="<f8", mode="r", offset=56, shape=(nx,ny,nz), order="F")
+
+    def contact(self, time, point):
+        if "owners" not in self.config:
+            return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
+        if self.nodes is None:
+            self._labels()
+        # Query only the touching cells. Shared nodes and overlapping same-group
+        # envelopes remain ambiguous. Never rank candidates by distance.
+        q = (point-self.origin)/self.step
+        low = np.maximum(0, np.floor(q-1e-8).astype(int))
+        high = np.minimum(self.shape, np.ceil(q+1e-8).astype(int)+1)
+        if np.any(high <= low):
+            return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
+        block = self.nodes[tuple(map(slice, low, high))]
+        keys = set()
+        for delta in np.argwhere(block > self.maximum):
+            label = block[tuple(delta)]-2*self.maximum
+            xyz = (delta+low)*self.pitch
+            matches = {(instance, body, kind) for group, instance, body, kind, a, b in self.config["owners"]
+                       if label == group and np.all(xyz >= a-self.pitch) and np.all(xyz <= b+self.pitch)}
+            if not matches:
+                return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
+            keys.update(matches)
+        if len(keys) == 1:
+            instance, body, kind = keys.pop()
+            return BoundaryEvent(time, kind, Attribution.GRID, (instance, body))
+        basis = Attribution.AMBIGUOUS if keys else Attribution.UNKNOWN
+        return BoundaryEvent(time, BoundaryKind.UNKNOWN, basis)
+
+    def exit(self, times, points):
+        """Last inside-to-outside crossing of this PA, interpolated from accepted steps."""
+        inside = np.flatnonzero(np.all((points >= self.lower) & (points <= self.upper), axis=1))
+        if not len(inside) or inside[-1] == len(points)-1:
+            return None
+        i = inside[-1]
+        a, b = points[i:i+2]
+        fractions = [(float((bound[j]-a[j])/(b[j]-a[j])), "xyz"[j]+sign)
+                     for bound, sign, mask in ((self.upper, "+", b > self.upper), (self.lower, "-", b < self.lower))
+                     for j in np.flatnonzero(mask)]
+        f, face = min(fractions)
+        time = times[i]+f*(times[i+1]-times[i])
+        if sum(abs(v-f) < 1e-9 for v, _ in fractions) != 1:
+            return BoundaryEvent(time, BoundaryKind.OUTER, Attribution.AMBIGUOUS)
+        return BoundaryEvent(time, BoundaryKind.OUTER, Attribution.DOMAIN, ("pa", face))
+
+
+def terminal(evidence, i, pid, endpoint, times, points, tof_us, velocity):
+    kind, instance, splat, rollback = endpoint
+    status, boundary, reason = ParticleStatus.UNKNOWN, None, StopReason.UNKNOWN
+    if evidence:
+        t, slot, code = evidence.ends[i+1]
+        if t != tof_us or slot != instance or (code is not None and kind != "duration" and code != splat):
+            raise ValueError("原生终止与逐步回调不符")
+    if kind == "duration":
+        reason = StopReason.DURATION
+        if evidence and not rollback:
+            if splat != 0 or not np.isclose(tof_us*1e-6, evidence.config["duration_s"], atol=0, rtol=2e-12):
+                raise ValueError("原生截止证据不符")
+            status = ParticleStatus.ACTIVE
+            if instance == 0:
+                boundary = evidence.exit(times, points)
+    elif splat == -1 and instance > 0:
+        reason, status = StopReason.CONTACT, ParticleStatus.STOPPED
+        boundary = (evidence.contact(times[-1], points[-1]) if evidence and instance == 1
+                    else BoundaryEvent(times[-1], BoundaryKind.UNKNOWN, Attribution.UNKNOWN))
+    elif splat == -3 and instance == 0:
+        reason, status = StopReason.DOMAIN_EXIT, ParticleStatus.STOPPED
+    return TrackEnd(pid, reason, complete=True, status=status, boundary=boundary,
+                    last=State(times[-1], points[-1], velocity), stop_s=None if rollback else times[-1])

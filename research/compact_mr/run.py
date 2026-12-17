@@ -17,6 +17,7 @@ from msdesign.physics.quantities import real64
 from msdesign.components.multi_reflection_tof import geometry, mirror, drift, prism, stripe, detector
 from msdesign.compute.multi_reflection_tof import operating_point, tune_prism
 from msdesign.compute.flight import extract, trace
+from msdesign.analysis.beam import terminal_counts
 from msdesign.adapters import simion
 from msdesign.adapters.simion.regional import region_files, response_settings_v
 from msdesign.store.assets import asset, identity
@@ -268,10 +269,10 @@ def measure(stage, inputs, parent, run, *, recent=None):
     def field_regions(voltages):
         return regions(base,stage,voltages,grid=inputs["grid"],field_versions=inputs["field_versions"])
 
-    def evidence(path, field, tracks):
+    def evidence(path, field, observation):
         return dict(result,attempt=path.name,field=str(field[-1]["path"]),
                     dependencies=inputs["dependencies"],
-                    terminal=[item.end.reason.value for item in tracks.tracks])
+                    terminal_counts=[row._asdict() for row in terminal_counts(observation)])
 
     def handoff(track):
         limits = arm["mirror_regions"]["positive"]
@@ -311,8 +312,8 @@ def measure(stage, inputs, parent, run, *, recent=None):
 
         def analyze(pair,path):
             tracks = simion.read_trajectories(path,source)
-            extract(path,source,planes,tracer=simion,tracks=tracks)
-            data = evidence(path,field_for(pair),tracks)
+            observation = extract(path,source,planes,tracer=simion,tracks=tracks)
+            data = evidence(path,field_for(pair),observation)
             try:
                 state = handoff(tracks.tracks[0])
             except ValueError as exc:
@@ -329,10 +330,10 @@ def measure(stage, inputs, parent, run, *, recent=None):
 
     field = field_regions(settings)
     request = simion.flight_request(run,source,planes,namespace="mr",regions=field,**options)
-    path,_,tracks = trace(source,run=run,tracer=simion,planes=planes,request=request,
+    path,observation,tracks = trace(source,run=run,tracer=simion,planes=planes,request=request,
                           with_tracks=True,upstream=parent.ref)
     track = tracks.tracks[0]
-    result = evidence(path,field,tracks)
+    result = evidence(path,field,observation)
     if stage=="first_prism":
         return dict(result,target_angle_rad=parent.result["injection_angle_rad"],**asdict(handoff(track)))
     if stage=="stripe_focus":

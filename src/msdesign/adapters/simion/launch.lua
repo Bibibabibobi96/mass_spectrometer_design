@@ -21,6 +21,10 @@ for slot, domain in ipairs(cfg.domains) do
   instance.pa:load(domain.pa)
   instance.pa.path = domain.pa
   if cfg.regional then instance.pa.refinable = false end
+  if domain.voltages then
+    instance.pa:fast_adjust(domain.voltages)
+    instance.pa:save(domain.pa)
+  end
   instance:_debug_update_size()
   instance.ox, instance.oy, instance.oz = 0,0,0
   instance.az, instance.el, instance.rt, instance.scale = 0,0,0,domain.scale
@@ -45,8 +49,7 @@ write(cfg.program, program)
 write(cfg.particles, particles)
 print('MSDESIGN_FLY_REQUESTED')
 io.stdout:flush()
-local preload = cfg.regional and ' --remove-pas=0' or ''
-simion.command(string.format('fly --retain-trajectories=0%s --particles=%q %q', preload, cfg.particles, cfg.iob))
+simion.command(string.format('fly --retain-trajectories=0 %q', cfg.iob))
 assert(bytes(cfg.finished) == 'completed\n', 'missing native completion callback')
 print('MSDESIGN_COMMAND_COMPLETED')
 

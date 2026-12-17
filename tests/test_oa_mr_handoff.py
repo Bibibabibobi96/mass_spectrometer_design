@@ -105,6 +105,12 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     scaled = replace(obs, planes=(compact,), position_m=obs.position_m*.6, time_s=obs.time_s*.6)
     write_observations(tmp_path / "scaled", source, scaled)
     assert compare(tmp_path / "detector", tmp_path / "scaled")["max_ratio_error"] == pytest.approx(0.)
+    from msdesign.tracing.terminal import BoundaryEvent
+    identified = replace(scaled.ends[1], stop_s=1e-6,
+                         boundary=BoundaryEvent(1e-6, "electrode", "grid", ("A","rod")))
+    write_observations(tmp_path/"other_hit", source, replace(scaled, ends=(scaled.ends[0], identified)))
+    with pytest.raises(ValueError, match="边界归属"):
+        compare(tmp_path/"detector", tmp_path/"other_hit")
     reversed_source = source.batch([11, 10])
     reordered = replace(scaled, source=reversed_source, ends=scaled.ends[::-1])
     write_observations(tmp_path / "reordered", reversed_source, reordered)

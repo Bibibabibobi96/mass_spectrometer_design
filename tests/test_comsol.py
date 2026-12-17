@@ -22,7 +22,10 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     (bin_dir / "comsolbatch.exe").touch()
     bytecode, command = compile_command(bin_dir, tmp_path / "cache", version="6.4.0-test")
     assert command is not None
-    assert Path(command[1]).read_text(encoding="utf-8").startswith("import com.comsol")
+    java = Path(command[1]).read_text(encoding="utf-8")
+    assert java.startswith("import com.comsol")
+    assert '.getString("V0")' in java and '.autoMeshSize()' in java
+    assert 'evaluate("meshLevel")' not in java
     bytecode.write_bytes(b"fixture")
     assert compile_command(bin_dir, tmp_path / "cache", version="6.4.0-test") == (bytecode, None)
     next_bytecode, _ = compile_command(bin_dir, tmp_path / "cache", version="6.4.1-test")
@@ -238,6 +241,11 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     assert verified["domains"] == 10 and verified["bounds_checked"] and not verified["unchecked_volumes"]
     assert verified["bounds_m"] == bounds == verified["kernel_bounds_m"]
     assert len(verified["edge_bounds_m"]) == 14
+    from msdesign.adapters.comsol import WallBinding
+    instance, electrode = instrument.electrode_geometry.members[0]
+    wall = WallBinding.electrode(verified, instance, electrode, tag="hit", action="Freeze")
+    assert wall.target == (instance, electrode.body.name)
+    assert wall.faces == tuple(sorted(verified["boundaries"][parameters["b0.name"]]))
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from research.comsol_particles import run_geometry as study
     monkeypatch.setattr(study, "compiled_class", lambda *args: bytecode)
@@ -385,3 +393,60 @@ def test_plate_evidence_accepts_receipt_without_staged_model(tmp_path, monkeypat
     (solve / "plate.mph").write_bytes(b"other model")
     with pytest.raises(ValueError, match="not the solved model"):
         audit_pair(solve, reopen)
+
+
+def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_path):
+    from msdesign.adapters.comsol import WallBinding, read_terminal
+    from msdesign.adapters.comsol.terminal import _binding
+    from msdesign.analysis.beam import terminal_counts
+    from msdesign.particles import ParticleRelease
+    from msdesign.physics import ion
+    from msdesign.store import read_observations, write_observations
+
+    high = 2**53+1
+    source = ParticleRelease(ion(100, 1), [high, 23, 24, 25], [2,3,4,5], [1e-6]*4,
+                             [[0,0,0]]*4, [[1000,0,0]]*4)
+    wall = WallBinding("impact", (5,2), "Freeze", "electrode", ("mirror","plate"), absorbing=True)
+    bounce = WallBinding("turn", (1,), "Bounce", "wall", ("guide","wall"))
+    outlet = WallBinding("exit", (4,), "Stick", "outer", ("domain","x+"))
+    args = dict(native_ids=[3,2,1,4], epoch_s=1e-6, walls=(wall,bounce,outlet))
+    _, binding = _binding(source, **args)
+    first = [[i,0,0,0,1000,0,0,fs,0,0,0] for i,fs in enumerate((4,1,2,3),1)]
+    last = [[1,*([None]*6),4,2e-6,None,None], [2,0,0,0,-1000,0,0,1,0,2,1e-6],
+            [3,.001,0,0,1000,0,0,2,1e-6,1,1e-6], [4,.002,0,0,0,0,0,3,2e-6,3,2e-6]]
+    for row in first+last:
+        row[9:9] = [source.species.mass_kg, 1]
+    path = tmp_path/"terminal.json"
+    def read():
+        path.write_text(json.dumps(dict(binding=binding, first_s=0, last_s=3e-6, frames=[first, last[::-1]])))
+        return read_terminal(path, source, **args)
+    obs = read()
+    frozen = obs.end_for(high)
+    assert frozen.status == "frozen" and frozen.loss == "absorbed" and frozen.last.velocity_m_s[0] == 1000
+    assert frozen.stop_s == frozen.last.time_s == 2e-6
+    assert obs.end_for(23).boundary.reflected and obs.end_for(23).status == "active"
+    assert obs.end_for(24).status == "disappeared" and obs.end_for(24).reason == "unknown"
+    assert obs.end_for(24).boundary is obs.end_for(24).loss is None
+    assert obs.end_for(25).status == "stuck" and obs.end_for(25).reason == "domain_exit"
+    write_observations(tmp_path/"cold", source, obs)
+    _, cold = read_observations(tmp_path/"cold", planes=())
+    assert cold.ends == obs.ends and not cold.complete
+    groups = terminal_counts(cold)
+    assert sum(g.count for g in groups) == 4 and sum(g.weight for g in groups) == 14
+    assert [(g.target,g.weight) for g in groups if g.loss] == [(("mirror","plate"),2)]
+    with pytest.raises(ValueError, match="不符"):
+        read_terminal(path, source, **dict(args, walls=(bounce,wall,outlet)))
+    with pytest.raises(ValueError, match="重复"):
+        _binding(source, **dict(args, walls=(wall,replace(bounce, faces=(2,)))))
+    with pytest.raises(ValueError, match="吸收"):
+        replace(bounce, absorbing=True)
+    first[0][9] = 1.660538782e-25
+    with pytest.raises(ValueError, match="质量"):
+        read()
+    first[0][9] = source.species.mass_kg
+    last[2][11] = 3
+    with pytest.raises(ValueError, match="冲突"):
+        read()
+    last[2][0] = 1
+    with pytest.raises(ValueError, match="pidx"):
+        read()

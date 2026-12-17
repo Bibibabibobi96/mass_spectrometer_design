@@ -28,7 +28,7 @@ def compile_command(
 ) -> tuple[Path, tuple[str, ...] | None]:
     """按源、安装版本和编译器复用；没有缓存时返回 COMSOL 编译命令。"""
     compiler = (Path(bin_dir) / "comsolcompile.exe").resolve(strict=True)
-    if source_name not in {"ModelRun", "GeometryRun"}:
+    if source_name not in {"ModelRun", "GeometryRun", "TerminalRun"}:
         raise ValueError("未知 COMSOL Java 入口。")
     source = files(__package__).joinpath(f"{source_name}.java").read_bytes()
     signature = hashlib.sha256(source)
@@ -119,7 +119,8 @@ def _batch(
         "-prefsdir", str(preferences), "-migrateprefs", "off", "-inputfile", str(bytecode),
         "-outputfile", str(work / "batch-output.mph"), "-batchlog", str(log),
     )
-    model_name = {"plate-solve": "plate.mph", "geometry-build": "geometry.mph"}.get(settings["operation"])
+    model_name = {"plate-solve": "plate.mph", "geometry-build": "geometry.mph",
+                  "particle-solve": "particles.mph"}.get(settings["operation"])
     model = work / model_name if model_name else None
     return Batch(argv, work, work / result, log, model)
 

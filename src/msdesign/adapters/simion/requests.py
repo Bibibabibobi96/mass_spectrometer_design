@@ -5,7 +5,7 @@ from copy import deepcopy
 from dataclasses import asdict, is_dataclass
 from hashlib import sha256
 from importlib.resources import files
-from math import ceil, pi, prod
+from math import ceil, prod
 from pathlib import Path
 from shutil import copyfile
 
@@ -14,7 +14,8 @@ import numpy as np
 from ...fields.drive import RFDrive
 from ...physics.quantities import real64
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
-from ...store.assets import fingerprint
+from ...store.assets import fingerprint, identity
+from .geometry import numbered_voltages
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write
 
 
@@ -23,10 +24,21 @@ def _command(executable, work, program, config):
             (work / program).as_posix(), (work / config).as_posix()]
 
 
-def native_inputs(seed_iob, carrier_pa, *, static_terms=(), regions=(), identify=fingerprint):
+def _family(carrier):
+    """Files needed by the native Fast Adjust panel. PA# is only read on contact."""
+    if carrier.suffix == ".pa":
+        return (carrier,)
+    if carrier.suffix != ".pa0":
+        raise ValueError("Fly 需要普通 PA 或带完整电极映射的 PA0")
+    return tuple(sorted(carrier.parent.glob(carrier.stem+".pa[0-9]*")))
+
+
+def native_inputs(seed_iob, carrier_pa, *, regions=(), identify=fingerprint):
     """实际读取的响应分文件、碰撞表面和种子。缺失文件的出现也改变身份。"""
-    paths = {Path(seed_iob), Path(carrier_pa)}
-    paths.update(Path(p) for p,_ in static_terms)
+    carrier = Path(carrier_pa)
+    paths = {Path(seed_iob), *_family(carrier)}
+    if carrier.suffix == ".pa0":
+        paths.add(carrier.with_suffix(".json"))
     for region in regions:
         path = Path(region["path"])
         paths.add(path)
@@ -35,7 +47,11 @@ def native_inputs(seed_iob, carrier_pa, *, static_terms=(), regions=(), identify
         if path.suffix==".pa0":
             paths.update(path.with_suffix(f".pa{i}") for i in range(1,len(region["volts"])+1))
     paths.update(p.with_suffix(".pa-surf") for p in list(paths) if p.suffix in (".pa",".pa0"))
-    return {str(p.resolve()):identify(p) if p.is_file() else None for p in sorted(paths)}
+    inputs = {str(p.resolve()):identify(p) if p.is_file() else None for p in sorted(paths)}
+    if carrier.suffix == ".pa0":
+        labels = carrier.with_suffix(".pa#").resolve()
+        inputs[str(labels)] = identity(labels)
+    return inputs
 
 
 def programs(regional=False):
@@ -68,9 +84,9 @@ def birth_binding(source):
 
 
 def preparation_key(executable, gem_text, voltages, convergence, *, identify=fingerprint):
-    gem_text, voltages, convergence = _basis_inputs(gem_text, voltages, convergence)
+    gem_text, keys, voltages, convergence = _basis_inputs(gem_text, voltages, convergence)
     binary = _absolute(executable)
-    return _digest((str(binary), identify(binary), gem_text, voltages, convergence,
+    return _digest((str(binary), identify(binary), gem_text, keys, voltages, convergence,
                     files(__package__).joinpath("prepare.lua").read_text(encoding="ascii")))
 
 
@@ -78,13 +94,11 @@ def flight_key(executable, *, seed_iob, carrier_pa, source, planes=(), dependenc
                identify=fingerprint, executable_identity=None, program_ids=None, **conditions):
     # Observation planes are extracted from retained steps and do not control this Fly.
     binary = _absolute(executable)
-    terms = _static_terms(_absolute(carrier_pa), conditions.get("static_terms", ()),
-                          conditions.get("rf"), conditions.get("regional", False))
-    if "static_terms" in conditions:
-        conditions["static_terms"] = terms
+    _validate_modes(conditions.get("voltages_v"), conditions.get("rf"), conditions.get("regional", False))
+    if conditions.get("voltages_v") is not None:
+        conditions["voltages_v"] = sorted((k, real64(v)) for k, v in conditions["voltages_v"].items())
     if dependencies is None:
         dependencies = native_inputs(seed_iob, carrier_pa, identify=identify,
-                                     static_terms=conditions.get("static_terms", ()),
                                      regions=conditions.get("regions", ()))
     return _digest((binary, executable_identity or identify(binary), _absolute(seed_iob), _absolute(carrier_pa),
                     dependencies, source.birth_digest, conditions,
@@ -92,8 +106,6 @@ def flight_key(executable, *, seed_iob, carrier_pa, source, planes=(), dependenc
 
 
 def _basis_inputs(projection, voltages, convergence):
-    from .geometry import numbered_voltages
-
     if isinstance(projection, str):
         if projection.startswith(_GEOMETRY_ONLY_PREFIX):
             raise ValueError(projection.splitlines()[0])
@@ -109,7 +121,7 @@ def _basis_inputs(projection, voltages, convergence):
     convergence = real64(convergence)
     if not 1e-7 <= convergence <= 1:
         raise ValueError("Refine 收敛电压须在 [1e-7, 1] V")
-    return gem, values, convergence
+    return gem, sorted(groups, key=groups.get), values, convergence
 
 
 def require_continuous_rf(rf):
@@ -117,43 +129,44 @@ def require_continuous_rf(rf):
         raise ValueError("此 SIMION 飞行回调只支持单个连续射频模式")
 
 
-def _static_terms(carrier, static_terms, rf, regional):
+def _validate_modes(voltages, rf, regional):
     if rf is not None:
         require_continuous_rf(rf)
-    if sum((bool(regional), rf is not None, bool(static_terms))) > 1:
-        raise ValueError("分区、射频、静态组合须独立使用")
-    terms = tuple((_absolute(p), real64(v)) for p, v in static_terms)
-    if len({carrier, *(p for p, _ in terms)}) != len(terms)+1:
-        raise ValueError("静态响应不可重复或与背景相同")
-    return terms
+    if sum((bool(regional), rf is not None, voltages is not None)) > 1:
+        raise ValueError("分区、射频、稳态调压须独立使用")
 
 
 def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7):
-    """准备一次独立原生 Refine。完成后得到 field.pa 和日志。"""
+    """准备一次独立原生 Refine。生成编号阵列、可调 PA0 和原生单位响应。"""
     work = _absolute(work)
-    gem_text, electrode_voltages, convergence = _basis_inputs(gem_text, electrode_voltages, convergence)
-    cfg = dict(gem=(work / "geometry.gem").as_posix(), raw=(work / "geometry.pa#").as_posix(),
-               out=(work / "field.pa").as_posix(), voltages=electrode_voltages,
+    gem_text, keys, electrode_voltages, convergence = _basis_inputs(gem_text, electrode_voltages, convergence)
+    cfg = dict(gem=(work / "geometry.gem").as_posix(), raw=(work / "field.pa#").as_posix(),
+               out=(work / "field.pa0").as_posix(), voltages=electrode_voltages,
                convergence=convergence)
     _write(work / "geometry.gem", gem_text)
+    marker = "; msdesign owners "
+    tail = gem_text.rstrip().rsplit("\n", 1)[-1]
+    metadata = dict(groups=keys,
+                    owners=json.loads(tail[len(marker):]) if tail.startswith(marker) else [])
+    _write(work/"field.json", json.dumps(metadata, allow_nan=False))
     _write(work / "prepare_config.lua", "return " + _wire(cfg) + "\n")
     _resource(work, "prepare.lua")
     return _command(executable, work, "prepare.lua", "prepare_config.lua")
 
 
 def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s,
-                   static_terms=(), rf=None, origin_m=(0., 0., 0.), scale=1.,
-                   max_step_s, probes_m=(), regional=False, quality=8):
+                   voltages_v=None, rf=None, origin_m=(0., 0., 0.), scale=1.,
+                   max_step_s, probes_m=(), regional=False, regions=(), quality=8):
     """准备一次原生 Fly，保留原始逐步回调和请求/完成标记。"""
     work = _absolute(work)
     seed = _absolute(seed_iob)
     carrier = _absolute(carrier_pa)
-    static_terms = _static_terms(carrier, static_terms, rf, regional)
+    _validate_modes(voltages_v, rf, regional)
     if not seed.is_file() or not carrier.is_file():
         raise ValueError("需要可读的一实例 IOB 和载体 PA")
     if not (0 < max_step_s <= duration_s < float("inf") and 0 < scale < float("inf")):
         raise ValueError("飞行时长、步长和实例比例必须有限且为正")
-    if regional and not (work / "regional.lua").is_file():
+    if bool(regions) != regional:
         raise ValueError("分区回调须独立提供")
     if len(origin_m) != 3:
         raise ValueError("实例原点须为三轴坐标")
@@ -161,9 +174,6 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
              (("iob", "run.iob"), ("program", "run.lua"), ("particles", "run.fly2"),
               ("started", "fly_started"), ("finished", "fly_completed"),
               ("probe_csv", "field_samples.csv"), ("raw_csv", "trajectory.csv"))}
-    terms = [(path.as_posix(), factor) for path, factor in static_terms]
-    if any(not Path(path).is_file() for path, _ in terms):
-        raise ValueError("静态响应须是独立、可读的 PA")
     probes = []
     for point in probes_m:
         if len(point) != 3:
@@ -175,33 +185,51 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
     charge = _number(source.species.charge_c / ELEMENTARY_CHARGE_C)
     mass = _number(source.species.mass_kg / ATOMIC_MASS_KG)
     lines = ["particles {", " coordinates = 0,"]
-    for position, velocity in zip(source.position_m, source.velocity_m_s, strict=True):
+    for birth, position, velocity in zip(source.time_s, source.position_m, source.velocity_m_s, strict=True):
         pos = ",".join(map(_number, position * 1e3))
         vel = ",".join(map(_number, velocity * 1e-3))
-        lines.append(f" standard_beam {{ n=1, tob=0, mass={mass}, charge={charge},"
+        lines.append(f" standard_beam {{ n=1, tob={_number(birth * 1e6)}, mass={mass}, charge={charge},"
                      f" cwf=1, position=vector({pos}), velocity=vector({vel}) }},")
     lines.append("}")
-    if carrier.suffix.lower() != ".pa":
-        raise ValueError("Fly requires an ordinary carrier PA")
-    carrier_dir = work / "carrier"
-    carrier_dir.mkdir()
-    working_pa = carrier_dir / "carrier.pa"
-    copyfile(carrier, working_pa)
+    adjustable = carrier.suffix == ".pa0"
+    if voltages_v is not None and not adjustable:
+        raise ValueError("稳态调压须映射到原生 PA0 电极")
+    evidence = dict(guard=True, native_births=True, origin_m=list(map(float, origin_m)),
+                    scale=float(scale), duration_s=float(duration_s))
+    working_pa = work / ("carrier"+carrier.suffix)
+    domain = dict(pa=working_pa.as_posix(), origin=np.asarray(origin_m)*1e3, scale=scale)
+    family = _family(carrier)
+    if adjustable:
+        meta = json.loads(carrier.with_suffix(".json").read_text(encoding="ascii"))
+        groups = {tuple(key): i for i, key in enumerate(meta["groups"], 1)}
+        if set(family) != {carrier.with_suffix(f".pa{i}") for i in range(len(groups)+1)}:
+            raise ValueError("原生调压响应与电极编号不一一对应")
+        if voltages_v is not None:
+            domain["voltages"] = numbered_voltages(groups, voltages_v)
+        if meta["owners"] and not regional:
+            labels = carrier.with_suffix(".pa#")
+            evidence.update(owners=meta["owners"], labels=labels.as_posix(), stamp=identity(labels))
+    for part in family:
+        copyfile(part, working_pa.with_suffix(part.suffix))
     sidecar = carrier.with_suffix(".pa-surf")
     if sidecar.exists():
         copyfile(sidecar, working_pa.with_suffix(".pa-surf"))
-    cfg = dict(paths, seed=seed.as_posix(),
-               domains=[dict(pa=working_pa.as_posix(), origin=np.asarray(origin_m)*1e3,
-                             scale=scale, terms=terms)],
-               births=source.time_s*1e6, velocities=source.velocity_m_s*1e-3,
-               quality=quality, duration=duration_s*1e6, step=max_step_s*1e6,
+    cfg = dict(paths, seed=seed.as_posix(), domains=[domain], rf=rf is not None,
                probes=probes, regional=regional)
+    values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
     if rf is not None:
-        cfg["rf"] = dict(amplitude=rf.polarity*rf.amplitude_v, omega=2*pi*rf.frequency_hz*1e-6,
-                         epoch=rf.time_zero_s*1e6, phase=rf.phase_rad, waveform=rf.waveform)
-    _write(work / "config.lua", birth_binding(source) + "\nreturn " + _wire(cfg) + "\n")
+        values.update(rf_amplitude_v=rf.polarity*rf.amplitude_v, rf_frequency_hz=rf.frequency_hz,
+                      rf_epoch_us=rf.time_zero_s*1e6, rf_phase_rad=rf.phase_rad, rf_cosine=int(rf.waveform=="cosine"))
+    program = files(__package__).joinpath("flight.lua").read_text(encoding="ascii")
+    if regional:
+        from .regional import stage_regions
+
+        program = program.replace("-- region settings", stage_regions(work, regions, values))
+    knobs = "\n".join(f"adjustable {key} = {_number(v)}" for key,v in values.items())
+    _write(work/"run.lua", program.replace("-- settings", knobs))
+    header = birth_binding(source) + "\n-- msdesign terminal " + json.dumps(evidence, allow_nan=False)
+    _write(work / "config.lua", header + "\nreturn " + _wire(cfg) + "\n")
     _write(work / "run.fly2", "\n".join(lines) + "\n")
-    _resource(work, "flight.lua", "run.lua")
     _resource(work, "launch.lua")
     return _command(executable, work, "launch.lua", "config.lua")
 
@@ -210,14 +238,14 @@ def basis_request(run, gem, voltages, convergence, *, executable_identity=None):
     voltages = dict(voltages)
 
     def materialize(work):
-        # Current static and RF examples both write the grid and the refined PA.
+        # Numbered PA#, PA0 and one response for every group.
         text = gem[0] if isinstance(gem, tuple) else gem.gem
         dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
-        run.check_space({work: 2 * (56 + 8*prod(map(int, dimensions))) + len(text)})
+        run.check_space({work: (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)})
         return prepare_command(run.simion, work, gem, electrode_voltages=voltages, convergence=convergence)
     key = preparation_key(run.simion, gem, voltages, convergence,
                           identify=run.fingerprint if executable_identity is None else lambda _: executable_identity)
-    return key, materialize, "field.pa"
+    return key, materialize, "field.pa0"
 
 
 def flight_request(run, source, planes, *, namespace, regions=(), dependencies=None,
@@ -230,13 +258,12 @@ def flight_request(run, source, planes, *, namespace, regions=(), dependencies=N
     def materialize(work):
         carrier = Path(options["carrier_pa"])
         sidecar = carrier.with_suffix(".pa-surf")
-        copies = carrier.stat().st_size + (sidecar.stat().st_size if sidecar.exists() else 0)
+        copies = sum(part.stat().st_size for part in _family(carrier))
+        if sidecar.exists():
+            copies += sidecar.stat().st_size
+        copies += sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
         # Estimate using the requested step. Extra adaptive steps need a caller reserve.
         samples = len(source.particle_id) * (2 + ceil(options["duration_s"]/options["max_step_s"]))
         run.check_space({work: copies + 256*(samples + len(options.get("probes_m", ())))})
-        if regions:
-            from .regional import stage_regions
-
-            stage_regions(work, regions)
-        return flight_command(run.simion, work, source=source, **options)
+        return flight_command(run.simion, work, source=source, regions=regions, **options)
     return f"{namespace}/{key}", materialize

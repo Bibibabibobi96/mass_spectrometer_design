@@ -45,8 +45,9 @@ def initialize(root, limits=None):
         db.execute("""CREATE TABLE IF NOT EXISTS authorization(
             root TEXT PRIMARY KEY, fly INTEGER, solve INTEGER)""")
         if limits is not None:
-            if set(limits) != {"fly","solve"} or any(type(n) is not int or n<0 for n in limits.values()):
-                raise ValueError("须明确本批两项非负整数上限")
+            if set(limits) != {"fly","solve"} or any(
+                    n is not None and (type(n) is not int or n<0) for n in limits.values()):
+                raise ValueError("须逐项明确本批额度，非负整数或已授权的不限次 None")
             requested = (str(root.resolve()),limits["fly"],limits["solve"])
             current = db.execute("SELECT * FROM authorization").fetchone()
             if current is None:
@@ -81,7 +82,7 @@ def reserve(root, kind, key, fresh, upstream, on_reserve=None):
             raise RuntimeError(f"{kind} 额度用尽")
         ident = uuid4().hex[:12]
         db.execute("INSERT INTO attempts(id,kind,key,status,charge,upstream) VALUES(?,?,?,'reserved',?,?)",
-                   (ident,kind,key,int(bool(limit)),upstream))
+                   (ident,kind,key,int(kind in ("fly", "solve")),upstream))
         if on_reserve:
             on_reserve(db, ident)
         return ident, "reserved"

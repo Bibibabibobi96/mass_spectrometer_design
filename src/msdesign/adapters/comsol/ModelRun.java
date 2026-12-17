@@ -77,7 +77,6 @@ public final class ModelRun {
         model.param().set("plateWidth", inputs.getProperty("width_m") + "[m]");
         model.param().set("leftVoltage", inputs.getProperty("left_v") + "[V]");
         model.param().set("rightVoltage", inputs.getProperty("right_v") + "[V]");
-        model.param().set("meshLevel", inputs.getProperty("mesh_level"));
         component.geom(GEOMETRY).create("box1", "Block");
         component.geom(GEOMETRY).feature("box1").set("size", new String[]{"gap", "plateWidth", "plateWidth"});
         component.geom(GEOMETRY).run();
@@ -87,10 +86,8 @@ public final class ModelRun {
         component.material("mat1").propertyGroup("def").set(
             "relpermittivity", new String[]{"1", "0", "0", "0", "1", "0", "0", "0", "1"}
         );
-        double gap = Double.parseDouble(inputs.getProperty("gap_m"));
-        double epsilon = gap * 1e-5;
-        selectPlate(component, "leftFace", -epsilon, epsilon);
-        selectPlate(component, "rightFace", gap - epsilon, gap + epsilon);
+        selectPlate(component, "leftFace", "-gap*1e-5", "gap*1e-5");
+        selectPlate(component, "rightFace", "gap*(1-1e-5)", "gap*(1+1e-5)");
         addPotential(component, "left", "leftFace", "leftVoltage");
         addPotential(component, "right", "rightFace", "rightVoltage");
 
@@ -114,7 +111,7 @@ public final class ModelRun {
         writePlate(work, model);
     }
 
-    private static void selectPlate(ModelNode component, String tag, double min, double max) {
+    private static void selectPlate(ModelNode component, String tag, String min, String max) {
         component.selection().create(tag, "Box");
         component.selection(tag).geom(GEOMETRY, 2);
         component.selection(tag).set("entitydim", 2);
@@ -130,6 +127,15 @@ public final class ModelRun {
         component.physics("es").create(tag, "ElectricPotential", 2);
         component.physics("es").feature(tag).selection().named(selection);
         component.physics("es").feature(tag).set("V0", voltage);
+    }
+
+    private static int plateFace(ModelNode component, String tag) {
+        var node = component.physics("es").feature(tag);
+        int[] faces = node.selection().entities(2);
+        if (!node.isActive() || !node.getString("V0").equals(tag + "Voltage") || faces.length != 1
+                || !Arrays.equals(faces, component.selection(tag + "Face").entities(2)))
+            throw new IllegalStateException("Mismatch in native voltage or selection " + tag);
+        return faces[0];
     }
 
     private static void writePlate(Path work, Model model) throws IOException {
@@ -149,8 +155,8 @@ public final class ModelRun {
         interpolation.set("unit", new String[]{"V", "V/m", "V/m", "V/m"});
         double[][][] data = interpolation.getData();
         double[] bounds = component.geom(GEOMETRY).getBoundingBox();
-        int left = component.physics("es").feature("left").selection().entities(2)[0];
-        int right = component.physics("es").feature("right").selection().entities(2)[0];
+        int left = plateFace(component, "left");
+        int right = plateFace(component, "right");
         int elements = component.mesh("mesh1").getNumElem("tet");
         elapsed("EXTRACT", start);
         start = System.nanoTime();
@@ -167,7 +173,7 @@ public final class ModelRun {
             for (double bound : bounds) {
                 writer.write(bound + ",");
             }
-            writer.write(left + "," + right + "," + elements + "," + (int) model.param().evaluate("meshLevel") + ","
+            writer.write(left + "," + right + "," + elements + "," + (int) component.mesh("mesh1").autoMeshSize() + ","
                 + model.param().evaluate("leftVoltage") + "," + model.param().evaluate("rightVoltage") + "\n");
         }
         elapsed("EXTRACT_WRITE", start);

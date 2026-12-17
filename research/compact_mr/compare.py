@@ -87,9 +87,9 @@ def compare(original, compact, *, scale=.6):
     b,y = read_observations(compact)
     rows = a.rows_for(b.particle_id, coverage="complete")
     if (a.cohort != b.cohort or a.species != b.species
-            or any((x.ends[i].reason, x.ends[i].loss) != (end.reason, end.loss)
+            or any(x.ends[i].outcome != end.outcome
                    for i, end in zip(rows, y.ends, strict=True))):
-        raise ValueError("母群、物种或逐粒子终止原因不符")
+        raise ValueError("母群、物种或逐粒子终止原因、状态或边界归属不符")
     np.testing.assert_allclose(scale_points(a.position_m[rows], factor=scale), b.position_m, rtol=0, atol=1e-15)
     if _observation_scope(x, scale) != _observation_scope(y, 1.):
         raise ValueError("缩尺观测面、孔径或事件选择范围不符")

@@ -13,7 +13,7 @@ from msdesign.adapters.simion.probes import read_field_samples
 from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
 from msdesign.physics.quantities import real64
-from msdesign.analysis.beam import transmission
+from msdesign.analysis.beam import terminal_counts, transmission
 from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.drive import DriveTable, RFDrive
@@ -132,7 +132,7 @@ def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
                 velocity_error_m_s=float(max(speed_errors)), reference_step_error_m=float(max(step_errors)),
                 observed_max_step_s=max(steps), particle_max_step_s=steps, transmission=1.,
                 exit_position_m=selected.position_m[event_rows].tolist(),
-                terminal=[end.reason.value for end in observation.ends])
+                terminal_counts=[row._asdict() for row in terminal_counts(observation)])
 
 
 def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENTER_M,

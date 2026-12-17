@@ -7,7 +7,7 @@ import numpy as np
 from ..geometry.shapes import ObservationPlane
 from ..particles.release import ParticleRelease, ids, numeric
 from ..physics.quantities import immutable, integer
-from .terminal import TrackEnd, checked_ends
+from .terminal import BoundaryKind, Loss, StopReason, TrackEnd, boundary_key, checked_ends
 
 
 def resolve_plane_index(planes, plane):
@@ -40,15 +40,21 @@ class Observation:
     source: ParticleRelease = field(kw_only=True, repr=False, compare=False)
     parent_rows: np.ndarray = field(init=False, repr=False, compare=False)
 
+    @classmethod
+    def from_ends(cls, source, ends, *, method):
+        """End-only extraction makes no claim about observation planes or crossings."""
+        return cls(planes=(), directions=(), particle_id=(), time_s=(), position_m=(), velocity_m_s=(),
+                   plane_index=(), direction=(), crossing=(), ends=ends, method=method, source=source)
+
     def __post_init__(self):
         if not isinstance(self.method, str) or not self.method.strip():
             raise ValueError("观测须说明实际的事件提取方法")
         planes = tuple(self.planes)
         directions = tuple(map(integer, self.directions))
-        if (not planes or any(type(p) is not ObservationPlane for p in planes)
+        if (bool(planes) != bool(directions) or any(type(p) is not ObservationPlane for p in planes)
                 or len({p.key for p in planes}) != len(planes)):
             raise ValueError("观测面须按实例和面名唯一")
-        if not directions or len(set(directions)) != len(directions) or not set(directions) <= {-1, 1}:
+        if len(set(directions)) != len(directions) or not set(directions) <= {-1, 1}:
             raise ValueError("方向须取 -1 或 +1")
         object.__setattr__(self, "planes", planes)
         object.__setattr__(self, "directions", directions)
@@ -116,9 +122,27 @@ class Observation:
     def complete(self):
         return all(end.complete for end in self.ends)
 
+    def end_for(self, particle_id):
+        """Find a terminal record even if this particle has no selected event."""
+        row, = self.source.rows_for([particle_id], coverage="subset")
+        return self.ends[row]
+
+    def with_absorbing_electrodes(self, targets):
+        """Apply an explicit model to resolved, terminal electrode contacts only."""
+        keys = frozenset(map(boundary_key, targets))
+
+        def apply(end):
+            hit = end.boundary
+            if (end.reason is StopReason.CONTACT and hit is not None and not hit.reflected
+                    and hit.kind is BoundaryKind.ELECTRODE and hit.target in keys):
+                return replace(end, loss=Loss.ABSORBED)
+            return end
+
+        return replace(self, ends=tuple(map(apply, self.ends)))
+
     def require_recorded_window(self):
         """Reject known gaps. This does not certify event detection or numerical accuracy."""
-        if not self.complete:
+        if not self.planes or not self.complete:
             raise ValueError("观测覆盖不足，记录不完整或有缺测标记")
 
     def select(self, *, plane, direction, crossing=None):

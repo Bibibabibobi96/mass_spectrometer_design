@@ -28,6 +28,9 @@ def _outcome(work, kind, code):
         return "unknown",max(1,solves+flies)
     if kind=="fly":
         if not started:
+            if (code and not flies and not marker.exists() and not (work/"trajectory.csv").exists()
+                    and any(line.startswith(b"lua: IOB file loading failed:") for line in log)):
+                return "failed", 0
             return "unknown",1
         end = work/"fly_completed"
         raw = work/"trajectory.csv"

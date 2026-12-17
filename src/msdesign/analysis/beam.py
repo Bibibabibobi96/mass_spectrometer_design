@@ -1,6 +1,32 @@
-"""使用固定母群的权重计算传输率。"""
+"""使用固定母群的权重计算传输率和终态分布。"""
+
+from collections import defaultdict
+from math import fsum
+from typing import NamedTuple
 
 import numpy as np
+
+from ..tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason
+
+
+class TerminalCount(NamedTuple):
+    status: ParticleStatus
+    reason: StopReason
+    loss: Loss | None
+    kind: BoundaryKind | None
+    target: tuple[str, str] | None
+    basis: Attribution | None
+    reflected: bool
+    count: int
+    weight: float
+
+
+def terminal_counts(obs):
+    """One contribution per birth. A reflected or departed particle can still be active."""
+    groups = defaultdict(list)
+    for end, weight in zip(obs.ends, obs.source.weight, strict=True):
+        groups[end.outcome].append(weight)
+    return tuple(TerminalCount(*key, len(values), fsum(values)) for key, values in groups.items())
 
 
 def transmission(source, obs) -> float:

@@ -35,6 +35,64 @@ class Loss(StrEnum):
     APERTURE = "aperture"
 
 
+class ParticleStatus(StrEnum):
+    """Observed status, independent of the reason the run ended."""
+    ACTIVE = "active"
+    STOPPED = "stopped"
+    FROZEN = "frozen"
+    STUCK = "stuck"
+    DISAPPEARED = "disappeared"
+    UNKNOWN = "unknown"
+
+
+class BoundaryKind(StrEnum):
+    UNKNOWN = "unknown"
+    ELECTRODE = "electrode"
+    WALL = "wall"
+    OUTER = "outer"
+
+
+class Attribution(StrEnum):
+    SELECTION = "selection"
+    GRID = "grid"
+    DOMAIN = "domain"
+    AMBIGUOUS = "ambiguous"
+    UNKNOWN = "unknown"
+
+
+def boundary_key(target):
+    if (not isinstance(target, (tuple, list)) or len(target) != 2
+            or not all(type(v) is str and v.strip() for v in target)):
+        raise ValueError("边界须按实例与实体名定位")
+    return tuple(target)
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryEvent:
+    """Last witnessed interaction. Target is (installed instance, body or boundary name)."""
+    time_s: float
+    kind: BoundaryKind
+    basis: Attribution
+    target: tuple[str, str] | None = None
+    reflected: bool = False
+
+    def __post_init__(self):
+        object.__setattr__(self, "time_s", real64(self.time_s))
+        object.__setattr__(self, "kind", BoundaryKind(self.kind))
+        object.__setattr__(self, "basis", Attribution(self.basis))
+        object.__setattr__(self, "reflected", boolean(self.reflected))
+        if self.target is not None:
+            object.__setattr__(self, "target", boundary_key(self.target))
+        if (self.target is None) != (self.basis in (Attribution.UNKNOWN, Attribution.AMBIGUOUS)):
+            raise ValueError("身份未知或有歧义时不能指认具体边界")
+        if self.kind is BoundaryKind.UNKNOWN and self.target is not None:
+            raise ValueError("边界种类未知时不能指认具体实体")
+        if self.basis is Attribution.DOMAIN and self.kind is not BoundaryKind.OUTER:
+            raise ValueError("计算域位置不能证明实体身份")
+        if self.kind == BoundaryKind.OUTER and self.reflected:
+            raise ValueError("反射不能作为离域事件")
+
+
 @dataclass(frozen=True, slots=True)
 class TrackEnd:
     """Independent evidence. Stop time can be unknown or later than the last reliable state."""
@@ -46,11 +104,14 @@ class TrackEnd:
     last: State | None = None
     stop_s: float | None = None
     loss: Loss | None = None
+    status: ParticleStatus = ParticleStatus.UNKNOWN
+    boundary: BoundaryEvent | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "particle_id", id64(self.particle_id))
         object.__setattr__(self, "reason", StopReason(self.reason))
         object.__setattr__(self, "complete", boolean(self.complete))
+        object.__setattr__(self, "status", ParticleStatus(self.status))
         if self.last is not None and type(self.last) is not State:
             raise ValueError("末状态须保留同一时刻的位置和速度")
         if self.stop_s is not None:
@@ -62,6 +123,33 @@ class TrackEnd:
             expected = StopReason.CONTACT if self.loss is Loss.ABSORBED else StopReason.APERTURE
             if self.reason is not expected:
                 raise ValueError("损失判据与停止原因不相容")
+        if self.status in (ParticleStatus.FROZEN, ParticleStatus.STUCK, ParticleStatus.DISAPPEARED,
+                           ParticleStatus.STOPPED) and self.reason in (StopReason.DURATION, StopReason.PLANE):
+            raise ValueError("已停止的粒子不能报为仍在追踪窗口内运动")
+        if self.status is ParticleStatus.ACTIVE and (
+                self.reason not in (StopReason.DURATION, StopReason.PLANE) or self.stop_s is None
+                or self.last is None or self.last.time_s != self.stop_s):
+            raise ValueError("在飞状态须有已知截止或主动停止时刻")
+        event = self.boundary
+        if event is not None:
+            if type(event) is not BoundaryEvent or self.stop_s is None or event.time_s > self.stop_s:
+                raise ValueError("边界事件须有依据且不晚于停止时刻")
+            if event.reflected and self.reason is StopReason.CONTACT:
+                raise ValueError("反射不能作为停止接触或损失依据")
+            if event.kind is BoundaryKind.OUTER and self.reason is StopReason.DURATION:
+                return  # Left the field region but the solver continued in free space.
+            if not event.reflected:
+                reason = StopReason.DOMAIN_EXIT if event.kind is BoundaryKind.OUTER else StopReason.CONTACT
+                if event.time_s != self.stop_s or self.reason is not reason:
+                    raise ValueError("终止边界与停止原因或时刻不符")
+
+    @property
+    def outcome(self):
+        """Categorical facts for grouping or pairing. Times and states are compared separately."""
+        event = self.boundary
+        detail = ((event.kind, event.target, event.basis, event.reflected)
+                  if event else (None, None, None, False))
+        return self.status, self.reason, self.loss, *detail
 
     @classmethod
     def at_state(cls, particle_id, reason, time_s, position_m, velocity_m_s, *, loss=None):
@@ -78,7 +166,8 @@ def checked_ends(source, ends):
         if type(end) is not TrackEnd or end.particle_id != pid:
             raise ValueError("终态 ID 与出生母群行序不符")
         if ((end.last is not None and end.last.time_s < birth)
-                or (end.stop_s is not None and end.stop_s < birth)):
+                or (end.stop_s is not None and end.stop_s < birth)
+                or (end.boundary is not None and end.boundary.time_s < birth)):
             raise ValueError("终态早于出生")
     return ends
 

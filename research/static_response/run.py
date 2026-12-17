@@ -7,7 +7,7 @@ import numpy as np
 from msdesign.adapters import simion
 from msdesign.adapters.simion.geometry import plate_gem
 from msdesign.adapters.simion.probes import read_field_samples
-from msdesign.analysis.beam import transmission
+from msdesign.analysis.beam import terminal_counts, transmission
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.electric import AxialField
 from msdesign.fields.plates import Plate
@@ -26,16 +26,11 @@ PLANES = (ObservationPlane.axial("entrance", 0.002), ObservationPlane.axial("exi
 
 
 def prepare(run, *, namespace="static-aba", pitch_m=.00025, executable_identity=None):
-    """固定项与单位响应有独立代次；输入改变时返回新代。"""
+    """一套原生可调电极阵列供各扫描点独立调压。"""
     gem = plate_gem(pitch_m=pitch_m, width_m=WIDTH_M, gap_m=GAP_M, backing_m=.001)
-    binary = executable_identity or run.fingerprint(run.simion)
-    fields = []
-    for label, lower_v in (("fixed", 0.), ("unit", 1.)):
-        voltages = {("plates", "lower"): lower_v, ("plates", "upper"): 0.}
-        fields.append(prepare_basis(gem, voltages, solver=simion, run=run,
-                                    convergence=CONVERGENCE_V, namespace=f"{namespace}/plate/{label}",
-                                    executable_identity=binary))
-    return tuple(fields)
+    return prepare_basis(gem, {("plates", "lower"): 0., ("plates", "upper"): 0.},
+                         solver=simion, run=run, convergence=CONVERGENCE_V,
+                         namespace=f"{namespace}/plate", executable_identity=executable_identity)
 
 
 def _against_reference(source, observation, path, voltage, duration_s=DURATION_S):
@@ -64,7 +59,7 @@ def _against_reference(source, observation, path, voltage, duration_s=DURATION_S
     return dict(potential_error_v=float(max(abs(actual_v-expected_v))),
                 field_error_v_m=float(np.max(abs(actual_field-expected_field))),
                 time_error_s=float(max(timing_errors)), velocity_error_m_s=float(max(velocity_errors)),
-                terminal=[end.reason.value for end in observation.ends])
+                terminal_counts=[row._asdict() for row in terminal_counts(observation)])
 
 
 def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
@@ -79,7 +74,7 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
         raise ValueError("需要有限的电压")
     started = perf_counter()
     binary = run.fingerprint(run.simion)
-    fixed, unit = prepare(run, namespace=namespace, pitch_m=pitch_m, executable_identity=binary)
+    basis = prepare(run, namespace=namespace, pitch_m=pitch_m, executable_identity=binary)
     basis_elapsed = perf_counter()-started
     if source is None:
         source = ParticleRelease(species=ion(100., 1), particle_id=[17, 83],
@@ -87,15 +82,16 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
                                   position_m=[[.002, .002, .001], [.001, .003, .0015]],
                                   velocity_m_s=[[0., 0., 1000.], [0., 0., 1100.]])
     programs = simion.programs()
-    deps = simion.native_inputs(seed_iob, fixed, static_terms=((unit, 1.),), identify=run.fingerprint)
+    deps = simion.native_inputs(seed_iob, basis, identify=run.fingerprint)
     results, references = [], {}
     scan_voltages = voltages + (voltages[:1] if fresh_a else ())
     for i, voltage in enumerate(scan_voltages):
         current = perf_counter()
         work, observation = trace(source, run=run, tracer=simion, planes=planes,
             namespace=namespace, fresh=i == len(voltages),
-            upstream=f"{fixed.parent.name},{unit.parent.name}", seed_iob=seed_iob,
-            carrier_pa=fixed, duration_s=duration_s, static_terms=((unit, voltage),),
+            upstream=basis.parent.name, seed_iob=seed_iob,
+            carrier_pa=basis, duration_s=duration_s,
+            voltages_v={("plates", "lower"): voltage, ("plates", "upper"): 0.},
             max_step_s=max_step_s, probes_m=SAMPLE_POINTS_M if compare_reference else (),
             dependencies=deps, executable_identity=binary, program_ids=programs)
         results.append((work, observation, perf_counter()-current))
@@ -104,6 +100,6 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
     changed = prepare(run, namespace=namespace, pitch_m=pitch_m/2, executable_identity=binary) if compare_grid else None
     return dict(work=[str(row[0]) for row in results], wall_s=[row[2] for row in results],
                 source=source, voltages_v=scan_voltages, observations=[row[1] for row in results],
-                basis_prepare_wall_s=basis_elapsed, basis=[str(fixed), str(unit)],
-                grid_check=list(map(str, changed)) if changed else None,
+                basis_prepare_wall_s=basis_elapsed, basis=str(basis),
+                grid_check=str(changed) if changed else None,
                 reference=[references[row[0]] for row in results] if compare_reference else None)

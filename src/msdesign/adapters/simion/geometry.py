@@ -194,6 +194,15 @@ def _native_member(instance, electrode, label, frame, extent, deflection_m, surf
         yield f"e({label}) {{ fill {{ {include} {{ {positive} }}{holes} }} }}"
 
 
+def owner_map(bodies, groups, origin, grids=()):
+    """PA-local bounds constrain ownership of a labelled node, never prove contact."""
+    rows = [[groups[instance, e.group], instance, e.body.name, "electrode",
+             *(np.asarray(e.body.bounds_m)-origin).tolist()] for instance, e, *_ in bodies]
+    rows.extend([groups[g.plane.instance, g.group], *g.plane.key, "wall",
+                 *(np.asarray(g.bounds_m)-origin).tolist()] for g in grids)
+    return "; msdesign owners " + json.dumps(rows, allow_nan=False, separators=(",", ":")) + "\n"
+
+
 def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, deflection_m=None, ideal_grids=None):
     """Translate solids, independently of any instrument or voltage waveform."""
     extent = vector(extent_m, 3)
@@ -209,7 +218,7 @@ def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, d
     for instance, electrode in bodies:
         label = groups[instance, electrode.group]
         lines.extend(_native_member(instance, electrode, label, frame, extent, deflection_m, surface))
-    return "\n".join(lines)+"\n", groups
+    return "\n".join(lines)+"\n"+owner_map(bodies, groups, origin), groups
 
 
 @dataclass(frozen=True)
@@ -266,7 +275,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
             raise ValueError(f"STL {instance}/{e.body.name} 超出计算区域")
         part = _placed(f'stl("{path.as_posix()}")', frame)
         lines.append(f'e({groups[instance, e.group]}) {{ {part} }} ; {row["sha256"]}')
-    return StlProjection("\n".join(lines)+"\n", groups, tuple(files))
+    return StlProjection("\n".join(lines)+"\n"+owner_map(bodies, groups, origin_m), groups, tuple(files))
 
 
 def plate_gem(*, pitch_m, width_m, gap_m, backing_m):
@@ -279,4 +288,7 @@ def plate_gem(*, pitch_m, width_m, gap_m, backing_m):
     gem = (header + "\n"
             f"e(1) {{ fill {{ within {{ box3d(0,0,0,{w:.12g},{w:.12g},0) }} }} }}\n"
             f"e(2) {{ fill {{ within {{ box3d(0,0,{z:.12g},{w:.12g},{w:.12g},{end:.12g}) }} }} }}\n")
+    owners = [[1, "plates", "lower", "electrode", [0,0,0], [width,width,0]],
+              [2, "plates", "upper", "electrode", [0,0,gap], [width,width,gap+backing]]]
+    gem += "; msdesign owners " + json.dumps(owners) + "\n"
     return gem, MappingProxyType({("plates", "lower"): 1, ("plates", "upper"): 2})

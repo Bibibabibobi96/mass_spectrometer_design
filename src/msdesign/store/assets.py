@@ -22,11 +22,23 @@ def _products(path, kind):
     names = []
     if kind == "fly":
         names = ["trajectory.csv", "fly_started", "fly_completed"]
+        if (path/"config.lua").is_file():
+            names.append("config.lua")
+            if (path/"run.iob").is_file():
+                names.extend(("run.iob", "run.fly2", "run.lua", "terminal.json"))
+                names.extend(p.name for p in path.glob("carrier.pa*"))
+                if (path/"regions.lua").is_file():
+                    names.extend(("regions.lua", "regional.lua"))
+                    names.extend(p.name for p in path.glob("region*.pa0"))
     elif kind == "solve":
-        names = ["plate.mph"]
+        names = ["particles.mph" if (path/"particles.mph").is_file() else "plate.mph"]
     elif kind == "prepare":
         if (path/"prepare_config.lua").exists():
-            names = ["field.pa"]
+            if (path/"field.json").is_file():
+                names = ["field.pa0", "field.json", "field.pa#"]
+                names.extend(p.name for p in path.glob("field.pa[1-9]*"))
+            else:
+                names = ["field.pa"]
         else:
             names = [next((n for n in ("geometry.mph", "field.pa") if (path/n).exists()), "geometry.pa#")]
         if names[0] != "geometry.mph":
@@ -35,9 +47,9 @@ def _products(path, kind):
                 names.append(surface)
     if kind in ("read", "prepare", "solve", "fly"):
         names.extend(n for n in ("input.properties", "plate.csv", "plate-info.csv", "geometry.json",
-                                 "particles.csv", "particles-info.csv", "field_samples.csv")
+                                 "particles.csv", "particles-info.csv", "field_samples.csv", "terminal.json")
                      if (path/n).exists())
-    return {name: identity(path/name) for name in names}
+    return {name: identity(path/name) for name in dict.fromkeys(names)}
 
 
 def asset(root, ident, *, kind=None):
@@ -105,7 +117,9 @@ def preview_copies(root, attempts, *, cache_bytes=None, added_bytes=0, limit_byt
             if status != "published" or work.resolve().parent != root:
                 entries.append((ident, 0, "未发布或归属不明，保护"))
                 continue
-            paths = [work/"carrier/carrier.pa", work/"carrier/carrier.pa-surf"] if kind == "fly" else [work/"input.mph"]
+            paths = [work/"input.mph"]
+            if kind == "fly":
+                paths = [*work.glob("carrier.pa*"), *work.glob("region*.pa0"), *work.glob("carrier/carrier.pa*")]
             for path in paths:
                 if not path.is_file() or path.resolve() != path:
                     continue

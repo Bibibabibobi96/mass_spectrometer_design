@@ -10,8 +10,8 @@ import numpy as np
 from ...particles.release import ParticleRelease, numeric
 from ...tracing.crossings import observe_tracks
 from ...tracing.motion import SampledTrack, checked_tracks
-from ...tracing.terminal import StopReason, TrackEnd
 from .requests import birth_binding
+from .terminal import TerminalEvidence, terminal
 
 
 @dataclass(frozen=True)
@@ -47,8 +47,14 @@ def read_trajectories(work, source):
     with (work / "config.lua").open(encoding="ascii") as config:
         if config.readline().rstrip() != birth_binding(source):
             raise ValueError("SIMION 槽位与出生母群的对应依据缺失或不符")
+        header = config.readline()
+    evidence = (TerminalEvidence(work/"terminal.json", header, source)
+                if header.startswith("-- msdesign terminal ") else None)
+    if evidence is None and (work/"terminal.json").exists():
+        raise ValueError("SIMION 终态缺少工作台配置")
     tracks = [array("d") for _ in source.particle_id]
     endpoints = [None] * len(tracks)
+    last_step = [None] * len(tracks)
     voltages = [array("d") for _ in tracks]
     with (work / "trajectory.csv").open(newline="", encoding="ascii") as handle:
         reader = csv.reader(handle)
@@ -71,6 +77,9 @@ def read_trajectories(work, source):
             if endpoints[i] is not None or (not track and kind != "birth"):
                 raise ValueError("SIMION particle callback order differs")
             if kind in ("duration", "terminal"):
+                if evidence and (last_step[i] != (instance, splat) or
+                        (kind == "duration" and evidence.config.get("guard") and list(track[-7:]) != state)):
+                    raise ValueError("终止缺少相符的原生步点")
                 # The duration stop is requested from Other_Actions after
                 # recording the attempted step. Terminate can return the
                 # exact preceding accepted state, even with no native splat.
@@ -83,6 +92,8 @@ def read_trajectories(work, source):
                 track.extend(state)
                 endpoints[i] = kind, instance, splat, rollback
             elif (kind == "birth" and not track) or kind == "step":
+                if kind == "step":
+                    last_step[i] = instance, splat
                 # Native Other_Actions can report the failed contact attempt
                 # at a later time than the last accepted state in Terminate.
                 if kind == "birth" or splat == 0:
@@ -106,21 +117,12 @@ def read_trajectories(work, source):
         if np.any(native[same_time + 1] != native[same_time]):
             raise ValueError("原生同一时刻有冲突位置或速度")
         keep = np.r_[True, np.diff(elapsed) > 0]
-        end, instance, splat, rollback = endpoints[i]
-        if end == "duration":
-            reason = StopReason.DURATION
-        elif splat == -1 and instance > 0:
-            reason = StopReason.CONTACT
-        elif instance == 0:
-            reason = StopReason.DOMAIN_EXIT
-        else:
-            reason = StopReason.UNKNOWN
         time = source.time_s[i]+elapsed[keep]
         if np.any(np.diff(time) <= 0):
             raise ValueError("实验时钟无法分辨相邻原生步点")
-        terminal = TrackEnd(source.particle_id[i], reason, complete=True,
-                            stop_s=None if rollback else time[-1])
-        result.append(SampledTrack(time, position[keep], velocity[keep], terminal))
+        points = position[keep]
+        end = terminal(evidence, i, source.particle_id[i], endpoints[i], time, points, native[-1, 0], velocity[-1])
+        result.append(SampledTrack(time, points, velocity[keep], end))
         if has_rf:
             voltage = np.asarray(voltages[i])
             if np.any(voltage[same_time + 1] != voltage[same_time]):
@@ -129,7 +131,7 @@ def read_trajectories(work, source):
     return FlightTracks(work, source, tuple(result), tuple(rf) if has_rf else None)
 
 
-EXTRACTION_METHOD = "simion_accepted_step_linear_v4"
+EXTRACTION_METHOD = "simion_accepted_step_linear_v5"
 
 
 def require_tracks(work, source, tracks):

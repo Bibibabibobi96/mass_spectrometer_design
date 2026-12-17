@@ -1,11 +1,12 @@
 -- Local scalar arrays are independent of the collision workbench.
 simion.early_access(8.2)
-local function open_region(r)
+local function open_region(r, output)
   local p = assert(simion.pas:open(r.path))
   assert(p.nx==r.size[1] and p.ny==r.size[2] and p.nz==r.size[3])
   assert(p.dx_mm==r.pitch[1] and p.dy_mm==r.pitch[2] and p.dz_mm==r.pitch[3])
   if r.volts then
     p:fast_adjust(r.volts)
+    if output then p:save(output) end
     -- PA0 stores response electrodes on outer faces. Restore physical masks.
     local b = assert(simion.pas:open(r.boundary))
     assert(b.nx==p.nx and b.ny==p.ny and b.nz==p.nz)
@@ -31,15 +32,14 @@ local function open_region(r)
   print('MSDESIGN_LOADED '..r.path)
 end
 
-return function(here)
-  local regions=dofile(here..'regions.lua')
+return function(regions, directory)
   return function(inst,px,py,pz)
     local s=inst.scale
     local x,y,z=px/s,py/s,pz/s
-    for _,r in ipairs(regions) do
+    for i,r in ipairs(regions) do
       local box=r.box
       if not box or (math.abs(x)<=box[1] and y>=box[2] and y<=box[3] and z>=box[4] and z<=box[5]) then
-        if not r.pa then open_region(r) end
+        if not r.pa then open_region(r,directory and directory..'region'..i..'.pa0') end
         local h,o=r.pitch,r.origin
         local a,b,c=(x-o[1])/h[1],(y-o[2])/h[2],(z-o[3])/h[3]
         assert(r.pa:inside_vc(a,b,c),'outside regional PA')

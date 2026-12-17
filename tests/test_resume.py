@@ -141,6 +141,15 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
     run.reconcile(ident,started=False,evidence="fixture: stopped before launch")
     with transaction(tmp_path) as db:
         assert db.execute("SELECT sum(charge) FROM attempts").fetchone()[0]==0
+    # A rejected workbench load is distinguishable from a missing Fly receipt.
+    from msdesign.execution.native import _outcome
+    loading = tmp_path/"loading"
+    loading.mkdir()
+    (loading/"process.log").write_bytes(b"lua: IOB file loading failed: bad program\n")
+    assert _outcome(loading, "fly", 1) == ("failed", 0)
+    (loading/"fly_started").write_bytes(b"started\n")
+    assert _outcome(loading, "fly", 1) == ("failed", 1)
+
     def empty_solve(work):
         (work/"plate.mph").touch()
         return [sys.executable, "-c", "print('MSDESIGN_COMSOL_SOLVE_START'); print('MSDESIGN_COMSOL_COMPLETE')"]
@@ -185,6 +194,14 @@ def test_no_implicit_new_budget(tmp_path):
     Run(tmp_path,limits={"fly":1,"solve":0})
     with pytest.raises(ValueError):
         Run(tmp_path,limits={"fly":2,"solve":0})
+    other = tmp_path/"explicit"
+    Run(other, limits={"fly":None, "solve":0})
+    with pytest.raises(RuntimeError, match="额度"):
+        reserve(other, "solve", "denied", False, None)
+    ident, _ = reserve(other, "fly", "allowed", False, None)
+    from msdesign.store.index import read_index
+    with read_index(other) as db:
+        assert db.execute("SELECT charge FROM attempts WHERE id=?", (ident,)).fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("damage", ["marker","trajectory","status","field","replace"])

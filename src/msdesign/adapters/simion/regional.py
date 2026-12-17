@@ -61,12 +61,22 @@ def potential_block(path, center_zyx, radius):
     return block, pitch[0]
 
 
-def stage_regions(work, regions):
+def stage_regions(work, regions, variables):
     if not regions or "box" in regions[-1]:
         raise ValueError("缺少父域")
     validate_region_grids(regions)
     _resource(work, "regional.lua")
-    _write(work/"regions.lua","return "+_wire(regions)+"\n")
+    layout, settings = [], []
+    for i, region in enumerate(regions, 1):
+        row = dict(region)
+        volts = row.pop("volts", ())
+        if len(volts):
+            keys = [f"region{i}_response{j}_v" for j in range(1, len(volts)+1)]
+            variables.update(zip(keys, volts, strict=True))
+            settings.append(f"    regions[{i}].volts = {{" + ",".join(keys) + "}")
+        layout.append(row)
+    _write(work/"regions.lua", "return "+_wire(layout)+"\n")
+    return "\n".join(settings)
 
 
 def validate_region_grids(regions):

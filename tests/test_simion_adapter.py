@@ -1,4 +1,6 @@
 import csv
+import json
+import struct
 from dataclasses import replace
 import sys
 
@@ -168,7 +170,7 @@ def test_native_rejects_conflicting_same_time_and_missing_completion(tmp_path):
         simion.read_trajectories(tmp_path, source())
 
 
-def test_rf_wire_holds_native_birth_zero_and_absolute_clock_config(tmp_path):
+def test_native_particle_settings_and_effective_adjustables(tmp_path):
     seed = tmp_path / "seed.iob"
     seed.write_bytes(b"seed")
     carrier = tmp_path / "basis.pa"
@@ -186,24 +188,53 @@ def test_rf_wire_holds_native_birth_zero_and_absolute_clock_config(tmp_path):
     settings["rf"] = replace(rf, polarity=-1)
     cmd = simion.flight_command(sys.executable, tmp_path, **settings)
     assert cmd[-2:] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
-    assert (tmp_path / "run.fly2").read_text().count("tob=0") == len(mother.particle_id)
+    fly = (tmp_path / "run.fly2").read_text()
+    assert "tob=2," in fly and "tob=3," in fly and "velocity=vector(1,0,0)" in fly
     config = (tmp_path / "config.lua").read_text()
     assert config.splitlines()[0] == birth_binding(mother)
-    assert '["births"]={2,3}' in config
-    assert '["waveform"]="sine"' in config
-    assert '["phase"]=0.25' in config
-    assert '["amplitude"]=-70' in config
-    assert 'ion_dvoltsx_gu' in (tmp_path / "run.lua").read_text()
+    assert '["births"]' not in config and '["velocities"]' not in config
+    program = (tmp_path / "run.lua").read_text()
+    assert "adjustable rf_amplitude_v = -70" in program and "adjustable rf_phase_rad = 0.25" in program
+    assert "ion_vz_mm =" not in program and "ion_time_of_flight-ion_time_of_birth" in program
+    assert "integrate_static" not in program and "segment.fast_adjust" not in program
     plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
     initial_key = simion.flight_key(sys.executable, planes=(plane,), **settings)
     shorter = dict(settings, max_step_s=1e-9)
     assert simion.flight_key(sys.executable, planes=(plane,), **shorter) != initial_key
     seed.write_bytes(b"different seed")
     assert simion.flight_key(sys.executable, planes=(plane,), **settings) != initial_key
-    working_pa = tmp_path / "carrier" / "carrier.pa"
+    working_pa = tmp_path / "carrier.pa"
     assert working_pa.read_bytes() == b"ordinary PA"
     working_pa.write_bytes(b"private write")
     assert carrier.read_bytes() == b"ordinary PA"
+
+
+def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_path):
+    pa = tmp_path/"field.pa0"
+    (tmp_path/"field.json").write_text(json.dumps({"groups": [["A","g"],["B","g"]], "owners": []}))
+    for ext in (".pa#", ".pa0", ".pa1", ".pa2", ".pa-surf", ".iob"):
+        pa.with_suffix(ext).write_bytes(b"fixture")
+    settings = dict(seed_iob=pa.with_suffix(".iob"), carrier_pa=pa, source=source(),
+                    max_step_s=1e-8, duration_s=8e-6, voltages_v={("B","g"): 0., ("A","g"): 40.})
+    work = tmp_path/"work"
+    work.mkdir()
+    with pytest.raises(ValueError, match="电势组"):
+        simion.flight_command(sys.executable, work, **dict(settings, voltages_v={("A","g"): 40.}))
+    simion.flight_command(sys.executable, work, **settings)
+    assert '["voltages"]={[1]=40,[2]=0}' in (work/"config.lua").read_text()
+    launch = (work/"launch.lua").read_text()
+    assert launch.index(":fast_adjust(") < launch.index(":save(domain.pa)") < launch.index("wb:save(")
+    assert "fast_adjust" not in (work/"run.lua").read_text()
+    for ext in (".pa0", ".pa1", ".pa2", ".pa-surf"):
+        copy = work/("carrier"+ext)
+        assert not copy.samefile(pa.with_suffix(ext))
+    key = simion.flight_key(sys.executable, **settings)
+    settings["voltages_v"]["A","g"] = 80.
+    assert simion.flight_key(sys.executable, **settings) != key
+    pa.with_suffix(".pa2").unlink()
+    with pytest.raises(ValueError, match="电极编号"):
+        simion.flight_command(sys.executable, work, **settings)
+
 
 def test_flight_inputs_follow_all_bytes(tmp_path):
     from msdesign.store.assets import _products
@@ -212,12 +243,12 @@ def test_flight_inputs_follow_all_bytes(tmp_path):
     (root/"field.pa-surf").write_bytes(b"fractional")
     assert set(_products(root, "prepare")) == {"field.pa", "field.pa-surf"}
     settings = dict(seed_iob=root/"one.iob",carrier_pa=root/"world.pa",
-                    source=source(),planes=[],static_terms=((root/"unit.pa",40.),))
-    paths = [root/name for name in ("one.iob","world.pa","world.pa-surf","unit.pa",
+                    source=source(),planes=[])
+    paths = [root/name for name in ("one.iob","world.pa","world.pa-surf",
                                    "region.pa0","region.pa1","region.pa2","mask.pa")]
     for path in paths:
         path.write_bytes(b"old")
-    settings.update(regions=[dict(path=paths[4],volts=[1.,2.],boundary=paths[-1])])
+    settings.update(regions=[dict(path=paths[3],volts=[1.,2.],boundary=paths[-1])])
     def key():
         return simion.flight_key(sys.executable,**settings)
     settings["origin_m"] = np.array([.123456781, 0., 0.])
@@ -236,3 +267,55 @@ def test_flight_inputs_follow_all_bytes(tmp_path):
         assert key()!=before, path
         path.write_bytes(b"old")
         assert key()==before
+
+
+def test_grid_identity_departure_and_ambiguous_contact(tmp_path):
+    from msdesign.store.assets import identity
+    from msdesign.tracing.terminal import Attribution, ParticleStatus
+
+    write_raw(tmp_path, [
+        ("birth", 1, 0, 1, 1), ("step", 1, 2, 2, 1),
+        ("step", 1, 2.001, 2, 1, -1), ("terminal", 1, 2, 2, 1, -1),
+        ("birth", 2, 0, 0, 0), ("step", 2, 2, -2, -1), ("duration", 2, 2, -2, -1),
+    ])
+    raw = tmp_path / "trajectory.csv"
+    rows = list(csv.reader(raw.read_text().splitlines()))
+    for r in rows[-2:]:
+        r[9] = "0"
+    with raw.open("w", newline="") as stream:
+        csv.writer(stream).writerows(rows)
+    labels = tmp_path / "field.pa#"
+    nodes = np.zeros((3, 3, 10), dtype="<f8")
+    nodes[1, 1, 3] = 201.
+    labels.write_bytes(struct.pack("<iidiiiiddd", -2,1,100.,10,3,3,0,1.,1.,1.)+nodes.tobytes())
+    config = dict(origin_m=[-.001]*3, duration_s=2e-6, scale=1, guard=True, native_births=True,
+                  labels=str(labels), stamp=identity(labels), owners=[
+                      [1, "A", "rod", "electrode", [.003,0,0], [.004,.002,.002]],
+                      [1, "B", "rod", "electrode", [.007,0,0], [.008,.002,.002]]])
+    data = dict(shape=[10,3,3], pitch_mm=[1]*3, ends=[[2,2,0,None,3,100,1],[1,2,1,None,2,100,1]])
+
+    def read():
+        (tmp_path/"config.lua").write_text(birth_binding(source())+"\n-- msdesign terminal "+json.dumps(config))
+        (tmp_path/"terminal.json").write_text(json.dumps(data))
+        return simion.read_flight(tmp_path, source(), ())
+
+    obs = read()
+    assert obs.end_for(17).boundary.target == ("A","rod")
+    outside = obs.end_for(83)
+    assert outside.status is ParticleStatus.ACTIVE and outside.reason is StopReason.DURATION
+    assert outside.boundary.target == ("pa","x-") and outside.boundary.time_s == pytest.approx(4e-6)
+    assert obs.with_absorbing_electrodes([("A","rod")]).end_for(17).loss == "absorbed"
+    assert obs.end_for(17).loss is None
+    with pytest.raises(ValueError):
+        transmission(source(), obs)
+    config["owners"][1][4:] = config["owners"][0][4:]
+    ambiguous = read().with_absorbing_electrodes([("A","rod")]).end_for(17)
+    assert ambiguous.boundary.basis is Attribution.AMBIGUOUS
+    assert ambiguous.boundary.target is ambiguous.loss is None
+    data["ends"][0][4] = 4
+    with pytest.raises(ValueError, match="出生时钟"):
+        read()
+    data["ends"][0][4] = 3
+    labels.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="阵列"):
+        read()

@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 
@@ -25,7 +26,11 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     p = projection
     assert p.nodes.shape == (137, 137, 484)
     assert p.origin_m == pytest.approx((-.034, -.034, -.007))
-    marker, header, *fills = p.gem.splitlines()
+    marker, header, *fills, owners = p.gem.splitlines()
+    layout = coaxial_example().layout.electrode_geometry
+    assert [(label, instance, body, kind) for label, instance, body, kind, *_ in
+            json.loads(owners.removeprefix("; msdesign owners "))] == [
+                (p.groups[key, e.group], key, e.body.name, "electrode") for key, e in layout.members]
     assert marker == "; MSDesign geometry only: oa/intermediate_grid_2, oa/exit_grid, tof/reflectron_entry_grid"
     assert header == "pa_define(137,137,484,planar,none,electrostatic,,0.5,unit=gu,surface=none)"
     nodes = np.zeros_like(p.nodes)
