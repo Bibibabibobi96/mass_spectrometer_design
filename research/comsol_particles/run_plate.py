@@ -3,11 +3,13 @@ import argparse
 from dataclasses import asdict
 from pathlib import Path
 
-from msdesign.adapters.comsol import Plate, compiled_class, batch_key, plate_run, verify_plate
+from msdesign.adapters.comsol import compiled_class, batch_key, plate_run
+from msdesign.fields.plates import Plate
+from research.comsol_particles.plate_evidence import REFERENCE_PLATE, verify_plate
 from msdesign.execution import Run
 
 
-def run_plate(run, bin_dir, cache, version, *, plate=Plate(), mesh_level=None,
+def run_plate(run, bin_dir, cache, version, *, plate=REFERENCE_PLATE, mesh_level=None,
               input_model=None, space_bytes=None):
     if (mesh_level is None) == (input_model is None):
         raise ValueError("Choose either a plate mesh level or one solved MPH.")
@@ -43,13 +45,13 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--mesh-level", type=int)
     mode.add_argument("--input-model", type=Path)
-    for name, value in asdict(Plate()).items():
+    for name, value in asdict(REFERENCE_PLATE).items():
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=value)
     parser.add_argument("--space-bytes", type=int)
     args = parser.parse_args()
     if not (args.batch / "index.sqlite").is_file():
         parser.error("Provide the existing authorized batch root.")
     print(run_plate(Run(args.batch), args.bin, args.cache, args.version,
-                    plate=Plate(**{name: getattr(args, name) for name in asdict(Plate())}),
+                    plate=Plate(**{name: getattr(args, name) for name in asdict(REFERENCE_PLATE)}),
                     mesh_level=args.mesh_level, input_model=args.input_model,
                     space_bytes=args.space_bytes))

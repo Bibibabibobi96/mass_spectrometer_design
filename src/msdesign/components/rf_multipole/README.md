@@ -5,8 +5,9 @@
 | 任务 | 需要的知识 |
 |---|---|
 | 只改圆杆尺寸或查杆心 | `CircularQuadrupole` 接收内切半径、杆半径与轴向起止位置。`rod_centers_xy_m` 给出杆心，离轴距离为两半径之和 |
-| 施加驱动或核对稳定区 | `IdealQuadrupole` 的场沿轴向不变，用 `driven_by` 施加驱动。核对相位、电压约定和稳定条件时读[四极杆](theory/quadrupole.md) |
-| 比较四、六、八极杆 | [高阶多极场](theory/higher_multipoles.md)，后两种是理论参考 |
+| 确认圆杆接线 | `balanced_mode(instance)` 给出 x 组 +1、y 组 −1 的单位响应接线。`group_drives` 在公共偏置上分别加减差分偏置和 RF。差分偏置参数与 RF 一样取单组的幅度 |
+| 施加驱动或核对稳定区 | `IdealQuadrupole` 的场沿轴向不变，用 `driven_by` 得到独立的二阶解析场。核对相位、电压约定和稳定条件时读[四极杆](theory/quadrupole.md) |
+| 比较四、六、八极杆 | [高阶多极场](theory/higher_multipoles.md)，可用 [MultipoleField](../../fields/multipole.py) 的 2、3、4 阶对照理想场。六、八极的真实端场与传输仍待验 |
 | 研究出口束质、碰撞和下游接受 | [传输与匹配](theory/transport.md) |
 
 ## 证据范围

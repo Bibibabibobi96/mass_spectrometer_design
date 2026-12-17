@@ -1,20 +1,23 @@
 """双平板静电 A/B/A。调用者提供已授权批次和单实例结构 IOB。"""
 
-from csv import DictReader
 from time import perf_counter
 
 import numpy as np
 
 from msdesign.adapters import simion
 from msdesign.adapters.simion.geometry import plate_gem
+from msdesign.adapters.simion.probes import read_field_samples
 from msdesign.analysis.beam import transmission
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.electric import AxialField
+from msdesign.fields.plates import Plate
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
+from msdesign.physics.quantities import real64
 from msdesign.tracing import trace_reference
 
+GAP_M, WIDTH_M = .01, .004
 CONVERGENCE_V = 1e-7
 DURATION_S = 20e-6
 STEP_S = 2e-9
@@ -24,36 +27,26 @@ PLANES = (ObservationPlane.axial("entrance", 0.002), ObservationPlane.axial("exi
 
 def prepare(run, *, namespace="static-aba", pitch_m=.00025, executable_identity=None):
     """固定项与单位响应有独立代次；输入改变时返回新代。"""
-    gem = plate_gem(pitch_m=pitch_m, width_m=.004, gap_m=.01, backing_m=.001)
+    gem = plate_gem(pitch_m=pitch_m, width_m=WIDTH_M, gap_m=GAP_M, backing_m=.001)
     binary = executable_identity or run.fingerprint(run.simion)
     fields = []
-    for label, voltages in (("fixed", {1: 0.0, 2: 0.0}), ("unit", {1: 1.0, 2: 0.0})):
+    for label, lower_v in (("fixed", 0.), ("unit", 1.)):
+        voltages = {("plates", "lower"): lower_v, ("plates", "upper"): 0.}
         fields.append(prepare_basis(gem, voltages, solver=simion, run=run,
                                     convergence=CONVERGENCE_V, namespace=f"{namespace}/plate/{label}",
                                     executable_identity=binary))
     return tuple(fields)
 
 
-def _samples(path):
-    with path.open(newline="") as stream:
-        return [{name: float(value) for name, value in row.items()} for row in DictReader(stream)]
-
-
 def _against_reference(source, observation, path, voltage, duration_s=DURATION_S):
-    rows = _samples(path / "field_samples.csv")
-    if len(rows) != len(SAMPLE_POINTS_M):
-        raise AssertionError("静态场采样数不符")
-    xyz_mm = np.array([[row[f"{axis}_mm"] for axis in "xyz"] for row in rows])
-    np.testing.assert_allclose(xyz_mm*1e-3, SAMPLE_POINTS_M, atol=1e-14, rtol=0)
-    expected_v = voltage*(1-xyz_mm[:, 2]/10)
-    actual_v = np.array([row["potential_v"] for row in rows])
-    actual_field = np.array([[row[f"e{axis}_v_mm"] for axis in "xyz"] for row in rows])*1000
-    expected_field = np.broadcast_to([0, 0, voltage/0.01], actual_field.shape)
+    actual_v, actual_field = read_field_samples(path, SAMPLE_POINTS_M)
+    expected_v, field_vector = Plate(GAP_M, WIDTH_M, voltage, 0.).reference(SAMPLE_POINTS_M, axis=2)
+    expected_field = np.broadcast_to(field_vector, actual_field.shape)
     # 单位解的 Refine 收敛电压 1e-7 V，0.25 mm 网格。
     # 线性解析解无物理离散曲率；为多网格残差和梯度除以步长预留误差。
     np.testing.assert_allclose(actual_v, expected_v, atol=2e-3, rtol=0)
     np.testing.assert_allclose(actual_field, expected_field, atol=10.0, rtol=0)
-    field = AxialField([0.0, 0.01], [voltage / 0.01])
+    field = AxialField([0., GAP_M], [field_vector[2]])
     timing_errors, velocity_errors = [], []
     for plane in observation.planes:
         obs = observation.select(plane=plane, direction=1)
@@ -81,8 +74,8 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
     """Run only the requested voltages. Independent A and comparisons are opt-in."""
     if not np.isfinite(pitch_m) or pitch_m <= 0:
         raise ValueError("格距须为有限正值")
-    voltages = tuple(map(float, voltages_v))
-    if not voltages or not np.isfinite(voltages).all():
+    voltages = tuple(map(real64, voltages_v))
+    if not voltages:
         raise ValueError("需要有限的电压")
     started = perf_counter()
     binary = run.fingerprint(run.simion)

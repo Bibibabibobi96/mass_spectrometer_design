@@ -1,12 +1,27 @@
 """各局部窗按输入优先级选取，最后一项须为父域。"""
 
+import numpy as np
+
+from ...physics.quantities import array64
 from .inputs import _resource, _wire, _write
+
+
+def response_settings_v(weights, *, settings_v=None):
+    """Fast-adjust settings for a family of 10 kV-normalized full responses."""
+    weights = array64(weights)
+    if weights.ndim != 1 or len(weights) < 2:
+        raise ValueError("响应族须有基线和端点")
+    mapped = array64(10000.*weights)
+    if settings_v is not None:
+        supplied = array64(settings_v)
+        if supplied.shape != mapped.shape or not np.allclose(mapped, supplied, rtol=0, atol=1e-8):
+            raise ValueError("native response settings disagree with electrode voltages")
+    return tuple(map(float, mapped))
 
 
 def potential_block(path, center_zyx, radius):
     """只读 SIMION -2 三维 x 对称 PA，返回等距真空子域。"""
     import struct
-    import numpy as np
 
     with path.open("rb") as stream:
         mode, symmetry, maximum, nx, ny, nz, flags, dx, dy, dz = struct.unpack(

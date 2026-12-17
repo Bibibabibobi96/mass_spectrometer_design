@@ -9,7 +9,7 @@ from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof impor
     ordered_arrivals,
 )
 from msdesign.components.ion_processor import (
-    electrode_voltages_v, functional_checks, occupancy_trigger, outcomes, region,
+    electrode_drives, functional_checks, occupancy_trigger, outcomes, region,
 )
 from msdesign.geometry.shapes import ObservationPlane, check_connection
 from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
@@ -28,15 +28,22 @@ def test_ip_quench_uses_the_same_clock_for_scalar_types():
                                   rf_quench_delay_cycles=1),
                     clock=dict(epoch_us=0, rf_phase_rad=0),
                     schedule=dict(capture_end_us=0, transfer_end_us=1, lift_end_us=2))
-    point = dict(hp_transfer_offset_v=0, capture_lp_offset_v=0, lift_v=10, guide_offset_v=0,
+    point = dict(capture_hp_offset_v=8, hp_aux_capture_relative_v=3, hp_transfer_offset_v=0, capture_lp_offset_v=0, lift_v=10, guide_offset_v=0,
                  extraction_pull_relative_v=-300, extraction_push_relative_v=300,
                  hp_aux_transfer_relative_v=0, lp_outer_relative_v=0, lp_inner_relative_v=0,
                  entrance_lens_v=0, end_lens_relative_v=0, extraction_shield_relative_v=0)
     t = np.float32(2e-6)
-    before = electrode_voltages_v(baseline, point, t, quench_s=1e-6)
-    np.testing.assert_array_equal(before, electrode_voltages_v(baseline, point, float(t), quench_s=1e-6))
-    assert before[4] == pytest.approx(10.)
-    assert electrode_voltages_v(baseline, point, 2e-6, quench_s=1e-6)[4] == -290.
+    table, pulse = electrode_drives(baseline, point, instance="trap", quench_s=1e-6)
+    assert pulse == 2e-6
+    before = table.voltages_v(t)
+    assert before == table.voltages_v(float(t))
+    assert before["trap", "E05"] == pytest.approx(10.)
+    assert before["trap", "E07"] == pytest.approx(-40.)
+    assert table.voltages_v(pulse)["trap", "E05"] == table.voltages_v(pulse)["trap", "E07"] == -290.
+    assert table.voltages_v(1.25e-6)["trap", "E10"] == pytest.approx(1.5625)
+    assert table.voltages_v(-1e-6)["trap", "E09"] == 11.
+    control, time = electrode_drives(baseline, point, instance="trap", quench_s=None)
+    assert time is None and control.voltages_v(pulse)["trap", "E05"] == pytest.approx(60.)
 
 
 def test_original_and_conditional_denominators():

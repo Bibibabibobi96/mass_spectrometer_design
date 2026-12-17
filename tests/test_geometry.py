@@ -176,13 +176,16 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
         placed.require_field_support()
 
 
-def test_direct_geometry_has_no_dependency_on_instrument_packages(tmp_path):
+def test_direct_geometry_and_field_have_no_dependency_on_instrument_packages(tmp_path):
     import subprocess
     import sys
     program = """
 import sys
 for package in ('msdesign.components', 'msdesign.assemblies', 'research', 'cadquery', 'msdesign.adapters.cadquery'):
     sys.modules[package] = None
+from msdesign.fields.drive import DriveTable, PulseDrive, StaticDrive
+from msdesign.fields.response import GridDomain, ResponseBasis
+from msdesign.fields.multipole import MultipoleField
 from msdesign.geometry.curves import Polynomial
 edge = Polynomial((.0005, 0., 125.), -.002, .002).as_bspline()
 import numpy as np
@@ -196,6 +199,10 @@ from msdesign.adapters.simion.geometry import native_gem
 from msdesign.adapters.simion.grid import project_grid
 from math import cos, sin, pi
 for count in (4, 6, 12):
+    order = count//2
+    ideal = MultipoleField(order, .01, 0., .01, StaticDrive(10.))
+    assert ideal.potential_v([.005,0.,0.], 0.) == 10*.5**order
+    assert ideal.sample([.005,0.,0.], 0.).electric_v_m[0] == -1000*order*.5**(order-1)
     shape = Cylinder(.001, .01)
     electrodes = []
     for i in range(count):
@@ -206,7 +213,15 @@ for count in (4, 6, 12):
     geometry = ElectrodeSet.local("experiment",electrodes)
     params,_ = projection(geometry)
     gem,groups = native_gem(geometry, surface="none",pitch_m=.0005,extent_m=(.05,.05,.02))
-    raster = project_grid(geometry)
+    a, b = ("experiment", "0"), ("experiment", "1")
+    table = DriveTable({b: StaticDrive(1), a: PulseDrive(4., 1., 2.)})
+    raster = project_grid(geometry, drives=table, ideal_grids=())
+    from msdesign.adapters.simion.geometry import numbered_voltages
+    assert numbered_voltages(groups, raster.drives.voltages_v(1.)) == {groups[a]: 4., groups[b]: 1.}
+    unit = np.ones((2,2,2,3))
+    domain = GridDomain("free", ([0.,1.],)*3, unit*0, {a:unit, b:-unit})
+    sample = ResponseBasis((domain,)).driven_by(table).sample((.5,.5,.5),1.)
+    assert np.allclose(sample.electric_v_m, 3.)
     assert params["bodies"] == gem.count("cylinder3d(") == len(raster.node_counts) == count
     assert len(groups) == 2 and groups == raster.groups
     assert "cylinder3d(30,20,3,36,20,11,1)" in gem

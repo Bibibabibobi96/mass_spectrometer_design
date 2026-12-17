@@ -63,25 +63,29 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
 
 def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
     p = projection
-    pulse, = p.pulses
-    assert (pulse.start_s, pulse.stop_s) == (2e-6, 12e-6)
-    repeller = p.groups["oa", "repeller"]
-    ring = p.groups["oa", "intermediate_grid_1"]
-    back = p.groups["tof", "reflectron_backplate"]
+    _, windows = p.drives.rectangular_basis()
+    (start, stop), = windows
+    assert (start, stop) == (2e-6, 12e-6)
+    repeller = "oa", "repeller"
+    ring = "oa", "intermediate_grid_1"
+    back = "tof", "reflectron_backplate"
     _, source = demonstration()
-    for elapsed in pulse.start_s - source.time_s:
+    for elapsed in start - source.time_s:
         for birth in source.time_s:
             time = birth + elapsed
-            expected = 1 if pulse.start_s <= time < pulse.stop_s else 0
-            volts = p.voltages_at(time)
+            expected = 1 if start <= time < stop else 0
+            volts = p.drives.voltages_v(time)
             assert (volts[repeller], volts[ring], volts[back]) == (100*expected, 70*expected, 200)
-    assert p.voltages_at(np.nextafter(pulse.start_s, -np.inf))[repeller] == 0
-    assert p.voltages_at(pulse.start_s)[repeller] == 100
-    assert p.voltages_at(np.nextafter(pulse.stop_s, -np.inf))[repeller] == 100
-    assert p.voltages_at(pulse.stop_s)[repeller] == 0
+    assert p.drives.voltages_v(np.nextafter(start, -np.inf))[repeller] == 0
+    assert p.drives.voltages_v(np.float32(start))[repeller] == 0
+    assert p.drives.voltages_v(start)[repeller] == 100
+    with pytest.raises(ValueError):
+        p.drives.voltages_v(True)
+    assert p.drives.voltages_v(np.nextafter(stop, -np.inf))[repeller] == 100
+    assert p.drives.voltages_v(stop)[repeller] == 0
     for gem in (p, p.gem):
         with pytest.raises(ValueError, match="oa/intermediate_grid_2"):
-            prepare_command(sys.executable, tmp_path, gem, electrode_voltages=pulse.voltages_v)
+            prepare_command(sys.executable, tmp_path, gem, electrode_voltages=windows[start, stop])
     assert not list(tmp_path.iterdir())
 
 
@@ -92,12 +96,13 @@ def test_explicit_ideal_grids_include_ground_and_shared_metal_group(volts, tmp_p
     grids = instrument.ideal_grids
     p.require_field_support()
     assert len(p.grid_counts) == 4 and not p.unsupported_groups
-    missing = p.baseline_v.copy()
-    del missing[p.groups["oa", "exit_grid"]]
+    baseline, _ = p.drives.rectangular_basis()
+    missing = baseline.copy()
+    del missing["oa", "exit_grid"]
     with pytest.raises(ValueError, match="零伏"):
         prepare_command(sys.executable, tmp_path, p, electrode_voltages=missing)
     assert not list(tmp_path.iterdir())
-    prepare_command(sys.executable, tmp_path, p, electrode_voltages=p.baseline_v)
+    prepare_command(sys.executable, tmp_path, p, electrode_voltages=baseline)
     assert (tmp_path/"geometry.gem").read_text() == p.gem
     assert "0.5,0.5,0.25,unit=gu,surface=none" in p.gem
     for grid in grids:
@@ -144,8 +149,10 @@ def test_changed_grid_voltage_and_pitch(projection):
     instrument, source = demonstration(potentials_v=(100., 70., 70., 0.))
     changed = project(instrument)
     assert changed.gem == projection.gem
-    assert changed.baseline_v == projection.baseline_v
-    assert changed.pulses == projection.pulses
+    # The unprojected grid still has distinct scientific conditions.
+    assert changed.drives != projection.drives
+    for key in projection.groups:
+        assert changed.drives.channels[key] == projection.drives.channels[key]
     with pytest.raises(ValueError, match="oa/intermediate_grid_2"):
         changed.require_field_support()
 

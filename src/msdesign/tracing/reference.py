@@ -2,7 +2,9 @@
 
 import numpy as np
 
+from ..fields.drive import RFDrive
 from ..fields.electric import AxialField
+from ..fields.multipole import MultipoleField
 from ..geometry.shapes import ObservationPlane
 from ..physics.quantities import integer, real64
 from .axial_boundary import launch_zone
@@ -116,12 +118,13 @@ def trace_reference(source, *, field, plane_z_m, direction, duration_s=None, sto
 
 
 def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32):
-    """以理想四极的固定横向孔径为损失界，追踪首次沿 +z 进入有效出口。"""
+    """以理想多极的固定横向孔径为损失界，追踪首次沿 +z 进入有效出口。"""
     from scipy.integrate import solve_ivp
 
-    geometry = field.geometry
-    if not geometry.z_min_m < plane.z_m <= geometry.z_max_m:
-        raise ValueError("参考四极出口须为理想域内沿 z 的观测面")
+    if type(field) is not MultipoleField or type(field.drive) is not RFDrive or field.breaks_s:
+        raise ValueError("射频参考积分只支持连续单频多极场")
+    if not field.z_min_m < plane.z_m <= field.z_max_m:
+        raise ValueError("参考多极出口须为理想域内沿 z 的观测面")
     duration_s = real64(duration_s)
     steps_per_period = integer(steps_per_period)
     if duration_s <= 0 or steps_per_period < 4:
@@ -140,14 +143,14 @@ def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32)
     for particle_id, time, position, velocity in zip(
         source.particle_id, source.time_s, source.position_m, source.velocity_m_s, strict=True
     ):
-        if not geometry.z_min_m <= position[2] < plane.z_m:
+        if not field.z_min_m <= position[2] < plane.z_m:
             terminal.append(TerminalReason.DOMAIN_EXIT)
             continue
         if field.clearance_m(position) <= 0:
             terminal.append(TerminalReason.LOST)
             continue
         if velocity[2] <= 0:
-            raise ValueError("参考四极追踪仅支持沿 +z 注入")
+            raise ValueError("参考多极追踪仅支持沿 +z 注入")
 
         def derivative(elapsed_s, state):
             acceleration = charge_to_mass * field.electric_v_m(state[:3], time + elapsed_s)
@@ -159,7 +162,7 @@ def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32)
             rtol=2e-10, atol=(1e-13, 1e-13, 1e-13, 1e-7, 1e-7, 1e-7),
         )
         if not result.success:
-            raise RuntimeError(f"理想四极 DOP853 追踪失败：{result.message}")
+            raise RuntimeError(f"理想多极 DOP853 追踪失败：{result.message}")
         if result.t_events[0].size:
             state = result.y_events[0][0]
             state[2] = plane.z_m
@@ -178,4 +181,4 @@ def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32)
     count = len(times)
     return Observation((plane,), (1,), True, particle_ids, times, positions, velocities,
                        [0] * count, [1] * count, [1] * count, terminal,
-                       method="ideal quadrupole DOP853 event", source=source)
+                       method="ideal multipole DOP853 event", source=source)

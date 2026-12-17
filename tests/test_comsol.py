@@ -6,13 +6,13 @@ from pathlib import Path
 import pytest
 
 from msdesign.adapters.comsol import (
-    Plate,
     compile_command,
     particle_read,
     plate_run,
     read_particles,
-    verify_plate,
 )
+from msdesign.fields.plates import Plate
+from research.comsol_particles.plate_evidence import REFERENCE_PLATE, verify_plate
 
 
 def test_compile_reuse_and_read_only_staging(tmp_path):
@@ -44,7 +44,7 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     (plan.cwd / "input.mph").write_bytes(b"modified")
     assert solved.read_bytes() == b"original"
 
-    run = plate_run(bin_dir, bytecode, tmp_path / "plate", mesh_level=7)
+    run = plate_run(bin_dir, bytecode, tmp_path / "plate", plate=REFERENCE_PLATE, mesh_level=7)
     assert run.model == run.cwd / "plate.mph"
     assert "-study" not in run.argv
     assert "operation=plate-solve" in (run.cwd / "input.properties").read_text()
@@ -54,6 +54,8 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
 
 
 def test_plate_field_sign_and_reference(tmp_path):
+    with pytest.raises(ValueError):
+        Plate(.01, .02, True, 0.)
     path = tmp_path / "plate.csv"
     (tmp_path / "plate-info.csv").write_text(
         "length_unit,xmin,xmax,ymin,ymax,zmin,zmax,left_face,right_face,tetrahedra,mesh_level,left_v,right_v\n"
@@ -66,12 +68,12 @@ def test_plate_field_sign_and_reference(tmp_path):
         "0.008,0.014,0.006,80,-10000,0,0\n"
     )
     path.write_text(header + rows)
-    check = verify_plate(path, Plate(left_v=0, right_v=100))
+    check = verify_plate(path, replace(REFERENCE_PLATE, left_v=0, right_v=100))
     assert check.max_field_error_v_m == 0
     assert check.max_potential_error_v == 0
     path.write_text(header + rows.replace("-10000", "10000"))
     with pytest.raises(ValueError, match="超差"):
-        verify_plate(path, Plate(left_v=0, right_v=100))
+        verify_plate(path, replace(REFERENCE_PLATE, left_v=0, right_v=100))
 
 
 def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
@@ -306,13 +308,15 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
             return hashlib.sha256(path.read_bytes()).hexdigest()
 
     run = Run()
-    plate = Plate(gap_m=.012, left_v=87)
+    plate = replace(REFERENCE_PLATE, gap_m=.012, left_v=87)
     for spec, mesh in [(plate, 7), (replace(plate, gap_m=.013), 7),
                        (replace(plate, left_v=88), 7), (plate, 8)]:
         study.run_plate(run, tmp_path, tmp_path, "6.4", plate=spec, mesh_level=mesh, space_bytes=1)
     assert len({key for _, key, _ in calls}) == 4
     assert "gap_m=0.012\n" in calls[0][2]
-    assert "left_v=87\n" in calls[0][2]
+    assert "left_v=87.0\n" in calls[0][2]
+    study.run_plate(run, tmp_path, tmp_path, "6.4", plate=replace(plate, left_v=87.), mesh_level=7, space_bytes=1)
+    assert calls[-1][1:] == calls[0][1:]
     model = tmp_path / "solved.mph"
     model.write_bytes(b"synthetic model")
     study.run_plate(run, tmp_path, tmp_path, "6.4", plate=plate, input_model=model)

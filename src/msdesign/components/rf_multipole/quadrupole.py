@@ -1,15 +1,16 @@
 """四极圆杆几何与独立的理想双曲四极空间响应。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ...fields.drive import RFDrive
+from ...fields.drive import DriveTable, RFDrive, StaticDrive, SumDrive
+from ...fields.multipole import MultipoleField
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder
 from ...geometry.shapes import ObservationPlane
-from ...physics.quantities import real64, vector
+from ...physics.quantities import real64
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,19 @@ class CircularQuadrupole:
         return tuple(Electrode(Body(name, rod, Placement(translation_m=(*xy, self.rod_z_min_m))), group)
                      for name, group, xy in zip(names, ("x", "x", "y", "y"), self.rod_centers_xy_m, strict=True))
 
+    def balanced_mode(self, instance):
+        """One volt of the differential mode means +1 V on x and −1 V on y."""
+        return {(instance, "x"): 1, (instance, "y"): -1}
+
+    def group_drives(self, instance, rf, *, common_v=0., differential_v=0.):
+        if type(rf) is not RFDrive:
+            raise ValueError("四极杆须明确指定射频驱动")
+        common, differential = real64(common_v), real64(differential_v)
+        return DriveTable({
+            key: SumDrive((StaticDrive(common+sign*differential), replace(rf, polarity=sign*rf.polarity)))
+            for key, sign in self.balanced_mode(instance).items()
+        })
+
     @property
     def planes(self):
         return (ObservationPlane.axial("entrance", self.rod_z_min_m, radius_m=self.inscribed_radius_m),
@@ -62,27 +76,4 @@ class IdealQuadrupole:
             raise ValueError("理想四极须有有限正孔径和非空轴向区间")
 
     def driven_by(self, drive: RFDrive):
-        return DrivenQuadrupole(self, drive)
-
-
-@dataclass(frozen=True)
-class DrivenQuadrupole:
-    geometry: IdealQuadrupole
-    drive: RFDrive
-
-    def __post_init__(self):
-        if not isinstance(self.geometry, IdealQuadrupole) or not isinstance(self.drive, RFDrive):
-            raise ValueError("理想四极模型需要孔径几何和 RF 驱动")
-
-    def potential_v(self, position_m, time_s):
-        x, y, _ = vector(position_m, 3)
-        return self.drive.voltage_v(time_s) * (x * x - y * y) / self.geometry.inscribed_radius_m**2
-
-    def electric_v_m(self, position_m, time_s):
-        x, y, _ = vector(position_m, 3)
-        scale = 2 * self.drive.voltage_v(time_s) / self.geometry.inscribed_radius_m**2
-        return np.array([-scale * x, scale * y, 0.0])
-
-    def clearance_m(self, position_m):
-        x, y, _ = vector(position_m, 3)
-        return self.geometry.inscribed_radius_m - np.hypot(x, y)
+        return MultipoleField(2, self.inscribed_radius_m, self.z_min_m, self.z_max_m, drive)

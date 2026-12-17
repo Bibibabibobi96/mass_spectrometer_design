@@ -1,24 +1,18 @@
 """Rasterize placed electrodes on a Cartesian lattice, with optional drive bindings."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import ceil, floor, prod
 from operator import index
 
 import numpy as np
 
-from ...fields.drive import PulseDrive, StaticDrive
+from ...fields.drive import Channel, DriveTable
 from ...geometry.electrodes import grid_members, members
 from ...geometry.solids import bore, inside, local_xyz
-from ...physics.quantities import real64, vector
+from ...physics.quantities import immutable, real64, vector
 from .geometry import StlProjection, group_numbers
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
-
-
-@dataclass(frozen=True)
-class PulseResponse:
-    start_s: float
-    stop_s: float
-    voltages_v: dict
 
 
 @dataclass(frozen=True)
@@ -27,33 +21,21 @@ class GridProjection:
     origin_m: tuple
     pitch_m: tuple
     nodes: np.ndarray
-    groups: dict
+    groups: Mapping[Channel, int]
     node_counts: dict
     open_bores: dict
-    baseline_v: dict
-    pulses: tuple
+    drives: DriveTable | None
     grid_counts: dict
     ideal_groups: tuple
     unsupported_groups: tuple
 
     def require_field_support(self):
         """Reject field or flight preparation when active electrical groups are absent."""
-        if not self.baseline_v:
+        if self.drives is None:
             raise ValueError("geometry-only projection has no drive bindings")
         if self.unsupported_groups:
             missing = ", ".join(f"{instance}/{group}" for instance, group in self.unsupported_groups)
             raise ValueError(f"SIMION has no electrical boundary for: {missing}")
-
-    def voltages_at(self, experiment_time_s):
-        """Return electrode volts on the half-open absolute pulse intervals."""
-        if not np.isfinite(experiment_time_s):
-            raise ValueError("experiment time must be finite")
-        voltages = self.baseline_v.copy()
-        for pulse in self.pulses:
-            if pulse.start_s <= experiment_time_s < pulse.stop_s:
-                for group, delta in pulse.voltages_v.items():
-                    voltages[group] += delta
-        return voltages
 
 
 def _node_gem(nodes, pitch_m):
@@ -136,18 +118,13 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
             raise ValueError(f"{name}/{electrode.body.name} 无法直接离散到 SIMION 网格，{error}") from error
     grids = grid_members(() if ideal_grids is None else ideal_grids)
     groups = group_numbers(bodies, grids)
-    if drives is None:
-        drives = {}
-    elif not groups.keys() <= drives.keys():
-        raise ValueError("every solid electrode needs a voltage group")
-    for key, drive in drives.items():
-        if type(key) is not tuple or len(key) != 2 or any(type(v) is not str or not v.strip() for v in key):
-            raise ValueError("each drive needs an instance name and a local group")
-        if type(drive) not in (StaticDrive, PulseDrive):
-            raise ValueError("SIMION accepts static and rectangular electrode drives")
-    unsupported = tuple(group for group in drives if group not in groups)
-    if drives and ideal_grids is None and not unsupported:
-        raise ValueError("须显式声明理想栅，确认无栅时用 ideal_grids=()")
+    unsupported = ()
+    if drives is not None:
+        if type(drives) is not DriveTable or not groups.keys() <= drives.channels.keys():
+            raise ValueError("每个电极须在驱动表中指定电压")
+        unsupported = tuple(k for k in drives.channels if k not in groups)
+        if ideal_grids is None and not unsupported:
+            raise ValueError("须显式声明理想栅，确认无栅时用 ideal_grids=()")
     ideal_groups = tuple(dict.fromkeys((g.plane.instance, g.group) for g in grids))
 
     boxes = [(lo, hi) for _, _, lo, hi in bodies] + [g.bounds_m for g in grids]
@@ -201,27 +178,15 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
 
     grid_counts = {g.plane.key: _place_grid(nodes, g, groups[g.plane.instance, g.group], origin, pitch_m)
                    for g in grids}
-    baseline, intervals = {}, {}
-    for group, label in groups.items() if drives else ():
-        drive = drives[group]
-        if isinstance(drive, StaticDrive):
-            baseline[label] = float(drive.amplitude_v)
-        elif isinstance(drive, PulseDrive):
-            baseline[label] = float(drive.bias_v)
-            if drive.amplitude_v:
-                intervals.setdefault((drive.start_s, drive.stop_s), {})[label] = float(drive.amplitude_v)
-    pulses = tuple(PulseResponse(*interval, dict.fromkeys(baseline, 0.) | entries)
-                   for interval, entries in sorted(intervals.items()))
-    nodes.setflags(write=False)
     gem = _node_gem(nodes, pitch_m)
     if not drives:
         gem = f"{_GEOMETRY_ONLY_PREFIX}missing drives\n{gem}"
     elif unsupported:
         missing = ", ".join(f"{instance}/{group}" for instance, group in unsupported)
         gem = f"{_GEOMETRY_ONLY_PREFIX}{missing}\n{gem}"
-    return GridProjection(gem, tuple(map(float, origin)), pitch_m, nodes,
-                        groups, node_counts, open_bores, baseline, pulses,
-                        grid_counts, ideal_groups, unsupported)
+    return GridProjection(gem, tuple(map(float, origin)), pitch_m, immutable(nodes),
+                          groups, node_counts, open_bores, drives,
+                          grid_counts, ideal_groups, unsupported)
 
 
 def _array_spec(projection):

@@ -7,8 +7,8 @@ from types import MappingProxyType
 
 import numpy as np
 
-from ...fields.drive import StaticDrive
-from ...fields.electric import AxialField
+from ...fields.drive import PulseDrive, StaticDrive
+from ...fields.electric import AxialField, AxialVoltages
 from ...geometry.electrodes import Electrode, IdealGrid
 from ...geometry.solids import bore
 from ...geometry.shapes import ObservationPlane
@@ -39,11 +39,11 @@ def two_zone_field(*, gaps_m, potentials_v, drift_m):
     if min(first, second) <= 0 or drift_m < 0:
         raise ValueError("电势须有限，加速间距须为正，漂移距离须为非负")
     edges = [0.0, first, first + second]
-    field = [(left - middle) / first, (middle - right) / second]
+    volts = [left, middle, right]
     if drift_m > 0:
         edges.append(first + second + drift_m)
-        field.append(0.0)
-    return AxialField(edges, field)
+        volts.append(right)
+    return AxialField.from_potentials(edges, volts)
 
 
 @dataclass(frozen=True)
@@ -79,22 +79,34 @@ class ThreeZone:
         return tuple(IdealGrid(plane, plane.name) for plane in self.planes[1:])
 
     @cached_property
+    def edges_m(self):
+        return tuple(p.z_m for p in self.planes)
+
+    @cached_property
     def field(self) -> AxialField:
-        edges = [p.z_m for p in self.planes]
         values = [self.potentials_v[name] for name in _ZONE_GROUPS]
-        return AxialField(edges, -np.diff(values) / np.diff(edges))
+        return AxialField.from_potentials(self.edges_m, values)
 
     def trace(self, source, *, tracer, stop_s, drives=None):
-        return tracer(source, self.field, planes=self.planes, stop_s=stop_s,
-                      voltage_drives=self.voltage_drives(drives))
+        field = AxialVoltages(self.edges_m, self.voltage_drives(drives)) if drives else self.field
+        return tracer(source, field, planes=self.planes, stop_s=stop_s)
 
-    def voltage_drives(self, drives=None):
-        drives = drives or {}
+    def require_drives(self, drives):
+        if not drives.keys() <= self.potentials_v.keys() or any(
+            type(d) not in (StaticDrive, PulseDrive) for d in drives.values()
+        ):
+            raise ValueError("须为已有 OA 电势组指定静态或脉冲驱动")
+
+    def group_drives(self, drives):
+        self.require_drives(drives)
+        return {k: drives[k] if k in drives else StaticDrive(v) for k, v in self.potentials_v.items()}
+
+    def voltage_drives(self, drives):
         unsupported = set(drives) - set(_ZONE_GROUPS)
         if unsupported:
             raise ValueError(f"三区解析场未绑定 OA 驱动组：{', '.join(sorted(unsupported))}")
-        return tuple(drives[name] if name in drives else StaticDrive(self.potentials_v[name])
-                     for name in _ZONE_GROUPS)
+        groups = self.group_drives(drives)
+        return tuple(groups[k] for k in _ZONE_GROUPS)
 
 
 def three_zone(*, edges_m, potentials_v, electrodes=(), required_bores=(), center_m=(0., 0.), half_width_m=None,

@@ -6,8 +6,7 @@ from sys import float_info
 
 import numpy as np
 
-from ..fields.drive import PulseDrive, StaticDrive
-from ..fields.electric import AxialField
+from ..fields.electric import AxialField, AxialVoltages
 from ..physics.quantities import boolean, integer, real64
 from .axial_boundary import launch_zone
 from .observations import Observation, resolve_plane_index
@@ -42,21 +41,17 @@ class AxialTrace:
     turns: tuple
     terminal: tuple
     event_segments: tuple[tuple[int, int], ...]
-    field: AxialField
-    voltage_drives: tuple[StaticDrive | PulseDrive, ...]
+    field: AxialField | AxialVoltages
     stop_s: float
     backplate: bool
     stop_key: tuple[int, int] | None
 
-    def require_conditions(self, field, *, planes, voltage_drives, stop_s, backplate, stop_on):
+    def require_conditions(self, field, *, planes, stop_s, backplate, stop_on):
         """Compare the actual propagation inputs, without reading any trajectory points."""
         if self.stop_s != real64(stop_s):
             raise ValueError("轴向追踪的实验截止时刻不符")
-        if self.voltage_drives != voltage_drives:
-            raise ValueError("轴向追踪的电压驱动不符")
-        if (not np.array_equal(self.field.edges_m, field.edges_m)
-                or not np.array_equal(self.field.ez_v_m, field.ez_v_m)):
-            raise ValueError("轴向追踪的场段或电场不符")
+        if self.field != field:
+            raise ValueError("轴向追踪的场段、电场或电压驱动不符")
         if (self.observation.planes != planes or self.backplate != boolean(backplate)
                 or self.stop_key != _stop_key(planes, stop_on)):
             raise ValueError("轴向追踪的观测面或停止条件不符")
@@ -87,8 +82,7 @@ def _cross_time(z, target, velocity, acceleration):
     return (2*dz/denominator if denominator else inf), speed
 
 
-def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate=False,
-                stop_on=None):
+def trace_axial(source, field, *, planes, stop_s, backplate=False, stop_on=None):
     """Exact axial segments with ballistic transverse motion and exclusive birth-plane events.
 
     stop_s is an absolute experiment cutoff. An optional (plane, direction) pair
@@ -103,18 +97,14 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
     if any(p.normal != (0., 0., 1.) for p in planes):
         raise ValueError("轴向解析参考仅支持法向为 z 的观测面")
     stop_key = _stop_key(planes, stop_on)
-    drives = tuple(voltage_drives or ())
-    if len(drives) > len(field.edges_m) or any(not isinstance(d, (StaticDrive, PulseDrive)) for d in drives):
-        raise ValueError("仅支持逐面静态或矩形脉冲驱动")
+    if type(field) not in (AxialField, AxialVoltages):
+        raise ValueError("轴向解析追踪须使用时空分段常量场")
     edges = field.edges_m
-    breaks = sorted({t for d in drives if isinstance(d, PulseDrive) for t in (d.start_s, d.stop_s)})
+    breaks = field.breaks_s
     q_m = source.species.charge_to_mass_c_kg
 
     def acceleration_at(zone, time_s):
-        if zone + 1 >= len(drives):
-            return field.ez_v_m[zone] * q_m
-        voltage = drives[zone].voltage_v(time_s) - drives[zone+1].voltage_v(time_s)
-        return voltage * (q_m / (edges[zone+1] - edges[zone]))
+        return field.ez_at(zone, time_s) * q_m
 
     rows, segments, terminals, turns = [], [], [], []
     reasons = []
@@ -217,4 +207,4 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
     observation = Observation(planes, (-1, 1), True, *columns, tuple(reasons),
                               method="exact_piecewise_axial", source=source)
     return AxialTrace(observation, tuple(segments), tuple(turns), tuple(terminals), tuple(event_segments),
-                      field=field, voltage_drives=drives, stop_s=stop_s, backplate=backplate, stop_key=stop_key)
+                      field=field, stop_s=stop_s, backplate=backplate, stop_key=stop_key)

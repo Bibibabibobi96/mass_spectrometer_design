@@ -1,12 +1,37 @@
 """Verify two existing COMSOL plate solves and their independent cold reads."""
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 from pathlib import Path
 
-from msdesign.adapters.comsol import Plate, verify_plate
+import numpy as np
+
+from msdesign.adapters.comsol import read_plate
+from msdesign.fields.plates import Plate
 from msdesign.store.assets import asset
+
+
+REFERENCE_PLATE = Plate(.01, .02, 100., 0.)
+
+
+@dataclass(frozen=True)
+class PlateCheck:
+    mesh_level: int
+    tetrahedra: int
+    max_potential_error_v: float
+    max_field_error_v_m: float
+
+
+def verify_plate(path, plate):
+    level, elements, rows = read_plate(path, plate)
+    data = np.asarray(rows)
+    potential, field = plate.reference(data[:, :3], axis=0)
+    dv = float(np.max(abs(data[:, 3]-potential)))
+    de = float(np.max(abs(data[:, 4:]-field)))
+    if dv > 1e-8 or de > 1e-5:
+        raise ValueError(f"平行板偏差超差，电势 {dv:g} V，场 {de:g} V/m")
+    return PlateCheck(level, elements, dv, de)
 
 
 def _digest(path):
@@ -14,7 +39,7 @@ def _digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def audit_pair(solve, reopen, *, plate=Plate()):
+def audit_pair(solve, reopen, *, plate=REFERENCE_PLATE):
     if solve.resolve() == reopen.resolve():
         raise ValueError("The solve and cold read require distinct directories.")
     for directory, starts, mode in ((solve, 1, "plate-solve"), (reopen, 0, "plate-read")):

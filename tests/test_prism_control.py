@@ -3,6 +3,7 @@ import sys
 
 import pytest
 
+from msdesign.adapters.simion.regional import response_settings_v
 from msdesign.components.multi_reflection_tof import prism
 from msdesign.compute.multi_reflection_tof import tune_prism
 from msdesign.execution import Run
@@ -43,16 +44,18 @@ def test_response_mapping_checks_physical_electrodes_and_polarity():
     basis = dict(phase="steady", axes=["15", "16"], voltages=[base, axis1, axis2])
     pair = 215.25287172805082, -201.58302392270267
     settings = [-76957.14716796936, 76264.3586402541, 10692.78852771527]
-    assert prism.prism_response_settings(
-        basis, pair, reference_charge_state=1, settings_v=settings) == pytest.approx(settings)
+    def weights(values):
+        return prism.prism_response_weights(basis, values, reference_charge_state=1)
+
+    assert sum(weights(pair)) == pytest.approx(1.)
+    assert response_settings_v(weights(pair), settings_v=settings) == pytest.approx(settings)
     with pytest.raises(ValueError, match="polarity"):
-        prism.prism_response_settings(basis, pair[::-1], reference_charge_state=1)
+        weights(pair[::-1])
     with pytest.raises(ValueError, match="settings"):
-        prism.prism_response_settings(basis, (pair[0] + 1, pair[1]),
-                                      reference_charge_state=1, settings_v=settings)
+        response_settings_v(weights((pair[0]+1, pair[1])), settings_v=settings)
     axis2["7"] = 1
     with pytest.raises(ValueError, match="wrong electrode"):
-        prism.prism_response_settings(basis, pair, reference_charge_state=1)
+        weights(pair)
 
 
 def test_named_tune_recovers_analysis_and_reuses_result(tmp_path, monkeypatch):

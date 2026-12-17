@@ -8,8 +8,8 @@ import numpy as np
 
 from ...components.orthogonal_accelerator.acceleration import ThreeZone
 from ...components.single_reflection_tof.ion_mirror import Reflectron
-from ...fields.drive import PulseDrive, StaticDrive
-from ...fields.electric import AxialField
+from ...fields.drive import DriveTable, PulseDrive, StaticDrive
+from ...fields.electric import AxialVoltages
 from ...geometry.layout import Instance, Layout
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane, check_connection
@@ -28,10 +28,7 @@ class Instrument:
                 or not isinstance(rear.component, Reflectron)):
             raise ValueError("装配须按 oa、tof 提供三区加速器、单反射分析器及各自位姿")
         drives = dict(self.drives)
-        if not drives.keys() <= oa.potentials_v.keys() or any(
-            not isinstance(drive, (StaticDrive, PulseDrive)) for drive in drives.values()
-        ):
-            raise ValueError("须为已有 OA 电势组指定静态或脉冲驱动")
+        oa.require_drives(drives)
         object.__setattr__(self, "drives", MappingProxyType(drives))
 
     @property
@@ -45,9 +42,10 @@ class Instrument:
 
     def group_drives(self):
         """Assign even ideal boundaries to the owning instance, before native numbering."""
-        return {(part.name, group): self.drives[group] if part.name == "oa" and group in self.drives
-                else StaticDrive(voltage)
-                for part in self.layout.instances for group, voltage in part.component.potentials_v.items()}
+        front, rear = self.layout.instances
+        oa = front.component.group_drives(self.drives)
+        return DriveTable({(front.name, k): d for k, d in oa.items()} |
+                          {(rear.name, k): StaticDrive(v) for k, v in rear.component.potentials_v.items()})
 
     def trace(self, source, *, tracer, stop_s):
         """Ideal piecewise field for aligned, adjoining OA and TOF domains."""
@@ -57,15 +55,15 @@ class Instrument:
     def _axial_inputs(self):
         front, rear = self.layout.instances
         oa, tof = front.component, rear.component
-        oa_edges = oa.field.edges_m + front.placement.require_translation()[2]
-        tof_edges = tof.field.edges_m + rear.placement.require_translation()[2]
+        oa_edges = np.asarray(oa.edges_m) + front.placement.require_translation()[2]
+        tof_edges = np.asarray(tof.edges_m) + rear.placement.require_translation()[2]
         exit_grid = next(p for p in self.layout.planes if p.key == ("oa", "exit_grid"))
         entrance = ObservationPlane.axial("drift_entrance", tof_edges[0], rear.name,
                                           center_xy_m=np.add(tof.center_m, rear.placement.translation_m[:2]))
         check_connection(exit_grid, entrance, position_tolerance_m=1e-12, angular_tolerance_rad=0.)
-        field = AxialField(np.r_[oa_edges, tof_edges[1:]], np.r_[oa.field.ez_v_m, tof.field.ez_v_m])
-        return field, dict(planes=self.layout.planes, voltage_drives=oa.voltage_drives(self.drives),
-                           backplate=True, stop_on=(("tof", "detector"), -1))
+        boundaries = (*oa.voltage_drives(self.drives), *(StaticDrive(v) for v in tof.endpoint_voltages_v))
+        field = AxialVoltages(np.r_[oa_edges, tof_edges[1:]], boundaries)
+        return field, dict(planes=self.layout.planes, backplate=True, stop_on=(("tof", "detector"), -1))
 
 
 def assemble(accelerator, downstream, *, name, placement=None, oa_placement=None, drives=None):

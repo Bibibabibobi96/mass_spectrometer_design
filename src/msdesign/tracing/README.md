@@ -1,6 +1,6 @@
 # 传播、穿面和终态
 
-[轴向解析](axial_exact.py)适用于相容的共轴匀强段，横向自由漂移，在场段和脉冲边沿分步。[参考积分](reference.py)提供独立数值路径。包按需导出 `trace_reference` 和 `trace_rf_reference`，离线读观测无需加载参考积分器。比较前统一出生、时间上限、面和目标事件。轴向参考积分在持续时间 `duration_s` 和实验截止时刻 `stop_s` 中任选一个。
+[轴向解析](axial_exact.py)适用于相容的共轴匀强段，横向自由漂移，按输入场的空间边界和 `breaks_s` 分步。电势及其波形只在[场定义](../fields/theory.md)中给出。[参考积分](reference.py)提供独立数值路径。包按需导出 `trace_reference` 和 `trace_rf_reference`，离线读观测无需加载参考积分器。比较前统一出生、时间上限、面和目标事件。轴向参考积分只接受静态 `AxialField`。射频参考积分只接受独立的 `MultipoleField` 与连续单频驱动。轴向参考积分在持续时间 `duration_s` 和实验截止时刻 `stop_s` 中任选一个。
 
 ## 怎样表达运动结果
 

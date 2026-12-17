@@ -1,11 +1,12 @@
 """Pure voltage selection and signed prism handoff measurements."""
 from dataclasses import dataclass
-from math import atan2, fsum
+from math import atan2
 from typing import Literal
 
 import numpy as np
 from scipy.optimize import lsq_linear
 
+from ...fields.response import endpoint_weights
 from ...physics.quantities import array64, integer, real64, vector
 from ...tracing.crossings import sampled_crossings, track_columns
 
@@ -96,8 +97,8 @@ def forward_angle_rad(vy_m_s: float, vz_m_s: float) -> float:
     return atan2(vy_m_s, vz_m_s)
 
 
-def prism_response_settings(basis, voltages_v, *, reference_charge_state, settings_v=None):
-    """Map physical P1/P2 electrode voltages to a steady 10 kV-normalized response."""
+def prism_response_weights(basis, voltages_v, *, reference_charge_state):
+    """Validate path-ordered P1/P2 and return dimensionless steady-state weights."""
     axes = ("15", "16")  # zero-based analyzer vector entries for electrodes 16 and 17
     pair = array64(voltages_v)
     reference_charge_state = integer(reference_charge_state)
@@ -106,26 +107,10 @@ def prism_response_settings(basis, voltages_v, *, reference_charge_state, settin
         raise ValueError("prism electrode polarity disagrees with the reference ion")
     if basis.get("phase") != "steady" or tuple(basis.get("axes", ())) != axes:
         raise ValueError("response basis disagrees with path-ordered prism electrodes")
-    baseline, *endpoints = ({key: real64(value) for key, value in row.items()}
-                            for row in basis["voltages"])
-    keys = set(map(str, range(len(baseline))))
-    if (not set(axes) <= keys or len(endpoints) != 2
-            or any(set(row) != keys for row in (baseline, *endpoints))):
+    baseline, *rows = basis["voltages"]
+    if len(rows) != len(axes) or set(baseline) != set(map(str, range(len(baseline)))):
         raise ValueError("invalid electrode voltage vectors")
-    steps = []
-    for axis, endpoint in zip(axes, endpoints, strict=True):
-        if {key for key in keys if baseline[key] != endpoint[key]} != {axis}:
-            raise ValueError("response endpoint changes the wrong electrode")
-        steps.append(endpoint[axis] - baseline[axis])
-    weights = (pair - [baseline[axis] for axis in axes]) / np.asarray(steps, dtype=np.float64)
-    mapped = 10000.0 * np.array([fsum([1., *(-weights)]), *weights])
-    if not np.isfinite(mapped).all():
-        raise ValueError("prism response settings overflow")
-    if settings_v is not None:
-        supplied = array64(settings_v)
-        if supplied.shape != (3,) or not np.allclose(mapped, supplied, rtol=0, atol=1e-8):
-            raise ValueError("native response settings disagree with electrode voltages")
-    return tuple(map(float, mapped))
+    return endpoint_weights(baseline, dict(zip(axes, rows, strict=True)), dict(zip(axes, pair, strict=True)))
 
 
 def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,

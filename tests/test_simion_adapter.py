@@ -164,6 +164,13 @@ def test_rf_wire_holds_native_birth_zero_and_absolute_clock_config(tmp_path):
     mother = source()
     settings = dict(seed_iob=seed, carrier_pa=carrier, source=mother, duration_s=1e-5,
                     max_step_s=2e-9, rf=rf)
+    stopped = dict(settings, rf=replace(rf, stop_s=5e-6))
+    with pytest.raises(ValueError, match="连续射频"):
+        simion.flight_key(sys.executable, **stopped)
+    with pytest.raises(ValueError, match="连续射频"):
+        simion.flight_command(sys.executable, tmp_path, **stopped)
+    assert not (tmp_path / "carrier").exists()
+    settings["rf"] = replace(rf, polarity=-1)
     cmd = simion.flight_command(sys.executable, tmp_path, **settings)
     assert cmd[-2:] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
     assert (tmp_path / "run.fly2").read_text().count("tob=0") == len(mother.particle_id)
@@ -172,6 +179,7 @@ def test_rf_wire_holds_native_birth_zero_and_absolute_clock_config(tmp_path):
     assert '["births"]={2,3}' in config
     assert '["waveform"]="sine"' in config
     assert '["phase"]=0.25' in config
+    assert '["amplitude"]=-70' in config
     assert 'ion_dvoltsx_gu' in (tmp_path / "run.lua").read_text()
     plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
     initial_key = simion.flight_key(sys.executable, planes=(plane,), **settings)

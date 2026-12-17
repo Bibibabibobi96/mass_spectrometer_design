@@ -18,7 +18,7 @@ from msdesign.components.multi_reflection_tof import geometry, mirror, drift, pr
 from msdesign.compute.multi_reflection_tof import operating_point, tune_prism
 from msdesign.compute.flight import extract, trace
 from msdesign.adapters import simion
-from msdesign.adapters.simion.regional import region_files
+from msdesign.adapters.simion.regional import region_files, response_settings_v
 from msdesign.store.assets import asset, identity
 from msdesign.tracing.terminal import TerminalReason
 
@@ -298,8 +298,9 @@ def measure(stage, inputs, parent, run, *, recent=None):
         basis = load(base/inputs["field_versions"][stage]/"cache_manifest.json")["identity"]["basis_namespace"]
         @lru_cache(maxsize=None)
         def response(pair):
-            return prism.prism_response_settings(basis,pair,reference_charge_state=polarity["reference_charge_state_e"],
-                   settings_v=settings if pair==tuple(inputs["prism_v"]) else None)
+            weights = prism.prism_response_weights(
+                basis, pair, reference_charge_state=polarity["reference_charge_state_e"])
+            return response_settings_v(weights, settings_v=settings if pair == tuple(inputs["prism_v"]) else None)
         response(policy.seed_v)
         def field_for(pair):
             return field_regions(response(pair))

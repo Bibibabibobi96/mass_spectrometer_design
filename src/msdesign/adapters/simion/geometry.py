@@ -1,12 +1,15 @@
 """Native SIMION 8.2 CSG in mm. PA coordinates have one explicit experiment origin."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 import json
 from itertools import chain, product
 from math import atan2, ceil, degrees, hypot, prod
+from types import MappingProxyType
 
 import numpy as np
 
+from ...fields.drive import Channel, channel_key
 from ...geometry.curves import Line, polyline_m
 from ...geometry.electrodes import definition_signature, grid_members, members
 from ...geometry.placement import Placement
@@ -14,7 +17,7 @@ from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Extrude,
     Frustum, Moved, Revolve, bore, half_widths,
 )
-from ...physics.quantities import real64, vector
+from ...physics.quantities import integer, real64, vector
 from ...store.assets import fingerprint, identity
 from .inputs import _absolute, _GEOMETRY_ONLY_PREFIX
 
@@ -24,7 +27,15 @@ def group_numbers(bodies, grids=()):
     keys.update(dict.fromkeys((g.plane.instance, g.group) for g in grids))
     if not 1 <= len(keys) <= 127:
         raise ValueError("SIMION 电极须对应 1 至 127 个电势组")
-    return {key: i for i, key in enumerate(keys, 1)}
+    return MappingProxyType({key: i for i, key in enumerate(keys, 1)})
+
+
+def numbered_voltages(groups, voltages_v):
+    """Translate a complete named setting exactly once at the software boundary."""
+    if (not groups or set(groups) != set(voltages_v)
+            or set(map(integer, groups.values())) != set(range(1, len(groups)+1))):
+        raise ValueError("每个电势组须逐一对应，包括零伏组")
+    return {int(i): real64(voltages_v[channel_key(k)]) for k, i in groups.items()}
 
 
 def _mm(values):
@@ -204,7 +215,7 @@ def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, d
 @dataclass(frozen=True)
 class StlProjection:
     gem: str
-    groups: dict
+    groups: Mapping[Channel, int]
     files: tuple
 
     def require_field_support(self):
@@ -265,6 +276,7 @@ def plate_gem(*, pitch_m, width_m, gap_m, backing_m):
         raise ValueError("平板尺寸须为正")
     header = _grid((width, width, gap + backing), pitch_m)
     w, z, end = width * 1000, gap * 1000, (gap+backing)*1000
-    return (header + "\n"
+    gem = (header + "\n"
             f"e(1) {{ fill {{ within {{ box3d(0,0,0,{w:.12g},{w:.12g},0) }} }} }}\n"
             f"e(2) {{ fill {{ within {{ box3d(0,0,{z:.12g},{w:.12g},{w:.12g},{end:.12g}) }} }} }}\n")
+    return gem, MappingProxyType({("plates", "lower"): 1, ("plates", "upper"): 2})

@@ -1,145 +1,147 @@
-"""在同域线性响应上合成静态场，按实验时钟驱动 RF 空间响应。"""
+"""Named linear electric responses on installed Cartesian grids."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from enum import StrEnum
 from itertools import product
+from math import fsum
+from types import MappingProxyType
 
 import numpy as np
 
+from ..geometry.electrodes import Body
+from ..geometry.placement import Placement
 from ..physics.quantities import array64, immutable, real64, vector
-from .drive import PulseDrive, RFDrive, StaticDrive
+from .drive import Channel, DriveTable, StaticDrive, channel_key
+from .electric import FieldSample, FieldStatus
 
 
-class FieldStatus(StrEnum):
-    VALID = "valid"
-    OUTSIDE = "outside"
-    SOLID = "solid"
-    MISSING = "missing"
+def endpoint_weights(baseline, endpoints, voltages_v):
+    """Affine coefficients for full solves, baseline first then the declared endpoint order."""
+    if not endpoints or set(endpoints) != set(voltages_v):
+        raise ValueError("工作电压须与端点响应轴一一对应")
+    base = {k: real64(v) for k, v in baseline.items()}
+    weights = []
+    for axis, row in endpoints.items():
+        if set(row) != set(base) or {k for k in base if real64(row[k]) != base[k]} != {axis}:
+            raise ValueError("response endpoint changes the wrong electrode")
+        step = real64(real64(row[axis])-base[axis])
+        weights.append(real64((real64(voltages_v[axis])-base[axis])/step))
+    return (real64(fsum([1., *(-w for w in weights)])), *weights)
 
 
-@dataclass(frozen=True)
-class ElectricSample:
-    status: FieldStatus
-    electric_v_m: np.ndarray | None = None
+def _stencil(axis, x):
+    hi = np.searchsorted(axis, x)
+    if x == axis[hi]:
+        return ((hi, 1.),)
+    f = (x-axis[hi-1]) / (axis[hi]-axis[hi-1])
+    return ((hi-1, 1-f), (hi, f))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class GridDomain:
-    """同一网格上的固定项及按通道排列的单位电压响应。"""
+    """Local SI nodes in x,y,z order. Fixed background plus differences per volt."""
 
     name: str
     axes_m: tuple[np.ndarray, np.ndarray, np.ndarray]
     fixed_v_m: np.ndarray
-    per_volt: np.ndarray
-    solid: object = None
+    per_volt: Mapping[Channel, np.ndarray]
+    solids: tuple[Body, ...] = ()
+    placement: Placement = field(default_factory=Placement)
 
     def __post_init__(self):
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError("场域名称须为非空字符串")
-        if self.solid is not None and not callable(self.solid):
-            raise ValueError("须提供实体判定函数")
+        if type(self.name) is not str or not self.name.strip() or type(self.placement) is not Placement:
+            raise ValueError("场域须有非空名称和明确的刚体位姿")
+        solids = tuple(self.solids)
+        if any(type(s) is not Body for s in solids):
+            raise ValueError("场域只接收局部实体，不能回调设计")
+        for solid in solids:
+            solid.contains((0., 0., 0.))  # Reject unsupported point queries before tracking.
         axes = tuple(immutable(array64(axis)) for axis in self.axes_m)
-        if len(axes) != 3 or any(
-            axis.ndim != 1 or len(axis) < 2
-            or np.any(np.diff(axis) <= 0) for axis in axes
-        ):
+        if len(axes) != 3 or any(a.ndim != 1 or len(a) < 2 or np.any(np.diff(a) <= 0) for a in axes):
             raise ValueError("每个场域需要三条至少有两个点的递增轴")
-        fixed = array64(self.fixed_v_m, allow_missing=True)
-        per_volt = array64(self.per_volt, allow_missing=True)
         shape = (*map(len, axes), 3)
-        if fixed.shape != shape or per_volt.ndim != 5 or per_volt.shape[1:] != shape:
-            raise ValueError("固定项和各响应必须在同一网格，且每节点有三个分量")
+
+        def snapshot(data):
+            values = array64(data, allow_missing=True)
+            if values.shape != shape or np.isinf(values).any():
+                raise ValueError("场数据须与 xyz 网格对应，每节点三个分量，缺测用 NaN")
+            return immutable(values)
+
+        if not isinstance(self.per_volt, Mapping):
+            raise ValueError("须按通道名提供每伏响应")
+        responses = {channel_key(k): snapshot(v) for k, v in self.per_volt.items()}
+        object.__setattr__(self, "solids", solids)
         object.__setattr__(self, "axes_m", axes)
-        object.__setattr__(self, "fixed_v_m", immutable(fixed))
-        object.__setattr__(self, "per_volt", immutable(per_volt))
+        object.__setattr__(self, "fixed_v_m", snapshot(self.fixed_v_m))
+        object.__setattr__(self, "per_volt", MappingProxyType(responses))
 
-    def contains(self, point):
-        return all(axis[0] <= coordinate <= axis[-1]
-                   for axis, coordinate in zip(self.axes_m, point, strict=True))
+    def _local_sample(self, point, drives, time_s):
+        if any(body.contains(point) for body in self.solids):
+            return FieldSample(FieldStatus.SOLID)
+        nodes = tuple(((i, j, k), x*y*z) for (i,x), (j,y), (k,z) in product(
+            *(_stencil(a, p) for a, p in zip(self.axes_m, point, strict=True))))
 
-    def interpolate(self, array, point):
-        stencil = []
-        for axis, coordinate in zip(self.axes_m, point, strict=True):
-            high = int(np.searchsorted(axis, coordinate))
-            if coordinate == axis[high]:
-                stencil.append(((high, 1.0),))
-            else:
-                fraction = (coordinate - axis[high - 1]) / (axis[high] - axis[high - 1])
-                stencil.append(((high - 1, 1.0 - fraction), (high, fraction)))
-        result = np.zeros(3)
-        for ((i, x), (j, y), (k, z)) in product(*stencil):
-            result += x * y * z * array[i, j, k]
-        return result
+        def interpolate(data):
+            return sum(weight * data[index] for index, weight in nodes)
+
+        terms = [interpolate(self.fixed_v_m)]
+        for key, voltage in drives.voltages_v(time_s).items():
+            if voltage:
+                terms.append(voltage * interpolate(self.per_volt[key]))
+        # Near a field null the residual must not depend on channel insertion order.
+        result = tuple(map(fsum, zip(*terms, strict=True)))
+        if np.isnan(result).any():
+            return FieldSample(FieldStatus.MISSING)
+        return FieldSample(FieldStatus.VALID, self.placement.vector(result))
 
 
 @dataclass(frozen=True)
 class ResponseBasis:
-    """按给定覆盖顺序使用第一个空间域，其实体和缺数据状态也保留。"""
+    """Domains override in declared order. Each uses the same named physical channels."""
 
     domains: tuple[GridDomain, ...]
 
     def __post_init__(self):
         domains = tuple(self.domains)
-        if not domains or len({domain.name for domain in domains}) != len(domains):
-            raise ValueError("响应基须包含一个或多个唯一命名的域")
-        if len({len(domain.per_volt) for domain in domains}) != 1:
-            raise ValueError("所有域必须使用同一电压通道数")
+        if not domains or any(type(d) is not GridDomain for d in domains):
+            raise ValueError("响应基须包含独立场域")
+        if len({d.name for d in domains}) != len(domains):
+            raise ValueError("场域名称重复")
+        if any(d.per_volt.keys() != domains[0].per_volt.keys() for d in domains[1:]):
+            raise ValueError("各场域的响应通道必须一致")
         object.__setattr__(self, "domains", domains)
 
     def at_voltages(self, voltages_v):
-        return SampledField(self, voltages_v=voltages_v)
+        if not isinstance(voltages_v, Mapping):
+            raise ValueError("须按通道名提供工作电压")
+        return self.driven_by(DriveTable({k: StaticDrive(v) for k, v in voltages_v.items()}))
 
-    def driven_by(self, drive):
-        return SampledField(self, drive=drive)
+    def driven_by(self, drives):
+        return SampledField(self, drives)
 
 
 @dataclass(frozen=True)
 class SampledField:
-    """Fixed voltages or one drive on the named domains of a single response basis."""
+    """A working point shares the response arrays. No scan-specific full grid copy."""
 
     basis: ResponseBasis
-    voltages_v: tuple[float, ...] | None = None
-    drive: StaticDrive | RFDrive | PulseDrive | None = None
-    fields_v_m: tuple[np.ndarray, ...] = field(init=False, repr=False, compare=False)
+    drives: DriveTable
 
     def __post_init__(self):
-        count = len(self.basis.domains[0].per_volt)
-        if (self.drive is None) == (self.voltages_v is None):
-            raise ValueError("须指定固定电压向量或一路驱动")
-        if self.drive is not None:
-            if count != 1 or not isinstance(self.drive, (StaticDrive, RFDrive, PulseDrive)):
-                raise ValueError("时变场须给定一路驱动和对应的单通道单位响应")
-        else:
-            object.__setattr__(self, "voltages_v", vector(self.voltages_v, count))
-        # Never combine an inactive response with missing nodes into the result.
-        active = [(i, v) for i, v in enumerate(self.voltages_v or ()) if v != 0]
-        fields = []
-        for domain in self.basis.domains:
-            if not active:
-                fields.append(domain.fixed_v_m)
-                continue
-            combined = domain.fixed_v_m.copy()
-            for index, voltage in active:
-                combined += voltage * domain.per_volt[index]
-            fields.append(immutable(combined))
-        object.__setattr__(self, "fields_v_m", tuple(fields))
+        if type(self.basis) is not ResponseBasis or type(self.drives) is not DriveTable:
+            raise ValueError("场工况须指定响应基和具名驱动表")
+        self.drives.require_channels(self.basis.domains[0].per_volt)
+
+    @property
+    def breaks_s(self):
+        return self.drives.breaks_s
 
     def sample(self, position_m, time_s):
         time_s = real64(time_s)
-        point = array64(position_m)
-        if point.shape != (3,):
-            raise ValueError("场查询须使用有限三维坐标")
-        for domain, field in zip(self.basis.domains, self.fields_v_m, strict=True):
-            if domain.contains(point):
-                if domain.solid is not None and domain.solid(point):
-                    return ElectricSample(FieldStatus.SOLID)
-                result = domain.interpolate(field, point)
-                if self.drive is not None:
-                    voltage = self.drive.voltage_v(time_s)
-                    if voltage != 0:
-                        result += voltage * domain.interpolate(domain.per_volt[0], point)
-                if not np.isfinite(result).all():
-                    return ElectricSample(FieldStatus.MISSING)
-                return ElectricSample(FieldStatus.VALID, result)
-        return ElectricSample(FieldStatus.OUTSIDE)
+        point = vector(position_m, 3)
+        for domain in self.basis.domains:
+            q = domain.placement.local_position(point)
+            if all(a[0] <= x <= a[-1] for a,x in zip(domain.axes_m, q, strict=True)):
+                return domain._local_sample(q, self.drives, time_s)
+        return FieldSample(FieldStatus.OUTSIDE)
 

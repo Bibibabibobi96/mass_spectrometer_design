@@ -77,7 +77,7 @@ class Reflectron:
             for length, count in zip(stages, self.ring_counts or ()):
                 if count and thickness >= length/(count+1):
                     raise ValueError("环厚度须小于环间距")
-        if any(a >= b for a, b in zip(self._edges, self._edges[1:])):
+        if any(a >= b for a, b in zip(self.edges_m, self.edges_m[1:])):
             raise ValueError("反射镜轴向坐标须严格递增")
         shield = (self.shield_radius_m, self.shield_wall_m, self.shield_back_z_m,
                   self.shield_cap_m, self.shield_gap_m)
@@ -91,13 +91,13 @@ class Reflectron:
         return tuple(name for name, *_ in self._rings()) if self.ring_radius_m is not None else ()
 
     @cached_property
-    def _edges(self):
+    def edges_m(self):
         edges = self.entrance_z_m + np.cumsum((0., self.drift_m, *self.stages_m))
         return tuple(map(real64, edges))
 
     @property
     def _shield_end(self):
-        return self._edges[-1] + (self.ring_thickness_m or 0.) + self.shield_gap_m
+        return self.edges_m[-1] + (self.ring_thickness_m or 0.) + self.shield_gap_m
 
     @property
     def _detector_z(self):
@@ -105,14 +105,15 @@ class Reflectron:
 
     @cached_property
     def field(self) -> AxialField:
-        return AxialField(self._edges, np.r_[0., -np.diff(self.endpoint_voltages_v) / self.stages_m])
+        volts = self.endpoint_voltages_v
+        return AxialField.from_potentials(self.edges_m, (volts[0], *volts))
 
     @cached_property
     def planes(self) -> tuple[ObservationPlane, ...]:
         grids = ("mirror_entrance", "reflectron_midgrid")[:len(self.stages_m)]
         mirror = tuple(ObservationPlane.axial(name, z, instance="tof", radius_m=self.bore_radius_m,
                                         center_xy_m=self.center_m)
-                       for name, z in zip(grids, self._edges[1:-1], strict=True))
+                       for name, z in zip(grids, self.edges_m[1:-1], strict=True))
         detector = ObservationPlane.axial("detector", self._detector_z, instance="tof",
                                     radius_m=self.detector_radius_m, center_xy_m=self.detector_center_m)
         return (*mirror, detector)
@@ -152,9 +153,9 @@ class Reflectron:
         if self.ring_radius_m is not None:
             thickness = self.ring_thickness_m
             for name, stage, index, divisions in self._rings():
-                z = self._edges[stage] + index * (self.stages_m[stage-1]/divisions)
+                z = self.edges_m[stage] + index * (self.stages_m[stage-1]/divisions)
                 solid(name, z-thickness/2, z+thickness/2, self.ring_radius_m, inner=self.bore_radius_m)
-            solid("reflectron_backplate", self._edges[-1], self._edges[-1]+thickness, self.ring_radius_m)
+            solid("reflectron_backplate", self.edges_m[-1], self.edges_m[-1]+thickness, self.ring_radius_m)
         if self.shield_radius_m is not None:
             far = self._shield_end
             near = self.shield_back_z_m + self.shield_cap_m

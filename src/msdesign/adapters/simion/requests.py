@@ -11,6 +11,8 @@ from shutil import copyfile
 
 import numpy as np
 
+from ...fields.drive import RFDrive
+from ...physics.quantities import real64
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ...store.assets import fingerprint
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write
@@ -66,6 +68,7 @@ def birth_binding(source):
 
 
 def preparation_key(executable, gem_text, voltages, convergence, *, identify=fingerprint):
+    gem_text, voltages, convergence = _basis_inputs(gem_text, voltages, convergence)
     binary = _absolute(executable)
     return _digest((str(binary), identify(binary), gem_text, voltages, convergence,
                     files(__package__).joinpath("prepare.lua").read_text(encoding="ascii")))
@@ -75,6 +78,10 @@ def flight_key(executable, *, seed_iob, carrier_pa, source, planes=(), dependenc
                identify=fingerprint, executable_identity=None, program_ids=None, **conditions):
     # Observation planes are extracted from retained steps and do not control this Fly.
     binary = _absolute(executable)
+    terms = _static_terms(_absolute(carrier_pa), conditions.get("static_terms", ()),
+                          conditions.get("rf"), conditions.get("regional", False))
+    if "static_terms" in conditions:
+        conditions["static_terms"] = terms
     if dependencies is None:
         dependencies = native_inputs(seed_iob, carrier_pa, identify=identify,
                                      static_terms=conditions.get("static_terms", ()),
@@ -84,26 +91,47 @@ def flight_key(executable, *, seed_iob, carrier_pa, source, planes=(), dependenc
                     program_ids or programs(conditions.get("regional", False))))
 
 
-def _field_gem(gem, voltages):
-    if not isinstance(gem, str):
-        gem.require_field_support()
-        if set(voltages) != set(gem.groups.values()):
-            raise ValueError("场准备须逐组给出电压，包括零伏组")
-        return gem.gem
+def _basis_inputs(projection, voltages, convergence):
+    from .geometry import numbered_voltages
+
+    if isinstance(projection, str):
+        if projection.startswith(_GEOMETRY_ONLY_PREFIX):
+            raise ValueError(projection.splitlines()[0])
+        raise ValueError("须保留 GEM 与电势组的对应关系")
+    if isinstance(projection, tuple):
+        gem, groups = projection
+    else:
+        projection.require_field_support()
+        gem, groups = projection.gem, projection.groups
     if gem.startswith(_GEOMETRY_ONLY_PREFIX):
         raise ValueError(gem.splitlines()[0])
-    return gem
+    values = numbered_voltages(groups, voltages)
+    convergence = real64(convergence)
+    if not 1e-7 <= convergence <= 1:
+        raise ValueError("Refine 收敛电压须在 [1e-7, 1] V")
+    return gem, values, convergence
+
+
+def require_continuous_rf(rf):
+    if type(rf) is not RFDrive or rf.stop_s is not None:
+        raise ValueError("此 SIMION 飞行回调只支持单个连续射频模式")
+
+
+def _static_terms(carrier, static_terms, rf, regional):
+    if rf is not None:
+        require_continuous_rf(rf)
+    if sum((bool(regional), rf is not None, bool(static_terms))) > 1:
+        raise ValueError("分区、射频、静态组合须独立使用")
+    terms = tuple((_absolute(p), real64(v)) for p, v in static_terms)
+    if len({carrier, *(p for p, _ in terms)}) != len(terms)+1:
+        raise ValueError("静态响应不可重复或与背景相同")
+    return terms
 
 
 def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7):
     """准备一次独立原生 Refine。完成后得到 field.pa 和日志。"""
     work = _absolute(work)
-    gem_text = _field_gem(gem_text, electrode_voltages)
-    if (not electrode_voltages or any(isinstance(i, bool) or not isinstance(i, int) or i < 1
-                                     for i in electrode_voltages)):
-        raise ValueError("GEM 活动电极须使用正整数编号")
-    if not 1e-7 <= convergence <= 1:
-        raise ValueError("Refine 收敛电压须在 [1e-7, 1] V")
+    gem_text, electrode_voltages, convergence = _basis_inputs(gem_text, electrode_voltages, convergence)
     cfg = dict(gem=(work / "geometry.gem").as_posix(), raw=(work / "geometry.pa#").as_posix(),
                out=(work / "field.pa").as_posix(), voltages=electrode_voltages,
                convergence=convergence)
@@ -120,13 +148,12 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
     work = _absolute(work)
     seed = _absolute(seed_iob)
     carrier = _absolute(carrier_pa)
+    static_terms = _static_terms(carrier, static_terms, rf, regional)
     if not seed.is_file() or not carrier.is_file():
         raise ValueError("需要可读的一实例 IOB 和载体 PA")
     if not (0 < max_step_s <= duration_s < float("inf") and 0 < scale < float("inf")):
         raise ValueError("飞行时长、步长和实例比例必须有限且为正")
-    if (regional or rf is not None) and static_terms:
-        raise ValueError("独立驱动不能同时使用静态响应")
-    if regional and (rf is not None or not (work / "regional.lua").is_file()):
+    if regional and not (work / "regional.lua").is_file():
         raise ValueError("分区回调须独立提供")
     if len(origin_m) != 3:
         raise ValueError("实例原点须为三轴坐标")
@@ -134,8 +161,8 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
              (("iob", "run.iob"), ("program", "run.lua"), ("particles", "run.fly2"),
               ("started", "fly_started"), ("finished", "fly_completed"),
               ("probe_csv", "field_samples.csv"), ("raw_csv", "trajectory.csv"))}
-    terms = [(_absolute(path).as_posix(), factor) for path, factor in static_terms]
-    if any(not Path(path).is_file() or Path(path) == carrier for path, _ in terms):
+    terms = [(path.as_posix(), factor) for path, factor in static_terms]
+    if any(not Path(path).is_file() for path, _ in terms):
         raise ValueError("静态响应须是独立、可读的 PA")
     probes = []
     for point in probes_m:
@@ -170,7 +197,7 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
                quality=quality, duration=duration_s*1e6, step=max_step_s*1e6,
                probes=probes, regional=regional)
     if rf is not None:
-        cfg["rf"] = dict(amplitude=rf.amplitude_v, omega=2*pi*rf.frequency_hz*1e-6,
+        cfg["rf"] = dict(amplitude=rf.polarity*rf.amplitude_v, omega=2*pi*rf.frequency_hz*1e-6,
                          epoch=rf.time_zero_s*1e6, phase=rf.phase_rad, waveform=rf.waveform)
     _write(work / "config.lua", birth_binding(source) + "\nreturn " + _wire(cfg) + "\n")
     _write(work / "run.fly2", "\n".join(lines) + "\n")
@@ -180,14 +207,14 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
 
 
 def basis_request(run, gem, voltages, convergence, *, executable_identity=None):
-    original = gem
     voltages = dict(voltages)
-    gem = _field_gem(gem, voltages)
+
     def materialize(work):
         # Current static and RF examples both write the grid and the refined PA.
-        dimensions = gem.split("pa_define(", 1)[1].split(",", 3)[:3]
-        run.check_space({work: 2 * (56 + 8*prod(map(int, dimensions))) + len(gem)})
-        return prepare_command(run.simion, work, original, electrode_voltages=voltages, convergence=convergence)
+        text = gem[0] if isinstance(gem, tuple) else gem.gem
+        dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
+        run.check_space({work: 2 * (56 + 8*prod(map(int, dimensions))) + len(text)})
+        return prepare_command(run.simion, work, gem, electrode_voltages=voltages, convergence=convergence)
     key = preparation_key(run.simion, gem, voltages, convergence,
                           identify=run.fingerprint if executable_identity is None else lambda _: executable_identity)
     return key, materialize, "field.pa"

@@ -1,6 +1,7 @@
 """Replay the IP electrical and statistical contracts from a read-only legacy checkout."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import sqlite3
@@ -9,7 +10,7 @@ from statistics import NormalDist
 
 import numpy as np
 
-from msdesign.components.ion_processor import electrode_voltages_v, region
+from msdesign.components.ion_processor import electrode_drives, region
 from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
 from msdesign.physics.quantities import integer, real64
@@ -74,7 +75,7 @@ def read_inputs(root):
 
 
 def locate_reference(catalog):
-    with sqlite3.connect(catalog.resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(catalog.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         return {
             table: db.execute(f"SELECT id, path FROM {table} WHERE id LIKE ? OR path LIKE ?",
                               (f"%{REFERENCE}%",) * 2).fetchall()
@@ -111,15 +112,16 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
         primary_s = (baseline["clock"]["epoch_us"] + baseline["schedule"]["extraction_start_us"]) / 1e6
     else:
         primary_s = real64(primary_s)
-    frequency = electric["rf_frequency_hz"]
-    waveforms = {"initial": electrode_voltages_v(baseline, point, time, quench_s=primary_s).tolist()}
-    pulse = primary_s + electric["rf_quench_delay_cycles"] / frequency
-    waveforms.update({
-        name: electrode_voltages_v(baseline, point, t, quench_s=quench).tolist()
-        for name, t, quench in (("primary", primary_s, primary_s), ("pulse", pulse, primary_s),
-                                ("no_quench_at_pulse", pulse, None),
-                                ("no_quench_half_cycle", time + 0.5 / frequency, None))
-    })
+    active, pulse = electrode_drives(baseline, point, instance="ip", quench_s=primary_s)
+    control, _ = electrode_drives(baseline, point, instance="ip", quench_s=None)
+
+    def row(table, t):
+        values = table.voltages_v(t)
+        return [values["ip", f"E{i:02}"] for i in range(1, 16)]
+
+    waveforms = dict(initial=row(active, time), primary=row(active, primary_s), pulse=row(active, pulse),
+                     no_quench_at_pulse=row(control, pulse),
+                     no_quench_half_cycle=row(control, time + .5/electric["rf_frequency_hz"]))
 
     def batch(particle_ids):
         streams = particle_rngs(rng_seed, particle_ids, "offline_collision_draw_check",
@@ -180,7 +182,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     return {
         "reference": REFERENCE, "catalog_matches": locate_reference(catalog), "input_sha256": digests,
         "source_count": len(parent), "mass_kg": species.mass_kg, "charge_c": species.charge_c,
-        "frequency_hz": frequency, "primary_s": primary_s, "pulse_s": pulse,
+        "frequency_hz": electric["rf_frequency_hz"], "primary_s": primary_s, "pulse_s": pulse,
         "rf_voltage_v": {
             "single_electrode_peak": electric["rf_peak_to_peak_v"] / 2,
             "single_electrode_peak_to_peak": electric["rf_peak_to_peak_v"],

@@ -1,3 +1,3 @@
-from .quadrupole import CircularQuadrupole, IdealQuadrupole, DrivenQuadrupole
+from .quadrupole import CircularQuadrupole, IdealQuadrupole
 
-__all__ = ["CircularQuadrupole", "IdealQuadrupole", "DrivenQuadrupole"]
+__all__ = ["CircularQuadrupole", "IdealQuadrupole"]

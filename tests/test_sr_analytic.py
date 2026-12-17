@@ -10,7 +10,7 @@ from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import ar
 from msdesign.components.orthogonal_accelerator import focus_distance_m, three_zone
 from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.fields.drive import PulseDrive, StaticDrive
-from msdesign.fields.electric import AxialField
+from msdesign.fields.electric import AxialField, AxialVoltages
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
@@ -31,7 +31,7 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
     for mapping in (replace(instrument).drives, oa.potentials_v, mirror.potentials_v):
         with pytest.raises(TypeError):
             mapping["repeller"] = 101.
-    assert oa.field.ez_v_m[0] == 6000. and mirror.field.ez_v_m[-1] == -2000.
+    assert oa.field.ez_v_m[0] == 6000. and mirror.field.ez_v_m[-1] == pytest.approx(-2000., rel=1e-15)
     volts = {**oa.potentials_v, "repeller": 101.}
     changed = replace(oa, potentials_v=volts)
     volts.clear()
@@ -40,8 +40,8 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
     stronger = replace(mirror, endpoint_voltages_v=endpoints)
     endpoints[1] = 300
     ring = "reflectron_stage1_ring_1"
-    assert stronger.field.ez_v_m[-1] == -2400. and stronger.potentials_v[ring] == 60.
-    assert mirror.field.ez_v_m[-1] == -2000. and mirror.potentials_v[ring] == 50.
+    assert stronger.field.ez_v_m[-1] == pytest.approx(-2400., rel=1e-15) and stronger.potentials_v[ring] == 60.
+    assert mirror.field.ez_v_m[-1] == pytest.approx(-2000., rel=1e-15) and mirror.potentials_v[ring] == 50.
     with pytest.raises(ValueError):
         replace(mirror, ring_counts=(True,))
     with pytest.raises(ValueError):
@@ -59,6 +59,13 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
     drives.clear()
     assert len(original) == 3 and np.all(arrival(candidate) != original)
     np.testing.assert_array_equal(arrival(instrument), original)
+    # The OA exit and the mirror entrance are the two boundaries of the same drift.
+    biased = replace(instrument, drives={**instrument.drives, "exit_grid": StaticDrive(10)})
+    field = biased.trace(source, tracer=trace_axial, stop_s=60e-6).field
+    width = field.edges_m[4]-field.edges_m[3]
+    assert field.sample([0., 0., field.edges_m[3]], 0.).electric_v_m[2] == pytest.approx(10/width)
+    assert field.sample([0., 0., field.edges_m[-1]], 0.).electric_v_m[2] == pytest.approx(-2000.)
+    assert field.sample([0., 0., field.edges_m[-1]+.01], 0.).electric_v_m is None
 
 
 def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches():
@@ -89,14 +96,17 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
     assert trace_reference(source, field=flat, plane_z_m=plane.z_m, direction=1,
                            stop_s=1e-5).terminal_reason == (TerminalReason.STATIONARY,)
     drives = (PulseDrive(-.2, 2e-6, 9e-6), PulseDrive(-.1, 2e-6, 9e-6), StaticDrive(0))
-    trace = trace_axial(source, flat, planes=(replace(plane, center_m=(0., 0., -.0005)),),
-                        voltage_drives=drives, stop_s=1e-5)
+    field = AxialVoltages(edges, drives)
+    assert field.breaks_s == (2e-6, 9e-6)
+    with pytest.raises(ValueError, match="每个轴向边界"):
+        AxialVoltages(edges, drives[:-1])
+    trace = trace_axial(source, field, planes=(replace(plane, center_m=(0., 0., -.0005)),), stop_s=1e-5)
     assert trace.segments[0].end_s == 2e-6 and trace.segments[1].zone == 0
     assert all(s.end_s > s.start_s for s in trace.segments)
     assert trace.observation.direction.tolist() == [-1]
     with pytest.raises(ValueError, match="加速度方向"):
-        trace_axial(source, flat, planes=(plane,), stop_s=1e-5,
-                    voltage_drives=(StaticDrive(0), drives[1], StaticDrive(0)))
+        opposed = AxialVoltages(edges, (StaticDrive(0), drives[1], StaticDrive(0)))
+        trace_axial(source, opposed, planes=(plane,), stop_s=1e-5)
 
 
 def test_reflection_oracle_tangent_and_reentry():
