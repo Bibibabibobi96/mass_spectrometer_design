@@ -4,6 +4,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from msdesign.geometry.curves import BSplineCurve
 from msdesign.geometry.placement import scale_points
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.physics import ion
@@ -21,18 +22,62 @@ def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
     assert compact.entrance_axial_energy_j == initial.entrance_axial_energy_j
 
     points = [[0, .03], [.1, .04], [.2, .08], [.3, .04]]
-    edge = geometry.StripeEdge([0, 0, 0, 0, 1, 1, 1, 1], points, np.int32(4))
+    edge = BSplineCurve(knots=[0, 0, 0, 0, 1, 1, 1, 1], control_points_m=points, degree=np.int32(3))
     points[1][1] = .08
-    assert edge.points_m[1] == (.1, .04)
+    assert edge.control_points_m[1] == (.1, .04)
+    # A cubic Bézier segment at t=1/2 has weights (1, 3, 3, 1)/8.
+    np.testing.assert_allclose(edge.position_m([0., .5, 1.]), [[0, .03], [.15, .05375], [.3, .04]])
+    changed = replace(edge, control_points_m=points)
+    assert changed.position_m(.5)[1] == pytest.approx(.06875)
     with pytest.raises(ValueError):
         replace(edge, knots=(0., 1.))
+    with pytest.raises(ValueError, match="定义域"):
+        edge.position_m([0., 1.001])
+    line = BSplineCurve(degree=1, knots=[2, 2, 3, 5, 5],
+                        control_points_m=[(0, 0, 0), (1, 0, 0), (1, 0, 2)])
+    np.testing.assert_allclose(line.position_m(4.), [1., 0., 1.])
+    with pytest.raises(ValueError, match="连续"):
+        replace(line, knots=[2, 2, 3, 3, 5, 5], control_points_m=line.control_points_m + ((1, 1, 2),))
     compact_edge = edge.scaled(.6)
     assert compact_edge.knots == edge.knots
-    assert compact_edge.z_m(.12) == pytest.approx(.6 * edge.z_m(.2))
+    np.testing.assert_allclose(compact_edge.position_m(.3), .6 * edge.position_m(.3))
     assert geometry.scale_polynomial((1., 2., 3., 4.), factor=.6) == pytest.approx(
         (.6, 2., 5., 4. / .36))
     assert scale_points([[1, 2, 6]], factor=.6, origin_m=(1, 1, 1)) == pytest.approx(
         np.array([[1., 1.6, 4.]]))
+
+
+def test_stripe_uses_named_edges_and_changes_only_the_requested_branch():
+    def curve(height):
+        return dict(basis="cubic_bspline", order=4, knots=[2]*4 + [5]*4,
+                    control_points_yz_mm=[(y, height) for y in (0, 10, 20, 30)])
+
+    first = dict(lower_edge=curve(10), upper_edge=dict(basis="constant_z", z_mm=22))
+    second = dict(lower_edge=curve(3), upper_edge=curve(12))
+    record = dict(coordinate_system=dict(frame_id="test"),
+                  mirror=dict(length_y_mm=40, half_separation_mm=30, outer_width_x_mm=10,
+                              beam_slot=dict(length_y_mm=20), beam_slot_width_mm=2,
+                              electrode_thicknesses_mm=[1, 1], inter_electrode_gaps_mm=[2]),
+                  dual_stripe_l0=dict(manufactured_design_abs_drift_length_L_mm=30),
+                  dual_stripe=dict(theory_profile=dict(set_1=first, set_2=second)))
+    mr = geometry.from_physical_model(record)
+    assert mr.set_1_lower.parameter_range == (2., 5.)
+    assert mr.stripe_1_path_m(.015) == pytest.approx(.024)
+    controls = list(mr.set_1_lower.control_points_m)
+    controls[1] = (.01, .014)
+    variant = replace(mr, set_1_lower=replace(mr.set_1_lower, control_points_m=controls))
+    assert variant.stripe_1_path_m(.015) == pytest.approx(.021)
+    assert variant.scaled(.6).stripe_1_path_m(.009) == pytest.approx(.0126)
+    assert mr.stripe_1_path_m(.015) == pytest.approx(.024)
+    assert variant.stripe_2_path_m(.015) == mr.stripe_2_path_m(.015) == pytest.approx(.018)
+    reversed_edge = replace(mr.set_1_lower, control_points_m=controls[::-1])
+    assert replace(mr, set_1_lower=reversed_edge).stripe_1_path_m(.01) == pytest.approx(variant.stripe_1_path_m(.01))
+    controls[1] = (.025, .014)
+    with pytest.raises(ValueError, match="同向"):
+        replace(mr, set_1_lower=replace(mr.set_1_lower, control_points_m=controls))
+    first["lower_edge"] = dict(basis="polyline", samples=[(0, 10), (30, 10)])
+    with pytest.raises(ValueError, match="三次"):
+        geometry.from_physical_model(record)
 
 
 def test_prism_preserves_spent_count_separately_from_field_fit():
