@@ -10,9 +10,11 @@ from msdesign.execution import Run
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
 
-def run_geometry(run, bin_dir, cache, version, *, geometry, input_model=None, space_bytes=None):
+def run_geometry(run, bin_dir, cache, version, *, geometry, ideal_grids=(), sources=None,
+                 measurements=None, input_model=None, space_bytes=None):
     action = "prepare" if input_model is None else "read"
-    projected = projection(geometry)
+    projected = projection(geometry, ideal_grids=ideal_grids, sources=sources,
+                           placed_steps=placed_steps, measurements=measurements)
     digest = run.fingerprint(input_model) if input_model is not None else None
     bytecode = compiled_class(run, bin_dir, cache, version, "GeometryRun")
     key = batch_key(bin_dir, bytecode, version, f"geometry-{action}",
@@ -25,16 +27,13 @@ def run_geometry(run, bin_dir, cache, version, *, geometry, input_model=None, sp
 
     summary = {}
     def validate(work):
-        summary.update(verify_geometry(work / "geometry.csv", projected))
+        summary.update(verify_geometry(work / "geometry.json", projected))
 
     if input_model is not None:
         space_bytes = max(space_bytes or 0, Path(input_model).stat().st_size)
     result = run.native(action, key, prepare, validate=validate, space={run.root: space_bytes})
     if not summary:
-        with (result/"geometry.csv").open(encoding="utf-8") as file:
-            next(file)
-            _, count, *bounds = next(file).split(",")
-            summary = {"domains": int(count), "bounds_m": tuple(map(float, bounds))}
+        validate(result)
     return result, summary
 
 
@@ -49,8 +48,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not (args.batch / "index.sqlite").is_file():
         parser.error("Provide the existing batch root.")
-    geometry = coaxial_example().layout.electrode_geometry
+    instrument = coaxial_example()
     result, summary = run_geometry(Run(args.batch), args.bin, args.cache, args.version,
-                                   geometry=geometry, input_model=args.input_model,
+                                   geometry=instrument.layout.electrode_geometry,
+                                   ideal_grids=instrument.ideal_grids, input_model=args.input_model,
                                    space_bytes=args.space_bytes)
     print(json.dumps({"directory": str(result), **summary}))

@@ -29,8 +29,12 @@ def _products(path, kind):
             names = ["field.pa"]
         else:
             names = [next((n for n in ("geometry.mph", "field.pa") if (path/n).exists()), "geometry.pa#")]
+        if names[0] != "geometry.mph":
+            surface = Path(names[0]).with_suffix(".pa-surf").name
+            if (path/surface).is_file():
+                names.append(surface)
     if kind in ("read", "prepare", "solve", "fly"):
-        names.extend(n for n in ("input.properties", "plate.csv", "plate-info.csv", "geometry.csv",
+        names.extend(n for n in ("input.properties", "plate.csv", "plate-info.csv", "geometry.json",
                                  "particles.csv", "particles-info.csv", "field_samples.csv")
                      if (path/n).exists())
     return {name: identity(path/name) for name in names}

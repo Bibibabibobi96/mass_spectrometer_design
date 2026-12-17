@@ -1,10 +1,10 @@
 """Local SI solids. Base centres lie at z=0. Only explicit placements change frames."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..physics.quantities import real64
-from .curves import Path
+from ..physics.quantities import real64, vector
+from .curves import Path, Arc, bezier_spans
 from .placement import Placement
 
 
@@ -55,6 +55,30 @@ class Frustum:
         _positive(self, "bottom_m", "top_m", "length_m")
         if self.bottom_m == self.top_m:
             raise ValueError("等半径使用圆柱")
+
+
+@dataclass(frozen=True)
+class ConvexPolyhedron:
+    """Finite convex solid from extreme vertices. Never hull a concave design."""
+    vertices_m: tuple
+    planes: tuple = field(init=False, repr=False, compare=False)
+    triangles: tuple = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        from scipy.spatial import ConvexHull, QhullError
+
+        points = tuple(vector(v, 3) for v in self.vertices_m)
+        if len(points) < 4:
+            raise ValueError("凸多面体至少需要四个顶点")
+        try:
+            hull = ConvexHull(points)
+        except QhullError as error:
+            raise ValueError("凸多面体顶点须形成三维体积") from error
+        if len(hull.vertices) != len(points):
+            raise ValueError("凸多面体只能提供互异的外顶点")
+        object.__setattr__(self, "vertices_m", points)
+        object.__setattr__(self, "planes", tuple(map(tuple, hull.equations.tolist())))
+        object.__setattr__(self, "triangles", tuple(map(tuple, hull.simplices.tolist())))
 
 
 @dataclass(frozen=True)
@@ -131,7 +155,7 @@ class Boolean:
             require_solid(shape)
 
 
-Solid = Box | Cylinder | EllipticCylinder | Frustum | Extrude | Revolve | Sweep | ExactSolid | Moved | Boolean
+Solid = ConvexPolyhedron | Box | Cylinder | EllipticCylinder | Frustum | Extrude | Revolve | Sweep | ExactSolid | Moved | Boolean
 
 
 def require_solid(shape):
@@ -162,7 +186,8 @@ def bore(shape):
     if isinstance(shape, Boolean) and shape.operation == "difference":
         hole = shape.tools[0]
         if (isinstance(hole, (Box, Cylinder, EllipticCylinder)) and type(hole) is type(shape.base)
-                and hole.length_m == shape.base.length_m):
+                and hole.length_m == shape.base.length_m
+                and all(i < o for i, o in zip(half_widths(hole), half_widths(shape.base)))):
             return hole
     return None
 
@@ -179,6 +204,25 @@ def bounds_m(shape, pose):
         if shape.operation == "union":
             return boxes[:, 0].min(axis=0), boxes[:, 1].max(axis=0)
         return boxes[:, 0].max(axis=0), boxes[:, 1].min(axis=0)
+    if isinstance(shape, ConvexPolyhedron):
+        vertices = pose.position(shape.vertices_m)
+        return vertices.min(axis=0), vertices.max(axis=0)
+    if isinstance(shape, (Extrude, Revolve)):
+        # Conservative convex-hull envelope. Never used as metal or exact cut bounds.
+        points = []
+        for segment in shape.profile.segments:
+            if isinstance(segment, Arc):
+                points.extend([np.array(segment.center_m)+k*segment.radius_m for k in (-1, 1)])
+            else:
+                points.extend(point for span in bezier_spans(segment) for point in span)
+        (a, b), (c, d) = np.min(points, axis=0), np.max(points, axis=0)
+        if isinstance(shape, Revolve):
+            outer = Cylinder(max(abs(a), abs(c)), d-b)
+            offset = (0., 0., b)
+        else:
+            outer = Box(c-a, d-b, shape.length_m)
+            offset = ((a+c)/2, (b+d)/2, 0.)
+        return bounds_m(outer, pose.compose(Placement(translation_m=offset)))
     if not isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum)):
         raise ValueError(f"{type(shape).__name__} 的包络需使用精确造型内核")
     u, v, w = pose.rotation.T
@@ -216,6 +260,12 @@ def inside(shape, x, y, z, *, tolerance_m=None):
             else:
                 other = inside(tool, x, y, z, tolerance_m=tolerance_m)
                 result = result | other if shape.operation == "union" else result & other
+        return result
+    if isinstance(shape, ConvexPolyhedron):
+        result = True
+        for a, b, c, d in shape.planes:
+            depth = a*x + b*y + c*z + d
+            result = result & ((depth < 0) if tolerance_m is None else (depth <= tolerance_m))
         return result
     tol = 0. if tolerance_m is None else tolerance_m
     if isinstance(shape, Box):

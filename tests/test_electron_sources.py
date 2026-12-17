@@ -124,6 +124,10 @@ def test_electron_source_step_cold_read(tmp_path):
     from msdesign.geometry.electrodes import ElectrodeSet
 
     gun = ElectrodeSet.local("gun", ElectronGun().electrodes)
+    from msdesign.adapters.comsol.geometry import projection
+    features, box = projection(gun)
+    assert features["b0.shape"] == "Helix" and features["b1.shape"] == "Revolve"
+    assert box is None
     gun_path = export_step(gun, tmp_path / "gun", mode="package")
     tube = AperturedTube()
     ei = ElectrodeSet.local("ei", tube.electrodes)

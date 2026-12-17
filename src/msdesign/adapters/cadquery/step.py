@@ -53,7 +53,7 @@ def export_step(geometry, path, *, mode="assembly", sources=None):
 
 def export_simion_stl(geometry, directory, *, deflection_m, angle_rad, sources=None):
     solids = _delivery(geometry, sources)
-    return write_simion_meshes(directory, geometry.name, solids, geometry.groups,
+    return write_simion_meshes(directory, geometry, solids,
                                deflection_m=deflection_m, angle_rad=angle_rad)
 
 

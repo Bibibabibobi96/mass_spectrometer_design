@@ -83,7 +83,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     instrument, source = demonstration(**parameters)
     result = instrument.trace(source, tracer=trace_axial, stop_s=stop_s)
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
-    print(instrument.name)
+    print(instrument.layout.name)
     pulse = instrument.drives["repeller"]
     birth_tof = arrival.tof_s()
     pulse_tof = arrival.time_s - pulse.start_s
@@ -109,7 +109,8 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     if pitch_m is not None:
         from msdesign.adapters.simion.grid import project_grid
         projection = project_grid(instrument.layout.electrode_geometry, drives=instrument.group_drives(),
-                                  required_bores=instrument.required_bores, pitch_m=pitch_m,
+                                  ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores,
+                                  pitch_m=pitch_m,
                                   max_memory_bytes=max_memory_bytes)
         print("pitch (m), grid, unsupported groups", pitch_m, projection.nodes.shape, projection.unsupported_groups)
     return instrument, source, result, projection

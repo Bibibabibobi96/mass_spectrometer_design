@@ -4,7 +4,7 @@
 
 ## 几何与投影
 
-只取共轴示例仪器时，调用 [coaxial_example](coaxial.py)。`instrument.layout` 给出安装实例、实验系观测面和实体查询。用 `geometry = instrument.layout.electrode_geometry` 取得 STEP、COMSOL 和 SIMION 共用的实体。需要带驱动和通孔检查的离散投影时用 `project_grid(geometry, drives=instrument.group_drives(), required_bores=instrument.required_bores)`。共轴解析计算要求两件只平移，OA 出口中心与 TOF 漂移入口中心的三维偏差不超过 10⁻¹² m。单独移动一件后不能仅凭轴向间隔为零认定共轴。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个参考粒子。
+只取共轴示例仪器时，调用 [coaxial_example](coaxial.py)。`instrument.layout` 给出安装实例、实验系观测面和实体查询。用 `geometry = instrument.layout.electrode_geometry` 取得 STEP、COMSOL 和 SIMION 共用的实体。需要带驱动和通孔检查的离散投影时用 `project_grid(geometry, drives=instrument.group_drives(), ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores)`。共轴解析计算要求两件只平移，OA 出口中心与 TOF 漂移入口中心的三维偏差不超过 10⁻¹² m。单独移动一件后不能仅凭轴向间隔为零认定共轴。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个参考粒子。
 
 **改压时保留基准。** `Instrument` 固定两个实例和各自位姿，按 OA 已定义的组名保存只读驱动表。显式驱动给出该组实际电压，未绑定的组使用部件静态电势。只改部件静态值不会改写已绑定的脉冲。共轴示例要联动两者时重新传入 `potentials_v` 构造。仅扫描一路脉冲时用 `dataclasses.replace`，其余驱动、实例与原出生均可复用。
 
@@ -17,9 +17,9 @@ pulse = replace(original.drives["repeller"], amplitude_v=101.)
 candidate = replace(original, drives={**original.drives, "repeller": pulse})
 ```
 
-另行复原[历史几何](../../../../research/oa_single_reflection_tof/run.py)时，旧版 3fe1abfe 的 43 个实体中，屏蔽壁与探测器相交约 307.45 mm³，点 (58, 0, −0.5) mm 同时落入两者。原装配未通过。独立示例冷读 10 个 STEP 实体，无体积交叠，屏蔽筒端盖与筒壁接触，最小正间隙 3 mm。历史 COMSOL 建域和重开均有 10 域，名称、组和边界框一致。仅凭这些无法确认开孔和选择映射。新增的体积及逐特征域检查仍待实际编译、建域和重开。SIMION 0.5 mm 投影逐点匹配 9084196 个节点。尚未证明真实场、有限网格、碰撞和完整轨迹一致。
+另行复原[历史几何](../../../../research/oa_single_reflection_tof/run.py)时，旧版 3fe1abfe 的 43 个实体中，屏蔽壁与探测器相交约 307.45 mm³，点 (58, 0, −0.5) mm 同时落入两者。原装配未通过。独立示例冷读 10 个 STEP 实体，无体积交叠，屏蔽筒端盖与筒壁接触，最小正间隙 3 mm。历史 COMSOL 建域和重开均有 10 域，名称、组和边界框一致。仅凭这些无法确认开孔和选择映射。新增的体积及逐特征域检查仍待实际编译、建域和重开。原 SIMION 0.5 mm 纯实体投影逐点匹配 9084196 个节点，该结果不覆盖新增栅面。尚未证明真实场、有限网格、碰撞和完整轨迹一致。
 
-`run_case` 的改参示例中，第二中间栅 30 → 70 V，ID 1 的解析到达时刻从 33.355853 变为 33.705365 µs。格距 0.5 → 0.4 mm，投影从 9084196 变为 17661564 节点。`oa/intermediate_grid_2` 缺实体，禁止以该投影生成有效场。
+`run_case` 的改参示例中，第二中间栅 30 → 70 V，ID 1 的解析到达时刻从 33.355853 变为 33.705365 µs。共轴单级示例需 OA 的两张中间栅、出口栅和反射镜入口栅。第一张栅与开孔环同组，仍须补足孔内等势面。0.5 mm 等距网格和横向 0.5 mm、轴向 0.25 mm 网格均已离线核对四张栅。原 0.4 mm 等距投影只查过实体，现有示例栅面不能全部落在该格点上，拒绝取整。只有解析计算时无需生成网格。
 
 ## 解析和历史轨迹
 

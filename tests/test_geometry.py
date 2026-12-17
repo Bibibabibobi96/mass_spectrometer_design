@@ -8,13 +8,13 @@ import pytest
 from msdesign.adapters.comsol.geometry import projection
 from msdesign.adapters.simion.grid import project_grid
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
-from msdesign.geometry.curves import Arc, Line, Path, Polynomial
+from msdesign.geometry.curves import Arc, BSplineCurve, Line, Path, Polynomial, bezier_spans, polyline_m
 from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
 from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.geometry.solids import (
-    Boolean, Box, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved, bored,
+    Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved, bored,
 )
 from msdesign.tracing.axial_exact import trace_axial
 from research.oa_single_reflection_tof.run import demonstration
@@ -110,6 +110,10 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     members = json.loads(original)["members"]
     assert len(list(path.rglob("*.step"))) == 9
     assert len({(m["instance"], m["group"]) for m in members}) == 4
+    row = members[4]
+    mixed, _ = projection(layout, placed_steps={(row["instance"],row["body"]):path/row["file"]})
+    assert mixed["b4.shape"] == "Import" and mixed["b4.x"] == mixed["b4.y"] == 0.
+    assert mixed["b5.shape"] == "Cylinder" and mixed["b5.x"] != 0.
     with pytest.raises(FileExistsError):
         export_step(layout, path, mode="parts")
     meta.write_text(original.replace('"group": "x"', '"group": "y"'))
@@ -121,11 +125,11 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
         cold_read(path, layout)
     single = export_step(one.electrode_geometry, tmp_path/"one.step")
     assert len(cold_read(single, one.electrode_geometry)) == 4
-    from msdesign.adapters.simion.geometry import cylinder_gem
+    from msdesign.adapters.simion.geometry import native_gem, stl_gem
     thinner = replace(two, component=replace(rods, rod_radius_m=.003)).electrode_geometry
     params, _ = projection(thinner)
     assert params["b0.rx"] == .003 and params["b0.x"] == pytest.approx(.057)
-    gem, _ = cylinder_gem(thinner, pitch_m=.00025, extent_m=(.07, .04, .011))
+    gem, _ = native_gem(thinner, surface="none", pitch_m=.00025, extent_m=(.07, .04, .011))
     assert "cylinder3d(57,20,1,57,20,9,3)" in gem
     new_path = export_step(thinner, tmp_path/"thin.step")
     rod = cold_read(new_path, thinner)["second", "x_plus"]
@@ -147,6 +151,29 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
         low, high = placed.bounds_m
         np.testing.assert_allclose([xyz.min(axis=0), xyz.max(axis=0)], np.multiply([low, high], 1000),
                                    atol=.011, rtol=0.)
+    from msdesign.adapters.cadquery import verify_stl
+    options = dict(pitch_m=.00025, extent_m=(.08,.04,.012), origin_m=(0.,0.,0.),
+                   surface="fractional", deflection_m=1e-5, angle_rad=.1, ideal_grids=())
+    placed = stl_gem(two.electrode_geometry, folder, **options)
+    assert placed.gem.count('stl("') == 4 and len(placed.groups) == 2
+    placed.require_field_support()
+    selection = ElectrodeSet("double", two.electrode_geometry.members)
+    subset = export_simion_stl(selection, tmp_path/"subset", deflection_m=1e-5, angle_rad=.1)
+    with pytest.raises(ValueError, match="交付集合"):
+        stl_gem(layout, subset, **options)
+    mixed = stl_gem(layout, subset, mesh_keys=selection.groups.keys(), **(options | dict(
+        origin_m=(-.02,-.02,0.), extent_m=(.10,.06,.012))))
+    assert mixed.gem.count("cylinder3d(") == mixed.gem.count('stl("') == 4
+    assert len(mixed.groups) == 4
+    with pytest.raises(ValueError, match="位姿"):
+        stl_gem(thinner, folder, **options)
+    with pytest.raises(ValueError, match="精度"):
+        stl_gem(two.electrode_geometry, folder, **(options | dict(deflection_m=1e-6)))
+    part.write_bytes(part.read_bytes()[:-1])
+    with pytest.raises(ValueError, match="长度"):
+        verify_stl(part, expected_bounds_m=row["bounds_m"], deflection_m=1e-5)
+    with pytest.raises(ValueError, match="changed"):
+        placed.require_field_support()
 
 
 def test_direct_geometry_has_no_dependency_on_instrument_packages(tmp_path):
@@ -154,7 +181,7 @@ def test_direct_geometry_has_no_dependency_on_instrument_packages(tmp_path):
     import sys
     program = """
 import sys
-for package in ('msdesign.components', 'msdesign.assemblies', 'research', 'cadquery'):
+for package in ('msdesign.components', 'msdesign.assemblies', 'research', 'cadquery', 'msdesign.adapters.cadquery'):
     sys.modules[package] = None
 from msdesign.geometry.curves import Polynomial
 edge = Polynomial((.0005, 0., 125.), -.002, .002).as_bspline()
@@ -165,7 +192,7 @@ from msdesign.geometry.electrodes import ElectrodeSet, Body, Electrode
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.solids import Cylinder
 from msdesign.adapters.comsol.geometry import projection
-from msdesign.adapters.simion.geometry import cylinder_gem
+from msdesign.adapters.simion.geometry import native_gem
 from msdesign.adapters.simion.grid import project_grid
 from math import cos, sin, pi
 for count in (4, 6, 12):
@@ -178,7 +205,7 @@ for count in (4, 6, 12):
         electrodes.append(Electrode(Body("fresh_"+str(i),shape,pose),str(i%2)))
     geometry = ElectrodeSet.local("experiment",electrodes)
     params,_ = projection(geometry)
-    gem,groups = cylinder_gem(geometry,pitch_m=.0005,extent_m=(.05,.05,.02))
+    gem,groups = native_gem(geometry, surface="none",pitch_m=.0005,extent_m=(.05,.05,.02))
     raster = project_grid(geometry)
     assert params["bodies"] == gem.count("cylinder3d(") == len(raster.node_counts) == count
     assert len(groups) == 2 and groups == raster.groups
@@ -224,10 +251,20 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     geometry = ElectrodeSet.local("fixture", [Electrode(b,"a") for b in bodies])
     assert bodies[2].contains((.0267,0.,.001)) and not bodies[2].contains((.0267,0.,.004))
     assert bodies[3].contains((.036,0.,.0035))
-    with pytest.raises(ValueError, match="COMSOL"):
-        projection(geometry)
+    params, exterior = projection(geometry)
+    assert params["b2.shape"] == "Intersection" and params["b2.1.x"] == .002
+    assert params["b3.shape"] == "Union" and params["b3.1.z"] == .002
+    assert params["b4.segments"] == 3 and params["b5.shape"] == "Extrude"
+    assert exterior is None  # The uncut envelope cannot verify the trimmed geometry.
     with pytest.raises(ValueError, match="内核"):
         project_grid(geometry)
+    from msdesign.adapters.simion.geometry import native_gem
+    options = dict(origin_m=(-.01,-.01,-.01), extent_m=(.08,.02,.02),
+                   pitch_m=.00025, surface="fractional", ideal_grids=())
+    with pytest.raises(ValueError, match="deflection_m"):
+        native_gem(geometry, **options)
+    gem, _ = native_gem(geometry, deflection_m=1e-6, **options)
+    assert "revolve_zx()" in gem and "cylinder(" in gem and "extrude_xy(" in gem
     path = export_step(geometry, tmp_path/"assembly", mode="package")
     parts = cold_read(path, geometry, atol_m3=1e-16)
     assert 0 < parts["fixture", "2"].Volume() < parts["fixture", "1"].Volume()
@@ -243,3 +280,56 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     solid = cold_read(out, copy, sources=src)["imported","spline"]
     assert solid.Volume() == pytest.approx(16/3)
     assert solid.BoundingBox().xmin == pytest.approx(58., abs=1e-5)
+    from msdesign.adapters.cadquery import bounds_m, contains, section, face_at
+    from msdesign.adapters.comsol.geometry import geometry_run
+    cone = parts["fixture","0"]
+    assert contains(cone, (0,0,.003)) and not contains(cone, (0,0,0))
+    disk, = section(cone, (0,0,.003), (0,0,1))
+    assert disk.Area() == pytest.approx(pi*2.5**2)
+    assert face_at(cone, (0,0,0)).Area() == pytest.approx(pi*3**2)
+    with pytest.raises(ValueError):
+        face_at(cone, (.003,0,0))
+    source = {("ref","v1",label):out}
+    with pytest.raises(ValueError, match="包络"):
+        projection(copy, sources=source)
+    measured = {("imported","spline"):(bounds_m(solid), solid.Volume()*1e-9)}
+    imported = projection(copy, sources=source, measurements=measured)
+    assert imported[0]["b0.shape"] == "Import" and imported[1][0] == pytest.approx(.058)
+    out.write_bytes(b"replaced")
+    with pytest.raises(ValueError, match="变更"):
+        geometry_run(None, None, tmp_path, imported)
+
+
+def test_knot_insertion_and_adaptive_subdivision_preserve_definition():
+    edge = BSplineCurve(degree=3, knots=(0.,)*4+(.4,)+(1.,)*4,
+                        control_points_m=[(0.,0.),(.001,.003),(.002,-.004),(.003,.001),(.004,0.)])
+    spans = bezier_spans(edge)
+    assert len(spans) == 2
+    for span, mid in zip(spans, (.2,.7)):
+        np.testing.assert_allclose(np.array([1,3,3,1])@span/8, edge.position_m(mid), atol=1e-17)
+    path = Path((edge,))
+    line = polyline_m(path, deflection_m=1e-6)
+    assert len(line) > len(polyline_m(path, deflection_m=1e-4))
+    np.testing.assert_array_equal(line[[0,-1]], edge.position_m([0.,1.]))
+    with pytest.raises(ValueError, match="上限"):
+        polyline_m(path, deflection_m=1e-6, max_segments=2)
+
+
+def test_convex_half_spaces_and_nested_boolean_gem():
+    from msdesign.adapters.simion.geometry import native_gem
+    points = np.eye(3)*.006
+    hull = ConvexPolyhedron([(0,0,0), *points])
+    with pytest.raises(ValueError, match="外顶点"):
+        ConvexPolyhedron([*hull.vertices_m, (.001,.001,.001)])
+    part = Body("tip", hull)
+    assert part.contains((.001,.001,.001)) and not part.contains((.003,.003,.003))
+    shell = bored(Cylinder(.005,.007), Cylinder(.001,.007))
+    shape = Boolean("intersection", shell, (hull,))
+    geo = ElectrodeSet.local("field", [Electrode(Body("cut", shape),"g")])
+    gem, _ = native_gem(geo, pitch_m=.00025, origin_m=(-.005,-.005,0.), extent_m=(.01,.01,.01),
+                        surface="none", ideal_grids=())
+    assert gem.count("half_space(") == 4 and "notin_inside { cylinder3d(5,5,-7,5,5,14,1)" in gem
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import placed_solids
+    item = ElectrodeSet.local("field", [Electrode(part, "g")])
+    assert placed_solids(item)["field","tip"].Volume() == pytest.approx(36.)

@@ -2,8 +2,11 @@
 
 from dataclasses import dataclass, field, replace
 
+import numpy as np
+
 from ..physics.quantities import vector
 from .placement import Placement
+from .shapes import ObservationPlane
 from .solids import Solid, bounds_m, inside, require_solid
 
 
@@ -73,3 +76,60 @@ def members(geometry):
     if type(geometry) is not ElectrodeSet:
         raise TypeError("几何投影只接收独立的 ElectrodeSet")
     return geometry.members
+
+
+@dataclass(frozen=True)
+class IdealGrid:
+    """An explicitly requested finite equipotential surface with free passage."""
+    plane: ObservationPlane
+    group: str
+
+    def __post_init__(self):
+        if type(self.plane) is not ObservationPlane or type(self.group) is not str or not self.group.strip():
+            raise ValueError("理想栅需要独立的面和电势组")
+        if self.plane.radius_m is None and self.plane.half_widths_m is None:
+            raise ValueError("理想栅必须明确定义有限孔径")
+
+    @property
+    def placement(self):
+        p = self.plane
+        n = np.asarray(p.normal)
+        u = p.width_axis
+        if u is None:
+            u = np.cross(np.eye(3)[np.argmin(abs(n))], n)
+            u /= np.linalg.norm(u)
+        return Placement(np.column_stack((u, np.cross(n, u), n)), p.center_m)
+
+    @property
+    def bounds_m(self):
+        p = self.plane
+        if p.radius_m is None:
+            d = abs(self.placement.rotation[:, :2]) @ p.half_widths_m
+        else:
+            d = p.radius_m*np.sqrt(np.maximum(0., 1-np.square(p.normal)))
+        return p.center_m-d, p.center_m+d
+
+
+def grid_members(grids):
+    result = tuple(grids)
+    if any(type(g) is not IdealGrid for g in result) or len({g.plane.key for g in result}) != len(result):
+        raise ValueError("理想栅须有显式用途且实例内面名唯一")
+    return result
+
+
+def definition_signature(definition):
+    """Persistent definition binding for geometry exchanged without its design history."""
+    from dataclasses import fields, is_dataclass
+    from hashlib import sha256
+    import json
+
+    def values(x):
+        if isinstance(x, np.ndarray):
+            return x.tolist()
+        if is_dataclass(x):
+            return [type(x).__name__, *(values(getattr(x, f.name)) for f in fields(x) if f.init)]
+        if isinstance(x, tuple):
+            return [values(v) for v in x]
+        return x
+
+    return sha256(json.dumps(values(definition), allow_nan=False, separators=(",", ":")).encode()).hexdigest()

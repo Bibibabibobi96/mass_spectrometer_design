@@ -1,57 +1,167 @@
-"""COMSOL geometry-only projection of placed SI electrodes."""
+"""Translate detached SI bodies to COMSOL geometry features, without running a solver."""
 
-import csv
+import base64
+import json
 import math
 from pathlib import Path
 import re
 
+import numpy as np
 from scipy.spatial.transform import Rotation
 
-from ...geometry.electrodes import members
-from ...geometry.solids import Box, Cylinder, EllipticCylinder, Frustum, Boolean, Moved, bore, half_widths
+from ...geometry.curves import Arc, Helix, bezier_spans
+from ...geometry.electrodes import definition_signature, grid_members, members
+from ...geometry.placement import Placement
+from ...geometry.solids import (
+    Boolean, Box, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved,
+    Revolve, Sweep, bore, half_widths,
+)
+from ...physics.quantities import real64
+from ...store.assets import identity
 from .batch import _batch
 
 
-def projection(geometry):
-    settings, bounds = {}, []
-    kinds = {Box: "Block", Cylinder: "Cylinder", EllipticCylinder: "ECone", Frustum: "Cone"}
-    for i, (instance, electrode) in enumerate(members(geometry)):
-        body = electrode.body
-        if not all(re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (instance, body.name, electrode.group)):
-            raise ValueError("Native geometry requires ASCII identifiers.")
-        stem = f"i{len(instance)}_{instance}_"
-        prefix = f"b{i}."
-        shape = body.shape
-        hole = bore(shape)
-        cuts = ()
-        if isinstance(shape, Boolean) and shape.operation == "difference":
-            cuts, shape = shape.tools[int(hole is not None):], shape.base
-        if type(shape) not in kinds or any(type(c) is not Moved or type(c.shape) is not Box for c in cuts):
-            raise ValueError(f"{instance}/{body.name} 超出 COMSOL 直接投影范围，请核对精确 CAD 导入")
+def _numbers(values):
+    return " ".join(str(float(x)) for x in values)
+
+
+def _pose(pose):
+    rv = Rotation.from_matrix(pose.rotation.copy()).as_rotvec()
+    angle = math.hypot(*rv)
+    x, y, z = pose.translation_m
+    return dict(x=float(x), y=float(y), z=float(z), angle=math.degrees(angle),
+                axis=_numbers(rv/angle if angle else (0, 0, 1)))
+
+
+def _profile(path):
+    for segment in path.segments:
+        if isinstance(segment, Arc):
+            # Rational quadratic arcs of at most 90 degrees, in the requested direction.
+            n = math.ceil(abs(segment.sweep_rad)/(math.pi/2))
+            w = math.cos(segment.sweep_rad/(2*n))
+            for i in range(n):
+                mid = segment.position_m((i+.5)/n)
+                pole = segment.center_m+(mid-segment.center_m)/w
+                yield (segment.position_m(i/n), pole, segment.position_m((i+1)/n)), w
+        else:
+            for span in bezier_spans(segment):
+                if len(span) > 4:
+                    raise ValueError("COMSOL 直接曲线最高三次，请使用已核实的 STEP")
+                yield span, 1.
+
+
+def _import_step(path, pose):
+    path = Path(path).resolve(strict=True)
+    if not path.is_file() or path.suffix.lower() not in (".step", ".stp"):
+        raise ValueError("精确导入须为单实体 STEP")
+    return dict(_pose(pose), shape="Import", file=base64.b64encode(str(path).encode()).decode(),
+                file_stamp=" ".join(map(str, identity(path))))
+
+
+def _feature(shape, pose, sources):
+    while isinstance(shape, Moved):
+        pose = pose.compose(shape.placement)
+        shape = shape.shape
+    p = _pose(pose)
+    if isinstance(shape, Boolean):
+        children = (shape.base, *shape.tools)
+        p.update(shape=shape.operation.capitalize(), count=len(children))
+        for i, child in enumerate(children):
+            for key, value in _feature(child, Placement(), sources).items():
+                p[f"{i}.{key}"] = value
+    elif isinstance(shape, (Extrude, Revolve)):
+        p.update(shape=type(shape).__name__)
+        if isinstance(shape, Extrude):
+            p["h"] = shape.length_m
+        for i, (points, w) in enumerate(_profile(shape.profile)):
+            p[f"curve{i}"] = _numbers((*np.ravel(points), w))
+            p["segments"] = i+1
+    elif isinstance(shape, Sweep) and len(shape.path.segments) == 1 and isinstance(shape.path.segments[0], Helix):
+        line, = shape.path.segments
+        p.update(shape="Helix", rmaj=line.radius_m, rmin=shape.radius_m,
+                 turns=line.turns, axialpitch=line.pitch_m, chirality="right" if line.handedness > 0 else "left")
+    elif isinstance(shape, ExactSolid):
+        key = shape.source_id, shape.version, shape.member
+        if not sources or key not in sources:
+            raise ValueError(f"缺少已核实的单实体 STEP {key}")
+        return _import_step(sources[key], pose)
+    else:
+        kinds = {Box: "Block", Cylinder: "Cylinder", EllipticCylinder: "ECone", Frustum: "Cone"}
+        if type(shape) not in kinds:
+            raise ValueError(f"COMSOL 不能直接构造 {type(shape).__name__}，请提供已核实的 STEP")
         rx, ry = (shape.bottom_m, shape.top_m) if isinstance(shape, Frustum) else half_widths(shape)
-        pose = body.placement
-        rv = Rotation.from_matrix(pose.rotation.copy()).as_rotvec()
-        angle = math.hypot(*rv)
-        x, y, z = pose.translation_m
-        values = dict(name=stem+body.name, group=stem+electrode.group, x=x, y=y, z=z,
-                      shape=kinds[type(shape)], rx=rx, ry=ry, h=shape.length_m, angle=math.degrees(angle),
-                      cuts=len(cuts), bore=int(hole is not None))
-        if angle:
-            values.update(zip(("ax", "ay", "az"), rv/angle, strict=True))
-        if hole:
-            values["ix"], values["iy"] = half_widths(hole)
-        for j, cut in enumerate(cuts):
-            cx, cy, cz = cut.placement.require_translation()
-            b = cut.shape
-            pos = x+cx-b.width_m/2, y+cy-b.depth_m/2, z+cz
-            for axis, point, size in zip("xyz", pos, (b.width_m, b.depth_m, b.length_m), strict=True):
-                values[f"cut{j}.p{axis}"] = point
-                values[f"cut{j}.s{axis}"] = size
-        settings.update({prefix + key: value for key, value in values.items()})
-        bounds.append(body.bounds_m)
-    settings["bodies"] = len(bounds)
-    exterior = tuple(float(v) for axis in range(3) for v in
-                     (min(lo[axis] for lo, _ in bounds), max(hi[axis] for _, hi in bounds)))
+        p.update(shape=kinds[type(shape)], rx=rx, ry=ry, h=shape.length_m)
+    return p
+
+
+def _volume(s):
+    if isinstance(s, Moved):
+        return _volume(s.shape)
+    if isinstance(s, Box):
+        return s.width_m*s.depth_m*s.length_m
+    if isinstance(s, (Cylinder, EllipticCylinder)):
+        return math.pi*math.prod(half_widths(s))*s.length_m
+    if isinstance(s, Frustum):
+        a, b = s.bottom_m, s.top_m
+        return math.pi*s.length_m*(a*a+a*b+b*b)/3
+    if bore(s) is not None and len(s.tools) == 1:
+        return _volume(s.base)-_volume(s.tools[0])
+    return None
+
+
+def _names(instance, name, group):
+    if not all(re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (instance, name, group)):
+        raise ValueError("Native geometry requires ASCII identifiers.")
+    stem = f"i{len(instance)}_{instance}_"
+    return dict(name=stem+name, group=stem+group)
+
+
+def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, measurements=None):
+    """Local source members keep their placement. Verified placed STEP parts are in the assembly frame."""
+    entries = members(geometry)
+    grids = grid_members(ideal_grids)
+    settings = dict(bodies=len(entries), grids=len(grids), definition=definition_signature((geometry, grids)))
+    placed_steps = {} if placed_steps is None else dict(placed_steps)
+    if placed_steps.keys() - geometry.groups.keys():
+        raise ValueError("安装后 STEP 与本次实体不对应")
+    boxes = []
+    for i, (instance, electrode) in enumerate(entries):
+        b = electrode.body
+        try:
+            key = instance, b.name
+            values = (_import_step(placed_steps[key], Placement()) if key in placed_steps
+                      else _feature(b.shape, b.placement, sources))
+        except ValueError as error:
+            raise ValueError(f"{instance}/{b.name} 的 COMSOL 投影失败，{error}") from error
+        values.update(_names(instance, b.name, electrode.group))
+        expected = _volume(b.shape)
+        if expected is not None:
+            boxes.append(b.bounds_m)
+        elif measurements and key in measurements:
+            box, volume = measurements[key]
+            box, expected = np.asarray(box, dtype=float), real64(volume)
+            if box.shape != (2, 3) or not np.isfinite(box).all() or np.any(box[0] >= box[1]) or expected <= 0:
+                raise ValueError("几何参考量须为有效包络和体积")
+            boxes.append(box)
+        elif any(k.endswith("shape") and v == "Import" for k, v in values.items()):
+            raise ValueError(f"{instance}/{b.name} 精确导入需独立的安装后包络和体积")
+        if expected is not None:
+            values["volume"] = expected
+        settings.update({f"b{i}.{k}": v for k, v in values.items()})
+    for i, boundary in enumerate(grids):
+        plane = boundary.plane
+        values = _pose(boundary.placement)
+        values.update(_names(*plane.key, boundary.group))
+        if plane.radius_m is not None:
+            values.update(shape="Circle", r=plane.radius_m)
+        else:
+            values.update(shape="Rectangle", widths=_numbers(plane.half_widths_m))
+        settings.update({f"g{i}.{k}": v for k, v in values.items()})
+        boxes.append(boundary.bounds_m)
+    exterior = None
+    if len(boxes) == len(entries)+len(grids):
+        exterior = tuple(float(v) for axis in range(3) for v in
+                         (min(lo[axis] for lo, _ in boxes), max(hi[axis] for _, hi in boxes)))
     return settings, exterior
 
 
@@ -59,88 +169,71 @@ def geometry_run(bin_dir, bytecode, work, projected, *, input_model=None, input_
                  fingerprint_model=None):
     if input_model is None:
         values, _ = projected
+        for key, value in values.items():
+            if key.endswith(".file"):
+                path = Path(base64.b64decode(value).decode())
+                if " ".join(map(str, identity(path))) != values[key+"_stamp"]:
+                    raise ValueError(f"STEP 投影后已变更 {path}")
         settings = dict(values, operation="geometry-build")
     else:
         settings = {"operation": "geometry-read"}
-    return _batch(bin_dir, bytecode, work, settings=settings, result="geometry.csv",
+    return _batch(bin_dir, bytecode, work, settings=settings, result="geometry.json",
                   input_model=input_model, input_identity=input_identity, fingerprint_model=fingerprint_model)
 
 
 def verify_geometry(path: Path, projected, *, atol_m=1e-8):
+    """Check actual selections. Never infer measured domains or faces from feature order."""
     settings, exterior = projected
     if not math.isfinite(atol_m) or atol_m < 0:
         raise ValueError("Geometry comparison tolerance must be finite and nonnegative.")
-    with path.open(newline="", encoding="utf-8") as file:
-        reader = csv.reader(file)
-        if next(reader, None) != ["length_unit", "domains", "xmin", "xmax", "ymin", "ymax", "zmin", "zmax"]:
-            raise ValueError("Invalid native geometry summary columns.")
-        unit, domains, *bounds = next(reader, [])
-        if unit != "m" or int(domains) != settings["bodies"] or any(
-            not math.isclose(float(actual), expected, abs_tol=atol_m, rel_tol=0)
-            for actual, expected in zip(bounds, exterior, strict=True)
-        ):
-            raise ValueError("Native domain count or exterior bounds differ from the SI input.")
-        if next(reader, None) != ["feature", "name", "group", "domain", "volume_m3", "group_domains"]:
-            raise ValueError("Missing native electrode selections and measured volumes.")
-        selected = set()
-        groups = {}
-        group_selections = []
-        for i in range(settings["bodies"]):
-            prefix = f"b{i}."
-            tag, name, group, domain, volume, group_domains = next(reader, [])
-            if (tag, name, group) != (f"body{i}", settings[prefix + "name"], settings[prefix + "group"]):
-                raise ValueError("Native electrode identifiers or groups differ from the SI input.")
-            domain = int(domain)
-            if domain in selected or not 1 <= domain <= int(domains):
-                raise ValueError("Native electrode selections do not partition the domains.")
-            selected.add(domain)
-            groups.setdefault(group, set()).add(domain)
-            group_selections.append((group, set(map(int, group_domains.split()))))
-            expected_volume = _expected_volume(settings, prefix)
-            volume = float(volume)
-            # COMSOL measures curved volumes with its rendering tessellation.
-            if not math.isfinite(volume) or volume <= 0 or (
-                expected_volume is not None and not math.isclose(volume, expected_volume, rel_tol=0.005)
-            ):
-                raise ValueError("Native selected electrode volume differs from the SI input.")
-        if next(reader, None) is not None:
-            raise ValueError("Unexpected native electrode selection.")
-        if any(groups[group] != ids for group, ids in group_selections):
-            raise ValueError("Native potential-group selections differ from the SI input.")
-    return {"domains": int(domains), "bounds_m": tuple(map(float, bounds))}
+    report = json.loads(path.read_text(encoding="utf-8"))
+    bounds = tuple(map(real64, report["bounds_m"]))
+    count = report["domains"]
+    if (report["length_unit"] != "m" or type(count) is not int or count != settings["bodies"]
+            or len(bounds) != 6 or any(lo >= hi for lo, hi in zip(bounds[::2], bounds[1::2]))
+            or (exterior is not None and not np.allclose(bounds, exterior, atol=atol_m, rtol=0))):
+        raise ValueError("Native domain count or exterior bounds differ from the SI input.")
+    features = report["features"]
+    domains, boundaries, unchecked = {}, {}, []
+    groups, selections, faces = {}, [], set()
+
+    def selection(tag, prefix):
+        item = features.pop(tag, None)
+        if not item or (item["name"], item["group"]) != (settings[prefix+"name"], settings[prefix+"group"]):
+            raise ValueError(f"{tag} 原生选择与实体、栅面或组名不符")
+        ids = _ids(item["boundaries"])
+        if faces.intersection(ids):
+            raise ValueError("Duplicate assembly boundary.")
+        faces.update(ids)
+        return item, ids
+
+    for i in range(count):
+        prefix = f"b{i}."
+        item, ids = selection(f"body{i}", prefix)
+        name, group, domain = item["name"], item["group"], item["domain"]
+        if type(domain) is not int or not 1 <= domain <= count or domain in domains.values():
+            raise ValueError("Native electrode selections do not partition the domains.")
+        domains[name], boundaries[name] = domain, ids
+        groups.setdefault(group, set()).add(domain)
+        selections.append((group, set(_ids(item["group_domains"]))))
+        expected = settings.get(prefix+"volume")
+        volume = real64(item["volume_m3"])
+        if expected is None:
+            unchecked.append(name)
+        if volume <= 0 or (expected is not None and not math.isclose(volume, expected, rel_tol=0.005)):
+            raise ValueError("Native selected electrode volume differs from the SI input.")
+    for i in range(settings["grids"]):
+        item, ids = selection(f"grid{i}", f"g{i}.")
+        boundaries["grid/"+item["name"]] = ids
+    if any(groups[group] != ids for group, ids in selections):
+        raise ValueError("Native potential-group selections differ from the SI input.")
+    if features or report["definition"] != settings["definition"]:
+        raise ValueError("Native geometry definition differs from the requested solids or grids.")
+    return {"domains": count, "bounds_m": bounds, "boundaries": boundaries, "domain_ids": domains,
+            "unchecked_volumes": tuple(unchecked), "bounds_checked": exterior is not None}
 
 
-def _expected_volume(settings, prefix):
-    p = lambda key: settings[prefix + key]
-    h = p("h")
-    if p("shape") == "Cone":
-        return None if p("cuts") else math.pi*h*(p("rx")**2 + p("rx")*p("ry") + p("ry")**2)/3
-    if p("shape") in ("Cylinder", "ECone"):
-        if p("cuts"):
-            return None
-        return math.pi * h * (p("rx")*p("ry") - (p("ix")*p("iy") if p("bore") else 0))
-    x, y, z = (p(axis) for axis in "xyz")
-    rx, ry = p("rx"), p("ry")
-    bounds = ((x-rx, x+rx), (y-ry, y+ry), (z, z+h))
-    cuts = [
-        tuple((p(f"cut{index}.p{axis}"), p(f"cut{index}.p{axis}") + p(f"cut{index}.s{axis}"))
-              for axis in "xyz")
-        for index in range(p("cuts"))
-    ]
-    if p("bore"):
-        ix, iy = p("ix"), p("iy")
-        cuts.append(((x-ix, x+ix), (y-iy, y+iy), (z, z+h)))
-    clipped = [
-        tuple((max(low, a), min(high, b)) for (low, high), (a, b) in zip(bounds, cut, strict=True))
-        for cut in cuts
-    ]
-    edges = [sorted({low, high, *(value for cut in clipped for value in cut[axis] if low < value < high)})
-             for axis, (low, high) in enumerate(bounds)]
-    return math.fsum(
-        (xb-xa) * (yb-ya) * (zb-za)
-        for xa, xb in zip(edges[0], edges[0][1:])
-        for ya, yb in zip(edges[1], edges[1][1:])
-        for za, zb in zip(edges[2], edges[2][1:])
-        if not any(a <= xa < b and c <= ya < d and e <= za < f
-                   for ((a, b), (c, d), (e, f)) in clipped)
-    )
+def _ids(values):
+    if not values or any(type(i) is not int or i < 1 for i in values) or len(set(values)) != len(values):
+        raise ValueError("Expected distinct positive native IDs")
+    return tuple(values)

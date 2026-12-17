@@ -1,0 +1,52 @@
+"""Spatial checks on existing placed CAD shapes. API lengths in metres."""
+import numpy as np
+
+from ...geometry.placement import unit_vector
+from ...physics.quantities import real64, vector
+
+
+def bounds_m(shape):
+    box = shape.BoundingBox()
+    return np.array([[box.xmin, box.ymin, box.zmin], [box.xmax, box.ymax, box.zmax]])*1e-3
+
+
+def _mm(point):
+    return np.multiply(vector(point, 3), 1000.)
+
+
+def _tolerance(tolerance_m):
+    tol = real64(tolerance_m)
+    if tol < 0:
+        raise ValueError("空间容差须非负")
+    return tol*1000
+
+
+def contains(shape, point_m, *, tolerance_m=1e-9):
+    """Match the strict interior convention of Body.contains, excluding faces."""
+    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
+    from OCP.gp import gp_Pnt
+    from OCP.TopAbs import TopAbs_IN
+
+    classifier = BRepClass3d_SolidClassifier(shape.wrapped)
+    classifier.Perform(gp_Pnt(*_mm(point_m)), _tolerance(tolerance_m))
+    return classifier.State() == TopAbs_IN
+
+
+def section(shape, point_m, normal):
+    """Return all cut faces, including inner wires. Coordinates on CAD objects are mm."""
+    from cadquery import Face
+
+    plane = Face.makePlane(basePnt=tuple(_mm(point_m)), dir=unit_vector(normal))
+    return tuple(shape.intersect(plane).Faces())
+
+
+def face_at(shape, point_m, *, tolerance_m=1e-9):
+    """Resolve a declared surface witness. Edges and missing witnesses are errors."""
+    from cadquery import Vertex
+
+    point = Vertex.makeVertex(*_mm(point_m))
+    tol = _tolerance(tolerance_m)
+    faces = [f for f in shape.Faces() if f.distance(point) <= tol]
+    if len(faces) != 1:
+        raise ValueError("表面定位点必须唯一命中一个面")
+    return faces[0]

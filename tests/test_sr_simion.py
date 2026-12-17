@@ -26,7 +26,7 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     assert p.nodes.shape == (137, 137, 484)
     assert p.origin_m == pytest.approx((-.034, -.034, -.007))
     marker, header, *fills = p.gem.splitlines()
-    assert marker == "; MSDesign geometry only: oa/intermediate_grid_2"
+    assert marker == "; MSDesign geometry only: oa/intermediate_grid_2, oa/exit_grid, tof/reflectron_entry_grid"
     assert header == "pa_define(137,137,484,planar,none,electrostatic,,0.5,unit=gu,surface=none)"
     nodes = np.zeros_like(p.nodes)
     for fill in fills:
@@ -57,7 +57,7 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     detector, = [plane for plane in coaxial_example().layout.planes if plane.name == "detector"]
     assert (detector.instance, detector.center_m, detector.radius_m) == (
         "tof", (.01, 0., .02), .004)
-    assert set(p.ideal_groups) == {("oa", "intermediate_grid_2"), ("oa", "exit_grid"),
+    assert set(p.unsupported_groups) == {("oa", "intermediate_grid_2"), ("oa", "exit_grid"),
                                   ("tof", "reflectron_entry_grid")}
 
 
@@ -85,6 +85,31 @@ def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("volts", [0., 30.])
+def test_explicit_ideal_grids_include_ground_and_shared_metal_group(volts, tmp_path):
+    from research.oa_single_reflection_tof.run import run_case
+    instrument, _, _, p = run_case(potentials_v=(100.,70.,volts,0.), pitch_m=(.0005,.0005,.00025))
+    grids = instrument.ideal_grids
+    p.require_field_support()
+    assert len(p.grid_counts) == 4 and not p.unsupported_groups
+    missing = p.baseline_v.copy()
+    del missing[p.groups["oa", "exit_grid"]]
+    with pytest.raises(ValueError, match="零伏"):
+        prepare_command(sys.executable, tmp_path, p, electrode_voltages=missing)
+    assert not list(tmp_path.iterdir())
+    prepare_command(sys.executable, tmp_path, p, electrode_voltages=p.baseline_v)
+    assert (tmp_path/"geometry.gem").read_text() == p.gem
+    assert "0.5,0.5,0.25,unit=gu,surface=none" in p.gem
+    for grid in grids:
+        plane = grid.plane
+        center = np.rint(np.subtract(plane.center_m, p.origin_m)/p.pitch_m).astype(int)
+        assert p.grid_counts[plane.key] > 0
+        assert p.nodes[tuple(center)] == p.groups[plane.instance, grid.group]
+        assert not p.nodes[tuple(center+[0,0,1])] and not p.nodes[tuple(center-[0,0,1])]
+    with pytest.raises(ValueError, match="单层"):
+        project(instrument, ideal_grids=grids, pitch_m=.0006)
+
+
 def test_two_electrodes_in_different_groups_cannot_share_nodes():
     overlapping = coaxial_example(detector_z_m=0., detector_center_m=(0., 0.))
     with pytest.raises(ValueError, match="tof/detector shares nodes"):
@@ -92,6 +117,9 @@ def test_two_electrodes_in_different_groups_cannot_share_nodes():
 
 
 def test_changed_grid_voltage_and_pitch(projection):
+    grounded = project(coaxial_example(potentials_v=(100., 70., 0., 0.)))
+    with pytest.raises(ValueError, match="oa/exit_grid"):
+        grounded.require_field_support()
     instrument, source = demonstration(potentials_v=(100., 70., 70., 0.))
     changed = project(instrument)
     assert changed.gem == projection.gem

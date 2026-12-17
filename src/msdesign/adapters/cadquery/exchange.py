@@ -1,5 +1,6 @@
 """Named STEP exchange. All members use the coordinates in which they were supplied."""
 
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,9 @@ from urllib.parse import quote
 
 import numpy as np
 
+from ...geometry.electrodes import definition_signature
 from ...physics.quantities import real64
+from .queries import bounds_m
 
 
 def _names(name, key):
@@ -78,12 +81,39 @@ def write_step(path, name, solids, groups, *, mode):
     return path
 
 
-def _bounds(shape):
-    b = shape.BoundingBox()
-    return np.array([b.xmin, b.ymin, b.zmin, b.xmax, b.ymax, b.zmax])*1e-3
+def verify_stl(path, *, expected_bounds_m, deflection_m):
+    """Validate binary STL and return its digest without a second file read."""
+    tolerance = real64(deflection_m)
+    if tolerance <= 0:
+        raise ValueError("STL 线偏差须为正")
+    path = Path(path)
+    with path.open("rb") as stream:
+        header = stream.read(84)
+        count = int.from_bytes(header[80:], "little")
+        if not count or path.stat().st_size != 84+50*count:
+            raise ValueError("二进制 STL 长度不符")
+        faces = np.fromfile(stream, [("n", "<3f4"), ("v", "<3f4", 3), ("attr", "<u2")])
+    v = faces["v"].astype(float)*.001
+    a, b, c = v.transpose(1, 0, 2)
+    if not np.isfinite(v).all() or np.any(np.linalg.norm(np.cross(b-a, c-a), axis=1) == 0):
+        raise ValueError("STL 含非有限坐标或退化三角形")
+    limits = np.array([v.min(axis=(0, 1)), v.max(axis=(0, 1))])
+    if not np.allclose(limits, expected_bounds_m, atol=tolerance, rtol=0):
+        raise ValueError("STL 包络超出请求精度")
+    _, indices = np.unique(v.reshape(-1, 3), axis=0, return_inverse=True)
+    ids = indices.reshape(-1, 3)
+    edges = np.stack((ids, np.roll(ids, 1, axis=1)), axis=2).reshape(-1, 2)
+    pairs, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    if np.any(counts != 2) or len(np.unique(edges, axis=0)) != 2*len(pairs):
+        raise ValueError("STL 边未闭合或三角形朝向不一致")
+    if np.einsum("ij,ij->", a-a[0], np.cross(b-a, c-a)) <= 0:
+        raise ValueError("STL 封闭体的有向体积须为正")
+    digest = sha256(header)
+    digest.update(faces)
+    return digest.hexdigest()
 
 
-def write_simion_meshes(directory, name, solids, groups, *, deflection_m, angle_rad):
+def write_simion_meshes(directory, geometry, solids, *, deflection_m, angle_rad):
     """Tessellate the original placed conductors. File ordinals carry no physical voltage."""
     directory = Path(directory)
     if directory.exists():
@@ -92,6 +122,7 @@ def write_simion_meshes(directory, name, solids, groups, *, deflection_m, angle_
     if distance <= 0 or not 0 < angle < np.pi:
         raise ValueError("STL 线偏差须为正，角偏差须在 0 与 π 之间")
     members = []
+    bodies = {(instance, e.body.name): e for instance, e in geometry.members}
     with TemporaryDirectory(dir=directory.parent) as tmp:
         target = Path(tmp) / "meshes"
         target.mkdir()
@@ -100,9 +131,12 @@ def write_simion_meshes(directory, name, solids, groups, *, deflection_m, angle_
             if not shape.exportStl(str(part), tolerance=distance*1000, angularTolerance=angle,
                                    relative=False, ascii=False):
                 raise ValueError(f"STL 导出失败 {key}")
-            members.append(dict(instance=key[0], body=key[1], group=groups[key],
-                                file=part.name, number=i))
-        index = dict(model=name, unit="mm", coordinates="as_placed", scope="solid_electrodes_only", members=members,
+            box = bounds_m(shape)
+            digest = verify_stl(part, expected_bounds_m=box, deflection_m=distance)
+            members.append(dict(instance=key[0], body=key[1], group=bodies[key].group,
+                                definition=definition_signature(bodies[key].body), bounds_m=box.tolist(),
+                                file=part.name, number=i, sha256=digest))
+        index = dict(model=geometry.name, unit="mm", coordinates="as_placed", scope="solid_electrodes_only", members=members,
                      deflection_m=distance, angle_rad=angle, template="electrode-%.stl")
         (target / "geometry.json").write_text(json.dumps(index, ensure_ascii=False, indent=2), encoding="utf-8")
         target.rename(directory)
@@ -121,7 +155,7 @@ def _read(path, name, solids, atol_m, atol_m3):
         shape = solids[key]
         body = item.moved(location)
         if (not body.isValid() or len(body.Solids()) != 1
-                or not np.allclose(_bounds(shape), _bounds(body), rtol=0, atol=atol_m)
+                or not np.allclose(bounds_m(shape), bounds_m(body), rtol=0, atol=atol_m)
                 # Adaptive integration avoids false differences after STEP reorders trimmed faces.
                 or abs(shape.Volume(tol=1e-9)-body.Volume(tol=1e-9))*1e-9 > atol_m3
                 or (shape.cut(body).Volume()+body.cut(shape).Volume())*1e-9 > atol_m3):

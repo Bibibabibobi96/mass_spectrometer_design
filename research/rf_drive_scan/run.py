@@ -10,7 +10,7 @@ from scipy.integrate import solve_ivp
 from scipy.interpolate import RegularGridInterpolator
 
 from msdesign.adapters import simion
-from msdesign.adapters.simion.geometry import cylinder_gem
+from msdesign.adapters.simion.geometry import native_gem
 from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
 from msdesign.physics.quantities import real64
@@ -146,7 +146,7 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
         raise ValueError("四极圆杆须位于求场区域内")
     pose = Placement(translation_m=(center_m, center_m, 0.))
     layout = Layout("rf", (Instance("rf_quad", geometry, pose),))
-    gem, groups = cylinder_gem(layout.electrode_geometry, pitch_m=pitch_m,
+    gem, groups = native_gem(layout.electrode_geometry, surface="none", ideal_grids=(), pitch_m=pitch_m,
                                extent_m=(2*center_m, 2*center_m, geometry.rod_z_max_m+.002))
     if exit_plane is None:
         exit_plane = ObservationPlane.axial("rod_exit", geometry.rod_z_max_m-.0001, instance="rf_quad",

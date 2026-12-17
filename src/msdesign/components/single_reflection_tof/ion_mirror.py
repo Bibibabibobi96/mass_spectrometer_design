@@ -8,7 +8,7 @@ from types import MappingProxyType
 import numpy as np
 
 from ...fields.electric import AxialField
-from ...geometry.electrodes import Body, Electrode
+from ...geometry.electrodes import Body, Electrode, IdealGrid
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder, bored
 from ...geometry.shapes import ObservationPlane
@@ -116,6 +116,11 @@ class Reflectron:
         detector = ObservationPlane.axial("detector", self._detector_z, instance="tof",
                                     radius_m=self.detector_radius_m, center_xy_m=self.detector_center_m)
         return (*mirror, detector)
+
+    @property
+    def ideal_grids(self):
+        names = ("reflectron_entry_grid", "reflectron_midgrid")[:len(self.stages_m)]
+        return tuple(IdealGrid(p, group) for p, group in zip(self.planes[:-1], names, strict=True))
 
     def _rings(self):
         for stage, count in enumerate(self.ring_counts or (), 1):

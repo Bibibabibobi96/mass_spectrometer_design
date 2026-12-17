@@ -1,4 +1,5 @@
 import csv
+import json
 from dataclasses import replace
 from pathlib import Path
 
@@ -100,7 +101,6 @@ def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
 @pytest.mark.parametrize("defect", [None, "nan", "conflict", "reorder", "delayed", "lost", "unknown"])
 def test_fixed_release_audit(tmp_path, defect):
     from importlib.util import module_from_spec, spec_from_file_location
-    import json
 
     source = Path(__file__).resolve().parents[1] / "research/comsol_particles/compare.py"
     spec = spec_from_file_location("comsol_particle_audit", source)
@@ -150,16 +150,17 @@ def test_fixed_release_audit(tmp_path, defect):
             compare.audit(java, tmp_path)
 
 def test_comsol_geometry_projection_matches_demonstration(tmp_path):
-    from msdesign.adapters.comsol.geometry import _expected_volume, geometry_run, projection, verify_geometry
+    from msdesign.adapters.comsol.geometry import geometry_run, projection, verify_geometry
     from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
-    instrument = coaxial_example().layout
-    projected = projection(instrument.electrode_geometry)
+    device = coaxial_example()
+    instrument = device.layout
+    projected = projection(instrument.electrode_geometry, ideal_grids=device.ideal_grids)
     parameters, bounds = projected
     assert parameters["bodies"] == 10
     assert bounds == pytest.approx((-.032, .032, -.032, .032, -.005, .232))
-    assert parameters["b1.shape"] == "Block"
-    assert parameters["b1.ix"] == .004
+    assert parameters["b1.shape"] == "Difference"
+    assert parameters["b1.0.shape"] == "Block" and parameters["b1.1.rx"] == .004
     from msdesign.geometry.placement import Placement
     front = instrument.instances[0]
     other = replace(front, name="second", placement=Placement(translation_m=(.05, 0., .1)))
@@ -182,17 +183,29 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
     reopen = geometry_run(bin_dir, bytecode, tmp_path / "read", projected, input_model=batch.model)
     assert (reopen.cwd / "input.mph").read_bytes() == batch.model.read_bytes()
     assert "operation=geometry-read" in (reopen.cwd / "input.properties").read_text()
-    with reopen.result.open("w", newline="") as stream:
-        writer = csv.writer(stream)
-        writer.writerow(["length_unit", "domains", "xmin", "xmax", "ymin", "ymax", "zmin", "zmax"])
-        writer.writerow(["m", 10, *bounds])
-        writer.writerow(["feature", "name", "group", "domain", "volume_m3", "group_domains"])
-        for i in range(10):
-            group = parameters[f"b{i}.group"]
-            members = " ".join(str(j + 1) for j in range(10) if parameters[f"b{j}.group"] == group)
-            volume = _expected_volume(parameters, f"b{i}.") if i != 1 else 4e-8
-            writer.writerow([f"body{i}", parameters[f"b{i}.name"], group, i + 1, volume, members])
-    assert verify_geometry(reopen.result, projected)["domains"] == 10
+    features = {}
+    for i in range(10):
+        group = parameters[f"b{i}.group"]
+        members = [j+1 for j in range(10) if parameters[f"b{j}.group"] == group]
+        volume = parameters[f"b{i}.volume"] if i != 1 else 4e-8
+        features[f"body{i}"] = dict(name=parameters[f"b{i}.name"], group=group, domain=i+1,
+                                    volume_m3=volume, group_domains=members, boundaries=[i+1])
+    assert parameters["grids"] == 4 and parameters["g0.group"] == parameters["b1.group"]
+    for i in range(4):
+        features[f"grid{i}"] = dict(name=parameters[f"g{i}.name"], group=parameters[f"g{i}.group"],
+                                    boundaries=[i+11])
+    report = dict(length_unit="m", domains=10, bounds_m=bounds, features=features,
+                  definition=parameters["definition"])
+    assert reopen.result.name == "geometry.json"
+    reopen.result.write_text(json.dumps(report))
+    verified = verify_geometry(reopen.result, projected)
+    assert verified["domains"] == 10 and verified["bounds_checked"] and not verified["unchecked_volumes"]
+    assert verified["domain_ids"][parameters["b1.name"]] == 2
+    assert verified["boundaries"]["grid/"+parameters["g0.name"]] == (11,)
+    with pytest.raises(ValueError, match="definition"):
+        shifted = replace(device.ideal_grids[0].plane, center_m=(1e-5,0,.005))
+        grids = (replace(device.ideal_grids[0], plane=shifted), *device.ideal_grids[1:])
+        verify_geometry(reopen.result, projection(instrument.electrode_geometry, ideal_grids=grids))
     part = instrument.instances[0]
     oa = part.component
     from msdesign.geometry.solids import Box, bored
@@ -203,12 +216,16 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
     replacement = replace(instrument, instances=(replace(part, component=changed), *instrument.instances[1:]))
     with pytest.raises(ValueError, match="volume"):
         verify_geometry(reopen.result, projection(replacement.electrode_geometry))
-    content = reopen.result.read_text()
-    reopen.result.write_text(content.replace("body1,i2_oa_ring1,i2_oa_intermediate_grid_1,2,4e-08,2",
-                                              "body1,i2_oa_ring1,i2_oa_intermediate_grid_1,2,4e-08,1"))
+    features["grid0"]["boundaries"] = [1]
+    reopen.result.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="boundary"):
+        verify_geometry(reopen.result, projected)
+    features["grid0"]["boundaries"] = [11]
+    features["body1"]["group_domains"] = [1]
+    reopen.result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="potential-group"):
         verify_geometry(reopen.result, projected)
-    reopen.result.write_text(reopen.result.read_text().replace("m,10", "m,9"))
+    reopen.result.write_text(json.dumps(report | dict(domains=9)))
     with pytest.raises(ValueError, match="domain count"):
         verify_geometry(reopen.result, projected)
 

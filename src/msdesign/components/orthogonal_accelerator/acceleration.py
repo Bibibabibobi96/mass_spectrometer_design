@@ -9,7 +9,7 @@ import numpy as np
 
 from ...fields.drive import StaticDrive
 from ...fields.electric import AxialField
-from ...geometry.electrodes import Electrode
+from ...geometry.electrodes import Electrode, IdealGrid
 from ...geometry.solids import bore
 from ...geometry.shapes import ObservationPlane
 from ...physics.quantities import array64, real64, vector
@@ -73,6 +73,10 @@ class ThreeZone:
         if not set(names) <= holes:
             raise ValueError("声明的束流通孔未对应到实体孔")
         object.__setattr__(self, "required_bores", names)
+
+    @property
+    def ideal_grids(self):
+        return tuple(IdealGrid(plane, plane.name) for plane in self.planes[1:])
 
     @cached_property
     def field(self) -> AxialField:

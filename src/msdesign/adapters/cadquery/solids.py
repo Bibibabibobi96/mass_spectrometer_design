@@ -3,7 +3,7 @@ import numpy as np
 
 from ...geometry.curves import Arc, BSplineCurve, Helix, Line, Polynomial
 from ...geometry.solids import (
-    Boolean, Box, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved, Revolve, Sweep,
+    Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved, Revolve, Sweep,
 )
 
 
@@ -81,6 +81,16 @@ def build_bodies(bodies, *, sources=None):
         return parts
 
     def build(s):
+        if isinstance(s, ConvexPolyhedron):
+            points = np.multiply(s.vertices_m, 1000.)
+            faces = []
+            for triangle, plane in zip(s.triangles, s.planes, strict=True):
+                a, b, c = points[list(triangle)]
+                if np.cross(b-a, c-a) @ plane[:3] < 0:
+                    b, c = c, b
+                loop = cq.Wire.makePolygon([tuple(p) for p in (a, b, c)], close=True)
+                faces.append(cq.Face.makeFromWires(loop))
+            return cq.Solid.makeSolid(cq.Shell.makeShell(faces)).clean()
         if isinstance(s, Box):
             return cq.Solid.makeBox(1000*s.width_m, 1000*s.depth_m, 1000*s.length_m,
                                     (-500*s.width_m, -500*s.depth_m, 0))

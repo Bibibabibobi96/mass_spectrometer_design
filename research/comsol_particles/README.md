@@ -17,4 +17,4 @@ python -m research.comsol_particles.compare JAVA_CSV LEGACY_DIR
 
 [平板入口](run_plate.py) 只接受已有批次。新求解另需明确 `space_bytes` 和求解授权，输入模型和新网格互斥。切换输出目录不表示可重新求解。模型内容变化后不能只凭文件名复用。
 
-[几何入口](run_geometry.py) 用 `geometry=instrument.layout.electrode_geometry` 传入已安装的实体。按动作区分新建和重开。核对长度单位、各特征、体积和电势组对应的域，记录没有实际运行的检查。
+[几何入口](run_geometry.py) 传 `geometry=instrument.layout.electrode_geometry` 和 `ideal_grids=instrument.ideal_grids`。按动作区分新建和重开。按[建域与读回](../../src/msdesign/adapters/comsol/modeling.md#几何改动)核对独立域、组、理想栅及参考量，缺少独立依据的量保留为待验。

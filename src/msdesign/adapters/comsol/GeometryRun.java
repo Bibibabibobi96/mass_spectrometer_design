@@ -35,7 +35,7 @@ public final class GeometryRun {
                 default:
                     throw new IllegalArgumentException("Expected a geometry build or a cold read.");
             }
-            writeGeometry(model, work.resolve("geometry.csv"));
+            writeGeometry(model, work.resolve("geometry.json"));
         } finally {
             if (Arrays.asList(ModelUtil.tags()).contains(TAG)) {
                 ModelUtil.remove(TAG);
@@ -50,62 +50,18 @@ public final class GeometryRun {
         model.component("comp1").geom().create("geom1", 3);
         GeomSequence geom = model.component("comp1").geom("geom1");
         geom.lengthUnit("m");
+        geom.label(p.getProperty("definition"));
         int count = Integer.parseInt(p.getProperty("bodies"));
         for (int i = 0; i < count; i++) {
             String prefix = "b" + i + ".";
-            String body = "body" + i;
-            String shape = p.getProperty(prefix + "shape");
-            double x = number(p, prefix + "x");
-            double y = number(p, prefix + "y");
-            double z = number(p, prefix + "z");
-            double h = number(p, prefix + "h");
-            int bore = Integer.parseInt(p.getProperty(prefix + "bore"));
-            int cuts = Integer.parseInt(p.getProperty(prefix + "cuts"));
-            double angle = number(p, prefix + "angle");
-            String local = angle == 0 ? body : "local" + i;
-            String outer = bore + cuts == 0 ? local : "outer" + i;
-            profile(geom, outer, shape, x, y, z, h, number(p, prefix + "rx"), number(p, prefix + "ry"));
-            if (bore + cuts > 0) {
-                String[] tools = new String[bore + cuts];
-                if (bore == 1) {
-                    tools[0] = "bore" + i;
-                    double overshoot = h * 0.1;
-                    profile(geom, tools[0], shape, x, y, z - overshoot, h + 2 * overshoot,
-                            number(p, prefix + "ix"), number(p, prefix + "iy"));
-                }
-                for (int j = 0; j < cuts; j++) {
-                    String c = prefix + "cut" + j + ".";
-                    String tool = "cut" + i + "_" + j;
-                    tools[j + bore] = tool;
-                    geom.create(tool, "Block");
-                    GeomFeature cut = geom.feature(tool);
-                    cut.set("pos", new double[]{number(p, c + "px"), number(p, c + "py"), number(p, c + "pz")});
-                    cut.set("size", new double[]{number(p, c + "sx"), number(p, c + "sy"), number(p, c + "sz")});
-                }
-                geom.create(local, "Difference");
-                geom.feature(local).selection("input").set(outer);
-                geom.feature(local).selection("input2").set(tools);
+            String group = "group_" + p.getProperty(prefix + "group");
+            if (!Arrays.asList(geom.selection().tags()).contains(group)) {
+                geom.selection().create(group, "CumulativeSelection");
             }
-            if (angle != 0) {
-                geom.create(body, "Rotate");
-                GeomFeature rotation = geom.feature(body);
-                rotation.selection("input").set(local);
-                rotation.set("pos", new double[]{x, y, z});
-                rotation.set("axistype", "cartesian");
-                rotation.set("axis", new double[]{number(p, prefix + "ax"), number(p, prefix + "ay"),
-                                                   number(p, prefix + "az")});
-                rotation.set("rot", angle);
-            }
-            String group = p.getProperty(prefix + "group");
-            String groupTag = "group_" + group;
-            if (!Arrays.asList(geom.selection().tags()).contains(groupTag)) {
-                geom.selection().create(groupTag, "CumulativeSelection");
-            }
-            GeomFeature electrode = geom.feature(body);
-            electrode.label(p.getProperty(prefix + "name") + "," + group);
-            electrode.set("selresult", "on");
-            electrode.set("selresultshow", "dom");
-            electrode.set("contributeto", groupTag);
+            selected(geom, "body" + i, p, prefix).set("contributeto", group);
+        }
+        for (int i = 0; i < Integer.parseInt(p.getProperty("grids")); i++) {
+            selected(geom, "grid" + i, p, "g" + i + ".");
         }
         geom.feature("fin").set("action", "assembly");
         geom.feature("fin").set("createpairs", false);
@@ -113,29 +69,142 @@ public final class GeometryRun {
         return model;
     }
 
-    private static void profile(GeomSequence geom, String tag, String shape, double x, double y,
-                                double z, double h, double rx, double ry) {
-        geom.create(tag, shape);
-        GeomFeature feature = geom.feature(tag);
-        if ("ECone".equals(shape)) {
-            feature.set("pos", new double[]{x, y, z});
-            feature.set("semiaxes", new double[]{rx, ry});
-            feature.set("rat", 1.0);
-            feature.set("h", h);
-        } else if ("Cylinder".equals(shape) || "Cone".equals(shape)) {
-            if ("Cone".equals(shape)) {
-                feature.set("specifytop", "radius");
-                feature.set("rtop", ry);
+    private static GeomFeature selected(GeomSequence g, String tag, Properties p, String k) {
+        buildShape(g, tag, p, k);
+        GeomFeature f = g.feature(tag);
+        f.label(p.getProperty(k+"name") + "," + p.getProperty(k+"group"));
+        f.set("selresult", "on");
+        f.set("selresultshow", "all");
+        return f;
+    }
+
+    private static double[] values(Properties p, String key) {
+        return Arrays.stream(p.getProperty(key).split(" ")).mapToDouble(Double::parseDouble).toArray();
+    }
+
+    private static void buildShape(GeomSequence g, String tag, Properties p, String k) {
+        String kind = p.getProperty(k+"shape");
+        double angle = number(p, k+"angle");
+        double[] xyz = {number(p, k+"x"), number(p, k+"y"), number(p, k+"z")};
+        boolean move = xyz[0] != 0 || xyz[1] != 0 || xyz[2] != 0;
+        String rotated = move ? tag+"r" : tag;
+        String local = angle == 0 ? rotated : tag+"s";
+        if (kind.equals("Union") || kind.equals("Difference") || kind.equals("Intersection")) {
+            String[] children = new String[Integer.parseInt(p.getProperty(k+"count"))];
+            for (int j=0; j<children.length; j++) {
+                children[j] = tag+"c"+j;
+                buildShape(g, children[j], p, k+j+".");
             }
-            feature.set("pos", new double[]{x, y, z});
-            feature.set("r", rx);
-            feature.set("h", h);
-        } else if ("Block".equals(shape)) {
-            feature.set("pos", new double[]{x - rx, y - ry, z});
-            feature.set("size", new double[]{2 * rx, 2 * ry, h});
+            g.create(local, kind);
+            GeomFeature op = g.feature(local);
+            op.set("intbnd", false);
+            if (kind.equals("Difference")) {
+                op.selection("input").set(children[0]);
+                op.selection("input2").set(Arrays.copyOfRange(children, 1, children.length));
+            } else {
+                op.selection("input").set(children);
+            }
+        } else if (kind.equals("Extrude") || kind.equals("Revolve")) {
+            String wp = tag+"p";
+            g.create(wp, "WorkPlane");
+            if (kind.equals("Revolve")) g.feature(wp).set("quickplane", "xz");
+            profile(g.feature(wp).geom(), p, k);
+            g.create(local, kind);
+            GeomFeature feature = g.feature(local);
+            feature.selection("input").set(wp);
+            if (kind.equals("Revolve")) {
+                feature.set("angtype", "full");
+                feature.set("axis", new double[]{0, 1});
+            } else {
+                feature.set("distance", number(p, k+"h"));
+            }
+        } else if (kind.equals("Rectangle") || kind.equals("Circle")) {
+            g.create(local, "WorkPlane");
+            GeomSequence plane = g.feature(local).geom();
+            plane.create("aperture", kind);
+            if (kind.equals("Circle")) {
+                plane.feature("aperture").set("r", number(p, k+"r"));
+            } else {
+                double[] w = values(p, k+"widths");
+                plane.feature("aperture").set("base", "center");
+                plane.feature("aperture").set("size", new double[]{2*w[0], 2*w[1]});
+            }
         } else {
-            throw new IllegalArgumentException("Unknown electrode profile: " + shape);
+            g.create(local, kind);
+            GeomFeature f = g.feature(local);
+            if (kind.equals("Helix")) {
+                for (String prop : new String[]{"rmaj", "rmin", "turns", "axialpitch"}) {
+                    f.set(prop, number(p, k+prop));
+                }
+                f.set("chirality", p.getProperty(k+"chirality"));
+                f.set("endcaps", "perpspine");
+            } else if (kind.equals("Import")) {
+                f.set("filename", new String(java.util.Base64.getDecoder().decode(p.getProperty(k+"file")),
+                        java.nio.charset.StandardCharsets.UTF_8));
+                f.set("unit", "current");
+                f.set("check", "on");
+                for (String prop : new String[]{"deletedetails", "simplify", "fixerrors", "healedges",
+                                                "fillholes", "keepbnd", "knit"}) f.set(prop, "off");
+            } else {
+                double a = number(p, k+"rx"), b = number(p, k+"ry"), h = number(p, k+"h");
+                if (kind.equals("Block")) {
+                    f.set("pos", new double[]{-a, -b, 0});
+                    f.set("size", new double[]{2*a, 2*b, h});
+                } else {
+                    f.set("h", h);
+                    if (kind.equals("ECone")) {
+                        f.set("semiaxes", new double[]{a, b});
+                        f.set("rat", 1.0);
+                    } else {
+                        f.set("r", a);
+                        if (kind.equals("Cone")) {
+                            f.set("specifytop", "radius");
+                            f.set("rtop", b);
+                        }
+                    }
+                }
+            }
         }
+        if (angle != 0) {
+            g.create(rotated, "Rotate");
+            GeomFeature r = g.feature(rotated);
+            r.selection("input").set(local);
+            r.set("axistype", "cartesian");
+            r.set("axis", values(p, k+"axis"));
+            r.set("rot", angle);
+        }
+        if (move) {
+            g.create(tag, "Move");
+            g.feature(tag).selection("input").set(rotated);
+            g.feature(tag).set("displ", xyz);
+        }
+    }
+
+    private static void profile(GeomSequence g, Properties p, String k) {
+        String[] edges = new String[Integer.parseInt(p.getProperty(k+"segments"))];
+        for (int i=0; i<edges.length; i++) {
+            double[] v = values(p, k+"curve"+i);
+            int n = (v.length-1)/2;
+            edges[i] = "edge"+i;
+            g.create(edges[i], n == 2 ? "LineSegment" : n == 3 ? "QuadraticBezier" : "CubicBezier");
+            GeomFeature f = g.feature(edges[i]);
+            if (n == 2) {
+                f.set("specify1", "coord");
+                f.set("specify2", "coord");
+                f.set("coord1", new double[]{v[0], v[1]});
+                f.set("coord2", new double[]{v[2], v[3]});
+            } else {
+                double[][] controls = new double[2][n];
+                for (int j=0; j<n; j++) {
+                    controls[0][j] = v[2*j];
+                    controls[1][j] = v[2*j+1];
+                }
+                f.set("p", controls);
+                if (n == 3) f.set("w", new double[]{1, v[6], 1});
+            }
+        }
+        g.create("profile", "ConvertToSolid");
+        g.feature("profile").selection("input").set(edges);
     }
 
     private static double number(Properties p, String key) {
@@ -143,31 +212,41 @@ public final class GeometryRun {
     }
 
     private static void writeGeometry(Model model, Path output) throws IOException {
-        GeomSequence geom = model.component("comp1").geom("geom1");
+        var comp = model.component("comp1");
+        GeomSequence geom = comp.geom("geom1");
+        if (!"m".equals(geom.lengthUnit()) || !geom.label().matches("[0-9a-f]{64}")) {
+            throw new IllegalStateException("Missing SI geometry or definition binding.");
+        }
         try (BufferedWriter writer = Files.newBufferedWriter(output)) {
-            writer.write("length_unit,domains,xmin,xmax,ymin,ymax,zmin,zmax\n");
-            writer.write(geom.lengthUnit() + "," + geom.getNDomains());
-            for (double value : geom.getBoundingBox()) {
-                writer.write("," + value);
-            }
-            writer.write("\nfeature,name,group,domain,volume_m3,group_domains\n");
+            writer.write("{\"length_unit\":\"m\",\"domains\":" + geom.getNDomains()
+                    + ",\"bounds_m\":" + Arrays.toString(geom.getBoundingBox())
+                    + ",\"definition\":\"" + geom.label() + "\",\"features\":{");
+            String separator = "";
             for (String tag : geom.feature().tags()) {
-                if (tag.matches("body[0-9]+")) {
-                    String label = geom.feature(tag).label();
-                    String group = label.split(",", -1)[1];
-                    int[] ids = model.component("comp1").selection("geom1_" + tag + "_dom").entities(3);
+                if (!tag.matches("(body|grid)[0-9]+")) continue;
+                String label = geom.feature(tag).label();
+                if (!label.matches("[A-Za-z0-9_]+,[A-Za-z0-9_]+")) {
+                    throw new IllegalStateException("Invalid electrode or grid label.");
+                }
+                String[] pair = label.split(",");
+                int[] faces = comp.selection("geom1_" + tag + "_bnd").entities(2);
+                writer.write(separator + "\"" + tag + "\":{\"name\":\"" + pair[0] + "\",\"group\":\""
+                        + pair[1] + "\",\"boundaries\":" + Arrays.toString(faces));
+                if (tag.startsWith("body")) {
+                    int[] ids = comp.selection("geom1_" + tag + "_dom").entities(3);
                     if (ids.length != 1) {
                         throw new IllegalStateException("Expected one domain for " + tag);
                     }
-                    var measure = model.component("comp1").measure();
+                    var measure = comp.measure();
                     measure.selection().geom(3).set(ids);
-                    int[] groupIds = model.component("comp1")
-                            .selection("geom1_group_" + group + "_dom").entities(3);
-                    String domains = Arrays.toString(groupIds).replaceAll("[^0-9,]", "").replace(',', ' ');
-                    writer.write(tag + "," + label + "," + ids[0] + "," + measure.getVolume()
-                            + "," + domains + "\n");
+                    int[] groupIds = comp.selection("geom1_group_" + pair[1] + "_dom").entities(3);
+                    writer.write(",\"domain\":" + ids[0] + ",\"volume_m3\":" + measure.getVolume()
+                            + ",\"group_domains\":" + Arrays.toString(groupIds));
                 }
+                writer.write("}");
+                separator = ",";
             }
+            writer.write("}}\n");
         }
     }
 }

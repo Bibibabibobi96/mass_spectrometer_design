@@ -35,6 +35,11 @@ class Instrument:
         object.__setattr__(self, "drives", MappingProxyType(drives))
 
     @property
+    def ideal_grids(self):
+        return tuple(replace(g, plane=g.plane.placed(part.placement, instance=part.name))
+                     for part in self.layout.instances for g in part.component.ideal_grids)
+
+    @property
     def required_bores(self):
         return tuple((part.name, key) for part in self.layout.instances for key in part.component.required_bores)
 

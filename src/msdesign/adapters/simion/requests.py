@@ -84,9 +84,11 @@ def flight_key(executable, *, seed_iob, carrier_pa, source, planes=(), dependenc
                     program_ids or programs(conditions.get("regional", False))))
 
 
-def _field_gem(gem):
+def _field_gem(gem, voltages):
     if not isinstance(gem, str):
         gem.require_field_support()
+        if set(voltages) != set(gem.groups.values()):
+            raise ValueError("场准备须逐组给出电压，包括零伏组")
         return gem.gem
     if gem.startswith(_GEOMETRY_ONLY_PREFIX):
         raise ValueError(gem.splitlines()[0])
@@ -96,7 +98,7 @@ def _field_gem(gem):
 def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7):
     """准备一次独立原生 Refine。完成后得到 field.pa 和日志。"""
     work = _absolute(work)
-    gem_text = _field_gem(gem_text)
+    gem_text = _field_gem(gem_text, electrode_voltages)
     if (not electrode_voltages or any(isinstance(i, bool) or not isinstance(i, int) or i < 1
                                      for i in electrode_voltages)):
         raise ValueError("GEM 活动电极须使用正整数编号")
@@ -178,13 +180,14 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
 
 
 def basis_request(run, gem, voltages, convergence, *, executable_identity=None):
-    gem = _field_gem(gem)
+    original = gem
     voltages = dict(voltages)
+    gem = _field_gem(gem, voltages)
     def materialize(work):
         # Current static and RF examples both write the grid and the refined PA.
         dimensions = gem.split("pa_define(", 1)[1].split(",", 3)[:3]
         run.check_space({work: 2 * (56 + 8*prod(map(int, dimensions))) + len(gem)})
-        return prepare_command(run.simion, work, gem, electrode_voltages=voltages, convergence=convergence)
+        return prepare_command(run.simion, work, original, electrode_voltages=voltages, convergence=convergence)
     key = preparation_key(run.simion, gem, voltages, convergence,
                           identify=run.fingerprint if executable_identity is None else lambda _: executable_identity)
     return key, materialize, "field.pa"

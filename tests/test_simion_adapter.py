@@ -185,7 +185,11 @@ def test_rf_wire_holds_native_birth_zero_and_absolute_clock_config(tmp_path):
     assert carrier.read_bytes() == b"ordinary PA"
 
 def test_flight_inputs_follow_all_bytes(tmp_path):
+    from msdesign.store.assets import _products
     root = tmp_path
+    (root/"field.pa").write_bytes(b"prepared")
+    (root/"field.pa-surf").write_bytes(b"fractional")
+    assert set(_products(root, "prepare")) == {"field.pa", "field.pa-surf"}
     settings = dict(seed_iob=root/"one.iob",carrier_pa=root/"world.pa",
                     source=source(),planes=[],static_terms=((root/"unit.pa",40.),))
     paths = [root/name for name in ("one.iob","world.pa","world.pa-surf","unit.pa",

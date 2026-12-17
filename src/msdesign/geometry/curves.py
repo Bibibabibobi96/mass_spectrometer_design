@@ -5,7 +5,7 @@ from functools import cached_property
 from itertools import groupby
 
 import numpy as np
-from scipy.interpolate import BSpline
+from scipy.interpolate import BSpline, insert
 
 from ..physics.quantities import array64, integer, real64, vector
 from .placement import scale_factor
@@ -120,7 +120,8 @@ class Helix:
     def __post_init__(self):
         for key in ("radius_m", "pitch_m", "turns"):
             object.__setattr__(self, key, real64(getattr(self, key)))
-        if min(self.radius_m, self.pitch_m, self.turns) <= 0 or integer(self.handedness) not in (-1, 1):
+        object.__setattr__(self, "handedness", integer(self.handedness))
+        if min(self.radius_m, self.pitch_m, self.turns) <= 0 or self.handedness not in (-1, 1):
             raise ValueError("螺旋尺寸与圈数须为正，旋向为正负一")
 
     @property
@@ -198,3 +199,58 @@ class Path:
         b = last.position_m(last.parameter_range[-1])
         if len(a) != 2 or np.linalg.norm(a-b) > 1e-12:
             raise ValueError("截面须为二维闭合轮廓")
+
+
+def bezier_spans(curve):
+    """Bézier controls in source order. Insert knots, never fit sampled data."""
+    if type(curve) is Line:
+        return ((curve.start_m, curve.end_m),)
+    if type(curve) is Polynomial:
+        curve = curve.as_bspline()
+    if type(curve) is not BSplineCurve:
+        raise TypeError("需要直线、多项式或非有理夹持样条")
+    spline, degree = curve._spline, curve.degree
+    knots, counts = np.unique(curve.knots, return_counts=True)
+    for t, count in zip(knots[1:-1], counts[1:-1]):
+        if count < degree:
+            spline = insert(t, spline, m=degree-int(count))
+    return tuple(tuple(map(tuple, spline.c[i:i+degree+1].tolist()))
+                 for i in range(0, degree*(len(knots)-1), degree))
+
+
+def polyline_m(path, *, deflection_m, max_segments=100000):
+    """Subdivide a planar path. Bound each arc sagitta or Bézier control hull."""
+    tol, limit = real64(deflection_m), integer(max_segments)
+    if tol <= 0 or limit < 1:
+        raise ValueError("弦偏差与分段上限须为正")
+    first = path.segments[0]
+    points = [first.position_m(first.parameter_range[0])]
+    if len(points[0]) != 2:
+        raise ValueError("离散轮廓须为二维")
+    for segment in path.segments:
+        if isinstance(segment, Arc):
+            step = 4*np.arcsin(np.sqrt(min(.5, tol/(2*segment.radius_m))))
+            if step == 0 or abs(segment.sweep_rad) > step*(limit+1-len(points)):
+                raise ValueError("圆弧分段上限不足")
+            n = int(np.ceil(abs(segment.sweep_rad)/step))
+            points.extend(segment.position_m(np.arange(1, n+1)/n))
+            continue
+        stack = list(reversed(bezier_spans(segment)))
+        while stack:
+            if len(points)+len(stack) > limit+1:
+                raise ValueError("轮廓分段上限不足")
+            p = np.asarray(stack.pop())
+            d = p[-1]-p[0]
+            q = p-p[0]
+            if d @ d:
+                q -= np.clip((q @ d)/(d @ d), 0., 1.)[:, None]*d
+            if np.linalg.norm(q, axis=1).max() <= tol:
+                points.append(p[-1])
+                continue
+            left, right = [p[0]], [p[-1]]
+            while len(p) > 1:
+                p = (p[1:]+p[:-1])/2
+                left.append(p[0])
+                right.append(p[-1])
+            stack.extend((right[::-1], left))
+    return np.array(points)

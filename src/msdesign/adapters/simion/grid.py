@@ -7,9 +7,9 @@ from operator import index
 import numpy as np
 
 from ...fields.drive import PulseDrive, StaticDrive
-from ...geometry.electrodes import members
+from ...geometry.electrodes import grid_members, members
 from ...geometry.solids import bore, inside, local_xyz
-from ...physics.quantities import real64
+from ...physics.quantities import real64, vector
 from .geometry import group_numbers
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
@@ -25,13 +25,14 @@ class PulseResponse:
 class GridProjection:
     gem: str
     origin_m: tuple
-    pitch_m: float
+    pitch_m: tuple
     nodes: np.ndarray
     groups: dict
     node_counts: dict
     open_bores: dict
     baseline_v: dict
     pulses: tuple
+    grid_counts: dict
     ideal_groups: tuple
     unsupported_groups: tuple
 
@@ -57,9 +58,11 @@ class GridProjection:
 
 def _node_gem(nodes, pitch_m):
     """Encode exactly the selected nodes as rectangular GEM fills."""
-    dx = pitch_m * 1000
+    dx = ",".join(_number(v*1000) for v in pitch_m)
+    if len(set(pitch_m)) == 1:
+        dx = _number(pitch_m[0]*1000)
     lines = [f"pa_define({','.join(map(str, nodes.shape))},planar,none,electrostatic,,"
-             f"{_number(dx)},unit=gu,surface=none)"]
+             f"{dx},unit=gu,surface=none)"]
     for z_lo in range(nodes.shape[2]):
         section = nodes[:, :, z_lo]
         if z_lo and np.array_equal(section, nodes[:, :, z_lo-1]):
@@ -84,19 +87,55 @@ def _node_gem(nodes, pitch_m):
     return "\n".join(lines) + "\n"
 
 
-def project_grid(geometry, *, drives=None, required_bores=(), pitch_m=.0005, padding_m=.002,
+def _place_grid(nodes, boundary, label, origin, step):
+    plane = boundary.plane
+    axis = int(np.argmax(np.abs(plane.normal)))
+    row = (plane.center_m[axis]-origin[axis])/step[axis]
+    if (np.max(np.abs(np.delete(plane.normal, axis))) > 1e-12
+            or abs(row-round(row)) > 1e-9):
+        raise ValueError(f"{plane.key} 理想栅必须精确落在单层网格上")
+    low, high = (np.rint((point-origin)/step).astype(int) for point in boundary.bounds_m)
+    if low[axis] != high[axis]:
+        raise ValueError(f"{plane.key} 理想栅超过一层")
+    window = tuple(slice(a, b+1) for a,b in zip(low, high))
+    area = nodes[window]
+    xyz = (a*h+o for a,h,o in zip(np.ogrid[window], step, origin, strict=True))
+    u, v, _ = local_xyz(boundary.placement, *xyz)
+    if plane.radius_m is not None:
+        gap = plane.radius_m-np.hypot(u, v)
+    else:
+        x, y = plane.half_widths_m
+        gap = np.minimum(x-np.abs(u), y-np.abs(v))
+    tol = min(step)*1e-9
+    mask, interior = (np.broadcast_to(gap >= t, area.shape) for t in (-tol, tol))
+    if not interior.any() or area[interior].any() or np.any((area[mask] != 0) & (area[mask] != label)):
+        raise ValueError(f"{plane.key} 理想栅缺少空节点或与其他边界重叠")
+    for direction in (-1, 1):
+        next_row = list(window)
+        j = round(row)+direction
+        next_row[axis] = slice(j, j+1)
+        if nodes[tuple(next_row)][interior].any():
+            raise ValueError(f"{plane.key} 理想栅孔径内相邻层被占据")
+    area[mask] = label
+    return int(interior.sum())
+
+
+def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), pitch_m=.0005, padding_m=.002,
                  max_memory_bytes=None):
     """Report each detected bore. Only explicitly requested passages must be clear."""
-    pitch_m, padding_m = real64(pitch_m), real64(padding_m)
-    if not np.isfinite((pitch_m, padding_m)).all() or not 0 < pitch_m <= padding_m:
+    pitch_m = vector(pitch_m, 3) if np.ndim(pitch_m) else (real64(pitch_m),)*3
+    padding_m = real64(padding_m)
+    if min(pitch_m) <= 0 or max(pitch_m) > padding_m:
         raise ValueError("the PA needs a positive pitch and at least one node of padding")
     bodies = []
     for name, electrode in members(geometry):
         try:
+            inside(electrode.body.shape, 0., 0., 0.)  # Reject unsupported queries before allocating a PA.
             bodies.append((name, electrode, *electrode.body.bounds_m))
         except ValueError as error:
             raise ValueError(f"{name}/{electrode.body.name} 无法直接离散到 SIMION 网格，{error}") from error
-    groups = group_numbers(bodies)
+    grids = grid_members(() if ideal_grids is None else ideal_grids)
+    groups = group_numbers(bodies, grids)
     if drives is None:
         drives = {}
     elif not groups.keys() <= drives.keys():
@@ -106,15 +145,16 @@ def project_grid(geometry, *, drives=None, required_bores=(), pitch_m=.0005, pad
             raise ValueError("each drive needs an instance name and a local group")
         if type(drive) not in (StaticDrive, PulseDrive):
             raise ValueError("SIMION accepts static and rectangular electrode drives")
-    ideal_groups = tuple(group for group in drives if group not in groups)
-    unsupported = tuple(group for group in ideal_groups if drives[group].amplitude_v
-                        or (isinstance(drives[group], PulseDrive) and drives[group].bias_v))
+    unsupported = tuple(group for group in drives if group not in groups)
+    if drives and ideal_grids is None and not unsupported:
+        raise ValueError("须显式声明理想栅，确认无栅时用 ideal_grids=()")
+    ideal_groups = tuple(dict.fromkeys((g.plane.instance, g.group) for g in grids))
 
-    low = np.min([body[-2] for body in bodies], axis=0)
-    high = np.max([body[-1] for body in bodies], axis=0)
-    origin = tuple(floor((float(lo)-padding_m)/pitch_m)*pitch_m for lo in low)
-    shape = tuple(ceil((float(hi)+padding_m-lo)/pitch_m)+1
-                  for hi, lo in zip(high, origin, strict=True))
+    boxes = [(lo, hi) for _, _, lo, hi in bodies] + [g.bounds_m for g in grids]
+    low, high = np.min(boxes, axis=0)[0], np.max(boxes, axis=0)[1]
+    origin = tuple(floor((float(lo)-padding_m)/h)*h for lo,h in zip(low, pitch_m))
+    shape = tuple(ceil((float(hi)+padding_m-lo)/h)+1
+                  for hi, lo, h in zip(high, origin, pitch_m, strict=True))
     count = prod(shape)
     pa_bytes = 56 + 8*count
     memory_bytes = 8*count
@@ -124,7 +164,7 @@ def project_grid(geometry, *, drives=None, required_bores=(), pitch_m=.0005, pad
     nodes = np.zeros(shape, dtype=np.uint8)
     node_counts, bore_lines = {}, {}
     origin = np.asarray(origin)
-    tol = pitch_m * 1e-9
+    tol = min(pitch_m) * 1e-9
     for name, electrode, low, high in bodies:
         body = electrode.body
         key = name, body.name
@@ -137,7 +177,7 @@ def project_grid(geometry, *, drives=None, required_bores=(), pitch_m=.0005, pad
             slices = (slice(lower[0], upper[0]+1), slice(lower[1], upper[1]+1),
                       slice(start, min(start+16, upper[2]+1)))
             target = nodes[slices]
-            axes = (a*pitch_m+o for a, o in zip(np.ogrid[slices], origin, strict=True))
+            axes = (a*h+o for a, h, o in zip(np.ogrid[slices], pitch_m, origin, strict=True))
             xyz = local_xyz(body.placement, *axes)
             mask = np.broadcast_to(inside(body.shape, *xyz, tolerance_m=tol), target.shape)
             if np.any((target[mask] != 0) & (target[mask] != label)):
@@ -159,6 +199,8 @@ def project_grid(geometry, *, drives=None, required_bores=(), pitch_m=.0005, pad
         if key not in bore_lines or open_bores[key] != len(bore_lines[key]):
             raise ValueError(f"unverified or blocked through-bore {key}")
 
+    grid_counts = {g.plane.key: _place_grid(nodes, g, groups[g.plane.instance, g.group], origin, pitch_m)
+                   for g in grids}
     baseline, intervals = {}, {}
     for group, label in groups.items() if drives else ():
         drive = drives[group]
@@ -179,11 +221,11 @@ def project_grid(geometry, *, drives=None, required_bores=(), pitch_m=.0005, pad
         gem = f"{_GEOMETRY_ONLY_PREFIX}{missing}\n{gem}"
     return GridProjection(gem, tuple(map(float, origin)), pitch_m, nodes,
                         groups, node_counts, open_bores, baseline, pulses,
-                        ideal_groups, unsupported)
+                        grid_counts, ideal_groups, unsupported)
 
 
 def convert_geometry(run, projection):
-    """仅离散实体，不求场。逐层核实 SIMION 原生电极编号和空节点。"""
+    """只转换节点投影，逐层核实 SIMION 原生电极编号和空节点。"""
     from hashlib import sha256
     import struct
 
@@ -200,7 +242,7 @@ def convert_geometry(run, projection):
             mode,sym,maximum,nx,ny,nz,flags,*pitch = struct.unpack("<iidiiiiddd",stream.read(56))
             if (mode,sym,nx,ny,nz)!=(-2,1,*projection.nodes.shape) or flags & 7:
                 raise ValueError("原生网格与完整三维装配不符")
-            np.testing.assert_allclose(pitch,projection.pitch_m*1000,rtol=0,atol=1e-12)
+            np.testing.assert_allclose(pitch,np.multiply(projection.pitch_m, 1000),rtol=0,atol=1e-12)
             for section in projection.nodes.transpose(2,1,0):
                 data = np.frombuffer(stream.read(nx*ny*8),dtype="<f8").reshape(ny,nx)
                 np.testing.assert_array_equal(data,np.where(section,section+2*maximum,0.))
