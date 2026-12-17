@@ -296,7 +296,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     assert solid.Volume() == pytest.approx(16/3)
     assert solid.BoundingBox().xmin == pytest.approx(58., abs=1e-5)
     from msdesign.adapters.cadquery import bounds_m, contains, section, face_at, measure_solid
-    from msdesign.adapters.comsol.geometry import geometry_run
+    from msdesign.adapters.comsol.geometry import geometry_batch
     cone = parts["fixture","0"]
     assert measure_solid(cone).straight_generators
     assert contains(cone, (0,0,.003)) and not contains(cone, (0,0,0))
@@ -333,7 +333,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
         verify_geometry(result, sampled)
     out.write_bytes(b"replaced")
     with pytest.raises(ValueError, match="变更"):
-        geometry_run(None, None, tmp_path, imported)
+        geometry_batch(None, None, tmp_path, imported)
 
 
 def test_step_edge_extrema_resolve_padding_without_trusting_rendering(tmp_path):

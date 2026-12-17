@@ -2,9 +2,8 @@
 
 import numpy as np
 
-from ..geometry.shapes import ObservationPlane
 from ..physics.quantities import integer, real64
-from .observations import Observation, resolve_plane_index
+from .observations import Observation, recording_planes, resolve_plane_index
 from .terminal import ParticleStatus, StopReason, TrackEnd
 
 
@@ -41,10 +40,7 @@ class Crossings:
     """One local recorder per calculation. Only valid crossings can request a stop."""
 
     def __init__(self, planes, stop_on):
-        self.planes = tuple(planes)
-        if (any(type(p) is not ObservationPlane for p in self.planes)
-                or len({p.key for p in self.planes}) != len(self.planes)):
-            raise ValueError("观测面须按实例和面名唯一")
+        self.planes = recording_planes(planes)
         self.stop_key = stop_key(self.planes, stop_on)
         self.rows = []
         self.ends = []

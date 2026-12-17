@@ -135,9 +135,6 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     obs = Observation(**spec, **events, ends=ends, source=source)
     if method is not None and method != obs.method:
         raise ValueError("事件提取方法不符")
-    if planes is not None and (obs.planes != tuple(planes)
-            or (obs.planes and (obs.directions != (-1, 1) or not obs.complete))
-            or any(x is not None for x in
-            (obs.selected_plane, obs.selected_direction, obs.selected_crossing))):
+    if planes is not None and not obs.covers(planes):
         raise ObservationCoverageMismatch("观测面或覆盖范围不符")
     return source, obs

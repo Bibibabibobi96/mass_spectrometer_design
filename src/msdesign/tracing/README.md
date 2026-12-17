@@ -61,7 +61,7 @@ assert grid.position_m[0, 0, 2] == obs.position_m[0, 2] == .001
 assert obs.ends[0].last.time_s == 2e-6 and obs.ends[0].loss is None
 ```
 
-预飞重放用 [prepare_prefix_check](motion.py) 比较约定时刻的运动。传入 `(原 ID, State)` 和须核对的 `(原 ID, 实验时刻)`，先固定触发前的完整样本，再把重放样本交给返回的比较函数。位置和速度分别按指定的绝对公差核对，采样顺序和积分步号可以不同。
+预飞前用 [PrefixCheck](motion.py) 固定母群中须核对的 `(原 ID, 实验时刻)` 和位置、速度绝对公差。拒绝重复键、未知 ID 与早于出生的采样。选出触发时刻后，`compare = check.against(first, before_s=trigger)` 固定严格早于触发的完整样本，`compare(second)` 核对正式重放。两组都传 `(原 ID, State)` 序列。公共采样须非空且逐项对应，排列和积分步号可以不同。
 
 ## 事件发生后做什么
 

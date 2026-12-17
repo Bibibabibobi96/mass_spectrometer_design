@@ -41,6 +41,9 @@ def initialize(root, limits=None):
         db.execute("""CREATE TABLE IF NOT EXISTS points(
             ref TEXT PRIMARY KEY, contract TEXT, stage TEXT, parent TEXT,
             inputs TEXT, result TEXT, UNIQUE(contract,stage))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS prism_candidates(
+            search TEXT, flight_key TEXT, voltages TEXT, attempt TEXT, analysis TEXT,
+            PRIMARY KEY(search,flight_key))""")
 
         db.execute("""CREATE TABLE IF NOT EXISTS authorization(
             root TEXT PRIMARY KEY, fly INTEGER, solve INTEGER)""")
@@ -60,8 +63,9 @@ def reserve(root, kind, key, fresh, upstream, on_reserve=None):
         raise ValueError(kind)
     with transaction(root) as db:
         if not fresh:
+            # A later independent replicate must not silently replace the baseline.
             hit = db.execute("""SELECT id,status FROM attempts WHERE kind=? AND key=? AND upstream IS ?
-                              AND status IN ('published','finished') ORDER BY rowid DESC LIMIT 1""",
+                              AND status IN ('published','finished') ORDER BY rowid LIMIT 1""",
                              (kind,key,upstream)).fetchone()
             if hit:
                 if on_reserve:

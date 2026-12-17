@@ -2,14 +2,14 @@
 
 ## 只读已有结果
 
-在含 `research/` 的目录执行。以下命令使用已有结果，不启动商业程序。平板目录依次是粗网格求解、重开、细网格求解、重开。粒子目录需包含旧释放、采样时刻和探测事件。使用匹配的仓库版本和读写依赖。平板独立复核会读取相关 MPH 做证据核对，不用于日常命中判断。
+在含 `research/` 的目录执行。以下命令使用已有结果，不启动商业程序。平板目录依次是粗网格求解、重开、细网格求解、重开。粒子目录需包含旧释放、采样时刻和探测事件。使用匹配的仓库版本和读写依赖。平板复核按同批次受管凭据核对模型与重开输入。旧档若仅有内容摘要或暂存副本，独立核对会读取相关 MPH。
 
 ```text
 python -m research.comsol_particles.plate_evidence COARSE_SOLVE COARSE_READ FINE_SOLVE FINE_READ
 python -m research.comsol_particles.compare JAVA_CSV LEGACY_DIR
 ```
 
-[平板复核](plate_evidence.py) 检查同一网格的求解与重开是否对应，再比较两档网格。粒子对照用 [audit](compare.py)，先看固定槽位和时刻覆盖，再看端点误差。`extract_candidate` 调用原生技术，和直接运行对照脚本有不同代价。
+[平板复核](plate_evidence.py) 从[适配器](../../src/msdesign/adapters/comsol/plate.py)取得已核对的网格和采样，再和解析解比较。新算与复用都执行相同的科学判断。原生动作成功后，即使解析对照超差，也保留实际结果与消耗。粒子对照用 [audit](compare.py)，先看固定槽位和时刻覆盖，再看端点误差。`extract_candidate` 会请求原生提取。
 
 ## 原生操作
 

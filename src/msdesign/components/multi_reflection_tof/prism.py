@@ -13,6 +13,20 @@ from ...tracing.crossings import linear_transitions, sampled_crossings
 Pair = tuple[float, float]
 
 
+def tolerance(value):
+    value = real64(value)
+    if value <= 0:
+        raise ValueError("invalid prism tolerance")
+    return value
+
+
+def search_limits(max_flights, active_axes):
+    limit, axes = integer(max_flights), tuple(map(integer, active_axes))
+    if limit < 1 or len(set(axes)) != len(axes) or not set(axes) <= {0, 1}:
+        raise ValueError("invalid prism search controls")
+    return limit, axes
+
+
 @dataclass(frozen=True)
 class PrismTarget:
     position_m: float
@@ -25,10 +39,7 @@ class PrismTarget:
         object.__setattr__(self, "angle_rad", real64(self.angle_rad))
         for name in ("position_tolerance_m", "angle_tolerance_rad"):
             if getattr(self, name) is not None:
-                value = real64(getattr(self, name))
-                if value <= 0:
-                    raise ValueError("invalid prism tolerance")
-                object.__setattr__(self, name, value)
+                object.__setattr__(self, name, tolerance(getattr(self, name)))
 
 
 @dataclass(frozen=True)
@@ -48,14 +59,13 @@ class PrismPolicy:
             raise ValueError("invalid prism voltage bounds or seed")
         object.__setattr__(self, "seed_v", seed)
         object.__setattr__(self, "bounds_v", bounds)
-        object.__setattr__(self, "max_flights", integer(self.max_flights))
-        object.__setattr__(self, "active_axes", tuple(map(integer, self.active_axes)))
+        limit, axes = search_limits(self.max_flights, self.active_axes)
+        object.__setattr__(self, "max_flights", limit)
+        object.__setattr__(self, "active_axes", axes)
         object.__setattr__(self, "residual_scales", vector(self.residual_scales, 2))
         object.__setattr__(self, "relative_steps", vector(self.relative_steps, 3))
         object.__setattr__(self, "rank_tolerance", real64(self.rank_tolerance))
-        if (self.max_flights < 1
-                or len(set(self.active_axes)) != len(self.active_axes)
-                or not set(self.active_axes) <= {0, 1} or min(self.residual_scales) <= 0
+        if (min(self.residual_scales) <= 0
                 or min(self.relative_steps) <= 0 or not 0 < self.rank_tolerance < 1):
             raise ValueError("invalid prism search controls")
 

@@ -67,6 +67,29 @@ def batch_key(bin_dir, bytecode, version, operation, parameters, *, input_identi
     return hashlib.sha256(json.dumps(parts,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
 
+def _run_model(run, bin_dir, cache, version, *, kind, operation, parameters, build, readback,
+               input_model, space_bytes, source_name="ModelRun", output_bytes=0):
+    """Run one Java operation. Check the same native output on new and reused attempts."""
+    stamp = run.fingerprint(input_model) if input_model is not None else None
+    bytecode = compiled_class(run, bin_dir, cache, version, source_name)
+    key = batch_key(bin_dir, bytecode, version, operation, parameters, input_identity=stamp)
+
+    def prepare(work):
+        return build(bin_dir, bytecode, work, input_model=input_model, input_identity=stamp,
+                     fingerprint_model=run.fingerprint if input_model is not None else None).argv
+
+    if input_model is not None:
+        space_bytes = max(space_bytes or 0, Path(input_model).stat().st_size + output_bytes)
+    checked = None
+
+    def validate(work):
+        nonlocal checked
+        checked = readback(work)
+
+    work = run.native(kind, key, prepare, validate=validate, space={run.root: space_bytes})
+    return work, checked if checked is not None else readback(work)
+
+
 def _batch(
     bin_dir: Path | str,
     bytecode: Path | str,

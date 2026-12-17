@@ -10,6 +10,14 @@ from ..physics.quantities import immutable, integer
 from .terminal import BoundaryKind, Loss, StopReason, TrackEnd, boundary_key, checked_ends
 
 
+def recording_planes(planes):
+    """Resolve an iterable once and reject ambiguous planes before a calculation starts."""
+    planes = tuple(planes)
+    if any(type(p) is not ObservationPlane for p in planes) or len({p.key for p in planes}) != len(planes):
+        raise ValueError("观测面须按实例和面名唯一")
+    return planes
+
+
 def resolve_plane_index(planes, plane):
     """Use the same unambiguous plane for a stopping condition and event selection."""
     matching = [index for index, item in enumerate(planes)
@@ -56,11 +64,10 @@ class Observation:
     def __post_init__(self):
         if not isinstance(self.method, str) or not self.method.strip():
             raise ValueError("观测须说明实际的事件提取方法")
-        planes = tuple(self.planes)
+        planes = recording_planes(self.planes)
         directions = tuple(map(integer, self.directions))
-        if (bool(planes) != bool(directions) or any(type(p) is not ObservationPlane for p in planes)
-                or len({p.key for p in planes}) != len(planes)):
-            raise ValueError("观测面须按实例和面名唯一")
+        if bool(planes) != bool(directions):
+            raise ValueError("观测面和记录方向须同时给出")
         if len(set(directions)) != len(directions) or not set(directions) <= {-1, 1}:
             raise ValueError("方向须取 -1 或 +1")
         object.__setattr__(self, "planes", planes)
@@ -128,6 +135,12 @@ class Observation:
     @property
     def complete(self):
         return all(end.complete for end in self.ends)
+
+    def covers(self, planes):
+        """A passive extraction must retain both directions and all crossings."""
+        return (self.planes == tuple(planes)
+                and (not self.planes or self.directions == (-1, 1) and self.complete)
+                and self.selected_plane is self.selected_direction is self.selected_crossing is None)
 
     def end_for(self, particle_id):
         """Find a terminal record even if this particle has no selected event."""

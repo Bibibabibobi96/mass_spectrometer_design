@@ -1,10 +1,10 @@
 """Sampled motion in the experiment frame, independent of file and solver formats."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import InitVar, dataclass, field, replace
 
 import numpy as np
 
-from ..particles.release import id64, numeric
+from ..particles.release import ParticleRelease, id64, numeric
 from ..physics.quantities import array64, immutable, real64
 from .terminal import State, TrackEnd
 
@@ -104,44 +104,57 @@ def checked_tracks(source, tracks):
     return tracks
 
 
-def prepare_prefix_check(source, first, *, before_s, position_atol_m, velocity_atol_m_s, required_keys):
-    """Freeze preflight (ID, State) samples before replay. Return their comparison operation."""
-    before_s = real64(before_s)
-    p_tol, v_tol = real64(position_atol_m), real64(velocity_atol_m_s)
-    if min(p_tol, v_tol) < 0:
-        raise ValueError("运动比较公差须非负")
-    expected = [(id64(pid), real64(t)) for pid, t in required_keys]
-    rows = source.rows_for((pid for pid, _ in expected), coverage="events")
-    if any(t < source.time_s[row] for (_, t), row in zip(expected, rows, strict=True)):
-        raise ValueError("前缀采样时刻早于出生")
-    required = {key for key in expected if key[1] < before_s}
-    if not required or len(set(expected)) != len(expected):
-        raise ValueError("须预先规定非空、唯一的触发前公共采样")
+@dataclass(frozen=True)
+class PrefixCheck:
+    """Fix the comparison before sampling. The actual trigger selects the required prefix."""
 
-    def prefix(samples):
-        result = {}
-        for pid, state in samples:
-            if type(state) is not State:
-                raise ValueError("共同采样须按粒子 ID 提供 State")
-            if state.time_s < before_s:
-                key = id64(pid), state.time_s
-                if key in result:
-                    raise ValueError("公共前缀包含重复 ID/时刻")
-                result[key] = state
-        return result
+    source: InitVar[ParticleRelease]
+    required_keys: tuple[tuple[int, float], ...]
+    position_atol_m: float
+    velocity_atol_m_s: float
 
-    left = prefix(first)
-    if left.keys() != required:
-        raise ValueError("预飞采样与预先规定的公共采样不符")
+    def __post_init__(self, source):
+        for name in ("position_atol_m", "velocity_atol_m_s"):
+            value = real64(getattr(self, name))
+            if value < 0:
+                raise ValueError("运动比较公差须非负")
+            object.__setattr__(self, name, value)
+        keys = tuple((id64(pid), real64(t)) for pid, t in self.required_keys)
+        if not keys or len(set(keys)) != len(keys):
+            raise ValueError("须预先规定非空、唯一的触发前公共采样")
+        rows = source.rows_for((pid for pid, _ in keys), coverage="events")
+        if any(t < source.time_s[row] for (_, t), row in zip(keys, rows, strict=True)):
+            raise ValueError("前缀采样时刻早于出生")
+        object.__setattr__(self, "required_keys", keys)
 
-    def compare(second):
-        right = prefix(second)
-        if left.keys() != right.keys():
-            raise ValueError("两次追踪的脉冲前公共采样范围不同")
-        for key, a in left.items():
-            b = right[key]
-            if (not np.allclose(a.position_m, b.position_m, rtol=0, atol=p_tol)
-                    or not np.allclose(a.velocity_m_s, b.velocity_m_s, rtol=0, atol=v_tol)):
-                raise ValueError(f"脉冲前公共状态偏差：{key}")
+    def against(self, first, *, before_s):
+        before_s = real64(before_s)
+        required = {key for key in self.required_keys if key[1] < before_s}
+        left = _prefix(first, before_s)
+        if not required or left.keys() != required:
+            raise ValueError("预飞采样与预先规定的非空公共采样不符")
 
-    return compare
+        def compare(second):
+            right = _prefix(second, before_s)
+            if left.keys() != right.keys():
+                raise ValueError("两次追踪的脉冲前公共采样范围不同")
+            for key, a in left.items():
+                b = right[key]
+                if (not np.allclose(a.position_m, b.position_m, rtol=0, atol=self.position_atol_m)
+                        or not np.allclose(a.velocity_m_s, b.velocity_m_s, rtol=0, atol=self.velocity_atol_m_s)):
+                    raise ValueError(f"脉冲前公共状态偏差：{key}")
+
+        return compare
+
+
+def _prefix(samples, before_s):
+    result = {}
+    for pid, state in samples:
+        if type(state) is not State:
+            raise ValueError("共同采样须按粒子 ID 提供 State")
+        if state.time_s < before_s:
+            key = id64(pid), state.time_s
+            if key in result:
+                raise ValueError("公共前缀包含重复 ID/时刻")
+            result[key] = state
+    return result

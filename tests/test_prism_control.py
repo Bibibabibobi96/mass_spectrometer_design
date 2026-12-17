@@ -79,11 +79,10 @@ Path('trajectory.csv').write_bytes(b'test data')
 """]
         return key(pair), prepare
 
-    def fly(pair, native_request, on_reserve):
-        work = run.native("fly", *native_request, upstream="p1", on_reserve=on_reserve)
-        if pair == policy.seed_v:
-            raise RuntimeError("interrupted after flight")
-        return work
+    native = run.native
+    def interrupt(*args, **kwargs):
+        native(*args, **kwargs)
+        raise RuntimeError("interrupted after flight")
 
     def analyze(pair, work):
         calls.append(("analyze", pair))
@@ -92,16 +91,27 @@ Path('trajectory.csv').write_bytes(b'test data')
 
     def control():
         return tune_prism(target, policy, run=run, field_id="field", upstream="p1",
-                          request=request, fly=fly, analyze=analyze)
+                          request=request, analyze=analyze)
 
+    monkeypatch.setattr(run, "native", interrupt)
     with pytest.raises(RuntimeError, match="interrupted"):
         control()
+    monkeypatch.setattr(run, "native", native)
     decision, result = control()
     assert (decision.action, decision.flights, decision.fit_points) == ("qualified", 2, 2)
     assert (run.root / result["attempt"] / "trajectory.csv").is_file()
     assert [action for action, _ in calls] == ["fly", "analyze", "fly", "analyze"]
+    policy = replace(policy, max_flights=7)
     assert control() == (decision, result)
     assert len(calls) == 4
+    from msdesign.store.index import transaction
+    with transaction(tmp_path) as db:
+        db.execute("UPDATE prism_candidates SET flight_key='other' WHERE attempt=?", (result["attempt"],))
+    assert control()[0].reason == "execution_unknown"
+    assert len(calls) == 4
+    with transaction(tmp_path) as db:
+        db.execute("UPDATE prism_candidates SET flight_key=? WHERE attempt=?",
+                   (key(decision.voltages_v), result["attempt"]))
     (run.root / result["attempt"] / "trajectory.csv").write_bytes(b"changed")
     with pytest.raises(ValueError, match="原始结果已变更"):
         control()
@@ -118,12 +128,9 @@ def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
     def prepare(work):
         raise ValueError("fixture stopped before launch")
 
-    def fly(pair, native_request, on_reserve):
-        return run.native("fly",*native_request,upstream="p1",on_reserve=on_reserve)
-
     def control():
         return tune_prism(target,policy,run=run,field_id="field",upstream="p1",
-                          request=lambda pair: (str(pair),prepare),fly=fly,analyze=None)
+                          request=lambda pair: (str(pair),prepare),analyze=None)
 
     ident, _ = reserve(tmp_path,"read","pending",False,None)
     with pytest.raises(RuntimeError):

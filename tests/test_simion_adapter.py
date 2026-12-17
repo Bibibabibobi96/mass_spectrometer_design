@@ -2,6 +2,7 @@ import csv
 import json
 import struct
 from dataclasses import replace
+from types import SimpleNamespace
 import sys
 
 import numpy as np
@@ -125,7 +126,7 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
 
     # Replacing both Parquet tables with a valid pair for another plane must
     # only re-extract from the accepted steps, never relabel the other events.
-    from msdesign.compute.flight import extract
+    from msdesign.compute.flight import Flight, extract, trace
     from msdesign.store import write_observations
     work = tmp_path / "attempt"
     work.mkdir()
@@ -141,13 +142,39 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     write_observations(folder, mother, wrong, attempt=work.name)
     restored = extract(work, mother, requested, tracer=simion)
     assert restored.planes == requested and restored.particle_id.tolist() == [17]
+    keys = []
+    def published(kind, key, prepare, **kwargs):
+        assert kind == "fly"
+        keys.append(key)
+        return work
+    run = SimpleNamespace(simion=sys.executable, native=published, fingerprint=lambda _: "test")
+    fixed = dict(run=run, tracer=simion, namespace="test", seed_iob=tmp_path/"seed.iob",
+                 carrier_pa=tmp_path/"field.pa", dependencies={}, duration_s=2e-6, max_step_s=1e-8)
+    with pytest.raises(ValueError):
+        trace(mother, planes=requested, fresh="false", **fixed)
+    assert not keys
+    trajectories = simion.read_trajectories(work, mother)
+    loaded = []
+    def read_once(*args):
+        loaded.append(args)
+        return trajectories
+    monkeypatch.setattr(simion, "read_trajectories", read_once)
     monkeypatch.setattr("msdesign.adapters.simion.trajectories.read_trajectories",
                         lambda *_: pytest.fail("unexpected CSV read"))
+    changed = trace(mother, planes=(edge,), with_tracks=True, **fixed)
+    existing = trace(mother, planes=requested, **fixed)
+    assert isinstance(changed, Flight) and isinstance(existing, Flight)
+    assert changed.tracks is trajectories and existing.tracks is None and len(loaded) == 1
+    assert keys[0] == keys[1] and existing.observation.planes == requested
     before = set(folder.parent.iterdir())
     with pytest.raises(ValueError, match="母群"):
         extract(work, replace(mother, time_s=mother.time_s + 5e-6), requested, tracer=simion)
     assert set(folder.parent.iterdir()) == before
     np.testing.assert_array_equal(extract(work, mother, requested, tracer=simion).time_s, obs.time_s)
+    monkeypatch.setattr(simion, "read_flight", lambda *a, **kw: obs.select(plane="x", direction=1))
+    with pytest.raises(ValueError, match="完整覆盖"):
+        extract(work, mother, wrong.planes, tracer=simion)
+    assert set(folder.parent.iterdir()) == before
 
 
 def test_native_rejects_conflicting_same_time_and_missing_completion(tmp_path):
@@ -200,11 +227,13 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     assert "ion_vz_mm =" not in program and "ion_time_of_flight-ion_time_of_birth" in program
     assert "integrate_static" not in program and "segment.fast_adjust" not in program
     plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
-    initial_key = simion.flight_key(sys.executable, planes=(plane,), **settings)
+    with pytest.raises(ValueError, match="离线观测面"):
+        simion.flight_key(sys.executable, planes=(plane,), **settings)
+    initial_key = simion.flight_key(sys.executable, **settings)
     shorter = dict(settings, max_step_s=1e-9)
-    assert simion.flight_key(sys.executable, planes=(plane,), **shorter) != initial_key
+    assert simion.flight_key(sys.executable, **shorter) != initial_key
     seed.write_bytes(b"different seed")
-    assert simion.flight_key(sys.executable, planes=(plane,), **settings) != initial_key
+    assert simion.flight_key(sys.executable, **settings) != initial_key
     working_pa = tmp_path / "carrier.pa"
     assert working_pa.read_bytes() == b"ordinary PA"
     working_pa.write_bytes(b"private write")
@@ -222,7 +251,12 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     work.mkdir()
     with pytest.raises(ValueError, match="电势组"):
         simion.flight_command(sys.executable, work, **dict(settings, voltages_v={("A","g"): 40.}))
-    simion.flight_command(sys.executable, work, **settings)
+    run = SimpleNamespace(simion=sys.executable, fingerprint=lambda _: "test", check_space=lambda _: None)
+    _, stage = simion.flight_request(run, namespace="test", **settings)
+    settings["voltages_v"]["A","g"] = 99.
+    run.simion = "changed.exe"
+    assert stage(work)[0] == sys.executable
+    settings["voltages_v"]["A","g"] = 40.
     assert '["voltages"]={[1]=40,[2]=0}' in (work/"config.lua").read_text()
     launch = (work/"launch.lua").read_text()
     assert launch.index(":fast_adjust(") < launch.index(":save(domain.pa)") < launch.index("wb:save(")
@@ -245,7 +279,7 @@ def test_flight_inputs_follow_all_bytes(tmp_path):
     (root/"field.pa-surf").write_bytes(b"fractional")
     assert set(_products(root, "prepare")) == {"field.pa", "field.pa-surf"}
     settings = dict(seed_iob=root/"one.iob",carrier_pa=root/"world.pa",
-                    source=source(),planes=[])
+                    source=source())
     paths = [root/name for name in ("one.iob","world.pa","world.pa-surf",
                                    "region.pa0","region.pa1","region.pa2","mask.pa")]
     for path in paths:

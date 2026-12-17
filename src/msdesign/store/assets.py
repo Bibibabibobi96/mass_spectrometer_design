@@ -18,6 +18,22 @@ def identity(path):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
+def input_reader(identify):
+    """Share one check per unchanged external input inside one calculation."""
+    seen = {}
+
+    def lookup(path):
+        path = Path(path).resolve(strict=True)
+        if path not in seen:
+            seen[path] = identity(path), identify(path)
+        stamp, digest = seen[path]
+        if identity(path) != stamp:
+            raise ValueError(f"同一计算内输入已变更 {path}")
+        return digest
+
+    return lookup
+
+
 def _products(path, kind):
     names = []
     if kind == "fly":
@@ -53,6 +69,11 @@ def _products(path, kind):
 
 
 def asset(root, ident, *, kind=None):
+    return published_asset(root, ident, kind=kind)[0]
+
+
+def published_asset(root, ident, *, kind=None):
+    """Verify one exact attempt and return its path and recorded reconciliation evidence."""
     with read_index(root) as db:
         row = db.execute("SELECT * FROM attempts WHERE id=?", (ident,)).fetchone()
     path = root / ident
@@ -75,7 +96,7 @@ def asset(root, ident, *, kind=None):
             for tag in ("started", "completed"):
                 if (path/("fly_"+tag)).read_bytes() != (tag+"\n").encode():
                     raise ValueError(f"{ident} Fly {tag} 标记不符")
-    return path
+    return path, row["evidence"]
 
 
 def publish(root, ident):

@@ -8,11 +8,12 @@ from importlib.resources import files
 from math import ceil, prod
 from pathlib import Path
 from shutil import copyfile
+from types import MappingProxyType
 
 import numpy as np
 
 from ...fields.drive import RFDrive
-from ...physics.quantities import real64
+from ...physics.quantities import array64, boolean, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ...store.assets import fingerprint, identity
 from .geometry import numbered_voltages
@@ -59,7 +60,16 @@ def programs(regional=False):
     return {name:sha256(files(__package__).joinpath(name).read_bytes()).hexdigest() for name in names}
 
 
+def sweep_inputs(run, seed_iob, field, *, executable_identity):
+    """Bind the fixed inputs once for a scan on one published response."""
+    return dict(seed_iob=seed_iob, carrier_pa=field, executable_identity=executable_identity,
+                dependencies=native_inputs(seed_iob, field, identify=run.fingerprint),
+                program_ids=programs())
+
+
 def _encode(value):
+    if isinstance(value, MappingProxyType):
+        return dict(value)
     if isinstance(value, Path):
         return str(value.resolve())
     if isinstance(value, np.ndarray):
@@ -90,9 +100,10 @@ def preparation_key(executable, gem_text, voltages, convergence, *, identify=fin
                     files(__package__).joinpath("prepare.lua").read_text(encoding="ascii")))
 
 
-def flight_key(executable, *, seed_iob, carrier_pa, source, planes=(), dependencies=None,
+def flight_key(executable, *, seed_iob, carrier_pa, source, dependencies=None,
                identify=fingerprint, executable_identity=None, program_ids=None, **conditions):
-    # Observation planes are extracted from retained steps and do not control this Fly.
+    if "planes" in conditions:
+        raise ValueError("离线观测面只交给提取操作")
     binary = _absolute(executable)
     _validate_modes(conditions.get("voltages_v"), conditions.get("rf"), conditions.get("regional", False))
     if conditions.get("voltages_v") is not None:
@@ -130,10 +141,32 @@ def require_continuous_rf(rf):
 
 
 def _validate_modes(voltages, rf, regional):
+    boolean(regional)
     if rf is not None:
         require_continuous_rf(rf)
     if sum((bool(regional), rf is not None, voltages is not None)) > 1:
         raise ValueError("分区、射频、稳态调压须独立使用")
+
+
+def flight_interval(duration_s, max_step_s):
+    duration_s, max_step_s = real64(duration_s), real64(max_step_s)
+    if not 0 < max_step_s <= duration_s:
+        raise ValueError("飞行时长须为正，正步长不得超过时长")
+    return duration_s, max_step_s
+
+
+def _placement(origin_m, scale):
+    scale = real64(scale)
+    if scale <= 0:
+        raise ValueError("实例比例须为正")
+    return vector(origin_m, 3), scale
+
+
+def _probes(points):
+    xyz = array64(points)
+    if xyz.shape != (0,) and (xyz.ndim != 2 or xyz.shape[1] != 3):
+        raise ValueError("采样点须为三轴坐标")
+    return xyz
 
 
 def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7):
@@ -164,21 +197,16 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
     _validate_modes(voltages_v, rf, regional)
     if not seed.is_file() or not carrier.is_file():
         raise ValueError("需要可读的一实例 IOB 和载体 PA")
-    if not (0 < max_step_s <= duration_s < float("inf") and 0 < scale < float("inf")):
-        raise ValueError("飞行时长、步长和实例比例必须有限且为正")
+    duration_s, max_step_s = flight_interval(duration_s, max_step_s)
+    origin_m, scale = _placement(origin_m, scale)
+    quality = integer(quality)
     if bool(regions) != regional:
         raise ValueError("分区回调须独立提供")
-    if len(origin_m) != 3:
-        raise ValueError("实例原点须为三轴坐标")
     paths = {name: (work / filename).as_posix() for name, filename in
              (("iob", "run.iob"), ("program", "run.lua"), ("particles", "run.fly2"),
               ("started", "fly_started"), ("finished", "fly_completed"),
               ("probe_csv", "field_samples.csv"), ("raw_csv", "trajectory.csv"))}
-    probes = []
-    for point in probes_m:
-        if len(point) != 3:
-            raise ValueError("采样点须为三轴坐标")
-        probes.append([*(1000. * np.asanyarray(point)), 1])
+    probes = [[*point, 1] for point in 1000. * _probes(probes_m)]
 
     if not len(source.particle_id):
         raise ValueError("原生 Fly 须有至少一个母粒子")
@@ -235,6 +263,9 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
 
 
 def basis_request(run, gem, voltages, convergence, *, executable_identity=None):
+    executable = _absolute(run.simion)
+    if isinstance(gem, tuple):
+        gem = gem[0], dict(gem[1])
     voltages = dict(voltages)
 
     def materialize(work):
@@ -242,17 +273,28 @@ def basis_request(run, gem, voltages, convergence, *, executable_identity=None):
         text = gem[0] if isinstance(gem, tuple) else gem.gem
         dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
         run.check_space({work: (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)})
-        return prepare_command(run.simion, work, gem, electrode_voltages=voltages, convergence=convergence)
-    key = preparation_key(run.simion, gem, voltages, convergence,
+        return prepare_command(executable, work, gem, electrode_voltages=voltages, convergence=convergence)
+    key = preparation_key(executable, gem, voltages, convergence,
                           identify=run.fingerprint if executable_identity is None else lambda _: executable_identity)
     return key, materialize, "field.pa0"
 
 
-def flight_request(run, source, planes, *, namespace, regions=(), dependencies=None,
+def flight_request(run, source, *, namespace, regions=(), dependencies=None,
                    executable_identity=None, program_ids=None, **options):
     """Freeze mutable wire values once for both the key and the command."""
+    executable = _absolute(run.simion)
     regions, options = deepcopy((regions, options))
-    key = flight_key(run.simion, source=source, regions=regions, dependencies=dependencies,
+    if not len(source.particle_id):
+        raise ValueError("原生 Fly 须有至少一个母粒子")
+    for path in ("seed_iob", "carrier_pa"):
+        options[path] = _absolute(options[path])
+    if bool(regions) != options.get("regional", False):
+        raise ValueError("分区回调须独立提供")
+    options["duration_s"], options["max_step_s"] = flight_interval(options["duration_s"], options["max_step_s"])
+    _placement(options.get("origin_m", (0., 0., 0.)), options.get("scale", 1.))
+    integer(options.get("quality", 8))
+    _probes(options.get("probes_m", ()))
+    key = flight_key(executable, source=source, regions=regions, dependencies=dependencies,
                      identify=run.fingerprint, executable_identity=executable_identity,
                      program_ids=program_ids, **options)
     def materialize(work):
@@ -265,5 +307,5 @@ def flight_request(run, source, planes, *, namespace, regions=(), dependencies=N
         # Estimate using the requested step. Extra adaptive steps need a caller reserve.
         samples = len(source.particle_id) * (2 + ceil(options["duration_s"]/options["max_step_s"]))
         run.check_space({work: copies + 256*(samples + len(options.get("probes_m", ())))})
-        return flight_command(run.simion, work, source=source, regions=regions, **options)
+        return flight_command(executable, work, source=source, regions=regions, **options)
     return f"{namespace}/{key}", materialize

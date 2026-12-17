@@ -15,7 +15,7 @@ def test_cold_reopen_stages_and_tube(tmp_path):
     models = tmp_path / "models"
     models.mkdir()
     for stage in ("geometry", "electrostatics", "emission"):
-        ElectronGun().save(models / f"{stage}.json", stage)
+        ElectronGun(temperature_k=2400., anode_v=83.).save(models / f"{stage}.json", stage)
     AperturedTube().save(models / "tube.json")
     cold_dir = tmp_path / "independent"
     cold_dir.mkdir()
@@ -29,10 +29,23 @@ for stage in ('geometry', 'electrostatics', 'emission'):
     name, model = ElectronGun.reopen(models / (stage + '.json'))
     assert name == stage and model.geometry.turns == 5
     assert model.geometry.anode_gap_m == 0.012
+    assert model.anode_v == (None if stage == 'geometry' else 83.)
+    assert model.temperature_k == (2400. if stage == 'emission' else None)
 tube = AperturedTube.reopen(models / 'tube.json')
 assert tube.release_radius_m < tube.aperture_radius_m < tube.bore_radius_m
 """
     subprocess.run([sys.executable, "-I", "-c", program, str(models)], cwd=cold_dir, check=True)
+    _, bare = ElectronGun.reopen(models / "geometry.json")
+    _, biased = ElectronGun.reopen(models / "electrostatics.json")
+    _, complete = ElectronGun.reopen(models / "emission.json")
+    with pytest.raises(ValueError, match="电势"):
+        bare.snapshot("electrostatics")
+    with pytest.raises(ValueError, match="电势"):
+        replace(bare, anode_v=83.)
+    for incomplete in (bare, biased):
+        with pytest.raises(ValueError, match="温度"):
+            incomplete.release([5], seed=2, sample_group="cold")
+    assert replace(biased, temperature_k=2400.) == complete
     file = models / "emission.json"
     data = json.loads(file.read_text())
     assert data["materials"] == {"filament": "tungsten"}

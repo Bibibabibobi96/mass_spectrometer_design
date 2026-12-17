@@ -5,7 +5,7 @@ import json
 import shutil
 import os
 import subprocess
-from ..store.index import initialize, reserve, transaction
+from ..store.index import initialize, read_index, reserve, transaction
 from ..store.assets import asset, publish, fingerprint, identity
 
 
@@ -73,7 +73,7 @@ class Run:
         initialize(self.root, limits)
 
         self.reserved, self.keep_free = reserved, keep_free
-        with transaction(self.root) as db:
+        with read_index(self.root) as db:
             self._frozen = {}
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='frozen_inputs'").fetchone():
                 self._frozen = {Path(p): (digest, json.loads(stamp)) for p, digest, stamp
@@ -104,7 +104,7 @@ class Run:
             return digest
         if path.parent.parent == self.root:
             ident = path.parent.name
-            with transaction(self.root) as db:
+            with read_index(self.root) as db:
                 row = db.execute("SELECT products,status FROM attempts WHERE id=?", (ident,)).fetchone()
             if row:
                 if row["status"] != "published" or not row["products"]:

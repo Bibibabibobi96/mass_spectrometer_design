@@ -1,5 +1,7 @@
 """有限长四极圆杆 RF-only 三组实测和离线数值对照。"""
 
+from copy import deepcopy
+from functools import cache
 from itertools import product
 from math import ceil, pi, sqrt
 from time import perf_counter
@@ -23,6 +25,7 @@ from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.tracing import trace_field
+from msdesign.tracing.observations import recording_planes
 
 RODS = CircularQuadrupole(.004, .004 * 1.148, .001, .009)
 CENTER_M = .015
@@ -129,6 +132,7 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
         return dict(source=source, field=None, results=[])
     for rf in drives:
         simion.require_continuous_rf(rf)
+    duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     center_m, pitch_m = real64(center_m), real64(pitch_m)
     if center_m <= geometry.inscribed_radius_m + 2 * geometry.rod_radius_m:
         raise ValueError("四极圆杆须位于求场区域内")
@@ -139,6 +143,7 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
     if exit_plane is None:
         exit_plane = ObservationPlane.axial("rod_exit", geometry.rod_z_max_m-.0001, instance="rf_quad",
                                       radius_m=geometry.inscribed_radius_m, center_xy_m=(center_m, center_m))
+    planes = recording_planes((exit_plane,))
     if source is None:
         species = ion(100., 1)
         speed = sqrt(4*ELEMENTARY_CHARGE_C/species.mass_kg)
@@ -152,28 +157,32 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
     unit = geometry.balanced_mode("rf_quad")
     field = prepare_basis(gem, unit, solver=simion, run=run,
                           convergence=CONVERGENCE_V, namespace=f"{namespace}/basis", executable_identity=binary)
-    programs = simion.programs()
-    deps = simion.native_inputs(seed_iob, field, identify=run.fingerprint)
+    fixed = simion.sweep_inputs(run, seed_iob, field, executable_identity=binary)
     probes = ()
     if compare_reference:
         xy, z = sample_axes(geometry, pitch_m, center_m)
         probes = np.array(list(product(xy, xy, z)))
-    results = []
-    for rf in drives:
-        started = perf_counter()
-        work, observation, *tracks = trace(source, run=run, tracer=simion, planes=(exit_plane,),
-            namespace=f"{namespace}/fly", upstream=field.parent.name, dependencies=deps, executable_identity=binary, program_ids=programs,
-            seed_iob=seed_iob, carrier_pa=field, rf=rf, duration_s=duration_s,
-            max_step_s=max_step_s, probes_m=probes, with_tracks=compare_reference)
-        result = dict(work=str(work), amplitude_v=rf.amplitude_v, phase_rad=rf.phase_rad, polarity=rf.polarity,
-                      frequency_hz=rf.frequency_hz, time_zero_s=rf.time_zero_s, waveform=rf.waveform,
-                      wall_s=perf_counter()-started, observation=observation)
-        selected = observation.select(plane=exit_plane, direction=1)
+
+    @cache
+    def measure(rf):
+        flight = trace(source, run=run, tracer=simion, planes=planes,
+                       namespace=f"{namespace}/fly", upstream=field.parent.name, rf=rf,
+                       duration_s=duration_s, max_step_s=max_step_s, probes_m=probes,
+                       with_tracks=compare_reference, **fixed)
+        result = dict(work=str(flight.work), amplitude_v=rf.amplitude_v, phase_rad=rf.phase_rad, polarity=rf.polarity,
+                      frequency_hz=rf.frequency_hz, time_zero_s=rf.time_zero_s, waveform=rf.waveform)
+        selected = flight.observation.select(plane=exit_plane, direction=1)
         totals = arrival_totals(source, selected)
         result.update(population=totals.population, arrivals=totals.parents, transmission=totals.parent_fraction)
         if compare_reference:
-            result.update(_check_case(work, source, selected, rf, tracks=tracks[0],
+            result.update(_check_case(flight.work, source, selected, rf, tracks=flight.tracks,
                           geometry=geometry, center_m=center_m, pitch_m=pitch_m,
                           max_step_s=max_step_s, duration_s=duration_s))
-        results.append(result)
+        return flight.observation, result
+
+    results = []
+    for rf in drives:
+        started = perf_counter()
+        obs, summary = measure(rf)
+        results.append(dict(deepcopy(summary), observation=obs, wall_s=perf_counter()-started))
     return dict(source=source, field=str(field), results=results)

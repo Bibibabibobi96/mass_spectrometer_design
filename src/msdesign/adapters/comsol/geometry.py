@@ -18,7 +18,7 @@ from ...geometry.solids import (
 )
 from ...physics.quantities import real64
 from ...store.assets import identity
-from .batch import _batch
+from .batch import _batch, _run_model
 
 
 def _numbers(values):
@@ -189,7 +189,20 @@ def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, mea
     return settings, exterior
 
 
-def geometry_run(bin_dir, bytecode, work, projected, *, input_model=None, input_identity=None,
+def run_geometry(run, bin_dir, cache, version, *, geometry, ideal_grids=(), sources=None,
+                 placed_steps=None, measurements=None, sample_atol_m=None, input_model=None, space_bytes=None):
+    from functools import partial
+
+    action = "prepare" if input_model is None else "read"
+    projected = projection(geometry, ideal_grids=ideal_grids, sources=sources,
+                           placed_steps=placed_steps, measurements=measurements, sample_atol_m=sample_atol_m)
+    return _run_model(run, bin_dir, cache, version, kind=action, operation=f"geometry-{action}",
+                      parameters=projected[0], build=partial(geometry_batch, projected=projected),
+                      readback=lambda work: geometry_result(work, projected, reopened=input_model is not None),
+                      input_model=input_model, space_bytes=space_bytes, source_name="GeometryRun")
+
+
+def geometry_batch(bin_dir, bytecode, work, projected, *, input_model=None, input_identity=None,
                  fingerprint_model=None):
     if input_model is None:
         values, _ = projected

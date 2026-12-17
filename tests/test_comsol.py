@@ -9,6 +9,7 @@ from msdesign.adapters.comsol import (
     compile_command,
     particle_read,
     plate_run,
+    read_plate,
     read_particles,
 )
 from msdesign.fields.plates import Plate
@@ -47,6 +48,26 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     (plan.cwd / "input.mph").write_bytes(b"modified")
     assert solved.read_bytes() == b"original"
 
+    from research.comsol_particles.compare import extract_candidate
+    from msdesign.store.assets import fingerprint
+
+    class Run:
+        root = tmp_path
+        def fingerprint(self, path):
+            return fingerprint(path)
+        def native(self, kind, key, prepare, *, validate, space):
+            assert kind == "read" and space[tmp_path] >= solved.stat().st_size + 2534168224
+            work = tmp_path / "particles"
+            prepare(work)
+            assert "block_frames=3484\n" in (work/"input.properties").read_text()
+            (work/"particles-info.csv").write_bytes(b"info")
+            (work/"particles.csv").write_bytes(b"data")
+            validate(work)
+            return work
+
+    output = extract_candidate(Run(), bin_dir, tmp_path/"cache", "6.4.0-test", solved)
+    assert output == tmp_path/"particles"/"particles.csv"
+
     run = plate_run(bin_dir, bytecode, tmp_path / "plate", plate=REFERENCE_PLATE, mesh_level=7)
     assert run.model == run.cwd / "plate.mph"
     assert "-study" not in run.argv
@@ -71,12 +92,13 @@ def test_plate_field_sign_and_reference(tmp_path):
         "0.008,0.014,0.006,80,-10000,0,0\n"
     )
     path.write_text(header + rows)
-    check = verify_plate(path, replace(REFERENCE_PLATE, left_v=0, right_v=100))
+    plate = replace(REFERENCE_PLATE, left_v=0, right_v=100)
+    check = verify_plate(read_plate(path, plate), plate)
     assert check.max_field_error_v_m == 0
     assert check.max_potential_error_v == 0
     path.write_text(header + rows.replace("-10000", "10000"))
     with pytest.raises(ValueError, match="超差"):
-        verify_plate(path, replace(REFERENCE_PLATE, left_v=0, right_v=100))
+        verify_plate(read_plate(path, plate), plate)
 
 
 def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
@@ -182,7 +204,7 @@ def test_fixed_release_audit(tmp_path, defect):
             compare.audit(java, tmp_path)
 
 def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch):
-    from msdesign.adapters.comsol.geometry import geometry_run, projection, verify_geometry
+    from msdesign.adapters.comsol.geometry import geometry_batch, projection, verify_geometry
     from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
     device = coaxial_example()
@@ -208,11 +230,11 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     assert Path(command[1]).name == "GeometryRun.java"
     assert ".sol(" not in Path(command[1]).read_text()
     bytecode.touch()
-    batch = geometry_run(bin_dir, bytecode, tmp_path / "build", projected)
+    batch = geometry_batch(bin_dir, bytecode, tmp_path / "build", projected)
     assert "operation=geometry-build" in (batch.cwd / "input.properties").read_text()
     assert batch.model.name == "geometry.mph"
     batch.model.write_bytes(b"fixture")
-    reopen = geometry_run(bin_dir, bytecode, tmp_path / "read", projected, input_model=batch.model)
+    reopen = geometry_batch(bin_dir, bytecode, tmp_path / "read", projected, input_model=batch.model)
     assert (reopen.cwd / "input.mph").read_bytes() == batch.model.read_bytes()
     assert "operation=geometry-read" in (reopen.cwd / "input.properties").read_text()
     assert "g0.edge_check=on" in (reopen.cwd / "input.properties").read_text()
@@ -248,7 +270,7 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     assert wall.faces == tuple(sorted(verified["boundaries"][parameters["b0.name"]]))
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from research.comsol_particles import run_geometry as study
-    monkeypatch.setattr(study, "compiled_class", lambda *args: bytecode)
+    monkeypatch.setattr("msdesign.adapters.comsol.batch.compiled_class", lambda *args: bytecode)
 
     class Run:
         root = tmp_path
@@ -327,8 +349,17 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
     executable.touch()
     bytecode = tmp_path / "ModelRun.class"
     bytecode.touch()
-    monkeypatch.setattr(study, "compiled_class", lambda *args: bytecode)
+    monkeypatch.setattr("msdesign.adapters.comsol.batch.compiled_class", lambda *args: bytecode)
     calls = []
+    reads = []
+
+    def samples(path, plate):
+        reads.append(path)
+        settings = dict(line.split("=", 1) for line in (path.parent/"input.properties").read_text().splitlines())
+        field = (plate.left_v - plate.right_v) / plate.gap_m
+        return int(settings.get("mesh_level", 7)), 42, [(0., 0., 0., plate.left_v, field, 0., 0.)]
+
+    monkeypatch.setattr(study.comsol_plate, "read_plate", samples)
 
     class Run:
         root = tmp_path
@@ -337,6 +368,8 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
             work = tmp_path / str(len(calls))
             prepare(work)
             calls.append((kind, key, (work / "input.properties").read_text()))
+            if kind == "solve":
+                validate(work)
             return work
 
         def fingerprint(self, path):
@@ -355,6 +388,10 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
     model = tmp_path / "solved.mph"
     model.write_bytes(b"synthetic model")
     study.run_plate(run, tmp_path, tmp_path, "6.4", plate=plate, input_model=model)
+    assert len(reads) == len(calls) == 6
+    monkeypatch.setattr(study.comsol_plate, "read_plate", lambda *_: (7, 42, [(0.,)*7]))
+    with pytest.raises(ValueError, match="超差"):
+        study.run_plate(run, tmp_path, tmp_path, "6.4", plate=plate, input_model=model)
     assert f"input_identity={run.fingerprint(model)}\n" in calls[-1][2]
     with pytest.raises(ValueError, match="staged model"):
         plate_run(tmp_path, bytecode, tmp_path / "changed", input_model=model, input_identity="0" * 64)
@@ -390,6 +427,12 @@ def test_plate_evidence_accepts_receipt_without_staged_model(tmp_path, monkeypat
         (path / "process.log").write_text(trace + "\nMSDESIGN_COMSOL_COMPLETE\n")
         (path / "batch.log").write_text("<---- Stationary Solver" if path == solve else "")
     assert audit_pair(solve, reopen)["solved_model_sha256"] == digest
+    log = reopen / "process.log"
+    original = log.read_text()
+    log.write_text("MSDESIGN_COMSOL_LOAD_NS=2\n" + original)
+    with pytest.raises(ValueError, match="启动证据"):
+        audit_pair(solve, reopen)
+    log.write_text(original)
     (solve / "plate.mph").write_bytes(b"other model")
     with pytest.raises(ValueError, match="not the solved model"):
         audit_pair(solve, reopen)

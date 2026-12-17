@@ -22,29 +22,36 @@ LEGACY_ELECTRON_MASS_KG = 9.1093837139e-31
 @dataclass(frozen=True)
 class ElectronGun:
     geometry: GunGeometry = GunGeometry()
-    temperature_k: float = 2700.0
-    cathode_v: float = 0.0
-    wehnelt_v: float = -0.5
-    anode_v: float = 70.0
+    temperature_k: float | None = 2700.0
+    cathode_v: float | None = 0.0
+    wehnelt_v: float | None = -0.5
+    anode_v: float | None = 70.0
 
     @property
     def electrodes(self):
         return self.geometry.electrodes
 
     def __post_init__(self):
+        if sum(v is None for v in (self.cathode_v, self.wehnelt_v, self.anode_v)) not in (0, 3):
+            raise ValueError("须同时指定灯丝、Wehnelt 和阳极的电势")
         for name in ("temperature_k", "cathode_v", "wehnelt_v", "anode_v"):
-            object.__setattr__(self, name, real64(getattr(self, name)))
-        if self.temperature_k <= 0:
+            if getattr(self, name) is not None:
+                object.__setattr__(self, name, real64(getattr(self, name)))
+        if self.temperature_k is not None and self.temperature_k <= 0:
             raise ValueError("Emission temperature must be finite and positive.")
 
     def snapshot(self, stage):
         model = {"stage": stage, "geometry": asdict(self.geometry), "materials": {"filament": "tungsten"},
                  "helix_axis": "+x", "handedness": "right", "beam_axis": "+z"}
         if stage in ("electrostatics", "emission"):
+            if self.cathode_v is None:
+                raise ValueError("缺少电极电势")
             model["potentials_v"] = {"filament": self.cathode_v, "wehnelt": self.wehnelt_v,
                                      "anode": self.anode_v}
             model["vacuum_permittivity_relative"] = 1.0
         if stage == "emission":
+            if self.temperature_k is None:
+                raise ValueError("缺少发射温度")
             model["emission"] = {"body": "filament", "region": "lateral", "direction": "outward",
                                  "temperature_k": self.temperature_k, "species": asdict(electron()),
                                  "legacy_mass_kg": LEGACY_ELECTRON_MASS_KG,
@@ -61,14 +68,16 @@ class ElectronGun:
     def reopen(cls, path):
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         voltages = data.get("potentials_v", {})
-        model = cls(GunGeometry(**data["geometry"]), data.get("emission", {}).get("temperature_k", 2700.0),
-                    voltages.get("filament", 0.0), voltages.get("wehnelt", -0.5), voltages.get("anode", 70.0))
+        model = cls(GunGeometry(**data["geometry"]), data.get("emission", {}).get("temperature_k"),
+                    voltages.get("filament"), voltages.get("wehnelt"), voltages.get("anode"))
         if data != model.snapshot(data["stage"]):
             raise ValueError("Stored gun stage contradicts its construction parameters.")
         return data["stage"], model
 
     def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None):
         """Uniform swept lateral area and flux-weighted Maxwellian velocities."""
+        if self.temperature_k is None:
+            raise ValueError("缺少发射温度")
         particle_ids, time_s = ids(particle_ids), real64(time_s)
         count = len(particle_ids)
         g = self.geometry

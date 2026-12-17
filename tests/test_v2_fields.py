@@ -139,7 +139,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
         return tmp_path / key / ("fresh" if fresh else "original")
 
     run = SimpleNamespace(simion=tmp_path / "offline.exe", fingerprint=lambda _: "fixture", native=native)
-    monkeypatch.setattr(rf.simion, "native_inputs", lambda *args, **kwargs: {"seed": "fixture"})
+    monkeypatch.setattr("msdesign.adapters.simion.requests.native_inputs", lambda *a, **kw: {"seed": "fixture"})
     def recorded(work, source, planes, **kwargs):
         ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in source.particle_id)
         rows = [(source.particle_id[0], k*1e-5, planes[0].center_m, planes[0].normal, 0, 1, k)
@@ -148,18 +148,25 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
 
     monkeypatch.setattr(flight, "extract", recorded)
     seed = tmp_path / "seed.iob"
-    drives = (RFDrive(70., 1.1e6, waveform=w) for w in ("sine", "cosine"))
+    drives = (RFDrive(70., 1.1e6, waveform=w) for w in ("sine", "cosine", "sine"))
     with pytest.raises(ValueError, match="连续射频"):
         rf.run_case(None, None, drives=[RFDrive(7, 1), RFDrive(7, 1, stop_s=1)])
     with pytest.raises(ValueError):
         dc.run_case(None, None, voltages_v=[True])
-    a, b = rf.run_case(run, seed, drives=drives)["results"]
+    with pytest.raises(ValueError, match="唯一"):
+        dc.run_case(None, None, planes=(dc.PLANES[0],)*2)
+    with pytest.raises(ValueError):
+        dc.run_case(None, None, max_step_s=True)
+    a, b, again = rf.run_case(run, seed, drives=drives)["results"]
+    assert a is not again and a["observation"] is again["observation"]
     assert (a["waveform"], b["waveform"]) == ("sine", "cosine")
     assert a["work"] != b["work"]
     assert a["population"] == (2, 4.) and a["arrivals"] == (1, 1.)
     assert a["transmission"] == b["transmission"] == .25
 
-    scan = dc.run_case(run, seed, voltages_v=iter((30., 60., 30.)), fresh_a=True)
+    scan = dc.run_case(run, seed, voltages_v=iter((30., 60., 30.)), planes=iter(dc.PLANES), fresh_a=True)
+    assert scan["observations"][0] is scan["observations"][2]
+    assert all(obs.planes == dc.PLANES for obs in scan["observations"])
     assert scan["voltages_v"] == (30., 60., 30., 30.)
     assert scan["work"] == [obs.method for obs in scan["observations"]]
     first, second, reused, independent = scan["work"]

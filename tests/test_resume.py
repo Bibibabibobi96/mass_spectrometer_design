@@ -20,6 +20,19 @@ def test_window_and_rejection(tmp_path):
     with pytest.raises(ValueError):
         operating_point({"s":1},run=run,start_from="second_prism",measure=measure)
     assert not calls
+    def mutate(stage, inputs, parent, run):
+        inputs["grid"]["pitch"][0] = 8.
+    config = {"grid": {"pitch": [1.]}}
+    with pytest.raises(TypeError):
+        operating_point(config, run=run, measure=mutate, stop_after="oa_focus")
+    result = dict(valid=True, accepted=True, fit={"volts": [20.]})
+    point = operating_point(config, run=run, measure=lambda *_: result, stop_after="oa_focus")
+    config["grid"]["pitch"][0] = 3.
+    result["fit"]["volts"].clear()
+    assert point == read_point(tmp_path, point.ref)
+    assert point.inputs["grid"]["pitch"] == (1.,) and point.result["fit"]["volts"] == (20.,)
+    with pytest.raises(TypeError):
+        point.result["fit"]["volts"] = (0.,)
     p1 = operating_point({"s":1},run=run,measure=measure,stop_after="first_prism")
     assert len(calls)==4
     with pytest.raises(ValueError):
@@ -85,8 +98,26 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     (tmp_path/"stripe").mkdir()
     monkeypatch.setattr(mr,"release",lambda *_: source)
     monkeypatch.setattr(mr,"asset",lambda *_args,**_kwargs: tmp_path/"stripe")
-    problem = mr.problem(tmp_path, 1.)
+    axes = [0]
+    problem = mr.problem(tmp_path, 1., tuning={"active_axes": axes})
+    axes.append(1)
+    assert problem["tuning"]["active_axes"] == (0,)
+    with pytest.raises(ValueError):
+        mr.problem(tmp_path, 1., prism_voltages_v=(True, 1.))
+    with pytest.raises(ValueError, match="controls"):
+        mr.problem(tmp_path, 1., tuning={"active_axes": [1, 1]})
+    checked = []
+    identify = mr.input_reader(lambda path: checked.append(path) or "fixture")
+    external = tmp_path / "input.txt"
+    external.write_text("first")
+    assert identify(external) == identify(external) == "fixture" and len(checked) == 1
+    external.write_text("changed")
+    with pytest.raises(ValueError, match="已变更"):
+        identify(external)
+    (tmp_path/"run-0855").mkdir()
+    (tmp_path/"run-0855/oa_focus.json").write_text('{"reference_particle_id": 22}')
     inputs = mr.stage_inputs("first_prism", problem, SimpleNamespace(simion=None), identify=lambda _: "test")
+    assert inputs["reference_id"] == 22
     assert inputs["extraction_method"] == mr.simion.EXTRACTION_METHOD
     legacy = dict(inputs, native={}, request={})
     del legacy["extraction_method"]
@@ -97,6 +128,8 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
 
     monkeypatch.setattr(mr,"trace",forbidden)
     monkeypatch.setattr(mr.simion,"read_trajectories",forbidden)
+    with pytest.raises(ValueError):
+        mr.measure("first_prism", dict(inputs, reference_id=77), stripe, Run(tmp_path))
     plane = mr.ObservationPlane.axial("detector", 0., "mr_entry", half_widths_m=(1.,1.))
     config = dict(base=str(tmp_path), scale=1., detector_plane=asdict(plane),
                   detector_offset_m=.1, birth_axis=(0.,0.,1.))
@@ -131,8 +164,11 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
     assert run.native("read","fixed",None)==first
     second = run.native("read","fixed",command,fresh=True)
     assert second!=first
+    assert Run(tmp_path).native("read", "fixed", None) == first
     assert asset(tmp_path,first.name)==first
     first.rename(tmp_path/"missing")
+    with pytest.raises(FileNotFoundError):
+        run.native("read", "fixed", None)
     with pytest.raises(FileNotFoundError):
         asset(tmp_path,first.name)
     ident,_ = reserve(tmp_path,"fly","pending",False,None)

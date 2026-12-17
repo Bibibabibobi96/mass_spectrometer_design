@@ -6,47 +6,33 @@ import numpy as np
 
 from msdesign.analysis.beam import ordered_arrivals
 from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import IP_COMPATIBLE_FRAME
-from msdesign.components.ion_processor import occupancy_trigger
+from msdesign.compute.ion_processor import CapturePass, capture_replay
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
-from msdesign.physics.quantities import array64, immutable
-from msdesign.tracing.motion import prepare_prefix_check
+from msdesign.physics.quantities import integer
 from msdesign.tracing.snapshots import PositionSnapshots
 from msdesign.tracing.terminal import State
 
 
 def automatic(source, trace, *, candidate_times_s, window_s, in_capture_region, selections,
               position_atol_m, velocity_atol_m_s, required_prefix_keys):
-    """Run a supplied tracker on the original release in both calls.
-
-    The tracker provides complete occupancy at agreed candidate times, plus
-    states sampled on the same prefix grid and complete interface observations.
-    """
-    times = immutable(array64(candidate_times_s))
-    if times.ndim != 1 or not times.size or np.any(np.diff(times) <= 0):
-        raise ValueError("须在预飞前指定严格递增的候选时刻")
-    preflight = trace(source, quench_s=None)
-    source.require_same_births(preflight["source"])
-    grid = preflight["occupancy"]
-    source.require_same_births(grid.source)
-    if not np.array_equal(grid.time_s, times):
-        raise ValueError("预飞采样未覆盖指定的完整候选时刻")
-    trigger, count, weight = occupancy_trigger(
-        grid, window_s=window_s, capture_mask=in_capture_region(grid.position_m))
-    result = {"source_count": len(source.particle_id), "trigger_s": trigger,
-              "occupancy_count": count.tolist(), "occupancy_weight": weight.tolist(),
-              "interfaces": None}
-    if trigger is None:
-        return result
-    compare = prepare_prefix_check(source, preflight["prefix"], before_s=trigger,
-                                   position_atol_m=position_atol_m, velocity_atol_m_s=velocity_atol_m_s,
-                                   required_keys=required_prefix_keys)
-    formal = trace(source, quench_s=trigger)
-    source.require_same_births(formal["source"])
-    compare(formal["prefix"])
-    selections = tuple(selections)
-    if selections:
-        stages = ordered_arrivals(source, formal["observation"], (dict(crossing=1, **s) for s in selections))
+    """Report first directed crossings along the selected continuous path."""
+    path = []
+    for selection in selections:
+        if set(selection) != {"plane", "direction"} or integer(selection["direction"]) not in (-1, 1):
+            raise ValueError("首次有向过面须指定面及方向 ±1")
+        path.append(dict(selection, crossing=1))
+    replay = capture_replay(source, trace, candidate_times_s=candidate_times_s, window_s=window_s,
+                            in_capture_region=in_capture_region, required_prefix_keys=required_prefix_keys,
+                            position_atol_m=position_atol_m, velocity_atol_m_s=velocity_atol_m_s)
+    result = {"source_count": len(source.particle_id), "trigger_s": replay.trigger_s,
+              "candidate_times_s": replay.candidate_times_s.tolist(), "window_s": replay.window_s,
+              "occupancy_count": replay.occupancy_count.tolist(),
+              "occupancy_weight": replay.occupancy_weight.tolist(), "interfaces": None}
+    if replay.trigger_s is not None and path:
+        if replay.observation is None:
+            raise ValueError("正式重放缺少接口观测")
+        stages = ordered_arrivals(source, replay.observation, path)
         result["interfaces"] = [dict(plane=s.plane, direction=s.direction, crossing=s.crossing,
                                      population=s.population._asdict(), entered=s.entered._asdict(),
                                      arrived=s.arrived._asdict(), cumulative_fraction=s.cumulative_fraction,
@@ -72,19 +58,21 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
         raise RuntimeError("IP 兼容坐标往返失败")
     axes = IP_COMPATIBLE_FRAME.vector(np.eye(3))
     np.testing.assert_array_equal(axes, [[0, 1, 0], [0, 0, -1], [-1, 0, 0]])
-    prefix = [(24, State(1e-6, world[0, 0], np.zeros(3)))]
+    # Even the earliest possible trigger has a strictly earlier common sample.
+    prefix = [(24, State(0., source.position_m[0], source.velocity_m_s[0])),
+              (24, State(1e-6, world[0, 0], np.zeros(3)))]
     times = (1e-6, 2e-6, 3e-6)
 
     def trace(release, *, quench_s):
         if release is not source:
             raise RuntimeError("正式追踪替换了原始释放")
-        return {"source": release, "occupancy": PositionSnapshots(release, times, release.particle_id, restored),
-                "prefix": prefix}
+        grid = PositionSnapshots(release, times, release.particle_id, restored) if quench_s is None else None
+        return CapturePass(release, prefix, occupancy=grid)
 
     result = automatic(source, trace, candidate_times_s=times, window_s=window_s,
                        in_capture_region=lambda p: (start < p[..., 0]) & (p[..., 0] < end),
                        selections=(),
-                       position_atol_m=0, velocity_atol_m_s=0, required_prefix_keys=[(24, 1e-6)])
+                       position_atol_m=0, velocity_atol_m_s=0, required_prefix_keys=[(24, 0.), (24, 1e-6)])
     result["measurement"] = "offline occupancy and pose fixture"
     result["qualification_pending"] = ["actual interface alignment and field coverage", "continuous transport"]
     return result

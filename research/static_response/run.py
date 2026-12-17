@@ -1,5 +1,7 @@
 """双平板静电 A/B/A。调用者提供已授权批次和单实例结构 IOB。"""
 
+from copy import deepcopy
+from functools import cache
 from time import perf_counter
 
 import numpy as np
@@ -17,6 +19,7 @@ from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.physics.quantities import real64
 from msdesign.tracing import trace_axial_reference
+from msdesign.tracing.observations import recording_planes
 
 GAP_M, WIDTH_M = .01, .004
 CONVERGENCE_V = 1e-7
@@ -66,11 +69,16 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
              max_step_s=STEP_S, duration_s=DURATION_S, fresh_a=False,
              compare_grid=False, compare_reference=False):
     """Run only the requested voltages. Independent A and comparisons are opt-in."""
-    if not np.isfinite(pitch_m) or pitch_m <= 0:
+    planes = recording_planes(planes)
+    if compare_reference and not planes:
+        raise ValueError("平板到达对照须指定观测面")
+    pitch_m = real64(pitch_m)
+    if pitch_m <= 0:
         raise ValueError("格距须为有限正值")
     voltages = tuple(map(real64, voltages_v))
     if not voltages:
         raise ValueError("需要有限的电压")
+    duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     started = perf_counter()
     binary = run.fingerprint(run.simion)
     basis = prepare(run, namespace=namespace, pitch_m=pitch_m, executable_identity=binary)
@@ -80,25 +88,28 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
                                   weight=[1., 3.], time_s=[0.35e-6, 0.65e-6],
                                   position_m=[[.002, .002, .001], [.001, .003, .0015]],
                                   velocity_m_s=[[0., 0., 1000.], [0., 0., 1100.]])
-    programs = simion.programs()
-    deps = simion.native_inputs(seed_iob, basis, identify=run.fingerprint)
-    results, references = [], {}
+    fixed = simion.sweep_inputs(run, seed_iob, basis, executable_identity=binary)
+
+    @cache
+    def measure(voltage, fresh):
+        flight = trace(source, run=run, tracer=simion, planes=planes, namespace=namespace, fresh=fresh,
+                       upstream=basis.parent.name, duration_s=duration_s, max_step_s=max_step_s,
+                       voltages_v={("plates", "lower"): voltage, ("plates", "upper"): 0.},
+                       probes_m=SAMPLE_POINTS_M if compare_reference else (), **fixed)
+        check = (_against_reference(source, flight.observation, flight.work, voltage, duration_s)
+                 if compare_reference else None)
+        return flight, check
+
+    results, references = [], []
     scan_voltages = voltages + (voltages[:1] if fresh_a else ())
     for i, voltage in enumerate(scan_voltages):
         current = perf_counter()
-        work, observation = trace(source, run=run, tracer=simion, planes=planes,
-            namespace=namespace, fresh=i == len(voltages),
-            upstream=basis.parent.name, seed_iob=seed_iob,
-            carrier_pa=basis, duration_s=duration_s,
-            voltages_v={("plates", "lower"): voltage, ("plates", "upper"): 0.},
-            max_step_s=max_step_s, probes_m=SAMPLE_POINTS_M if compare_reference else (),
-            dependencies=deps, executable_identity=binary, program_ids=programs)
-        results.append((work, observation, perf_counter()-current))
-        if compare_reference and work not in references:
-            references[work] = _against_reference(source, observation, work, voltage, duration_s)
+        flight, check = measure(voltage, i == len(voltages))
+        results.append((flight.work, flight.observation, perf_counter()-current))
+        references.append(deepcopy(check))
     changed = prepare(run, namespace=namespace, pitch_m=pitch_m/2, executable_identity=binary) if compare_grid else None
     return dict(work=[str(row[0]) for row in results], wall_s=[row[2] for row in results],
                 source=source, voltages_v=scan_voltages, observations=[row[1] for row in results],
                 basis_prepare_wall_s=basis_elapsed, basis=str(basis),
                 grid_check=str(changed) if changed else None,
-                reference=[references[row[0]] for row in results] if compare_reference else None)
+                reference=references if compare_reference else None)

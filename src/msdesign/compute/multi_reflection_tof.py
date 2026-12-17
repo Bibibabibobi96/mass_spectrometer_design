@@ -1,60 +1,20 @@
 """按封存输入推进 MR 工作点。阶段窗口不参与工况身份。"""
-from dataclasses import dataclass
-from hashlib import sha256
+from dataclasses import asdict, replace
 import json
-
-from ..store.index import read_index, transaction
-from ..store.assets import asset
 from pathlib import Path
+
+from ..store.assets import asset, published_asset
+from ..store.workpoints import (
+    bind_candidate, candidate_attempts, digest, find_point, point_chain, record_analysis, record_point, snapshot,
+)
 
 STAGES = ("oa_focus","mirror","drift_period","first_prism","second_prism","stripe_focus","detector_measurement")
 
 
-@dataclass(frozen=True)
-class Point:
-    ref: str
-    stage: str
-    parent: str | None
-    inputs: dict
-    result: dict
-
-
-def _encode(obj):
-    return json.dumps(obj,sort_keys=True,separators=(",",":"),allow_nan=False)
-
-
-def _digest(obj):
-    return sha256(_encode(obj).encode()).hexdigest()
-
-
-def _point_from_row(row):
-    data = Point(row["ref"],row["stage"],row["parent"],json.loads(row["inputs"]),json.loads(row["result"]))
-    legacy = row["contract"] == _digest(data.inputs)
-    if ((not legacy and row["contract"] != _digest([data.parent,data.inputs]))
-            or data.ref != _digest([row["contract"],data.stage,data.parent,data.result])):
-        raise ValueError("工作点链与封存输入不符")
-    return data, legacy
-
-
 def _read_chain(root, ref):
-    chain = []
-    with read_index(root) as db:
-        while ref:
-            row = db.execute("SELECT * FROM points WHERE ref=?", (ref,)).fetchone()
-            if row is None:
-                raise KeyError(ref)
-            data, legacy = _point_from_row(row)
-            if not chain:
-                index = STAGES.index(data.stage)
-            if (index < 0 or data.stage != STAGES[index]
-                    or (legacy and chain and previous_legacy
-                        and data.inputs != chain[-1].inputs)):
-                raise ValueError("工作点链与封存输入不符")
-            chain.append(data)
-            previous_legacy = legacy
-            ref, index = data.parent, index-1
-    if not chain or index != -1:
-        raise ValueError("工作点前置不完整")
+    chain = point_chain(root, ref)
+    if not chain or tuple(p.stage for p in reversed(chain)) != STAGES[:len(chain)]:
+        raise ValueError("工作点前置不完整或阶段顺序不符")
     return chain
 
 
@@ -71,15 +31,13 @@ def _check_prerequisite(run, chain, checked, *, identify, verify_inputs=True):
         if not attempt or attempt in checked:
             continue
         try:
-            asset(root,attempt,kind="fly")
+            _, proof = published_asset(root, attempt, kind="fly")
             if not verify_inputs:
                 checked.add(attempt)
                 continue
             paths = current.result.get("dependencies",{})
             if current.result.get("mode")=="native" and not paths:
                 # 旧工作点保持原引用，只承认经原生文件独立复核并补登的输入。
-                with read_index(root) as db:
-                    proof = db.execute("SELECT evidence FROM attempts WHERE id=?",(attempt,)).fetchone()[0]
                 if not proof or not proof.startswith("{"):
                     raise ValueError("缺少该代原生输入绑定")
                 paths = json.loads(proof).get("dependencies",{})
@@ -105,13 +63,13 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
     if stage_inputs is None:
         inputs = {} if parent is None else parent.inputs.copy()
         inputs.update(problem or {})
-        inputs = json.loads(_encode(inputs))
+        inputs = snapshot(inputs)
         if not inputs or (parent and inputs != parent.inputs):
             raise ValueError("续算不能更换工况或扩大预算")
     elif parent and problem is not None:
         for point in chain:
             options = {"sealed": point.inputs} if offline else {}
-            expected = json.loads(_encode(stage_inputs(point.stage,problem,run,**options)))
+            expected = snapshot(stage_inputs(point.stage,problem,run,**options))
             if point.inputs != expected and not (check_inputs and check_inputs(point,expected)):
                 raise ValueError(f"{point.stage} 前置工况已改变 {point.ref}")
     if start_from and STAGES.index(start_from) != start:
@@ -126,12 +84,11 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
     for stage in STAGES[start:end+1]:
         prev = parent.ref if parent else None
         if stage_inputs is not None:
-            inputs = json.loads(_encode(stage_inputs(stage,problem,run)))
-        contract = _digest(inputs if stage_inputs is None else [prev,inputs])
-        with read_index(run.root) as db:
-            row = db.execute("SELECT * FROM points WHERE contract=? AND stage=?", (contract,stage)).fetchone()
-        if row:
-            parent, _ = _point_from_row(row)
+            inputs = snapshot(stage_inputs(stage,problem,run))
+        contract = digest(inputs if stage_inputs is None else [prev,inputs])
+        cached = find_point(run.root, contract, stage)
+        if cached is not None:
+            parent = cached
             if parent.parent != prev:
                 raise ValueError("工作点分叉")
             chain.append(parent)
@@ -145,68 +102,51 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
         if result.get("attempt") and result["attempt"] not in checked:
             asset(run.root,result["attempt"],kind="fly")
             checked.add(result["attempt"])
-        result = json.loads(_encode(result))
-        ref = _digest([contract,stage,prev,result])
-        with transaction(run.root) as db:
-            db.execute("INSERT INTO points VALUES(?,?,?,?,?,?)",
-                       (ref,contract,stage,prev,_encode(inputs),_encode(result)))
-        parent = Point(ref,stage,prev,inputs,result)
+        parent = record_point(run.root, contract, stage, prev, inputs, result)
         chain.append(parent)
     return parent
 
 
-def tune_prism(target, policy, *, run, field_id, upstream, request, fly, analyze):
+def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
     """Run a bounded prism search, recovering recorded flights before proposing another.
 
-    request constructs one native request per candidate. fly binds the
-    candidate and attempt in the same reservation transaction.
+    Bind the candidate and attempt in the same reservation transaction.
     """
-    from dataclasses import asdict, replace
     from ..components.multi_reflection_tof.prism import PrismTrial, choose_prism_trial
     from ..store.assets import publish
 
-    search = _digest([upstream, field_id, asdict(target), asdict(policy)])
-    with transaction(run.root) as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS prism_candidates(
-            search TEXT, flight_key TEXT, voltages TEXT, attempt TEXT, analysis TEXT,
-            PRIMARY KEY(search,flight_key))""")
+    controls = asdict(policy)
+    del controls["max_flights"]  # An adjusted limit cannot erase a measured candidate or its cost.
+    search = digest([upstream, field_id, asdict(target), controls])
+
+    def check_trial(trial, result, pair, ident):
+        if (trial.voltages_v != pair or trial.field_id != field_id
+                or trial.status not in ("valid", "truncated", "invalid")
+                or result.get("attempt") != ident):
+            raise ValueError("候选分析与试次或工况不符")
 
     verified = set()
     while True:
         trials, attempts, results = [], {}, {}
         blocked_admission = False
-        with transaction(run.root) as db:
-            candidates = db.execute(
-                "SELECT * FROM prism_candidates WHERE search=? ORDER BY rowid", (search,)).fetchall()
-            for candidate in candidates:
-                pair = tuple(json.loads(candidate["voltages"]))
-                if candidate["attempt"] is None:
-                    # Older candidates were written before reservation.
-                    row = db.execute("""SELECT id,status FROM attempts
-                        WHERE kind='fly' AND key=? AND upstream IS ? ORDER BY rowid DESC LIMIT 1""",
-                        (candidate["flight_key"], upstream)).fetchone()
-                    if row is None:
-                        continue
-                else:
-                    row = db.execute("""SELECT id,status FROM attempts
-                        WHERE id=? AND kind='fly' AND key=? AND upstream IS ?""",
-                        (candidate["attempt"], candidate["flight_key"], upstream)).fetchone()
-                state = "unknown" if row is None else row["status"]
-                if state in ("finished", "published"):
-                    attempts[pair] = row["id"], state
-                    if candidate["attempt"] == row["id"] and candidate["analysis"]:
-                        trial, result = json.loads(candidate["analysis"])
-                        trials.append(PrismTrial(**(trial | {"voltages_v": pair})))
-                        results[pair] = result
-                        continue
-                    state = "flown"
-                elif state == "failed":
-                    state = "invalid"
-                elif state == "not_started":
-                    blocked_admission = True
-                else:
-                    state = "unknown"
-                trials.append(PrismTrial(pair, field_id, state))
+        for pair, ident, state, analysis in candidate_attempts(run.root, search, upstream):
+            if state in ("finished", "published"):
+                attempts[pair] = ident, state
+                if analysis is not None:
+                    trial, result = analysis
+                    trial = PrismTrial(**trial)
+                    check_trial(trial, result, pair, ident)
+                    trials.append(trial)
+                    results[pair] = result
+                    continue
+                state = "flown"
+            elif state == "failed":
+                state = "invalid"
+            elif state == "not_started":
+                blocked_admission = True
+            else:
+                state = "unknown"
+            trials.append(PrismTrial(pair, field_id, state))
 
         for pair in results:
             ident, _ = attempts[pair]
@@ -220,14 +160,8 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, fly, analyze
             work = publish(run.root, ident) if state == "finished" else asset(run.root, ident, kind="fly")
             trial, result = analyze(pair, work)
             verified.add(ident)
-            if (trial.voltages_v != pair or trial.field_id != field_id
-                    or trial.status not in ("valid", "truncated", "invalid")
-                    or result.get("attempt") != ident):
-                raise ValueError("prism analysis disagrees with the recorded attempt")
-            with transaction(run.root) as db:
-                db.execute("""UPDATE prism_candidates SET attempt=?, analysis=?
-                    WHERE search=? AND voltages=?""", (ident, _encode([asdict(trial), result]),
-                                                       search, _encode(pair)))
+            check_trial(trial, result, pair, ident)
+            record_analysis(run.root, search, pair, ident, [asdict(trial), result])
             continue
         if decision.action != "fly":
             return decision, results.get(pair)
@@ -237,13 +171,6 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, fly, analyze
         flight_key = native_request[0]
 
         def on_reserve(db, ident):
-            db.execute("""INSERT INTO prism_candidates VALUES(?,?,?,?,NULL)
-                ON CONFLICT(search,flight_key) DO UPDATE SET attempt=excluded.attempt
-                WHERE prism_candidates.attempt IS NULL""",
-                (search, flight_key, _encode(pair), ident))
-            bound = db.execute("""SELECT attempt,voltages FROM prism_candidates
-                WHERE search=? AND flight_key=?""", (search,flight_key)).fetchone()
-            if tuple(bound) != (ident, _encode(pair)):
-                raise ValueError("候选已绑定到其他试次")
+            bind_candidate(db, search, flight_key, pair, ident)
 
-        fly(pair,native_request,on_reserve)
+        run.native("fly", *native_request, upstream=upstream, on_reserve=on_reserve)

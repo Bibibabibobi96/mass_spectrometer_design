@@ -13,7 +13,7 @@ from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.tracing.crossings import observe_tracks
 from msdesign.tracing.observations import Observation
-from msdesign.tracing.motion import SampledTrack, prepare_prefix_check
+from msdesign.tracing.motion import PrefixCheck, SampledTrack
 from msdesign.tracing.terminal import Loss, State, StopReason, TrackEnd
 from msdesign.tracing.snapshots import PositionSnapshots, SampleStatus
 
@@ -149,7 +149,10 @@ def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing():
 
 
 def test_replay_needs_complete_preflight_and_keeps_original_samples():
-    from research.rf_ip_mr.run import automatic
+    from msdesign.compute.ion_processor import CapturePass, capture_replay
+    from research.rf_ip_mr.run import automatic, offline_example
+
+    assert offline_example(window_s=(1e-6, 1e-6))["trigger_s"] == 1e-6
 
     calls, prefix = [], []
     position = np.zeros(3)
@@ -160,7 +163,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
             position[0] += 1.e-6
             prefix[0] = (11, State(1., position, np.zeros(3)))
         occupancy = PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3)))
-        return dict(source=source, occupancy=occupancy, prefix=prefix)
+        return CapturePass(source, prefix, occupancy=occupancy)
 
     options = dict(candidate_times_s=[2.], window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
                    selections=(), required_prefix_keys=[(11, 1.)],
@@ -184,27 +187,35 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     calls.clear()
     with pytest.raises(ValueError, match="出生"):
         automatic(release(), trace, **(options | {"required_prefix_keys": [(23, 1.)]}))
-    assert calls == [None]
+    with pytest.raises(ValueError, match="方向"):
+        automatic(release(), trace, **(options | {"selections": [dict(plane="out", direction=0)]}))
+    with pytest.raises(ValueError, match="公差"):
+        automatic(release(), trace, **(options | {"position_atol_m": -1}))
+    assert not calls
 
     def wrong_group(source, *, quench_s):
-        return {"source": replace(source, cohort="independent")}
+        return CapturePass(replace(source, cohort="independent"), ())
 
     with pytest.raises(ValueError, match="母群"):
         automatic(release(), wrong_group, **options)
 
     def replay(source, *, quench_s):
-        state = dict(source=source, prefix=prefix)
         if quench_s is None:
-            return dict(state, occupancy=PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3))))
+            return CapturePass(source, prefix, PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3))))
         plane = ObservationPlane.axial("out", 0.)
         ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in source.particle_id)
         rows = [(11, 3., plane.center_m, plane.normal, 0, 1, 1)]
-        return dict(state, observation=Observation.from_crossings(source, (plane,), rows, ends, method="sample"))
+        return CapturePass(source, prefix, observation=Observation.from_crossings(source, (plane,), rows, ends, method="sample"))
 
     result = automatic(release(), replay, **(options | {"selections": [dict(plane="out", direction=1)]}))
     stage, = result["interfaces"]
     assert stage["arrived"] == dict(count=1, weight=2.)
     assert stage["cumulative_fraction"] == stage["conditional_fraction"] == 2/7
+    del options["selections"]
+    options["in_capture_region"] = lambda p: p[..., 0] < 0
+    empty = capture_replay(release(), trace, **options)
+    assert empty.trigger_s is empty.observation is None and calls == [None]
+    assert not empty.occupancy_count.flags.writeable and not empty.candidate_times_s.flags.writeable
 
 
 def test_bath_masks_and_random_restart():
@@ -254,11 +265,10 @@ def test_pose_and_common_prefix_counterexamples():
         check_connection(end, replace(end, normal=(0, 0, 1)),
                          position_tolerance_m=0, angular_tolerance_rad=0)
     p = [(11, State(1, point, [0, 0, 1]))]
-    tolerances = dict(before_s=2, position_atol_m=0, velocity_atol_m_s=0)
-    compare = prepare_prefix_check(release(), p, required_keys=[(11, 1)], **tolerances)
+    compare = PrefixCheck(release(), [(11, 1)], 0, 0).against(p, before_s=2)
     compare(p)
     with pytest.raises(ValueError, match="预先规定"):
-        prepare_prefix_check(release(), p, required_keys=[(11, 1), (11, 1.5)], **tolerances)
+        PrefixCheck(release(), [(11, 1), (11, 1.5)], 0, 0).against(p, before_s=2)
     with pytest.raises(ValueError, match="状态偏差"):
         compare([(11, State(1, point, [0, 0, -1]))])
     with pytest.raises(ValueError, match="重复"):

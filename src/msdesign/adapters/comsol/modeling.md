@@ -2,7 +2,7 @@
 
 ## 几何改动
 
-[projection](geometry.py) 接收安装后的电极集合，`ideal_grids` 单列有限栅面。`geometry_run` 与 `verify_geometry` 使用同一投影。[GeometryRun.java](GeometryRun.java) 在局部坐标构造子形体，依次旋转、平移，在最终特征上建选择。
+[run_geometry](geometry.py) 组织建模或重开，返回发布目录与已核对的几何摘要。`projection` 接收安装后的电极集合，`ideal_grids` 单列有限栅面。`geometry_batch` 只准备原生命令，与 `verify_geometry` 使用同一投影。[GeometryRun.java](GeometryRun.java) 在局部坐标构造子形体，依次旋转、平移，在最终特征上建选择。
 
 | 输入 | 表达与限制 |
 |---|---|

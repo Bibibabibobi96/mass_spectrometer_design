@@ -6,13 +6,14 @@ import csv
 import math
 import re
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Iterator
 
 from ...particles.release import id64, ids
-from ...physics.quantities import real64
+from ...physics.quantities import boolean, integer, real64
 from ...tracing.terminal import State, StopReason, TrackEnd
-from .batch import Batch, _batch, _info
+from .batch import Batch, _batch, _info, _run_model
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,17 @@ class ParticleState:
     particle_id: int | None
     position_m: tuple[float, float, float]
     velocity_m_s: tuple[float, float, float]
+
+
+def _particle_settings(solution, dataset, physics_id, window, stored_blocks):
+    if type(window) is not int or window < 2:
+        raise ValueError("每个粒子窗口至少含两个储存时刻。")
+    tags = {"solution": solution, "dataset": dataset, "physics_id": physics_id}
+    if not all(isinstance(t, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", t) for t in tags.values()):
+        raise ValueError("须提供实际 COMSOL 解标记、数据集标记与物理接口标识。")
+    if boolean(stored_blocks):
+        tags["block_frames"] = str(window)
+    return {"operation": "particle-read", "window": window, **tags}
 
 
 def particle_read(
@@ -40,23 +52,36 @@ def particle_read(
     fingerprint_model=None,
 ) -> Batch:
     """读取固定释放顺序的三维粒子。stored_blocks 仅适用于已核对的 6.4 单粒子场分块布局，window 必须等于原生块长。"""
-    if type(window) is not int or window < 2:
-        raise ValueError("每个粒子窗口至少含两个储存时刻。")
-    settings = {"solution": solution, "dataset": dataset, "physics_id": physics_id}
-    if not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", tag) for tag in settings.values()):
-        raise ValueError("须提供实际 COMSOL 解标记、数据集标记与物理接口标识。")
-    if stored_blocks:
-        settings["block_frames"] = str(window)
+    settings = _particle_settings(solution, dataset, physics_id, window, stored_blocks)
     return _batch(
         bin_dir,
         bytecode,
         work,
-        settings={"operation": "particle-read", "window": window, **settings},
+        settings=settings,
         result="particles.csv",
         input_model=input_model,
         input_identity=input_identity,
         fingerprint_model=fingerprint_model,
     )
+
+
+def extract_particles(run, bin_dir, cache, version, input_model, *, solution, dataset, physics_id,
+                      window, stored_blocks, output_bytes, space_bytes=None):
+    settings = _particle_settings(solution, dataset, physics_id, window, stored_blocks)
+    output_bytes = integer(output_bytes)
+    if input_model is None or output_bytes < 0:
+        raise ValueError("粒子提取需要已解模型与非负输出空间估计")
+
+    def readback(work):
+        if not (work/"particles-info.csv").stat().st_size or not (work/"particles.csv").stat().st_size:
+            raise ValueError("粒子提取未完成")
+        return "particles.csv"
+
+    work, name = _run_model(run, bin_dir, cache, version, kind="read", operation=settings["operation"],
+                            parameters=settings, build=partial(_batch, settings=settings, result="particles.csv"),
+                            readback=readback,
+                            input_model=input_model, space_bytes=space_bytes, output_bytes=output_bytes)
+    return work / name
 
 
 def read_particles(path: Path | str) -> Iterator[ParticleState]:
