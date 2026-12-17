@@ -5,56 +5,48 @@ import math
 from pathlib import Path
 import re
 
-import numpy as np
-
 from .batch import _batch
 
 
-def projection(instrument):
+def projection(layout):
     settings = {}
     bounds = []
-    names = set()
-    for instance, component, pose in instrument.instances:
-        if not np.allclose(pose.rotation, np.eye(3), rtol=0, atol=1e-12):
-            raise ValueError("COMSOL projection requires electrodes aligned with the world axes.")
-        tx, ty, tz = map(float, pose.translation_m)
-        for body in component.electrodes:
-            name = f"{instance}__{body.name}"
-            if not all(re.fullmatch(r"[A-Za-z0-9_]+", value) for value in (name, body.group)):
-                raise ValueError("Native geometry requires ASCII identifiers.")
-            if name in names:
-                raise ValueError("Duplicate electrode identifier.")
-            names.add(name)
-            prefix = f"b{len(bounds)}."
-            x, y = body.center_m[0] + tx, body.center_m[1] + ty
-            z, h = body.z_min_m + tz, body.z_max_m - body.z_min_m
-            rectangular = isinstance(body.outer, tuple)
-            rx, ry = body.outer if rectangular else (body.outer, body.outer)
-            settings.update({prefix + key: value for key, value in {
-                "name": name, "group": body.group, "x": x, "y": y, "z": z, "h": h,
-                "shape": "Block" if rectangular else "Cylinder", "rx": rx, "ry": ry,
-                "cuts": len(body.cuts_m), "bore": int(body.inner is not None),
-            }.items()})
-            if body.inner is not None:
-                ix, iy = body.inner if rectangular else (body.inner, body.inner)
-                settings[prefix + "ix"] = ix
-                settings[prefix + "iy"] = iy
-            for index, (center, size) in enumerate(body.cuts_m):
-                for axis, offset, c, length in zip("xyz", (tx, ty, tz), center, size, strict=True):
-                    settings[f"{prefix}cut{index}.p{axis}"] = c + offset - length / 2
-                    settings[f"{prefix}cut{index}.s{axis}"] = length
-            bounds.append((x-rx, x+rx, y-ry, y+ry, z, z+h))
+    for instance, body in layout.translated_electrodes():
+        if not all(re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (instance, body.name, body.group)):
+            raise ValueError("Native geometry requires ASCII identifiers.")
+        # A length prefix keeps (a, b__c) and (a__b, c) distinct.
+        stem = f"i{len(instance)}_{instance}_"
+        prefix = f"b{len(bounds)}."
+        x, y = body.center_m
+        z, h = body.z_min_m, body.z_max_m - body.z_min_m
+        rectangular = isinstance(body.outer, tuple)
+        rx, ry = body.half_widths_m
+        settings.update({prefix + key: value for key, value in {
+            "name": stem + body.name, "group": stem + body.group, "x": x, "y": y, "z": z, "h": h,
+            "shape": "Block" if rectangular else "Cylinder", "rx": rx, "ry": ry,
+            "cuts": len(body.cuts_m), "bore": int(body.inner is not None),
+        }.items()})
+        if body.inner is not None:
+            ix, iy = body.inner if rectangular else (body.inner, body.inner)
+            settings[prefix + "ix"] = ix
+            settings[prefix + "iy"] = iy
+        for index, (center, size) in enumerate(body.cuts_m):
+            for axis, c, length in zip("xyz", center, size, strict=True):
+                settings[f"{prefix}cut{index}.p{axis}"] = c - length / 2
+                settings[f"{prefix}cut{index}.s{axis}"] = length
+        low, high = body.bounds_m
+        bounds.append((*low, *high))
     if not bounds:
         raise ValueError("At least one electrode is required.")
     settings["bodies"] = len(bounds)
-    exterior = tuple(func(row[i] for row in bounds) for i, func in enumerate([min, max] * 3))
+    exterior = tuple(v for axis in range(3) for v in (min(b[axis] for b in bounds), max(b[axis+3] for b in bounds)))
     return settings, exterior
 
 
-def geometry_run(bin_dir, bytecode, work, instrument, *, input_model=None, input_identity=None,
+def geometry_run(bin_dir, bytecode, work, layout, *, input_model=None, input_identity=None,
                  fingerprint_model=None, projected=None):
     if input_model is None:
-        values, _ = projected or projection(instrument)
+        values, _ = projected or projection(layout)
         settings = dict(values, operation="geometry-build")
     else:
         settings = {"operation": "geometry-read"}
@@ -62,8 +54,8 @@ def geometry_run(bin_dir, bytecode, work, instrument, *, input_model=None, input
                   input_model=input_model, input_identity=input_identity, fingerprint_model=fingerprint_model)
 
 
-def verify_geometry(path: Path, instrument, *, atol_m=1e-8, projected=None):
-    settings, exterior = projected or projection(instrument)
+def verify_geometry(path: Path, layout, *, atol_m=1e-8, projected=None):
+    settings, exterior = projected or projection(layout)
     if not math.isfinite(atol_m) or atol_m < 0:
         raise ValueError("Geometry comparison tolerance must be finite and nonnegative.")
     with path.open(newline="", encoding="utf-8") as file:

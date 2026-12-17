@@ -1,12 +1,11 @@
 """独立求解正镜转折区拉普拉斯方程，逐 ID 比较对应的原生过面。"""
-from dataclasses import replace
 
 import numpy as np
 from scipy.fft import dstn, idstn
 from msdesign.adapters.simion.regional import potential_block
 from msdesign.store import read_observations
 from msdesign.particles import ids
-from msdesign.components.multi_reflection_tof.geometry import scale_points
+from msdesign.geometry.placement import scale_points
 from msdesign.components.orthogonal_accelerator import focus_distance_m
 
 
@@ -14,11 +13,10 @@ def oa_reference(base):
     """独立 OA 算例减去工作台偏移，再按装配姿态核对入口和出生时钟。"""
     import json
     import pyarrow.parquet as pq
-    from msdesign.geometry.placement import Placement
+    from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import oa_placement
     with (base/"run-0855/oa_focus.json").open() as stream:
         oa = json.load(stream)
-    pose = oa["oa_pose"]
-    placement = Placement(pose["rotation"],np.asarray(pose["translation_mm"])*.001)
+    placement = oa_placement(oa)
     births = pq.read_table(base/"0189/initial_states.parquet").to_pylist()
     def by_id(records):
         keys = ids(row["particle_id"] for row in records)
@@ -37,13 +35,13 @@ def oa_reference(base):
         event = exits[pid]
         start = original[pid]
         assert row["time_s"]==start["time_s"] and row["weight"]==start["weight"]
-        np.testing.assert_allclose(placement.velocity(row["velocity_m_s"]),start["velocity_m_s"],atol=1e-10,rtol=0)
+        np.testing.assert_allclose(placement.vector(row["velocity_m_s"]),start["velocity_m_s"],atol=1e-10,rtol=0)
         if pid==oa["reference_particle_id"]:
             displacement = np.subtract(event["position_m"],row["position_m"])
-            measured = start["position_m"]+placement.velocity(displacement)
+            measured = start["position_m"]+placement.vector(displacement)
             expected = oa["reference_state"]
             np.testing.assert_allclose(measured,np.array(expected["position_mm"])*.001,atol=1e-12,rtol=0)
-            np.testing.assert_allclose(placement.velocity(event["velocity_m_s"]),expected["velocity_m_s"],atol=1e-8,rtol=0)
+            np.testing.assert_allclose(placement.vector(event["velocity_m_s"]),expected["velocity_m_s"],atol=1e-8,rtol=0)
         z.append(row["position_m"][2])
         t.append(event["time_s"]-row["time_s"])
         v.append(-event["velocity_m_s"][2])
@@ -78,11 +76,7 @@ def local_fields(base, scale):
 def _observation_scope(obs, scale):
     """将观测定义放到同一尺寸下，面表顺序不参与对应。"""
     obs.require_recorded_window()
-    planes = tuple(replace(
-        p, z_m=p.z_m * scale, center_m=tuple(v * scale for v in p.center_m),
-        radius_m=None if p.radius_m is None else p.radius_m * scale,
-        half_widths_m=None if p.half_widths_m is None else tuple(v * scale for v in p.half_widths_m),
-    ) for p in obs.planes)
+    planes = tuple(p.scaled(scale) for p in obs.planes)
     selected = None if obs.selected_plane is None else planes[obs.selected_plane]
     return frozenset(planes), frozenset(obs.directions), selected, obs.selected_direction, obs.selected_crossing
 

@@ -80,14 +80,15 @@ def demonstration(*, source=None, **parameters):
     """Pair coaxial_example(**parameters) with a world-frame source or three reference particles."""
     instrument = coaxial_example(**parameters)
     if source is None:
-        _, oa, oa_placement = instrument.instances[0]
+        front = instrument.layout.instances[0]
+        oa, oa_placement = front.component, front.placement
         repeller_z, first_grid_z = oa.field.edges_m[:2]
         gap = first_grid_z - repeller_z
         birth_positions = [[0., 0., repeller_z+fraction*gap] for fraction in (.2, .4, .6)]
         source = ParticleRelease(
             species=ion(100., 1), particle_id=[1, 2, 3], weight=[1., 2., 1.],
             time_s=[0., .5e-6, 1e-6], position_m=oa_placement.position(birth_positions),
-            velocity_m_s=oa_placement.velocity([[235., 0., 0.]]*3),
+            velocity_m_s=oa_placement.vector([[235., 0., 0.]]*3),
         )
     return instrument, source
 
@@ -130,4 +131,4 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
 
 if __name__ == "__main__":
     run_case()
-    print("historical conflict", historical().containing((.058, 0., -.0005)))
+    print("historical conflict", historical().layout.containing((.058, 0., -.0005)))

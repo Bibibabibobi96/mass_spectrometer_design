@@ -5,7 +5,8 @@ import numpy as np
 from scipy.interpolate import BSpline
 from scipy.optimize import brentq
 
-from ...physics.quantities import array64, integer, real64, vector
+from ...geometry.placement import scale_factor, scale_points
+from ...physics.quantities import integer, real64, vector
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ class StripeEdge:
         object.__setattr__(self, "order", order)
 
     def scaled(self, factor: float):
-        factor = _scale(factor)
+        factor = scale_factor(factor)
         return StripeEdge(self.knots, tuple(tuple(factor * x for x in point)
                                           for point in self.points_m), self.order)
 
@@ -87,7 +88,7 @@ class MRGeometry:
         object.__setattr__(self, "stripe_edges", edges)
 
     def scaled(self, factor: float):
-        factor = _scale(factor)
+        factor = scale_factor(factor)
         return MRGeometry(
             self.frame, self.scale * factor, self.origin_m,
             factor * self.mirror_length_y_m, factor * self.mirror_half_separation_m,
@@ -111,24 +112,9 @@ class MRGeometry:
         return scale_points(positions_m, factor=factor, origin_m=self.origin_m)
 
 
-def _scale(value):
-    ratio = real64(value)
-    if ratio <= 0:
-        raise ValueError("space scale must be finite and positive")
-    return ratio
-
-
-def scale_points(positions_m, *, factor: float, origin_m=(0., 0., 0.)):
-    origin = array64(origin_m)
-    positions = array64(positions_m)
-    if origin.shape != (3,) or not positions.ndim or positions.shape[-1] != 3:
-        raise ValueError("expected XYZ coordinates")
-    return origin + _scale(factor) * (positions - origin)
-
-
 def scale_polynomial(coefficients, *, factor: float):
     """Scale a local graph z(y) with ascending coefficients in SI units."""
-    ratio = _scale(factor)
+    ratio = scale_factor(factor)
     return tuple(real64(value) * ratio ** (1 - degree) for degree, value in enumerate(coefficients))
 
 

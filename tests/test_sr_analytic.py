@@ -12,6 +12,7 @@ from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.electrodes import Electrode
+from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
@@ -30,10 +31,10 @@ def release(z, v, *, x=0., t=0., charge=1):
 def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
     center, widths, cut = [0., 0.], [.004, .003], [[0., 0., .005], [.001]*3]
     body = Electrode("body", "repeller", 0., .01, widths, center, cuts_m=[cut])
-    plane = ObservationPlane("grid", .01, center_m=center, half_widths_m=widths)
+    plane = ObservationPlane.axial("grid", .01, center_xy_m=center, half_widths_m=widths)
     center[0] = widths[1] = cut[0][0] = .02
     assert body.contains((.002, 0., .005)) and not body.contains((0., 0., .005))
-    assert plane.contains((.002, 0., .01)) and not plane.contains((0., .004, .01))
+    assert plane.in_aperture((.002, 0., .01)) and not plane.in_aperture((0., .004, .01))
     for bad in ((.002,), None, (.004, False), (.004, np.nan)):
         with pytest.raises(ValueError):
             replace(body, outer=bad)
@@ -44,14 +45,107 @@ def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
     rotation = np.eye(3)
     pose = Placement(rotation, [0, 0, 0])
     rotation[0, 0] = -1
+    assert pose == Placement() and pose != Placement(translation_m=[1e-14, 0, 0])
     assert pose.position([1, 2, 3]).tolist() == [1, 2, 3]
     with pytest.raises(ValueError):
         pose.rotation.setflags(write=True)
 
 
+def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
+    from types import SimpleNamespace
+    from msdesign.adapters.comsol.geometry import projection
+    from msdesign.adapters.simion.single_reflection import project_sr
+
+    parent = Placement([[0, -1, 0], [1, 0, 0], [0, 0, 1]], [.20, .04, 0])
+    child = Placement([[1, 0, 0], [0, 0, -1], [0, 1, 0]], [.01, 0, -.02])
+    pose = parent.compose(child)
+    points = [[.01, .02, -.03], [-.04, .03, .02]]
+    np.testing.assert_allclose(pose.position(points), parent.position(child.position(points)))
+    np.testing.assert_allclose(pose.local_position(pose.position(points)), points)
+    np.testing.assert_allclose(pose.local_vector(pose.vector(points)), points)
+    for bad in ([0, 0], [1, 2, np.inf], [np.nan, 0, 1]):
+        with pytest.raises(ValueError):
+            pose.position(bad, allow_absent=True)
+    with pytest.raises(ValueError):
+        Placement(np.diag([-1, 1, 1]))
+
+    front, _ = coaxial_example().layout.instances
+    other = Instance("second", front.component, pose)
+    layout = Layout("double", [front, other])
+    assert layout.containing(pose.position([0, 0, -.0005])) == (("second", "repeller"),)
+    assert layout.containing([0, 0, -.0005]) == (("oa", "repeller"),)
+    exit_plane = layout.planes[-1]
+    assert exit_plane.key == ("second", "exit_grid")
+    assert exit_plane.normal == (1, 0, 0)
+    assert exit_plane.width_axis == (0, 1, 0)
+    assert exit_plane.signed_distance_m(pose.position([0, 0, .021])) == pytest.approx(.001)
+    with pytest.raises(ValueError, match="正 z"):
+        _ = exit_plane.z_m
+    with pytest.raises(ValueError, match="实例名"):
+        Layout("double", [front, front])
+    with pytest.raises(ValueError, match="实体名称"):
+        bad = replace(front.component, electrodes=front.electrodes * 2)
+        Layout("dup", [replace(front, component=bad)]).containing([0, 0, 0])
+    with pytest.raises(ValueError, match="实体电极"):
+        _ = Instance("bad", SimpleNamespace(electrodes=(exit_plane,))).electrodes
+    with pytest.raises(ValueError, match="旋转"):
+        projection(layout)
+    with pytest.raises(ValueError, match="旋转"):
+        project_sr(coaxial_example(oa_placement=pose))
+    with pytest.raises(ValueError, match="位移"):
+        shifted, source = demonstration(tof_placement=Placement(translation_m=[.001, 0, 0]))
+        shifted.trace(source, tracer=trace_axial, stop_s=60e-6)
+
+
+def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(tmp_path):
+    import json
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import cold_read, export_step, export_simion_stl
+    from msdesign.components.rf_multipole import CircularQuadrupole
+
+    rods = CircularQuadrupole(.004, .0045, .001, .009)
+    one = Instance("first", rods)
+    two = Instance("second", rods, Placement(translation_m=(.05, .02, 0.)))
+    layout = Layout("double", (one, two))
+    path = export_step(layout, tmp_path/"delivery", mode="parts")
+    assert len(cold_read(path, layout)) == 8
+    meta = path/"geometry.json"
+    original = meta.read_text()
+    members = json.loads(original)["members"]
+    assert len(list(path.rglob("*.step"))) == 9
+    assert len({(m["instance"], m["group"]) for m in members}) == 4
+    with pytest.raises(FileExistsError):
+        export_step(layout, path, mode="parts")
+    meta.write_text(original.replace('"group": "x"', '"group": "y"'))
+    with pytest.raises(ValueError, match="索引"):
+        cold_read(path, layout)
+    meta.write_text(original)
+    (path/members[0]["file"]).write_bytes((path/members[4]["file"]).read_bytes())
+    with pytest.raises(ValueError, match="STEP"):
+        cold_read(path, layout)
+    single = export_step(one, tmp_path/"one.step")
+    assert len(cold_read(single, one)) == 4
+
+    folder = export_simion_stl(two, tmp_path/"stl", deflection_m=1e-5, angle_rad=.1)
+    meshes = json.loads((folder/"geometry.json").read_text())
+    assert meshes["unit"] == "mm" and len(meshes["members"]) == 4
+    assert not list(folder.glob("*.step"))
+    for row in meshes["members"]:
+        part = folder/row["file"]
+        count, = np.fromfile(part, offset=80, count=1, dtype="<u4")
+        # Binary STL stores one normal, three vertices and two attribute bytes per triangle.
+        faces = np.fromfile(part, offset=84, dtype=[("n", "<3f4"), ("v", "<9f4"), ("attr", "<u2")])
+        assert count == len(faces) > 0
+        xyz = faces["v"].reshape(-1, 3)
+        electrode = next(e for e in two.electrodes if e.name == row["body"])
+        low, high = electrode.translated(two.placement.translation_m).bounds_m
+        np.testing.assert_allclose([xyz.min(axis=0), xyz.max(axis=0)], np.multiply([low, high], 1000),
+                                   atol=.011, rtol=0.)
+
+
 def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
     instrument, source = demonstration()
-    (_, oa, _), (_, mirror, _) = instrument.instances
+    oa, mirror = (part.component for part in instrument.layout.instances)
     for mapping in (replace(instrument).drives, oa.potentials_v, mirror.potentials_v):
         with pytest.raises(TypeError):
             mapping["repeller"] = 101.
@@ -87,7 +181,7 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
 
 def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches():
     source = release(0., 0.)
-    plane = ObservationPlane("out", .0005)
+    plane = ObservationPlane.axial("out", .0005)
     edges = [-.001, 0., .001]
     for values in ([-100, 100], [100, -100], [0, 100]):
         field = AxialField(edges, values)
@@ -98,7 +192,7 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
 
     for z, sign, strength in ((0., 1, 200.), (0., -1, 100.), (.001, -1, 200.)):
         field = AxialField(edges, [sign*100., sign*200.])
-        target = replace(plane, z_m=z+sign*.0005)
+        target = replace(plane, center_m=(0., 0., z+sign*.0005))
         births = release(z, 0.)
         exact = trace_axial(births, field, planes=(target,), stop_s=1e-5)
         ref = trace_reference(births, field=field, plane_z_m=target.z_m, direction=sign, stop_s=1e-5)
@@ -113,7 +207,7 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
     assert trace_reference(source, field=flat, plane_z_m=plane.z_m, direction=1,
                            stop_s=1e-5).terminal_reason == (TerminalReason.STATIONARY,)
     drives = (PulseDrive(-.2, 2e-6, 9e-6), PulseDrive(-.1, 2e-6, 9e-6), StaticDrive(0))
-    trace = trace_axial(source, flat, planes=(replace(plane, z_m=-.0005),),
+    trace = trace_axial(source, flat, planes=(replace(plane, center_m=(0., 0., -.0005)),),
                         voltage_drives=drives, stop_s=1e-5)
     assert trace.segments[0].end_s == 2e-6 and trace.segments[1].zone == 0
     assert all(s.end_s > s.start_s for s in trace.segments)
@@ -127,7 +221,7 @@ def test_reflection_oracle_tangent_and_reentry():
     mirror = Reflectron(drift_m=.1, stages_m=(.08,), endpoint_voltages_v=(0., 160.))
     source = release(0., 13891.388135)
     tangent_z = .1 + source.velocity_m_s[0,2]**2/(2*2000*source.species.charge_to_mass_c_kg)
-    tangent = ObservationPlane("touch", tangent_z)
+    tangent = ObservationPlane.axial("touch", tangent_z)
     result = trace_axial(source, mirror.field, planes=(*mirror.planes, tangent),
                          stop_s=40e-6, backplate=True)
     obs = result.observation
@@ -173,8 +267,8 @@ def test_effective_radius(x, count):
 def test_directed_stop_and_downstream_outcome():
     source = release(.008, -1000.)
     field = AxialField([0., .01], [0.])
-    planes = (ObservationPlane("detector", .006, "first"), ObservationPlane("detector", .005, "second"),
-              ObservationPlane("coincident", .005), ObservationPlane("later", .004))
+    planes = (ObservationPlane.axial("detector", .006, "first"), ObservationPlane.axial("detector", .005, "second"),
+              ObservationPlane.axial("coincident", .005), ObservationPlane.axial("later", .004))
 
     def trace(stop_on=None, observed=planes):
         return trace_axial(source, field, planes=observed, stop_s=6e-6, stop_on=stop_on)
@@ -278,7 +372,7 @@ def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
 
 
 def test_historical_membership():
-    assert historical().containing((.058,0.,-.0005)) == (("oa","shield_wall"),("tof","detector"))
+    assert historical().layout.containing((.058,0.,-.0005)) == (("oa","shield_wall"),("tof","detector"))
 
 
 @pytest.mark.parametrize("birth", [0., 80e-6])
@@ -292,7 +386,7 @@ def test_clock_origin_preserves_near_critical_events(birth):
         flight = mirror.trace(source, tracer=trace_axial, stop_s=birth+100e-6)
         assert flight.observation.terminal_reason == (reason,)
     mirror = Reflectron(drift_m=.1, stages_m=(.08,), endpoint_voltages_v=(0., 160.))
-    close_planes = tuple(ObservationPlane(name, .11+offset) for name, offset in
+    close_planes = tuple(ObservationPlane.axial(name, .11+offset) for name, offset in
                          (("below", -1e-13), ("touch", 0.), ("above", 1e-13)))
     source = release(0., np.sqrt(40*q_m), t=birth)
     obs = trace_axial(source, mirror.field, planes=close_planes, stop_s=birth+100e-6).observation
@@ -313,7 +407,7 @@ def test_cutoff_agrees_across_techniques(tmp_path, duration_us, expected):
     source = release(0., 1000., t=80e-6)
     (tmp_path/"config.lua").write_text(birth_binding(source) + "\nreturn {}\n")
     field = AxialField([0., .02], [0.])
-    plane = ObservationPlane("exit", .01)
+    plane = ObservationPlane.axial("exit", .01)
     stop_s = 80e-6+duration_us*1e-6
     observations = (
         trace_axial(source, field, planes=(plane,), stop_s=stop_s).observation,

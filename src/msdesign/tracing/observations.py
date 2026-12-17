@@ -13,7 +13,7 @@ from .terminal import TerminalReason
 def resolve_plane_index(planes, plane):
     """Use the same unambiguous plane for a stopping condition and event selection."""
     matching = [index for index, item in enumerate(planes)
-                if plane == item or plane == (item.instance, item.name) or plane == item.name]
+                if plane == item or plane == item.key or plane == item.name]
     if len(matching) != 1:
         raise ValueError("无法唯一确定所选面，请指定实例和面名")
     return matching[0]
@@ -48,7 +48,7 @@ class Observation:
         planes = tuple(self.planes)
         directions = tuple(map(integer, self.directions))
         object.__setattr__(self, "complete", boolean(self.complete))
-        if not planes or len({(p.instance, p.name) for p in planes}) != len(planes):
+        if not planes or len({p.key for p in planes}) != len(planes):
             raise ValueError("观测面须按实例和面名唯一")
         if not directions or not set(directions) <= {-1, 1}:
             raise ValueError("方向须取 -1 或 +1")
@@ -123,7 +123,7 @@ class Observation:
         mask = (self.plane_index == plane) & (self.direction == direction)
         if crossing is not None:
             mask &= self.crossing == crossing
-        mask[mask] = self.planes[plane].contains(self.position_m[mask])
+        mask[mask] = self.planes[plane].in_aperture(self.position_m[mask])
         return mask
 
     def event_rows_in_birth_order(self):

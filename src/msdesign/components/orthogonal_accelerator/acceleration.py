@@ -56,7 +56,7 @@ class ThreeZone:
         electrodes = tuple(self.electrodes)
         groups = {name: real64(value) for name, value in self.potentials_v.items()}
         if (tuple(p.name for p in planes) != _ZONE_GROUPS
-                or any(p.instance != "oa" or p.axis != "z" for p in planes)):
+                or any(p.instance != "oa" or p.normal != (0., 0., 1.) for p in planes)):
             raise ValueError("三区 OA 需要依次指定四个轴向栅面")
         if not set(_ZONE_GROUPS).issubset(groups) or any(e.group not in groups for e in electrodes):
             raise ValueError("须指定所有栅面与实体电势组")
@@ -89,7 +89,7 @@ def three_zone(*, edges_m, potentials_v, electrodes=(), center_m=(0., 0.), half_
                other_potentials_v=None):
     """Three absolute axial intervals. Ideal grids are planes; frames may be supplied."""
     widths = None if half_width_m is None else (half_width_m, half_width_m)
-    planes = tuple(ObservationPlane(name, z, instance="oa", center_m=center_m, half_widths_m=widths)
+    planes = tuple(ObservationPlane.axial(name, z, instance="oa", center_xy_m=center_m, half_widths_m=widths)
                    for name, z in zip(_ZONE_GROUPS, edges_m, strict=True))
     groups = dict(other_potentials_v or {})
     for name, value in zip(_ZONE_GROUPS, potentials_v, strict=True):

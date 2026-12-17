@@ -28,6 +28,8 @@
 | 设计物理量或变更保存格式 | 总体架构中的「物理量与保存格式」→ 存储与复用中的「仓外目录和文件选择」或「何时转换格式」 | 物理含义查对应科学模块，涉及厂商文件查相应适配器 |
 | 接入、更换软件或跨软件计算 | 总体架构中的「按计算能力接入软件」→ 相关技术入口 | 交换数据查存储与复用中的「何时转换格式」。判断执行和结果查科学验证中的「原生操作的四项独立判断」 |
 | 确定重构范围、次序与完成条件 | 开发原则中的「全局设计与分批重构」→ 总体架构中对应职责 | 按受影响的能力核对研究入口、实际调用者和证据 |
+| 放置或重复安装部件、定义电极和观测面 | 几何模块按需选「从局部设计到装配」「对接两个部件」「定义观测面」或「电极与投影」→ 目标装配 | 改投影查相应软件，改穿面判定查追踪 |
+| 导出 STEP、交付机械设计或交换仿真几何 | 三维模型交付 → 按用途选择总装、交付包、分件或 SIMION 网格 | 需要修改电极和位姿时查几何及相应部件或装配 |
 | 设计或扩展部件的表达方式 | 开发原则中的「部件设计的表达方式」→ 目标部件 | 涉及多个实例的放置或协同时查总体架构与目标装配 |
 | 修改实现、增加能力 | 总体架构中相关职责 → 开发原则 → 负责模块的实现 → 直接调用者 | 公共语义改变时查受影响的其他调用者 |
 | 补充知识、调整文档 | 开发原则中的「知识更新」→ 对应正文 | 新增或移动入口时更新它的上级导航 |
@@ -53,5 +55,5 @@
 | 传输、捕获与加速 | [RF 多极杆](../src/msdesign/components/rf_multipole/README.md) · [离子处理器 IP](../src/msdesign/components/ion_processor/README.md) · [正交加速器 OA](../src/msdesign/components/orthogonal_accelerator/README.md) |
 | 反射与聚焦 | [单反射 TOF](../src/msdesign/components/single_reflection_tof/README.md) · [多反射 TOF（MR、棱镜与条带）](../src/msdesign/components/multi_reflection_tof/README.md) |
 | 装配 | [OA → 单反射 TOF 的共轴传播、焦面和投影](../src/msdesign/assemblies/orthogonal_accelerator__single_reflection_tof/README.md) · [RF → IP → MR 的占据触发与重放](../src/msdesign/assemblies/rf_multipole__ion_processor__multi_reflection_tof/README.md) · [OA → MR 既有入口表的坐标与时钟](../src/msdesign/assemblies/orthogonal_accelerator__multi_reflection_tof/README.md) |
-| 软件 | [SIMION 的 GEM、PA、IOB 和 Fly](../src/msdesign/adapters/simion/README.md) · [COMSOL 的 Java、MPH、求解与提取](../src/msdesign/adapters/comsol/README.md) · [CadQuery 的 STEP 导出与实体重开](../src/msdesign/adapters/cadquery/README.md) |
+| 软件 | [SIMION 的 GEM、PA、IOB 和 Fly](../src/msdesign/adapters/simion/README.md) · [COMSOL 的 Java、MPH、求解与提取](../src/msdesign/adapters/comsol/README.md) · [三维模型交付、STEP 重开与 STL](../src/msdesign/adapters/cadquery/README.md) |
 | 具体研究 | [MR 缩尺与历史回放](../research/compact_mr/README.md) · [COMSOL 对照](../research/comsol_particles/README.md) · 其余[研究入口](../research)按问题选取，固定工况和变量以具体调用为准 |

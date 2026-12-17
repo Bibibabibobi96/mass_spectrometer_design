@@ -33,6 +33,6 @@ def injection_from_oa(source, obs, placement: Placement) -> MRLaunch:
         species=source.species, cohort=source.cohort,
         particle_id=obs.particle_id[events], weight=source.weight[parents],
         time_s=obs.time_s[events], position_m=placement.position(obs.position_m[events]),
-        velocity_m_s=placement.velocity(obs.velocity_m_s[events]),
+        velocity_m_s=placement.vector(obs.velocity_m_s[events]),
     )
     return MRLaunch(source, entrance, obs)

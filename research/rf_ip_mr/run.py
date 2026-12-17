@@ -6,7 +6,6 @@ import numpy as np
 
 from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import (
     IP_COMPATIBLE_FRAME,
-    local_position,
     ordered_arrivals,
     prepare_prefix_check,
 )
@@ -60,11 +59,11 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
     local = np.full((3, 3, 3), np.nan)
     local[0, 0] = [0.17, 0, 0]
     local[1:3, 1] = [0.17, 0, 0]
-    world = IP_COMPATIBLE_FRAME.position(local)
-    restored = local_position(IP_COMPATIBLE_FRAME, world)
+    world = IP_COMPATIBLE_FRAME.position(local, allow_absent=True)
+    restored = IP_COMPATIBLE_FRAME.local_position(world, allow_absent=True)
     if not np.allclose(local, restored, equal_nan=True):
         raise RuntimeError("IP 兼容坐标往返失败")
-    axes = IP_COMPATIBLE_FRAME.velocity(np.eye(3))
+    axes = IP_COMPATIBLE_FRAME.vector(np.eye(3))
     np.testing.assert_array_equal(axes, [[0, 1, 0], [0, 0, -1], [-1, 0, 0]])
     prefix = [(24, 1e-6, world[0, 0], np.zeros(3))]
 

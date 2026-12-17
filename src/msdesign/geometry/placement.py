@@ -1,16 +1,46 @@
 """以右手正交旋转及平移定义实例刚体位姿。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable
+from ..physics.quantities import array64, immutable, real64, vector
 
 
-@dataclass(frozen=True)
+def xyz(values, *, allow_absent=False):
+    """One or more Cartesian triples. Only an explicit absent sample can be all NaN."""
+    points = array64(values, allow_missing=allow_absent)
+    if points.shape[-1:] != (3,):
+        raise ValueError("坐标或向量末维须有三个分量")
+    if allow_absent and not np.all(np.isfinite(points).all(axis=-1) | np.isnan(points).all(axis=-1)):
+        raise ValueError("缺位只能用完整 NaN 三元组表示")
+    return points
+
+
+def scale_factor(value):
+    ratio = real64(value)
+    if ratio <= 0:
+        raise ValueError("缩放比例须为正")
+    return ratio
+
+
+def scale_points(positions_m, *, factor, origin_m=(0., 0., 0.)):
+    origin = np.asarray(vector(origin_m, 3))
+    return origin + scale_factor(factor) * (xyz(positions_m) - origin)
+
+
+def unit_vector(values):
+    direction = vector(values, 3)
+    if not np.isclose(np.linalg.norm(direction), 1., atol=1e-12, rtol=0.):
+        raise ValueError("方向须为单位向量")
+    return direction
+
+
+@dataclass(frozen=True, eq=False)
 class Placement:
-    rotation: np.ndarray
-    translation_m: np.ndarray
+    """Map local coordinates into the parent frame. The default is identity."""
+    rotation: np.ndarray = field(default_factory=lambda: np.eye(3))
+    translation_m: np.ndarray = field(default_factory=lambda: np.zeros(3))
 
     def __post_init__(self):
         rotation = array64(self.rotation)
@@ -22,9 +52,30 @@ class Placement:
         object.__setattr__(self, "rotation", immutable(rotation))
         object.__setattr__(self, "translation_m", immutable(translation))
 
-    def position(self, values):
-        return self.velocity(values) + self.translation_m
+    def __eq__(self, other):
+        if not isinstance(other, Placement):
+            return NotImplemented
+        return (np.array_equal(self.rotation, other.rotation)
+                and np.array_equal(self.translation_m, other.translation_m))
 
-    def velocity(self, values):
-        return array64(values, allow_missing=True) @ self.rotation.T
+    def position(self, values, *, allow_absent=False):
+        return xyz(values, allow_absent=allow_absent) @ self.rotation.T + self.translation_m
+
+    def vector(self, values):
+        return xyz(values) @ self.rotation.T
+
+    def local_position(self, values, *, allow_absent=False):
+        return (xyz(values, allow_absent=allow_absent) - self.translation_m) @ self.rotation
+
+    def local_vector(self, values):
+        return xyz(values) @ self.rotation
+
+    def compose(self, child):
+        """Apply the child's placement first, then this placement."""
+        return Placement(self.rotation @ child.rotation, self.position(child.translation_m))
+
+    def require_translation(self):
+        if not np.array_equal(self.rotation, np.eye(3)):
+            raise ValueError("该投影只支持平移，不能忽略实例旋转")
+        return self.translation_m
 

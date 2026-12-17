@@ -100,7 +100,7 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
         raise ValueError("截止须有限且不早于出生")
     backplate = boolean(backplate)
     planes = tuple(planes)
-    if any(p.axis != "z" for p in planes):
+    if any(p.normal != (0., 0., 1.) for p in planes):
         raise ValueError("轴向解析参考仅支持法向为 z 的观测面")
     stop_key = _stop_key(planes, stop_on)
     drives = tuple(voltage_drives or ())
@@ -180,7 +180,7 @@ def trace_axial(source, field, *, planes, stop_s, voltage_drives=None, backplate
                 location, speed = segment.state_after(crossing_dt)
                 location[2] = plane.z_m
                 speed[2] = axial_speed
-                if plane.contains(location):
+                if plane.in_aperture(location):
                     common.append((crossing_dt, index, location, speed))
             arrival_dt = inf
             for crossing_dt, index, location, speed in sorted(common, key=lambda row: row[:2]):

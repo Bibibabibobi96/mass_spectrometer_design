@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from ...particles.release import ParticleRelease, id64
+from ...tracing.crossings import sampled_crossings
 from ...tracing.observations import Observation
 from ...tracing.terminal import TerminalReason
 from .requests import birth_binding
@@ -108,7 +109,7 @@ def read_trajectories(work, source):
     return tuple(result)
 
 
-EXTRACTION_METHOD = "simion_accepted_step_linear_v2"
+EXTRACTION_METHOD = "simion_accepted_step_linear_v3"
 
 
 def require_tracks(work, source, tracks):
@@ -129,6 +130,7 @@ def require_tracks(work, source, tracks):
 
 def read_flight(work, source, planes, *, tracks=None):
     """线性内插已留存的原生步点；剔除出生在面和同侧切触。"""
+    planes = tuple(planes)
     ids, times, points, velocities, plane_indices, directions, crossings = ([] for _ in range(7))
     if tracks is None:
         tracks = read_trajectories(work, source)
@@ -138,31 +140,10 @@ def read_flight(work, source, planes, *, tracks=None):
     for track in tracks:
         reasons.append(track.terminal_reason)
         for index, plane in enumerate(planes):
-            axis = plane.axis_index
-            offset = track.position_m[:, axis] - plane.z_m
-            off_plane = np.flatnonzero(offset)
             counts = {-1: 0, 1: 0}
-            before, after = off_plane[:-1], off_plane[1:]
-            candidates = ((np.signbit(offset[before]) != np.signbit(offset[after]))
-                          & (after-before <= 2))
-            pairs = zip(before[candidates], after[candidates], strict=True)
-            if (track.terminal_reason == TerminalReason.DURATION and len(offset) > 1
-                    and offset[-1] == 0 and offset[-2] != 0):
-                from itertools import chain
-                pairs = chain(pairs, [(len(offset)-2, len(offset)-1)])
-            for start, end in pairs:
-                sign = -int(np.sign(offset[start]))
-                if end-start == 2:
-                    start += 1
-                    fraction = 0.
-                else:
-                    fraction = -offset[start] / (offset[end]-offset[start])
-                point, velocity, time = [
-                    values[start]+fraction*(values[end]-values[start])
-                    for values in (track.position_m, track.velocity_m_s, track.time_s)]
-                point[axis] = plane.z_m
-                if not plane.contains(point) or sign * velocity[axis] <= 0:
-                    continue
+            for time, point, velocity, sign in sampled_crossings(
+                    track.time_s, track.position_m, track.velocity_m_s, plane,
+                    include_final=track.terminal_reason == TerminalReason.DURATION):
                 counts[sign] += 1
                 ids.append(track.particle_id)
                 times.append(time)

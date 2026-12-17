@@ -10,29 +10,6 @@ from ...physics.quantities import real64, vector
 IP_COMPATIBLE_FRAME = Placement([[0, 0, -1], [1, 0, 0], [0, -1, 0]], [0, 0, 0.0098])
 
 
-def local_position(placement, point_m):
-    return (np.asarray(point_m, dtype=np.float64) - placement.translation_m) @ placement.rotation
-
-
-def check_connection(upstream, downstream, *, position_tolerance_m, angular_tolerance):
-    """Check nominated interface centers and forward directions in the assembly frame."""
-    for (pose, point, normal) in (upstream, downstream):
-        if not (np.isfinite(point).all() and np.asarray(point).shape == (3,)
-                and np.asarray(normal).shape == (3,)
-                and np.isclose(np.linalg.norm(normal), 1, rtol=0, atol=1e-12)):
-            raise ValueError("接口需要有限三维中心和单位法向")
-    if not (np.isfinite([position_tolerance_m, angular_tolerance]).all()
-            and position_tolerance_m >= 0 and angular_tolerance >= 0):
-        raise ValueError("接口公差须为有限非负值")
-    left, lp, ln = upstream
-    right, rp, rn = downstream
-    gap = np.linalg.norm(left.position(lp) - right.position(rp))
-    angle = np.linalg.norm(left.velocity(ln) - right.velocity(rn))
-    if gap > position_tolerance_m or angle > angular_tolerance:
-        raise ValueError("接口中心或有向法向不相容")
-    return float(gap), float(angle)
-
-
 def ordered_arrivals(source, observations, selections):
     """Require the selected interfaces to occur in forward order for every original ID."""
     last = source.time_s
@@ -42,7 +19,7 @@ def ordered_arrivals(source, observations, selections):
         selected = observation.select(crossing=1, **selection)
         selected.source.require_same_births(source)
         plane = selected.planes[selected.selected_plane]
-        if np.any(selected.velocity_m_s[:, plane.axis_index] * selected.selected_direction <= 0):
+        if np.any((selected.velocity_m_s @ plane.normal) * selected.selected_direction <= 0):
             raise ValueError("观测事件方向与真实速度不一致")
         rows = selected.parent_rows
         if len(np.unique(rows)) != len(rows) or not np.all(selected.time_s >= last[rows]):

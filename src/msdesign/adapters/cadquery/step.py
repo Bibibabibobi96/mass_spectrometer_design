@@ -1,11 +1,18 @@
-"""Optional STEP projection from SI electrode bodies using CadQuery."""
-
-from pathlib import Path
+"""Build placed conductors for STEP exchange or an explicitly requested mesh."""
 
 import numpy as np
 
+from ...geometry.layout import Instance, Layout
+from .exchange import read_step, write_step, write_simion_meshes
 
-def placed_solids(instrument):
+
+def _layout(design):
+    if isinstance(design, Instance):
+        return Layout(design.name, (design,))
+    return design
+
+
+def placed_solids(layout):
     import cadquery as cq
     from OCP.gp import gp_Trsf
 
@@ -18,15 +25,14 @@ def placed_solids(instrument):
         return work.extrude(height).val()
 
     placed = {}
-    for instance, component, pose in instrument.instances:
+    for part in _layout(layout).instances:
+        pose = part.placement
         transform = gp_Trsf()
         values = np.column_stack((pose.rotation, 1000*pose.translation_m))
         transform.SetValues(*values.flatten())
         location = cq.Location(transform)
-        for body in component.electrodes:
-            key = (instance, body.name)
-            if key in placed:
-                raise ValueError(f"实体名称重复 {key}")
+        for body in part.electrodes:
+            key = (part.name, body.name)
             z = body.z_min_m*1000
             length = (body.z_max_m-body.z_min_m)*1000
             center = tuple(value*1000 for value in body.center_m)
@@ -40,10 +46,8 @@ def placed_solids(instrument):
             for origin, size in body.cuts_m:
                 cutter = cq.Workplane("XY", origin=tuple(1000*x for x in origin))
                 shape = shape.cut(cutter.box(*(1000*x for x in size)).val())
-            if not shape.isValid() or len(shape.Solids()) != 1:
-                raise ValueError(f"无效或多体电极 {key}")
             placed[key] = shape.moved(location)
-    return placed
+    return _checked_solids(placed)
 
 
 def geometry_relations(solids, *, distance_m=1e-8, volume_m3=1e-15, cross_instance_only=True):
@@ -67,59 +71,46 @@ def geometry_relations(solids, *, distance_m=1e-8, volume_m3=1e-15, cross_instan
     return penetrations, contacts, minimum
 
 
-def export_step(instrument, path, *, allow_interference=False):
-    """Write one assembly STEP with independent named parts. Existing paths are rejected."""
-    return _export_solids(instrument.name, placed_solids(instrument), path, allow_interference)
+def _groups(layout):
+    return {(part.name, e.name): e.group for part in _layout(layout).instances for e in part.electrodes}
 
 
-def _export_solids(name, solids, path, allow_interference=False):
-    import cadquery as cq
+def export_step(layout, path, *, mode="assembly"):
+    """Export a Layout or one Instance in its given frame."""
+    return _export_solids(layout.name, placed_solids(layout), path, mode=mode, groups=_groups(layout))
 
-    path = Path(path)
-    if path.exists():
-        raise FileExistsError(path)
+
+def _checked_solids(solids):
     if not solids:
-        raise ValueError("STEP 至少需要一个有体积的电极")
-    if any(not shape.isValid() or len(shape.Solids()) != 1 for shape in solids.values()):
-        raise ValueError("STEP 每个标识必须对应一个有效连通实体")
-    if not allow_interference and geometry_relations(solids, cross_instance_only=False)[0]:
+        raise ValueError("导出需要至少一个有效实体")
+    for key, shape in solids.items():
+        if not shape.isValid() or len(shape.Solids()) != 1:
+            raise ValueError(f"无效或多体电极 {key}")
+    return solids
+
+
+def _reject_interference(solids):
+    if geometry_relations(solids, cross_instance_only=False)[0]:
         raise ValueError("实体相交，不能导出为合法方案")
-    assembly = cq.Assembly(name=name)
-    for (instance, part), shape in solids.items():
-        assembly.add(shape, name=f"{instance}__{part}")
-    assembly.export(str(path))
-    return path
 
 
-def cold_read(path, instrument, *, atol_m=1e-8, atol_m3=1e-12):
-    """Reopen STEP and compare individual solids in world coordinates with the SI design."""
-    return _cold_read_solids(path, placed_solids(instrument), atol_m=atol_m, atol_m3=atol_m3)
+def export_simion_stl(layout, directory, *, deflection_m, angle_rad):
+    """Create an optional, numbered SL Tools input, without invoking SIMION."""
+    solids = placed_solids(layout)
+    _reject_interference(solids)
+    return write_simion_meshes(directory, layout.name, solids, _groups(layout),
+                               deflection_m=deflection_m, angle_rad=angle_rad)
 
 
-def _cold_read_solids(path, expected, *, atol_m=1e-8, atol_m3=1e-12):
-    import cadquery as cq
+def _export_solids(name, solids, path, *, mode, groups):
+    _reject_interference(solids)
+    return write_step(path, name, solids, groups, mode=mode)
 
-    actual = cq.importers.importStep(str(path)).solids().vals()
-    if len(actual) != len(expected):
-        raise ValueError(f"STEP 实体数 {len(actual)} 与模型 {len(expected)} 不符")
 
-    def bounds(shape):
-        b = shape.BoundingBox()
-        return np.array([b.xmin, b.ymin, b.zmin, b.xmax, b.ymax, b.zmax])*1e-3
-
-    matched = {}
-    for name, shape in expected.items():
-        for i, item in enumerate(actual):
-            if (item.isValid() and np.allclose(bounds(shape), bounds(item), rtol=0, atol=atol_m)
-                    and abs(shape.Volume()-item.Volume())*1e-9 <= atol_m3):
-                # Bounds and volume alone do not rule out a filled or displaced hole.
-                extra = shape.cut(item).Volume() + item.cut(shape).Volume()
-                if extra*1e-9 <= atol_m3:
-                    matched[name] = actual.pop(i)
-                    break
-        else:
-            raise ValueError(f"STEP 未找到同位置、同体积且同布尔体的实体 {name}")
-    return matched
+def cold_read(path, layout, *, atol_m=1e-8, atol_m3=1e-12):
+    """Check all named members against the supplied layout or instance."""
+    return read_step(path, layout.name, placed_solids(layout), _groups(layout),
+                     atol_m=atol_m, atol_m3=atol_m3)
 
 
 def _cylinder(radius_m, start_m, stop_m):
@@ -164,22 +155,7 @@ def _gun_solids(gun):
     filament = filament.rotate((0, 0, 0), (0, 0, 1), -180 * g.turns)
     filament = filament.rotate((0, 0, 0), (1, 1, 1), 120)
     filament = filament.translate((-pitch * g.turns / 2, 0, g.center_z_m * 1000))
-    return {("gun", "filament"): filament, ("gun", "wehnelt"): cup, ("gun", "anode"): anode}
-
-
-def _ei_solids(tube):
-    parts = {
-        ("ei", name): _cylinder(tube.bore_radius_m, low, high).cut(
-            _cylinder(tube.aperture_radius_m, low - tube.overshoot_m, high + tube.overshoot_m)
-        ) for name, (low, high) in tube.electrode_spans_m.items()
-    }
-    release = _cylinder(tube.release_radius_m, tube.release_start_m,
-                        tube.release_start_m + tube.release_length_m)
-    gas = _cylinder(tube.bore_radius_m, -tube.thickness_m, tube.length_m + tube.thickness_m)
-    gas = gas.cut(*parts.values(), release)
-    parts[("ei", "gas")] = gas
-    parts[("ei", "release_volume")] = release
-    return parts
+    return _checked_solids({("gun", "filament"): filament, ("gun", "wehnelt"): cup, ("gun", "anode"): anode})
 
 
 def _check_through_aperture(shape, low, high, radius):
@@ -190,17 +166,19 @@ def _check_through_aperture(shape, low, high, radius):
         raise ValueError("Aperture admits a gauge larger than the SI radius.")
 
 
-def export_electron_gun_step(gun, path):
-    return _export_solids("transverse_wehnelt", _gun_solids(gun), path)
+def export_electron_gun_step(gun, path, *, mode="assembly"):
+    solids = _gun_solids(gun)
+    return _export_solids("transverse_wehnelt", solids, path, mode=mode, groups={k: k[1] for k in solids})
 
 
 def cold_read_electron_gun(path, gun):
     """Check all three conductors, axial aperture gauges and the swept wire centerline."""
     g = gun.geometry
-    parts = _cold_read_solids(path, _gun_solids(gun), atol_m3=1e-15)
+    solids = _gun_solids(gun)
+    parts = read_step(path, "transverse_wehnelt", solids, {k: k[1] for k in solids}, atol_m3=1e-15)
     filament, cup, anode = (parts["gun", name] for name in ("filament", "wehnelt", "anode"))
     penetration, contacts, minimum = geometry_relations(parts, cross_instance_only=False)
-    if penetration or contacts or any(len(shape.Solids()) != 1 for shape in parts.values()):
+    if penetration or contacts:
         raise ValueError("Gun conductors must be connected individually and separated from each other.")
     bottom, _, top, anode_bottom, anode_top = g.axial_faces_m
     _check_through_aperture(cup, bottom, top, g.wehnelt_aperture_m)
@@ -219,23 +197,3 @@ def cold_read_electron_gun(path, gun):
         "filament_to_wehnelt_gap_m": filament.distance(cup) * 1e-3,
         "wehnelt_to_anode_gap_m": cup.distance(anode) * 1e-3,
     }
-
-
-def export_ei_tube_step(tube, path):
-    return _export_solids("apertured_ei_tube", _ei_solids(tube), path)
-
-
-def cold_read_ei_tube(path, tube):
-    """Verify bores and the placement and separation of the two gas regions."""
-    parts = _cold_read_solids(path, _ei_solids(tube), atol_m3=1e-15)
-    for name, (low, high) in tube.electrode_spans_m.items():
-        _check_through_aperture(parts["ei", name], low, high, tube.aperture_radius_m)
-    electrodes = [parts["ei", name] for name in tube.electrode_spans_m]
-    if electrodes[0].distance(electrodes[1]) <= 0 or any(len(p.Solids()) != 1 for p in parts.values()):
-        raise ValueError("Electrodes and gas regions must be individually connected.")
-    gas, release = parts["ei", "gas"], parts["ei", "release_volume"]
-    if gas.intersect(release).Volume() > 1e-9:
-        raise ValueError("Release and background volumes overlap.")
-    return {"electrodes": len(electrodes), "aperture_radius_m": tube.aperture_radius_m,
-            "electrode_gap_m": electrodes[0].distance(electrodes[1]) * 1e-3,
-            "release_volume_m3": release.Volume() * 1e-9}

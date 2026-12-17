@@ -10,6 +10,10 @@ from scipy.integrate import solve_ivp
 from scipy.interpolate import RegularGridInterpolator
 
 from msdesign.adapters import simion
+from msdesign.adapters.simion.geometry import cylinder_gem
+from msdesign.geometry.layout import Instance, Layout
+from msdesign.geometry.placement import Placement
+from msdesign.physics.quantities import real64
 from msdesign.analysis.beam import transmission
 from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
 from msdesign.compute.flight import prepare_basis, trace
@@ -36,24 +40,6 @@ def sample_axes(geometry, pitch_m, center_m):
     xy = center_m + np.linspace(-span, span, 2*half_count+1)
     end = geometry.rod_z_max_m + .0015
     return xy, np.linspace(.0005, end, ceil((end-.0005)/(.5*pitch_m))+1)
-
-
-def rod_gem(geometry=RODS, pitch_m=PITCH_M, center_m=CENTER_M):
-    if (not np.isfinite([center_m,pitch_m]).all() or pitch_m <= 0 or geometry.rod_z_min_m < 0
-            or center_m <= geometry.inscribed_radius_m + 2*geometry.rod_radius_m):
-        raise ValueError("格距须为正，圆杆须位于求场区域内")
-    pitch_mm = 1000*pitch_m
-    nxy, nz = ceil(2*center_m/pitch_m)+1, ceil((geometry.rod_z_max_m+.002)/pitch_m)+1
-    lines = [f"pa_define({nxy},{nxy},{nz},planar,none,electrostatic,,{pitch_mm},surface=none)"]
-    for index, (x, y) in enumerate(geometry.rod_centers_xy_m):
-        x_mm, y_mm = 1e3*(center_m+x), 1e3*(center_m+y)
-        top = 1e3 * geometry.rod_z_max_m
-        length = 1e3 * (geometry.rod_z_max_m-geometry.rod_z_min_m)
-        radius = 1e3 * geometry.rod_radius_m
-        group = 1 if index < 2 else 2
-        lines.append(f"e({group}) {{ fill {{ within {{ cylinder({x_mm:.12g},{y_mm:.12g},"
-                     f"{top:.12g},{radius:.12g},,{length:.12g}) }} }} }}")
-    return "\n".join(lines)+"\n"
 
 
 def _sampled_field(work, xy, z):
@@ -155,10 +141,16 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
         first = next(drives)
     except StopIteration:
         return dict(source=source, field=None, results=[])
-    gem = rod_gem(geometry, pitch_m, center_m)
+    center_m, pitch_m = real64(center_m), real64(pitch_m)
+    if center_m <= geometry.inscribed_radius_m + 2 * geometry.rod_radius_m:
+        raise ValueError("四极圆杆须位于求场区域内")
+    pose = Placement(translation_m=(center_m, center_m, 0.))
+    layout = Layout("rf", (Instance("rf_quad", geometry, pose),))
+    gem, groups = cylinder_gem(layout, pitch_m=pitch_m,
+                               extent_m=(2*center_m, 2*center_m, geometry.rod_z_max_m+.002))
     if exit_plane is None:
-        exit_plane = ObservationPlane("rod_exit", geometry.rod_z_max_m-.0001, instance="rf_quad",
-                                      radius_m=geometry.inscribed_radius_m, center_m=(center_m, center_m))
+        exit_plane = ObservationPlane.axial("rod_exit", geometry.rod_z_max_m-.0001, instance="rf_quad",
+                                      radius_m=geometry.inscribed_radius_m, center_xy_m=(center_m, center_m))
     if source is None:
         species = ion(100., 1)
         speed = sqrt(4*ELEMENTARY_CHARGE_C/species.mass_kg)
@@ -169,7 +161,8 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
                                               [center_m-.000035, center_m+.000045, z0]],
                                   velocity_m_s=[[0., 0., speed], [0., 0., speed]])
     binary = run.fingerprint(run.simion)
-    field = prepare_basis(gem, {1: 1., 2: -1.}, solver=simion, run=run,
+    unit = {groups["rf_quad", "x"]: 1., groups["rf_quad", "y"]: -1.}
+    field = prepare_basis(gem, unit, solver=simion, run=run,
                           convergence=CONVERGENCE_V, namespace=f"{namespace}/basis", executable_identity=binary)
     programs = simion.programs()
     deps = simion.native_inputs(seed_iob, field, identify=run.fingerprint)

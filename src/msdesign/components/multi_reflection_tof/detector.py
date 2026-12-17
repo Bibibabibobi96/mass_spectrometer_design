@@ -4,6 +4,8 @@ from math import isfinite
 
 import numpy as np
 
+from ...geometry.placement import unit_vector
+from ...tracing.crossings import sampled_crossings, track_columns
 from ...tracing.terminal import TerminalReason
 
 
@@ -15,7 +17,7 @@ class DetectorMeasurement:
 
 
 def detector_focus(arrivals, *, collision_ids, reference_ids,
-                   focus_axis=2, maximum_abs_slope_s_m: float | None = None):
+                   birth_axis, maximum_abs_slope_s_m: float | None = None):
     """Fit TOF against birth coordinate for the declared symmetric triplet.
 
     The caller selects the detector effective face and direction. Detector
@@ -36,7 +38,11 @@ def detector_focus(arrivals, *, collision_ids, reference_ids,
         if len(found) != 1:
             raise ValueError("detector needs a unique selected arrival per reference particle")
         events.append(found[0])
-    x = source.position_m[indices, focus_axis]
+    axis = unit_vector(birth_axis)
+    offsets = source.position_m[indices] - source.position_m[indices[0]]
+    x = offsets @ axis
+    if np.any(np.linalg.norm(offsets - np.outer(x, axis), axis=1) > 1e-15):
+        raise ValueError("参考粒子偏离声明的出生轴")
     order = np.argsort(x)
     sorted_x = x[order]
     spans = np.diff(sorted_x)
@@ -60,27 +66,12 @@ class DetectorIncident:
     velocity_m_s: tuple[float, float, float]
 
 
-def incident_crossing(time_s, position_m, velocity_m_s, *, plane_z_m,
-                      aperture_x_m, aperture_y_m, after_time_s=-np.inf, coverage_complete=True):
-    """First inward finite-aperture crossing of a +z-oriented reference plane."""
-    t, pos, vel = (np.asarray(column, dtype=float) for column in (time_s, position_m, velocity_m_s))
-    if (t.ndim != 1 or len(t) < 2 or pos.shape != (len(t), 3) or vel.shape != pos.shape
-            or not np.isfinite(t).all() or not np.all(np.diff(t) > 0) or not coverage_complete
-            or not isfinite(plane_z_m) or not np.isfinite(pos).all() or not np.isfinite(vel).all()
-            or np.isnan(after_time_s)):
-        raise ValueError("detector incident crossing requires a complete ordered track")
-    if any(len(bounds) != 2 or not all(map(isfinite, bounds)) or bounds[0] >= bounds[1]
-           for bounds in (aperture_x_m, aperture_y_m)):
-        raise ValueError("detector incident aperture must be a nonempty finite rectangle")
-    z = pos[:, 2] - plane_z_m
-    for i in np.flatnonzero((z[:-1] > 0) & (z[1:] <= 0)):
-        if z[i + 1] == 0 and (i + 2 == len(z) or z[i + 2] >= 0):
-            continue
-        fraction = z[i] / (z[i] - z[i + 1])
-        time = t[i] + fraction * (t[i + 1] - t[i])
-        point = pos[i] + fraction * (pos[i + 1] - pos[i])
-        velocity = vel[i] + fraction * (vel[i + 1] - vel[i])
-        if (time > after_time_s and velocity[2] < 0 and aperture_x_m[0] <= point[0] <= aperture_x_m[1]
-                and aperture_y_m[0] <= point[1] <= aperture_y_m[1]):
+def incident_crossing(time_s, position_m, velocity_m_s, *, plane, after_time_s=-np.inf, coverage_complete=True):
+    """First inward crossing through the declared finite aperture."""
+    t, pos, vel = track_columns(time_s, position_m, velocity_m_s, coverage_complete=coverage_complete)
+    if plane.radius_m is None and plane.half_widths_m is None:
+        raise ValueError("探测器入射面须有有限孔径")
+    for time, point, velocity, sign in sampled_crossings(t, pos, vel, plane):
+        if time > after_time_s and sign < 0:
             return DetectorIncident(float(time), tuple(map(float, point)), tuple(map(float, velocity)))
     raise ValueError("no inward detector incident aperture crossing")

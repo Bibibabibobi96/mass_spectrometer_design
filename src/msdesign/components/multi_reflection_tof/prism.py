@@ -7,6 +7,7 @@ import numpy as np
 from scipy.optimize import lsq_linear
 
 from ...physics.quantities import array64, integer, real64, vector
+from ...tracing.crossings import sampled_crossings, track_columns
 
 Pair = tuple[float, float]
 
@@ -298,46 +299,31 @@ def accepts_handoff(decision: PrismDecision, angle_rad: float) -> bool:
     return decision.action in ("measured", "qualified") and np.isfinite(angle_rad) and angle_rad > 0
 
 
-def measure_prism_handoff(time_s, position_m, velocity_m_s, *, first_prism_exit_z_m,
-                          negative_mirror_entrance_z_m, second_prism_entry_z_m,
-                          stage="first_prism", second_entry_y_m=None, p2_reference_z_m=None, p2_aperture_xy_m=None,
+def measure_prism_handoff(time_s, position_m, velocity_m_s, *, first_prism_exit,
+                          negative_mirror_entrance, second_prism_entry,
+                          stage="first_prism", second_entry_y_m=None, p2_reference=None, p2_aperture_xy_m=None,
                           positive_mirror_bounds_z_m=None, coverage_complete=True):
     """Use ordered signed crossings of a centre-track at surveyed MR planes."""
-    t = np.asarray(time_s, dtype=float)
-    p = np.asarray(position_m, dtype=float)
-    v = np.asarray(velocity_m_s, dtype=float)
-    if (not coverage_complete or t.ndim != 1 or len(t) < 2 or p.shape != (len(t), 3)
-            or v.shape != p.shape or not np.all(np.diff(t) > 0) or not np.isfinite(t).all()
-            or not np.isfinite(p).all() or not np.isfinite(v).all()):
-        raise ValueError("prism handoff requires a complete ordered track")
+    t, p, v = track_columns(time_s, position_m, velocity_m_s, coverage_complete=coverage_complete)
 
     def crossing(plane, direction, after, aperture=None):
-        d = direction * (p[:, 2] - plane)
-        candidates = np.flatnonzero((d[:-1] < 0) & (d[1:] >= 0))
-        for index in candidates:
-            # Touching the plane and reversing on the next recorded step is not a passage.
-            if d[index + 1] == 0 and (index + 2 == len(d) or d[index + 2] <= 0):
-                continue
-            fraction = -d[index] / (d[index + 1] - d[index])
-            time = t[index] + fraction * (t[index + 1] - t[index])
-            point = p[index] + fraction * (p[index + 1] - p[index])
-            velocity = v[index] + fraction * (v[index + 1] - v[index])
+        for time, point, velocity, _ in sampled_crossings(t, p, v, plane):
             if time <= after or direction * velocity[2] <= 0:
                 continue
             if aperture is None or all(lo <= x <= hi for x, (lo, hi) in zip(point[:2], aperture, strict=True)):
                 return float(time), tuple(map(float, point)), tuple(map(float, velocity))
         raise ValueError("required signed prism crossing is absent")
 
-    exit_first = crossing(first_prism_exit_z_m, -1, -np.inf)
-    enter_mirror = crossing(negative_mirror_entrance_z_m, -1, exit_first[0])
-    leave_mirror = crossing(negative_mirror_entrance_z_m, 1, enter_mirror[0])
+    exit_first = crossing(first_prism_exit, -1, -np.inf)
+    enter_mirror = crossing(negative_mirror_entrance, -1, exit_first[0])
+    leave_mirror = crossing(negative_mirror_entrance, 1, enter_mirror[0])
     entry_aperture = None if second_entry_y_m is None else ((-np.inf, np.inf), second_entry_y_m)
-    enter_second = crossing(second_prism_entry_z_m, 1, leave_mirror[0], aperture=entry_aperture)
+    enter_second = crossing(second_prism_entry, 1, leave_mirror[0], aperture=entry_aperture)
     if stage == "first_prism":
         return PrismHandoff(stage, *enter_second)
-    if stage != "second_prism" or p2_reference_z_m is None or positive_mirror_bounds_z_m is None:
+    if stage != "second_prism" or p2_reference is None or positive_mirror_bounds_z_m is None:
         raise ValueError("second prism requires reference and positive mirror geometry")
-    reference = crossing(p2_reference_z_m, 1, enter_second[0], aperture=p2_aperture_xy_m)
+    reference = crossing(p2_reference, 1, enter_second[0], aperture=p2_aperture_xy_m)
     turns = np.flatnonzero((v[:-1, 2] > 0) & (v[1:, 2] <= 0) & (t[1:] > reference[0]))
     lo, hi = positive_mirror_bounds_z_m
     for index in turns:

@@ -104,11 +104,11 @@ class Reflectron:
     @cached_property
     def planes(self) -> tuple[ObservationPlane, ...]:
         grids = ("mirror_entrance", "reflectron_midgrid")[:len(self.stages_m)]
-        mirror = tuple(ObservationPlane(name, z, instance="tof", radius_m=self.bore_radius_m,
-                                        center_m=self.center_m)
+        mirror = tuple(ObservationPlane.axial(name, z, instance="tof", radius_m=self.bore_radius_m,
+                                        center_xy_m=self.center_m)
                        for name, z in zip(grids, self._edges[1:-1], strict=True))
-        detector = ObservationPlane("detector", self._detector_z, instance="tof",
-                                    radius_m=self.detector_radius_m, center_m=self.detector_center_m)
+        detector = ObservationPlane.axial("detector", self._detector_z, instance="tof",
+                                    radius_m=self.detector_radius_m, center_xy_m=self.detector_center_m)
         return (*mirror, detector)
 
     def _rings(self):

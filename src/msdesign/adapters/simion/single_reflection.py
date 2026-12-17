@@ -1,12 +1,13 @@
 """SIMION node geometry and shared-clock drive for the OA–reflectron assembly."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from math import ceil, floor, prod
 from operator import index
 
 import numpy as np
 
 from ...fields.drive import PulseDrive, StaticDrive
+from .geometry import group_numbers
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
@@ -48,21 +49,6 @@ class SRProjection:
                 for group, delta in pulse.voltages_v.items():
                     voltages[group] += delta
         return voltages
-
-
-def _width(profile):
-    return profile if isinstance(profile, tuple) else (profile, profile)
-
-
-def _body_bounds(body, shift):
-    center = np.r_[body.center_m, 0.] + shift
-    widths = _width(body.outer)
-    low, high = center.copy(), center.copy()
-    low[:2] -= widths
-    high[:2] += widths
-    low[2] += body.z_min_m
-    high[2] += body.z_max_m
-    return center, low, high
 
 
 def _node_gem(nodes, pitch_m):
@@ -107,30 +93,12 @@ def project_sr(instrument, *, pitch_m=.0005, padding_m=.002, max_memory_bytes=No
     """
     if not np.isfinite((pitch_m, padding_m)).all() or not 0 < pitch_m <= padding_m:
         raise ValueError("the PA needs a positive pitch and at least one node of padding")
-    bodies, planes, drives = [], [], {}
-    for name, component, pose in instrument.instances:
-        if not np.allclose(pose.rotation, np.eye(3), rtol=0, atol=1e-12):
-            raise ValueError("SR SIMION projection requires aligned instance axes")
-        shift = pose.translation_m
-        for body in component.electrodes:
-            bodies.append((name, body, shift, *_body_bounds(body, shift)))
-        planes.extend(replace(plane, center_m=tuple(np.asarray(plane.center_m)+shift[:2]),
-                              z_m=plane.z_m+shift[2], instance=name)
-                      for plane in component.planes)
-        drives.update({(name, group): instrument.drives.get(group, StaticDrive(voltage))
-                       if name == "oa" else StaticDrive(voltage)
-                       for group, voltage in component.potentials_v.items()})
-    if not bodies:
-        raise ValueError("SR SIMION projection requires solid electrodes")
-    groups = {name: index for index, name in enumerate(
-        dict.fromkeys((name, body.group) for name, body, *_ in bodies), 1)}
-    if len(groups) > 127:
-        raise ValueError("SR SIMION projection supports up to 127 electrode groups")
+    planes = instrument.layout.planes
+    bodies = [(name, body, *body.bounds_m) for name, body in instrument.layout.translated_electrodes()]
+    drives = instrument.group_drives()
+    groups = group_numbers(bodies)
     if any(group not in drives for group in groups):
         raise ValueError("every solid electrode needs a voltage group")
-    if set(instrument.drives) - {group for name, group in drives if name == "oa"}:
-        raise ValueError("drive group does not belong to this OA")
-
     for drive in drives.values():
         if not isinstance(drive, (StaticDrive, PulseDrive)):
             raise ValueError("SR SIMION accepts static and rectangular electrode drives")
@@ -153,7 +121,8 @@ def project_sr(instrument, *, pitch_m=.0005, padding_m=.002, max_memory_bytes=No
     node_counts, bore_lines = {}, {}
     origin = np.asarray(origin)
     tol = pitch_m * 1e-9
-    for name, body, shift, center, low, high in bodies:
+    for name, body, low, high in bodies:
+        center = body.center_m
         lower = np.ceil((low-origin-tol)/pitch_m).astype(int)
         upper = np.floor((high-origin+tol)/pitch_m).astype(int)
         slices = tuple(slice(a, b+1) for a,b in zip(lower, upper, strict=True))
@@ -173,7 +142,7 @@ def project_sr(instrument, *, pitch_m=.0005, padding_m=.002, max_memory_bytes=No
             ix, iy = np.rint((center[:2]-origin[:2])/pitch_m).astype(int)
             bore_lines[name, body.name] = (ix, iy, slices[2])
         for cut_center, cut_size in body.cuts_m:
-            cx,cy,cz = np.asarray(cut_center)+shift
+            cx,cy,cz = cut_center
             a,b,c = np.asarray(cut_size)/2 + tol
             mask &= ~((abs(x-cx)<=a) & (abs(y-cy)<=b) & (abs(z-cz)<=c))
         label = groups[name, body.group]
@@ -206,7 +175,7 @@ def project_sr(instrument, *, pitch_m=.0005, padding_m=.002, max_memory_bytes=No
         missing = ", ".join(f"{instance}/{group}" for instance, group in unsupported)
         gem = f"{_GEOMETRY_ONLY_PREFIX}{missing}\n{gem}"
     return SRProjection(gem, tuple(map(float, origin)), pitch_m, nodes,
-                        groups, node_counts, open_bores, tuple(planes), baseline, pulses,
+                        groups, node_counts, open_bores, planes, baseline, pulses,
                         ideal_groups, unsupported)
 
 

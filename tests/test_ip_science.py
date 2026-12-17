@@ -5,15 +5,13 @@ import pytest
 
 from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import (
     IP_COMPATIBLE_FRAME,
-    check_connection,
     check_prefix,
-    local_position,
     ordered_arrivals,
 )
 from msdesign.components.ion_processor import (
     electrode_voltages_v, functional_checks, occupancy_trigger, outcomes, region,
 )
-from msdesign.geometry.shapes import ObservationPlane
+from msdesign.geometry.shapes import ObservationPlane, check_connection
 from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.tracing.observations import Observation
@@ -174,12 +172,22 @@ def test_pose_and_common_prefix_counterexamples():
     point = [0.005, 0.002, 0.004]
     world = IP_COMPATIBLE_FRAME.position(point)
     np.testing.assert_allclose(world, [-0.004, 0.005, 0.0078], atol=1e-16)
-    np.testing.assert_allclose(local_position(IP_COMPATIBLE_FRAME, world), point, atol=1e-16)
-    end = IP_COMPATIBLE_FRAME, point, [0, 1, 0]
-    assert check_connection(end, end, position_tolerance_m=0, angular_tolerance=0) == (0, 0)
+    np.testing.assert_allclose(IP_COMPATIBLE_FRAME.local_position(world), point, atol=1e-16)
+    end = ObservationPlane("end", world, normal=IP_COMPATIBLE_FRAME.vector([0, 1, 0]))
+    assert check_connection(end, end, position_tolerance_m=0, angular_tolerance_rad=0) == (0, 0)
+    offset = np.array([0., -.00201970489258953, .003])
+    other = replace(end, center_m=world+offset)
+    assert check_connection(end, other, offset_m=offset, position_tolerance_m=1e-15,
+                            angular_tolerance_rad=0)[0] < 1e-15
+    for wrong in (-offset, [0., 0., .003], [0., -.00201970489258953, 0.]):
+        with pytest.raises(ValueError, match="位移"):
+            check_connection(end, other, offset_m=wrong, position_tolerance_m=1e-15, angular_tolerance_rad=0)
+    tilted = replace(end, normal=(np.sqrt(.75), 0., -.5))
     with pytest.raises(ValueError, match="法向"):
-        check_connection(end, (IP_COMPATIBLE_FRAME, point, [0, -1, 0]),
-                         position_tolerance_m=0, angular_tolerance=0)
+        check_connection(end, tilted, position_tolerance_m=0, angular_tolerance_rad=1.02)
+    with pytest.raises(ValueError, match="法向"):
+        check_connection(end, replace(end, normal=(0, 0, 1)),
+                         position_tolerance_m=0, angular_tolerance_rad=0)
     p = [(11, 1, point, [0, 0, 1])]
     check_prefix(release(), p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
                  required_keys=[(11, 1)])
@@ -199,7 +207,7 @@ def test_pose_and_common_prefix_counterexamples():
 def test_joint_directed_apertures_and_time_order():
     def crossing(name, clock, x, direction, terminal="domain_exit"):
         return Observation(
-            (ObservationPlane(name, 0, radius_m=0.1),), (-1, 1), True,
+            (ObservationPlane.axial(name, 0, radius_m=0.1),), (-1, 1), True,
             [11], [clock], [[x, 0, 0]], [[0, 0, direction]], [0], [direction], [1],
             ("observed", terminal), source=release(),
         )

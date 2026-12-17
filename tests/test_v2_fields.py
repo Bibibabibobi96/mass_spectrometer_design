@@ -84,10 +84,22 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from msdesign.compute import flight
+    from msdesign.adapters.simion.geometry import cylinder_gem, plate_gem
+    from msdesign.geometry.layout import Instance, Layout
+    from msdesign.geometry.placement import Placement
     from research.rf_drive_scan import run as rf
     from research.static_response import run as dc
 
     assert rf.run_case(None, None, drives=iter(())) == dict(source=None, field=None, results=[])
+    placed = Instance("rf", rf.RODS, Placement(translation_m=(.015, .015, 0.)))
+    rods = Layout("rods", (placed,))
+    gem, groups = cylinder_gem(rods, pitch_m=.00025, extent_m=(.03, .03, .011))
+    assert groups == {("rf", "x"): 1, ("rf", "y"): 2}
+    assert gem.count("e(1)") == gem.count("e(2)") == 2
+    assert "cylinder3d(23.592,15,1,23.592,15,9,4.592)" in gem
+    with pytest.raises(ValueError, match="圆杆"):
+        cylinder_gem(rods, pitch_m=.00025, extent_m=(.02, .02, .011))
+    assert "box3d(0,0,10,4,4,11)" in plate_gem(pitch_m=.00025, width_m=.004, gap_m=.01, backing_m=.001)
 
     # Use real request keys. Stop before staging files or launching a solver.
     def native(kind, key, prepare, *, fresh=False, **kwargs):
@@ -148,7 +160,7 @@ def test_ideal_rf_with_independent_rk45(amplitude, phase):
         species=physics.ion(100, 1), time_s=birth, particle_id=[17, 41], weight=[2, 1],
         position_m=coordinates, velocity_m_s=velocities,
     )
-    plane = ObservationPlane("exit", .0079, instance="ideal-rf", radius_m=.0036)
+    plane = ObservationPlane.axial("exit", .0079, instance="ideal-rf", radius_m=.0036)
     point = np.array([.00031, -.00016, .002])
     time = .16e-6
 

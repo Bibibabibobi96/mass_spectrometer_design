@@ -43,10 +43,10 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     pytest.importorskip("pyarrow")
     from research.compact_mr.compare import compare
 
-    plane = ObservationPlane("detector", 0.125, "mr", axis="y",
-                             center_m=(0.5, 0.25), half_widths_m=(0.125, 0.0625))
-    assert plane.contains((0.625, 0.125, 0.3125))
-    assert not plane.contains((0.625, 0.125, 0.375))
+    plane = ObservationPlane("detector", (0.5, 0.125, 0.25), "mr", normal=(0, 1, 0),
+                             width_axis=(1, 0, 0), half_widths_m=(0.125, 0.0625))
+    assert plane.in_aperture((0.625, 0.125, 0.3125))
+    assert not plane.in_aperture((0.625, 0.125, 0.375))
     source = particles.ParticleRelease(
         species=physics.ion(100, 1), time_s=[0, 0], particle_id=[10, 11], weight=[1, 3],
         position_m=np.zeros((2, 3)), velocity_m_s=np.zeros((2, 3)),
@@ -61,7 +61,7 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     assert loaded_obs.planes == (plane,)
     assert transmission(loaded_source, loaded_obs) == 0.25
 
-    compact = replace(plane, z_m=.075, center_m=(.3, .15), half_widths_m=(.075, .0375))
+    compact = replace(plane, center_m=(.3, .075, .15), half_widths_m=(.075, .0375))
     scaled = replace(obs, planes=(compact,), position_m=obs.position_m*.6, time_s=obs.time_s*.6)
     write_observations(tmp_path / "scaled", source, scaled)
     assert compare(tmp_path / "detector", tmp_path / "scaled")["max_ratio_error"] == pytest.approx(0.)

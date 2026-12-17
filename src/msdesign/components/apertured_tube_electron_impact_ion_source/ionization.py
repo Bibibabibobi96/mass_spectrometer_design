@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ...geometry.electrodes import Electrode
 from ...particles.release import ParticleRelease, id64, ids
 from ...particles.sampling import particle_rngs
 from ...physics.quantities import boolean, real64, vector
@@ -36,7 +37,6 @@ class AperturedTube:
     bore_radius_m: float = 0.005
     thickness_m: float = 0.001
     aperture_radius_m: float = 0.002
-    overshoot_m: float = 0.0002
     release_radius_m: float = 0.001
     release_length_m: float = 0.001
     release_start_m: float = 0.0005
@@ -56,7 +56,7 @@ class AperturedTube:
                 and 0 < self.release_start_m < self.release_start_m + self.release_length_m
                 < self.length_m - self.collector_backoff_m):
             raise ValueError("Aperture, release volume or tube dimensions are inconsistent.")
-        if (min(self.overshoot_m, self.collector_backoff_m, self.primary_loss_j, self.release_speed_m_s) <= 0
+        if (min(self.collector_backoff_m, self.primary_loss_j, self.release_speed_m_s) <= 0
                 or min(self.neutral_density_m3, self.cross_section_m2) < 0):
             raise ValueError("Invalid hole, collector, energy, source or gas parameter.")
 
@@ -65,9 +65,11 @@ class AperturedTube:
         return 0.5 * electron().mass_kg * self.release_speed_m_s**2
 
     @property
-    def electrode_spans_m(self):
-        return {"cathode": (-self.thickness_m, 0.0),
-                "anode": (self.length_m, self.length_m + self.thickness_m)}
+    def electrodes(self):
+        spans = (("cathode", -self.thickness_m, 0.0),
+                 ("anode", self.length_m, self.length_m + self.thickness_m))
+        return tuple(Electrode(name, name, low, high, self.bore_radius_m, inner=self.aperture_radius_m)
+                     for name, low, high in spans)
 
     def first_event_probability(self, length_m=None):
         """Ideal straight path with constant gas and continually eligible energy."""
@@ -98,7 +100,7 @@ class AperturedTube:
             "species": asdict(electron()),
             "release_velocity_m_s": [0.0, 0.0, self.release_speed_m_s],
             "initial_energy_j": self.initial_energy_j,
-            "selections": {"electrodes": ["cathode", "anode"], "release": "axial_cylinder",
+            "selections": {"electrodes": [e.name for e in self.electrodes], "release": "axial_cylinder",
                            "collision_region": "bore", "collector": "axial_capture_plane"},
             "process": {"primary": True, "secondary_electron": False, "ionized_particle": False,
                         "count_collisions": True, "count_ionizations": True,

@@ -86,7 +86,7 @@ def trace_reference(source, *, field, plane_z_m, direction, duration_s=None, sto
         raise ValueError("持续时间须为有限正值")
     if stop_s is not None and np.any(source.time_s > stop_s):
         raise ValueError("截止须有限且不早于出生")
-    plane = ObservationPlane("exit", plane_z_m)
+    plane = ObservationPlane.axial("exit", plane_z_m)
     plane_z_m = plane.z_m
     if not field.edges_m[0] <= plane_z_m <= field.edges_m[-1] and not any(
         np.isclose(plane_z_m, field.edges_m[[0, -1]], rtol=8e-16, atol=0)
@@ -120,7 +120,7 @@ def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32)
     from scipy.integrate import solve_ivp
 
     geometry = field.geometry
-    if plane.axis != "z" or not geometry.z_min_m < plane.z_m <= geometry.z_max_m:
+    if not geometry.z_min_m < plane.z_m <= geometry.z_max_m:
         raise ValueError("参考四极出口须为理想域内沿 z 的观测面")
     duration_s = real64(duration_s)
     steps_per_period = integer(steps_per_period)
@@ -163,7 +163,7 @@ def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32)
         if result.t_events[0].size:
             state = result.y_events[0][0]
             state[2] = plane.z_m
-            if plane.contains(state[:3]):
+            if plane.in_aperture(state[:3]):
                 particle_ids.append(particle_id)
                 times.append(time + result.t_events[0][0])
                 positions.append(state[:3])

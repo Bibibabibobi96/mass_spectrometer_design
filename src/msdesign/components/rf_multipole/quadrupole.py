@@ -5,6 +5,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...fields.drive import RFDrive
+from ...geometry.electrodes import Electrode
+from ...geometry.shapes import ObservationPlane
 from ...physics.quantities import real64, vector
 
 
@@ -29,6 +31,17 @@ class CircularQuadrupole:
     def rod_centers_xy_m(self):
         offset = self.inscribed_radius_m + self.rod_radius_m
         return ((offset, 0.0), (-offset, 0.0), (0.0, offset), (0.0, -offset))
+
+    @property
+    def electrodes(self):
+        names = ("x_plus", "x_minus", "y_plus", "y_minus")
+        return tuple(Electrode(name, group, self.rod_z_min_m, self.rod_z_max_m, self.rod_radius_m, xy)
+                     for name, group, xy in zip(names, ("x", "x", "y", "y"), self.rod_centers_xy_m, strict=True))
+
+    @property
+    def planes(self):
+        return (ObservationPlane.axial("entrance", self.rod_z_min_m, radius_m=self.inscribed_radius_m),
+                ObservationPlane.axial("exit", self.rod_z_max_m, radius_m=self.inscribed_radius_m))
 
 
 @dataclass(frozen=True)

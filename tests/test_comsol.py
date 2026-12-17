@@ -153,12 +153,18 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
     from msdesign.adapters.comsol.geometry import _expected_volume, geometry_run, projection, verify_geometry
     from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 
-    instrument = coaxial_example()
+    instrument = coaxial_example().layout
     parameters, bounds = projection(instrument)
     assert parameters["bodies"] == 10
     assert bounds == pytest.approx((-.032, .032, -.032, .032, -.005, .232))
     assert parameters["b1.shape"] == "Block"
     assert parameters["b1.ix"] == .004
+    from msdesign.geometry.placement import Placement
+    front = instrument.instances[0]
+    other = replace(front, name="second", placement=Placement(translation_m=(.05, 0., .1)))
+    pair, _ = projection(replace(instrument, instances=(front, other)))
+    assert pair["b0.group"] != pair["b2.group"]
+    assert pair["b2.x"] == .05 and pair["b2.z"] == pytest.approx(.099)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "comsolcompile.exe").touch()
@@ -186,13 +192,14 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path):
             volume = _expected_volume(parameters, f"b{i}.") if i != 1 else 4e-8
             writer.writerow([f"body{i}", parameters[f"b{i}.name"], group, i + 1, volume, members])
     assert verify_geometry(reopen.result, instrument)["domains"] == 10
-    name, oa, pose = instrument.instances[0]
+    part = instrument.instances[0]
+    oa = part.component
     changed = replace(oa, electrodes=(oa.electrodes[0], replace(oa.electrodes[1], inner=(.002, .002))))
     with pytest.raises(ValueError, match="volume"):
-        verify_geometry(reopen.result, replace(instrument, instances=((name, changed, pose), *instrument.instances[1:])))
+        verify_geometry(reopen.result, replace(instrument, instances=(replace(part, component=changed), *instrument.instances[1:])))
     content = reopen.result.read_text()
-    reopen.result.write_text(content.replace("body1,oa__ring1,intermediate_grid_1,2,4e-08,2",
-                                              "body1,oa__ring1,intermediate_grid_1,2,4e-08,1"))
+    reopen.result.write_text(content.replace("body1,i2_oa_ring1,i2_oa_intermediate_grid_1,2,4e-08,2",
+                                              "body1,i2_oa_ring1,i2_oa_intermediate_grid_1,2,4e-08,1"))
     with pytest.raises(ValueError, match="potential-group"):
         verify_geometry(reopen.result, instrument)
     reopen.result.write_text(reopen.result.read_text().replace("m,10", "m,9"))

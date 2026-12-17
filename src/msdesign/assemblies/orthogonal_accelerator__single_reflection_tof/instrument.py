@@ -10,32 +10,35 @@ from ...components.orthogonal_accelerator.acceleration import ThreeZone
 from ...components.single_reflection_tof.ion_mirror import Reflectron
 from ...fields.drive import PulseDrive, StaticDrive
 from ...fields.electric import AxialField
+from ...geometry.layout import Instance, Layout
 from ...geometry.placement import Placement
+from ...geometry.shapes import ObservationPlane, check_connection
 from ...physics.quantities import real64
 
 
 @dataclass(frozen=True)
 class Instrument:
-    name: str
-    instances: tuple
+    layout: Layout
     drives: Mapping[str, StaticDrive | PulseDrive]
 
     def __post_init__(self):
-        if not isinstance(self.name, str) or not self.name.strip():
-            raise ValueError("装配名称须为非空字符串")
-        instances = tuple(tuple(entry) for entry in self.instances)
-        (oa_name, oa, front), (tof_name, tof, rear) = instances
-        if ((oa_name, tof_name) != ("oa", "tof") or not isinstance(oa, ThreeZone)
-                or not isinstance(tof, Reflectron) or not isinstance(front, Placement)
-                or not isinstance(rear, Placement)):
+        front, rear = self.layout.instances
+        oa = front.component
+        if ((front.name, rear.name) != ("oa", "tof") or not isinstance(oa, ThreeZone)
+                or not isinstance(rear.component, Reflectron)):
             raise ValueError("装配须按 oa、tof 提供三区加速器、单反射分析器及各自位姿")
         drives = dict(self.drives)
         if not drives.keys() <= oa.potentials_v.keys() or any(
             not isinstance(drive, (StaticDrive, PulseDrive)) for drive in drives.values()
         ):
             raise ValueError("须为已有 OA 电势组指定静态或脉冲驱动")
-        object.__setattr__(self, "instances", instances)
         object.__setattr__(self, "drives", MappingProxyType(drives))
+
+    def group_drives(self):
+        """Assign even ideal boundaries to the owning instance, before native numbering."""
+        return {(part.name, group): self.drives[group] if part.name == "oa" and group in self.drives
+                else StaticDrive(voltage)
+                for part in self.layout.instances for group, voltage in part.component.potentials_v.items()}
 
     def trace(self, source, *, tracer, stop_s):
         """Ideal piecewise field for aligned, adjoining OA and TOF domains."""
@@ -43,32 +46,24 @@ class Instrument:
         return tracer(source, field, stop_s=stop_s, **options)
 
     def _axial_inputs(self):
-        (_, oa, oa_pose), (_, tof, tof_pose) = self.instances
-        for pose in (oa_pose, tof_pose):
-            if not np.allclose(pose.rotation, np.eye(3), rtol=0, atol=1e-12):
-                raise ValueError("合用解析场须采用同向世界 z 轴")
-        oa_edges = oa.field.edges_m + oa_pose.translation_m[2]
-        tof_edges = tof.field.edges_m + tof_pose.translation_m[2]
-        if not np.isclose(oa_edges[-1], tof_edges[0], rtol=0, atol=1e-12):
-            raise ValueError("合用解析场须让 OA 出口与 TOF 漂移入口相接")
+        front, rear = self.layout.instances
+        oa, tof = front.component, rear.component
+        oa_edges = oa.field.edges_m + front.placement.require_translation()[2]
+        tof_edges = tof.field.edges_m + rear.placement.require_translation()[2]
+        exit_grid = next(p for p in self.layout.planes if p.key == ("oa", "exit_grid"))
+        entrance = ObservationPlane.axial("drift_entrance", tof_edges[0], rear.name,
+                                          center_xy_m=np.add(tof.center_m, rear.placement.translation_m[:2]))
+        check_connection(exit_grid, entrance, position_tolerance_m=1e-12, angular_tolerance_rad=0.)
         field = AxialField(np.r_[oa_edges, tof_edges[1:]], np.r_[oa.field.ez_v_m, tof.field.ez_v_m])
-        planes = tuple(replace(p, z_m=p.z_m+pose.translation_m[2],
-                               center_m=tuple(np.asarray(p.center_m)+pose.translation_m[:2]))
-                       for _, component, pose in self.instances for p in component.planes)
-        return field, dict(planes=planes, voltage_drives=oa.voltage_drives(self.drives),
+        return field, dict(planes=self.layout.planes, voltage_drives=oa.voltage_drives(self.drives),
                            backplate=True, stop_on=(("tof", "detector"), -1))
-
-    def containing(self, world_point_m):
-        return tuple((name, body.name) for name, component, pose in self.instances
-                     for body in component.electrodes
-                     if body.contains((np.asarray(world_point_m)-pose.translation_m) @ pose.rotation))
 
 
 def assemble(accelerator, downstream, *, name, placement=None, oa_placement=None, drives=None):
     """Bind the physical instances and OA group drives to their shared clock."""
-    identity = Placement(np.eye(3), np.zeros(3))
-    return Instrument(name, (("oa", accelerator, oa_placement or identity),
-                             ("tof", downstream, placement or identity)), drives or {})
+    layout = Layout(name, (Instance("oa", accelerator, oa_placement or Placement()),
+                           Instance("tof", downstream, placement or Placement())))
+    return Instrument(layout, drives or {})
 
 
 def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_vz_m_s=None,

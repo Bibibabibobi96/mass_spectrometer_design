@@ -1,26 +1,48 @@
-# CadQuery 与 STEP
+# 三维模型交付
 
-[投影和重开](step.py) 使用同一部件定义、实例名和位姿。计算输入用 m，STEP 采用 mm。先在仓外选择新文件，避免覆盖已有成果。另开进程重新构造同一设计并重读，避免只检查仍在内存里的几何。
+**导出范围固定为实体电极。默认一份具名装配 STEP，每个电极独立。** 单个部件和整机共用[导出入口](step.py)与[文件规则](exchange.py)。实体按「模型 / 安装实例 / 实体」命名。电势组按「实例、组名」识别。两组四极杆即使同一时刻全部接地，仍有八个实体、四个组。扫描电压或更换波形无需重建几何。
 
-要输出单个 STEP，先安装 `python -m pip install ".[cad]"`。把下例路径替换为仓外新文件。直接从装配取得示例仪器，无需研究脚本或粒子源。
+三种模式只改变包装。气体、真空、粒子出生区域、场域、观测面、理想栅面与构造工具一律不进入 STEP 或电极 STL，不为部件提供例外开关。仿真需要这些条件时由部件给出物理定义，适配器在求解软件内建立相应区域、选择或采样条件。真实绝缘件、支架、壳体有独立的机械用途，当前电极交付不含这些零件，不能当作完整加工总装。
+
+| 用途 | 选择 | 交付内容与代价 |
+|---|---|---|
+| 自查、看总装或只需 CAD 文件 | 默认 `mode="assembly"` | 一份 `.step` 或 `.stp`，一次打开可见相对位置。文件内不提供独立的接线表 |
+| 给机械工程师或 COMSOL 同事 | `mode="package"` | 新目录下的 `assembly.step` 和 `geometry.json`。收件人可逐件核对。软件未必自动保留层级或读取索引 |
+| 逐件改造、分别分发或导入器无法区分实体 | `mode="parts"` | 交付包另加 `parts/instance_…/body_….step`。保留安装坐标，文件较多。导入总装或全套分件二选一，勿重复叠放 |
+
+沿用旧仓[单反射 OA 总装](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/single_reflection_oa_tof/docs/CAD.md)和[倾镜 MR 逐件交付](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/multi_reflection_tof/docs/CAD.md)的不同用途。后一例有 40 个独立电极，不能按电压合并。它是历史依据，新仓通用入口尚不能生成该曲面镜组。
+
+## 导出和重开
+
+安装可选依赖 `python -m pip install ".[cad]"`。公共输入用 m，导出坐标数值用 mm。单件传 `Instance("rf", rods)` 得局部位置，传已有安装实例保留其位姿，传 `Layout` 得整机。要求各实例提供可投影的 `electrodes`。选择已存在的仓外父目录和未占用的目标名。
 
 ```python
 from pathlib import Path
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 from msdesign.adapters.cadquery import export_step
-instrument = coaxial_example()
-export_step(instrument, Path.home() / "oa_sr_example.step")
+layout = coaxial_example().layout
+export_step(layout, Path.home() / "oa_sr", mode="package")
 ```
 
-另开进程重新构造同一设计并读文件，核对真实形状。输出依次为干涉、接触、最小正间隙及对应实体。
+导出拒绝无效体、多体共用一个标识及体积干涉。另开进程从原始参数重建设计，重读交付物。
 
 ```python
 from pathlib import Path
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
 from msdesign.adapters.cadquery import cold_read, geometry_relations
-instrument = coaxial_example()
-solids = cold_read(Path.home() / "oa_sr_example.step", instrument)
+layout = coaxial_example().layout
+solids = cold_read(Path.home() / "oa_sr", layout)
 print(len(solids), geometry_relations(solids, cross_instance_only=False))
 ```
 
-`geometry_relations` 默认只查跨实例关系。查部件内部用上面的 `False`。接触、体积干涉、最小正间隙分别报告；穿孔还要核孔中心和截面。电子枪和 EI 分别使用专用导出及冷读入口，检查灯丝手性、独立导体和贯通孔。成功导出不证明电势边界或离子传输。
+按完整层级名匹配，再核位置、体积和形状双向差。目录还检查索引和分件。索引给出单位、坐标约定、原始实例与实体名、STEP 路径、电势组及可选文件名。`scope` 为 `solid_electrodes_only`，不包含工况、实际电压或求解结果。螺旋灯丝需要扫掠造型，`export_electron_gun_step` 和 `cold_read_electron_gun` 沿用相同交付规则，另核手性与通孔。
+
+`geometry_relations` 默认只查跨实例关系，传 `False` 同查内部。输出依次为干涉、接触、最小正间隙及对应实体。CadQuery 2.8 的示例文件头为 STEP AP214。独立进程重读旋转平移后的 OA 单反射示例总装与分件，匹配 10 个实体、2 处接触，无体积干涉，最小正间隙 3 mm。接触是否允许取决于装配与电气条件。重读容差不代表加工公差。
+
+## 收件人怎样使用
+
+- **机械设计**　用 [SOLIDWORKS 支持的 STEP](https://help.solidworks.com/2026/english/solidworks/sldworks/c_import_export_file_information.htm) 核对单位、基准、安装方向、孔和间隙。需要持续改型时在机械端维护原生零件、装配、配合和图纸。不能假定 STEP 传递了参数历史、材料、公差及可制造性。若导入有缺陷且有可靠的直接导出器，可另验 [Parasolid](https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_Parasolid_Files.htm)。本入口未输出该格式。
+- **COMSOL**　有相应 CAD 导入许可时，按[官方导入说明](https://doc.comsol.com/6.4/doc/com.comsol.help.cad/cad_ug_cad_import_repair_defeaturing.5.05.html)启用单独对象选择。按名称、位置和孔径核对修复及最终建域后的对象和边界，再按组绑定工况。不能依赖易变的域号、颜色或导入顺序。内部已有直接几何投影的计算无需绕经 STEP。
+- **SIMION**　已有 GEM 或 PA 优先沿用。确需 [SL Tools 导入](https://mail.simion.com/info/sltools_stl.html) 时，另调 `export_simion_stl(layout, directory, deflection_m=…, angle_rad=…)`，从安装后的实体直接生成每电极一份二进制 STL 和独立索引。用 `electrode-%.stl` 批量导入。各文件使用同一原点、方向和 mm 尺度，STL 本身不声明单位。文件编号用来区分电极，按索引重新绑定实际电势组和驱动。按最薄壁、最小间隙及 PA 格距选弦偏差和角偏差，再核网格化后的连通、孔和间隙。该入口只处理通用实体电极，不含理想电边界，不生成 PA。
+
+已离线核对双四极杆总装、分件、组对应及 STL 顶点范围。三款商业软件对这些新文件的实际导入、选择与求解均待验。

@@ -236,7 +236,7 @@ for grid_v, pitch in [(30., .0005), (70., .0004)]:
     print(projection.nodes.size)
 ```
 
-格距只影响投影。`oa_edges_m`、`oa_placement`、`tof_placement`、`detector_center_m`、`pulse_stop_s` 和实验系 `source` 都可直接传入。导出 STEP 或调用 `run_geometry(..., instrument=instrument)` 时沿用返回的装配。斜率用 `arrival_slope` 的 `delta_z_m` 或 `delta_vz_m_s`，分别得到 s/m 或 s²/m。
+格距只影响投影。`oa_edges_m`、`oa_placement`、`tof_placement`、`detector_center_m`、`pulse_stop_s` 和实验系 `source` 都可直接传入。导出 STEP 或调用 `run_geometry(..., layout=instrument.layout)` 时传入返回装配的 `layout`。斜率用 `arrival_slope` 的 `delta_z_m` 或 `delta_vz_m_s`，分别得到 s/m 或 s²/m。
 
 这个例子同时展示两种输入的传递。实际做因果对照时固定其中一项。第二中间栅缺少实体，节点投影仅用于几何核对，不得直接用来生成有效场。
 

@@ -4,6 +4,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from msdesign.geometry.placement import scale_points
+from msdesign.geometry.shapes import ObservationPlane
 from msdesign.physics import ion
 from msdesign.components.multi_reflection_tof import drift, geometry, mirror, prism, stripe
 
@@ -29,7 +31,7 @@ def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
     assert compact_edge.z_m(.12) == pytest.approx(.6 * edge.z_m(.2))
     assert geometry.scale_polynomial((1., 2., 3., 4.), factor=.6) == pytest.approx(
         (.6, 2., 5., 4. / .36))
-    assert geometry.scale_points([[1, 2, 6]], factor=.6, origin_m=(1, 1, 1)) == pytest.approx(
+    assert scale_points([[1, 2, 6]], factor=.6, origin_m=(1, 1, 1)) == pytest.approx(
         np.array([[1., 1.6, 4.]]))
 
 
@@ -108,13 +110,14 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
                            np.array([3, -30, -101, -110, -250, -90, -20, 40, 250, 210]) * .001))
     vel = np.column_stack((np.zeros(10), np.full(10, 1000.),
                            np.array([-40, -40, -40, -40, -1, 40, 40, 40, 5, -40]) * 1000.))
-    options = dict(first_prism_exit_z_m=-.100, negative_mirror_entrance_z_m=-.102,
-                   second_prism_entry_z_m=-.026, second_entry_y_m=(-.026, 0.))
+    options = dict(first_prism_exit=ObservationPlane.axial("p1", -.100),
+                   negative_mirror_entrance=ObservationPlane.axial("mirror", -.102),
+                   second_prism_entry=ObservationPlane.axial("p2", -.026), second_entry_y_m=(-.026, 0.))
     first = prism.measure_prism_handoff(t, pos, vel, **options)
     assert first.position_m[2] == pytest.approx(-.026)
     assert first.velocity_m_s[2] == 40000.
     second = prism.measure_prism_handoff(
-        t, pos, vel, **options, stage="second_prism", p2_reference_z_m=.033,
+        t, pos, vel, **options, stage="second_prism", p2_reference=ObservationPlane.axial("reference", .033),
         p2_aperture_xy_m=((-0.002, 0.002), (-.032, .003)),
         positive_mirror_bounds_z_m=(.102, .320))
     assert second.time_s > first.time_s
@@ -129,6 +132,51 @@ def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity
     time = np.arange(6.)
     pos = np.column_stack((np.zeros(6), [7, 7, 7, 0, 0, 0], [1, -1, 0, 1, -1, -2]))
     velocity = np.column_stack((np.zeros(6), np.zeros(6), [-1, -1, 1, -1, -1, -1]))
-    hit = incident_crossing(time, pos, velocity, plane_z_m=0, aperture_x_m=(-1, 1), aperture_y_m=(-1, 1))
+    plane = ObservationPlane.axial("detector", 0., half_widths_m=(1., 1.))
+    hit = incident_crossing(time, pos, velocity, plane=plane)
     assert hit.time_s == pytest.approx(3.5)
     assert hit.velocity_m_s[2] < 0
+
+
+def test_archived_frame_and_signed_focus_after_oa_rotation():
+    from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import (
+        detector_geometry, oa_placement, observation_planes,
+    )
+    from msdesign.components.multi_reflection_tof.detector import detector_focus
+    from msdesign.particles import ParticleRelease
+    from msdesign.tracing.observations import Observation
+
+    frame = "astral.xyz.reflection_z.drift_y.transverse_x.v2"
+    pose = dict(from_frame_id="orthogonal_accelerator_exit_origin_v1", to_frame_id=frame,
+                translation_mm=[0., -57., 0.], rotation=[[0, 0, 1], [0, 1, 0], [-1, 0, 0]])
+    placement = oa_placement({"oa_pose": pose})
+    birth_axis = placement.vector([0, 0, 1])
+    face = dict(frame_id=frame, instance_id="mr_entry", surface_id="detector", offset_mm=.5,
+                normal=[0, 0, 1], center_mm=[0, -62., 97.5],
+                rectangle=dict(axes=[[1, 0, 0], [0, 1, 0]], half_widths_mm=[25, 25]))
+    plane, offset = detector_geometry({"incident_plane": face})
+    assert offset == pytest.approx(.0005)
+    row = dict(frame_id=frame, normal=[-1, 0, 0], center_mm=[1, 2, 3], radius_mm=5.)
+    protocol = dict(plane_observation_authority={"monitor": row})
+    monitor = observation_planes(protocol, .6)["monitor"]
+    assert monitor.center_m == pytest.approx([.0006, .0012, .0018])
+    assert monitor.normal == (-1., 0., 0.) and monitor.radius_m == pytest.approx(.003)
+    row["frame_id"] = "other"
+    with pytest.raises(ValueError, match="坐标系"):
+        observation_planes(protocol, .6)
+    face["rectangle"]["axes"][1] = [1, 0, 0]
+    with pytest.raises(ValueError, match="第二轴"):
+        detector_geometry({"incident_plane": face})
+
+    source = ParticleRelease(ion(524, 1), [1, 2, 3], [1]*3, [0]*3,
+                             placement.position([[0, 0, z] for z in (-.001, 0, .001)]), np.zeros((3, 3)))
+    arrivals = Observation((plane,), (-1,), True, [3, 1, 2], [3e-6, 1e-6, 2e-6],
+                           [plane.center_m]*3, [[0, 0, -1]]*3, [0]*3, [-1]*3, [1]*3,
+                           ["collision"]*3, source=source)
+    def slope(axis):
+        return detector_focus(arrivals, reference_ids=[2, 3, 1], collision_ids=[1, 2, 3],
+                              birth_axis=axis).slope_s_m
+    assert slope(birth_axis) == pytest.approx(.001)
+    assert slope(-birth_axis) == pytest.approx(-.001)
+    with pytest.raises(ValueError, match="出生轴"):
+        slope([0, 0, 1])

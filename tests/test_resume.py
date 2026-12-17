@@ -64,7 +64,7 @@ def test_direct_dependencies_reuse_prefix_and_resolve_only_requested_stages(tmp_
 
 
 def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, monkeypatch):
-    from dataclasses import replace
+    from dataclasses import asdict, replace
     from types import SimpleNamespace
     import numpy as np
     from research.compact_mr import run as mr
@@ -88,8 +88,9 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
 
     monkeypatch.setattr(mr,"trace",forbidden)
     monkeypatch.setattr(mr.simion,"read_trajectories",forbidden)
-    config = dict(base=str(tmp_path),scale=1.,detector_plane=dict(
-        surface_id="detector",center_m=[0.,0.,0.],half_widths_m=[1.,1.],offset_m=.1))
+    plane = mr.ObservationPlane.axial("detector", 0., "mr_entry", half_widths_m=(1.,1.))
+    config = dict(base=str(tmp_path), scale=1., detector_plane=asdict(plane),
+                  detector_offset_m=.1, birth_axis=(0.,0.,1.))
     result = mr.measure("detector_measurement",config,stripe,Run(tmp_path),recent={"stripe":tracks})
     assert result["attempt"] == "stripe"
     assert len(result["tof_s"]) == 3
@@ -101,7 +102,7 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     arrivals = read_observations(next((tmp_path/"observations").iterdir()))[1]
     with pytest.raises(ValueError, match="终态"):
         mr.detector.detector_focus(replace(arrivals, terminal_reason=("lost", "collision", "collision")),
-                                   collision_ids=source.particle_id, reference_ids=source.particle_id)
+                                   collision_ids=source.particle_id, reference_ids=source.particle_id, birth_axis=config["birth_axis"])
 
 
 def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):

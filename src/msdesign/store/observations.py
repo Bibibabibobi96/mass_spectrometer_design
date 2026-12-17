@@ -14,7 +14,7 @@ from ..tracing.observations import Observation
 
 _UNITS = {"position_m": "m", "velocity_m_s": "m/s", "time_s": "s",
           "mass_kg": "kg", "charge_c": "C", "weight": "1"}
-_FORMAT_VERSION = 1
+_FORMAT_VERSION = 2  # Oriented 3D planes, including the first axis of rectangular apertures.
 _METADATA = b"msdesign.observations"
 _VECTOR_COLUMNS = ("position_m", "velocity_m_s")
 

@@ -50,8 +50,8 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
         assert p.open_bores["tof", f"reflectron_stage1_ring_{ring}"] == 3
     assert p.node_counts["tof", "detector"] == 591
     detector, = [plane for plane in p.planes if plane.name == "detector"]
-    assert (detector.instance, detector.z_m, detector.center_m, detector.radius_m) == (
-        "tof", .02, (.01, 0.), .004)
+    assert (detector.instance, detector.center_m, detector.radius_m) == (
+        "tof", (.01, 0., .02), .004)
     assert set(p.ideal_groups) == {("oa", "intermediate_grid_2"), ("oa", "exit_grid"),
                                   ("tof", "reflectron_entry_grid")}
 

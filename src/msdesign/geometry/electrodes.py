@@ -1,6 +1,6 @@
 """SI geometry for extruded circular and rectangular electrode bodies."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import hypot
 from numbers import Real
 
@@ -56,6 +56,26 @@ class Electrode:
         if any(min(size) <= 0 for _, size in cuts):
             raise ValueError("切除盒须指定有限中心和正尺寸")
         object.__setattr__(self, "cuts_m", cuts)
+
+    @property
+    def half_widths_m(self):
+        return self.outer if isinstance(self.outer, tuple) else (self.outer, self.outer)
+
+    @property
+    def bounds_m(self):
+        """Outer envelope before bore and box cuts."""
+        x, y = self.center_m
+        rx, ry = self.half_widths_m
+        return (x-rx, y-ry, self.z_min_m), (x+rx, y+ry, self.z_max_m)
+
+    def translated(self, offset_m):
+        dx, dy, dz = vector(offset_m, 3)
+        if dx == dy == dz == 0:
+            return self
+        x, y = self.center_m
+        cuts = tuple(((a+dx, b+dy, c+dz), size) for (a, b, c), size in self.cuts_m)
+        return replace(self, center_m=(x+dx, y+dy), cuts_m=cuts,
+                       z_min_m=self.z_min_m+dz, z_max_m=self.z_max_m+dz)
 
     def contains(self, point_m):
         """Strict interior, excluding the boundary and through-holes."""

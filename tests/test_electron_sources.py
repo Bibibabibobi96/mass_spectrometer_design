@@ -118,38 +118,44 @@ def test_source_draws_are_independent_of_splitting_and_order(model):
 
 def test_electron_source_step_cold_read(tmp_path):
     pytest.importorskip("cadquery")
-    from msdesign.adapters.cadquery import (
-        cold_read_ei_tube,
-        export_ei_tube_step,
-        export_electron_gun_step,
-    )
-    from msdesign.adapters.cadquery.step import _cylinder, _ei_solids, _export_solids
+    from types import SimpleNamespace
+    from msdesign.adapters.cadquery import cold_read, export_step, export_electron_gun_step
+    from msdesign.geometry.layout import Instance
 
-    gun_path = export_electron_gun_step(ElectronGun(), tmp_path / "gun.step")
+    gun_path = export_electron_gun_step(ElectronGun(), tmp_path / "gun", mode="package")
     tube = AperturedTube()
-    tube_path = export_ei_tube_step(tube, tmp_path / "ei.step")
+    ei = Instance("ei", tube)
+    tube_path = export_step(ei, tmp_path / "ei", mode="parts")
+    index = json.loads((tube_path / "geometry.json").read_text())
+    assert index["scope"] == "solid_electrodes_only"
+    assert {row["body"] for row in index["members"]} == {"cathode", "anode"}
+    # A different gas and launch volume must leave every delivered part unchanged.
+    other_run = replace(tube, neutral_density_m3=0, release_radius_m=.0005, release_start_m=.003)
+    assert len(cold_read(tube_path, Instance("ei", other_run))) == 2
     program = """
 import sys
-from msdesign.adapters.cadquery import cold_read_ei_tube, cold_read_electron_gun
+from msdesign.adapters.cadquery import cold_read, cold_read_electron_gun
 from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import ElectronGun
 from msdesign.components.apertured_tube_electron_impact_ion_source import AperturedTube
+from msdesign.geometry.layout import Instance
 gun = cold_read_electron_gun(sys.argv[1], ElectronGun())
-tube = cold_read_ei_tube(sys.argv[2], AperturedTube())
+parts = cold_read(sys.argv[2], Instance("ei", AperturedTube()))
 assert gun['conductors'] == 3 and gun['turns'] == 5 and gun['handedness'] == 'right'
 assert 0.00062 < gun['filament_to_wehnelt_gap_m'] < 0.00063
 assert abs(gun['wehnelt_to_anode_gap_m'] - 0.012) < 1e-8
-assert tube['electrodes'] == 2 and tube['aperture_radius_m'] == 0.002
-assert abs(tube['electrode_gap_m'] - 0.1) < 1e-8
-assert abs(tube['release_volume_m3'] - 3.141592653589793e-9) < 1e-15
+assert set(parts) == {("ei", "cathode"), ("ei", "anode")}
+a, b = parts["ei", "cathode"], parts["ei", "anode"]
+assert abs(a.distance(b) - 100.) < 1e-8
+for part, z in ((a, -.5), (b, 100.5)):
+    assert not part.isInside((1.999, 0., z)) and part.isInside((2.001, 0., z))
 """
     other = tmp_path / "cold"
     other.mkdir()
     subprocess.run([sys.executable, "-I", "-c", program, str(gun_path), str(tube_path)],
                    cwd=other, check=True)
 
-    blocked = _ei_solids(tube)
-    blocked["ei", "cathode"] = _cylinder(tube.bore_radius_m, *tube.electrode_spans_m["cathode"])
-    bad = _export_solids("blocked_aperture", blocked, tmp_path / "blocked.step",
-                         allow_interference=True)
+    cathode, anode = ei.electrodes
+    blocked = SimpleNamespace(electrodes=(replace(cathode, inner=None), anode))
+    bad = export_step(Instance("ei", blocked), tmp_path / "blocked.step")
     with pytest.raises(ValueError, match="STEP"):
-        cold_read_ei_tube(bad, tube)
+        cold_read(bad, ei)

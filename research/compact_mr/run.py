@@ -8,7 +8,12 @@ import numpy as np
 import pyarrow.parquet as pq
 
 from msdesign import physics, particles
+from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import (
+    detector_geometry, oa_placement, observation_planes,
+)
+from msdesign.geometry.placement import scale_points
 from msdesign.geometry.shapes import ObservationPlane
+from msdesign.physics.quantities import real64
 from msdesign.components.multi_reflection_tof import geometry, mirror, drift, prism, stripe, detector
 from msdesign.compute.multi_reflection_tof import operating_point, tune_prism
 from msdesign.compute.flight import extract, trace
@@ -52,8 +57,16 @@ STAGE_FILES = {
 
 
 def problem(base, scale, *, step_s=4e-9, duration_s=DURATION_S, tuning=None, field_versions=None,
-            pitch_m=None, prism_voltages_v=None, detector_plane=None):
-    """格距与探测器 center_m、half_widths_m、offset_m 使用未缩放米值。"""
+            pitch_m=None, prism_voltages_v=None, detector_plane=None, detector_offset_m=None):
+    """格距、探测面及其至碰撞面的距离均按未缩放的米值给出。"""
+    if (detector_plane is None) != (detector_offset_m is None):
+        raise ValueError("自定义探测面及其偏移须一并给出")
+    if detector_plane is not None:
+        if detector_plane.instance != "mr_entry" or detector_plane.half_widths_m is None:
+            raise ValueError("该装配要求 mr_entry 的矩形探测面")
+        detector_offset_m = real64(detector_offset_m)
+        if detector_offset_m <= 0:
+            raise ValueError("探测面到碰撞面须有正间距")
     if scale not in (1.,.6):
         raise ValueError("本次只验证原版和 0.6 倍")
     if not 0 < step_s <= duration_s < float("inf"):
@@ -71,7 +84,7 @@ def problem(base, scale, *, step_s=4e-9, duration_s=DURATION_S, tuning=None, fie
     return dict(base=str(Path(base).resolve()),scale=float(scale),step_s=step_s,duration_s=duration_s,
                 field_versions=versions,grid=grid,tuning=tuning,
                 prism_voltages_v=None if prism_voltages_v is None else list(map(float,prism_voltages_v)),
-                detector_plane=detector_plane)
+                detector_plane=detector_plane, detector_offset_m=detector_offset_m)
 
 
 def stage_inputs(stage, config, run, *, sealed=None, identify=None):
@@ -130,10 +143,14 @@ def stage_inputs(stage, config, run, *, sealed=None, identify=None):
     if stage == "stripe_focus":
         paths.append("asset-0211/physical_model.json")
     if stage == "detector_measurement":
-        paths.append("0870/initial_states.parquet")
-        if config["detector_plane"] is None:
+        paths.extend(STAGE_FILES["oa_focus"])
+        oa = oa_placement(load(base/"run-0855/oa_focus.json"))
+        plane, offset = config["detector_plane"], config["detector_offset_m"]
+        if plane is None:
             paths.append("run-0884/detector_measurement.json")
-        resolved["detector_plane"] = config["detector_plane"]
+            plane, offset = detector_geometry(load(base/paths[-1]))
+        resolved.update(detector_plane=asdict(plane), detector_offset_m=offset,
+                        birth_axis=oa.vector([0., 0., 1.]).tolist())
     resolved["hashes"] = {p: identify(base/p) for p in paths}
     return resolved
 
@@ -165,7 +182,7 @@ def release(base, scale):
         raise ValueError("不匹配的 OA 物种")
     return particles.ParticleRelease(species=species,particle_id=table["particle_id"],
         weight=table["weight"],time_s=table["time_s"],velocity_m_s=table["velocity_m_s"],
-        position_m=geometry.scale_points(table["position_m"],factor=scale))
+        position_m=scale_points(table["position_m"],factor=scale))
 
 
 def measure(stage, inputs, parent, run, *, recent=None):
@@ -214,16 +231,8 @@ def measure(stage, inputs, parent, run, *, recent=None):
 
     source = release(base,s)
     if stage == "detector_measurement":
-        face = inputs["detector_plane"]
-        if face is None:
-            stored = load(base/"run-0884/detector_measurement.json")["incident_plane"]
-            face = dict(surface_id=stored["surface_id"],
-                        center_m=np.array(stored["center_mm"])*.001,
-                        half_widths_m=np.array(stored["rectangle"]["half_widths_mm"])*.001,
-                        offset_m=stored["offset_mm"]*.001)
-        plane = ObservationPlane(face["surface_id"],face["center_m"][2]*s,"mr_entry",
-            center_m=tuple(np.array(face["center_m"][:2])*s),
-            half_widths_m=tuple(np.array(face["half_widths_m"])*s))
+        plane = ObservationPlane(**inputs["detector_plane"]).scaled(s)
+        offset = inputs["detector_offset_m"] * s
         ident = parent.result["attempt"]
         # study passes its trajectory cache after operating_point verifies the parent.
         path = run.root / ident if recent is not None else asset(run.root,ident,kind="fly")
@@ -233,18 +242,19 @@ def measure(stage, inputs, parent, run, *, recent=None):
         obs = extract(path,source,[plane],tracer=simion,tracks=tracks)
         arrivals = obs.select(plane=plane,direction=-1)
         hits = [t.particle_id for t in tracks if t.terminal_reason==TerminalReason.COLLISION
-                and plane.contains(t.position_m[-1])
-                and abs(t.position_m[-1,2]-plane.z_m+face["offset_m"]*s)<1e-8]
-        focus = detector.detector_focus(arrivals, collision_ids=hits, reference_ids=source.particle_id)
+                and plane.in_aperture(t.position_m[-1])
+                and abs(plane.signed_distance_m(t.position_m[-1])+offset)<1e-8]
+        focus = detector.detector_focus(arrivals, collision_ids=hits, reference_ids=source.particle_id,
+                                        birth_axis=inputs["birth_axis"])
         return dict(result,mode="extracted",attempt=ident,field=parent.result["field"],
                     target_k=parent.result["target_k"],scale=s,
                     tof_s=arrivals.tof_s()[arrivals.event_rows_in_birth_order()].tolist(),**asdict(focus))
 
     protocol = load(base/"0870/tracing_protocol.json")
-    z = {name:row["center_mm"][2]*.001*s for name,row in protocol["plane_observation_authority"].items()}
+    surfaces = observation_planes(protocol, s)
     arm = protocol["mirror_turn"]
     aperture = np.asarray([arm["arm_aperture_mm"][k] for k in ("x_mm","y_mm")])*.001*s
-    planes = [ObservationPlane(name,value,"mr_entry") for name,value in z.items()]
+    planes = tuple(surfaces.values())
     seed = base/"0870/1_instance_seed.iob"
     carrier = base/"world.pa"
     settings = inputs.get("family", {}).get("settings_v")
@@ -269,10 +279,10 @@ def measure(stage, inputs, parent, run, *, recent=None):
     def handoff(track):
         limits = arm["mirror_regions"]["positive"]
         return prism.measure_prism_handoff(track.time_s,track.position_m,track.velocity_m_s,
-            first_prism_exit_z_m=z["first_prism_exit"],negative_mirror_entrance_z_m=z["negative_mirror_entrance"],
-            second_prism_entry_z_m=z["second_prism_entry"],stage=stage,
+            first_prism_exit=surfaces["first_prism_exit"],negative_mirror_entrance=surfaces["negative_mirror_entrance"],
+            second_prism_entry=surfaces["second_prism_entry"],stage=stage,
             second_entry_y_m=np.array(arm["entry_path"][-1]["y_bounds_mm"])*.001*s,
-            p2_reference_z_m=z["p2_low_field_reference"],p2_aperture_xy_m=aperture,
+            p2_reference=surfaces["p2_low_field_reference"],p2_aperture_xy_m=aperture,
             positive_mirror_bounds_z_m=np.array([limits["z_min_mm"],limits["z_max_mm"]])*.001*s)
 
     if stage=="second_prism":
@@ -339,9 +349,9 @@ def measure(stage, inputs, parent, run, *, recent=None):
 
 def study(run, base, scale, *, stop_after=None, resume=None, start_from=None,
           step_s=4e-9, duration_s=DURATION_S, tuning=None, field_versions=None, pitch_m=None,
-          prism_voltages_v=None, detector_plane=None):
+          prism_voltages_v=None, detector_plane=None, detector_offset_m=None):
     config = problem(base,scale,step_s=step_s,duration_s=duration_s,tuning=tuning,field_versions=field_versions,
-                     pitch_m=pitch_m,prism_voltages_v=prism_voltages_v,detector_plane=detector_plane)
+                     pitch_m=pitch_m,prism_voltages_v=prism_voltages_v,detector_plane=detector_plane, detector_offset_m=detector_offset_m)
     recent = {}
 
     @lru_cache(maxsize=None)

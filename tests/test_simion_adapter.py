@@ -39,7 +39,7 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
         ("step", 1, 4, 0, -1), ("step", 1, 5, 2, 3), ("duration", 1, 6, 3, 1),
         ("birth", 2, 0, 0, 0), ("duration", 2, 6, 0, 0),
     ])
-    plane = ObservationPlane("cross", .001, axis="x")
+    plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
     mother = source()
     tracks = simion.read_trajectories(tmp_path, mother)
     other = replace(mother, particle_id=[2**53, 2**53 + 1])
@@ -61,6 +61,38 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
         simion.read_trajectories(tmp_path, mother)
     (tmp_path / "config.lua").write_text(birth_binding(other) + "\nreturn {}\n")
     assert [t.particle_id for t in simion.read_trajectories(tmp_path, other)] == [2**53, 2**53 + 1]
+
+
+def test_oblique_rectangle_preserves_orientation_and_crossing_direction(tmp_path):
+    from msdesign.geometry.placement import Placement
+    from msdesign.store import read_observations, write_observations
+
+    pose = Placement([[.8, 0, .6], [0, 1, 0], [-.6, 0, .8]], [.1, -.02, .04])
+    local = ObservationPlane.axial("slot", 0., half_widths_m=(.002, .0005))
+    plane = local.placed(pose, instance="tilt")
+    assert plane.in_aperture(pose.position([.001, 0, 0]))
+    assert not plane.in_aperture(pose.position([0, .001, 0]))
+    assert plane.scaled(.5, origin_m=plane.center_m).center_m == plane.center_m
+    with pytest.raises(ValueError, match="正交"):
+        replace(plane, width_axis=plane.normal)
+    with pytest.raises(ValueError, match="单位"):
+        replace(plane, normal=(0., 0., 2.))
+    # The crossing is forward along the authored normal, despite negative world z speed.
+    point = pose.position([.001, 0, 0])
+    v = np.array([2., 0., -1.])
+    beam = ParticleRelease(ion(100, 1), [17], [1.], [0.], [point-.001*v], [v])
+    track = simion.Trajectory(17, np.array([0., .002]), np.array([point-.001*v, point+.001*v]),
+                              np.array([v, v]), TerminalReason.DURATION, source=beam, work=tmp_path)
+    rotated = replace(plane, instance="other", width_axis=(0, 1, 0))
+    obs = simion.read_flight(tmp_path, beam, (plane, rotated), tracks=(track,))
+    assert obs.direction.tolist() == [1] and obs.plane_index.tolist() == [0]
+    assert obs.time_s[0] == pytest.approx(.001)
+    with pytest.raises(ValueError, match="唯一"):
+        obs.select(plane="slot", direction=1)
+    write_observations(tmp_path/"oblique", beam, obs)
+    _, cold = read_observations(tmp_path/"oblique")
+    assert cold.planes == (plane, rotated)
+    assert cold.select(plane=plane.key, direction=1).particle_id.tolist() == [17]
 
 
 def test_failed_contact_callback_does_not_replace_accepted_terminal_time(tmp_path):
@@ -94,11 +126,11 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     for name in ("config.lua", "trajectory.csv", "fly_started", "fly_completed"):
         (tmp_path/name).rename(work/name)
     mother = source()
-    requested = (ObservationPlane("x", .0015, axis="x"),)
+    requested = (ObservationPlane("x", (.0015, 0, 0), normal=(1, 0, 0)),)
     obs = extract(work, mother, requested, tracer=simion)
     folder, = (tmp_path/"observations").iterdir()
     folder.rename(tmp_path/"original")
-    wrong = simion.read_flight(work, mother, (ObservationPlane("x", .005, axis="x"),))
+    wrong = simion.read_flight(work, mother, (ObservationPlane("x", (.005, 0, 0), normal=(1, 0, 0)),))
     write_observations(folder, mother, wrong, attempt=work.name)
     restored = extract(work, mother, requested, tracer=simion)
     assert restored.planes == requested and restored.particle_id.tolist() == [17]
@@ -141,7 +173,7 @@ def test_rf_wire_holds_native_birth_zero_and_absolute_clock_config(tmp_path):
     assert '["waveform"]="sine"' in config
     assert '["phase"]=0.25' in config
     assert 'ion_dvoltsx_gu' in (tmp_path / "run.lua").read_text()
-    plane = ObservationPlane("cross", .001, axis="x")
+    plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
     initial_key = simion.flight_key(sys.executable, planes=(plane,), **settings)
     shorter = dict(settings, max_step_s=1e-9)
     assert simion.flight_key(sys.executable, planes=(plane,), **shorter) != initial_key

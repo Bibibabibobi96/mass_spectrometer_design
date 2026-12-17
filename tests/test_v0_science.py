@@ -123,7 +123,7 @@ def counted_observation():
         species=physics.ion(100, 1), particle_id=[17, 23, 41], weight=[1, 2, 1],
         time_s=[1e-6, 2e-6, 3e-6], position_m=np.zeros((3, 3)), velocity_m_s=np.zeros((3, 3)),
     )
-    plane = ObservationPlane("exit", 0.01, instance="fixture", radius_m=0.001)
+    plane = ObservationPlane.axial("exit", 0.01, instance="fixture", radius_m=0.001)
     obs = Observation((plane,), (1,), True, [23, 17, 17], [5e-6, 6e-6, 7e-6],
                       [[0, 0, 0.01]] * 3, [[0, 0, -2], [0, 0, 2], [0, 0, 3]],
                       [0] * 3, [-1, 1, 1], [1, 1, 2],
@@ -182,7 +182,7 @@ def test_transmission_counting():
         replace(obs, time_s=[0, 6e-6, 7e-6])
 
 
-def test_parquet_offline(tmp_path):
+def test_parquet_offline(tmp_path, monkeypatch):
     pytest.importorskip("pyarrow")
     release, obs = counted_observation()
     high = 2**53
@@ -227,4 +227,9 @@ print(transmission(*read_observations(sys.argv[1])))
     zero = obs.select(plane="exit", direction=1, crossing=3)
     write_observations(tmp_path / "empty", release, zero)
     assert transmission(*read_observations(tmp_path / "empty")) == 0
+    with monkeypatch.context() as old:
+        old.setattr("msdesign.store.observations._FORMAT_VERSION", 1)
+        write_observations(tmp_path / "legacy", release, zero)
+    with pytest.raises(ValueError, match="版本"):
+        read_observations(tmp_path / "legacy")
 
