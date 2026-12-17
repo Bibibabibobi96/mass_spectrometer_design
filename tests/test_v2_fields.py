@@ -123,7 +123,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     from research.rf_drive_scan import run as rf
     from research.static_response import run as dc
 
-    assert rf.run_case(None, None, drives=iter(())) == dict(source=None, field=None, results=[])
+    assert rf.run_case(None, None, executable=None, drives=iter(())) == dict(source=None, field=None, results=[])
     placed = Instance("rf", rf.RODS, Placement(translation_m=(.015, .015, 0.)))
     rods = Layout("rods", (placed,))
     gem, groups = native_gem(rods.electrode_geometry, surface="none", pitch_m=.00025, extent_m=(.03, .03, .011))
@@ -135,10 +135,10 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     assert "box3d(0,0,10,4,4,11)" in plate_gem(pitch_m=.00025, width_m=.004, gap_m=.01, backing_m=.001)[0]
 
     # Use real request keys. Stop before staging files or launching a solver.
-    def native(kind, key, prepare, *, fresh=False, **kwargs):
-        return tmp_path / key / ("fresh" if fresh else "original")
+    def native(op, *, fresh=False, **kwargs):
+        return tmp_path / op.key / ("fresh" if fresh else "original")
 
-    run = SimpleNamespace(simion=tmp_path / "offline.exe", fingerprint=lambda _: "fixture", native=native)
+    run = SimpleNamespace(inputs=SimpleNamespace(identify=lambda _: "fixture"), native=native)
     monkeypatch.setattr("msdesign.adapters.simion.requests.native_inputs", lambda *a, **kw: {"seed": "fixture"})
     def recorded(work, source, planes, **kwargs):
         ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in source.particle_id)
@@ -150,21 +150,21 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     seed = tmp_path / "seed.iob"
     drives = (RFDrive(70., 1.1e6, waveform=w) for w in ("sine", "cosine", "sine"))
     with pytest.raises(ValueError, match="连续射频"):
-        rf.run_case(None, None, drives=[RFDrive(7, 1), RFDrive(7, 1, stop_s=1)])
+        rf.run_case(None, None, executable=None, drives=[RFDrive(7, 1), RFDrive(7, 1, stop_s=1)])
     with pytest.raises(ValueError):
-        dc.run_case(None, None, voltages_v=[True])
+        dc.run_case(None, None, executable=None, voltages_v=[True])
     with pytest.raises(ValueError, match="唯一"):
-        dc.run_case(None, None, planes=(dc.PLANES[0],)*2)
+        dc.run_case(None, None, executable=None, planes=(dc.PLANES[0],)*2)
     with pytest.raises(ValueError):
-        dc.run_case(None, None, max_step_s=True)
-    a, b, again = rf.run_case(run, seed, drives=drives)["results"]
+        dc.run_case(None, None, executable=None, max_step_s=True)
+    a, b, again = rf.run_case(run, seed, executable=tmp_path/"offline.exe", drives=drives)["results"]
     assert a is not again and a["observation"] is again["observation"]
     assert (a["waveform"], b["waveform"]) == ("sine", "cosine")
     assert a["work"] != b["work"]
     assert a["population"] == (2, 4.) and a["arrivals"] == (1, 1.)
     assert a["transmission"] == b["transmission"] == .25
 
-    scan = dc.run_case(run, seed, voltages_v=iter((30., 60., 30.)), planes=iter(dc.PLANES), fresh_a=True)
+    scan = dc.run_case(run, seed, executable=tmp_path/"offline.exe", voltages_v=iter((30., 60., 30.)), planes=iter(dc.PLANES), fresh_a=True)
     assert scan["observations"][0] is scan["observations"][2]
     assert all(obs.planes == dc.PLANES for obs in scan["observations"])
     assert scan["voltages_v"] == (30., 60., 30., 30.)

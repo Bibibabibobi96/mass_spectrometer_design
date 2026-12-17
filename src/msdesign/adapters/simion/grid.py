@@ -10,7 +10,10 @@ import numpy as np
 from ...fields.drive import Channel, DriveTable
 from ...geometry.electrodes import grid_members, members
 from ...geometry.solids import bore, inside, local_xyz
+from ...native.operation import Files, Operation
 from ...physics.quantities import immutable, real64, vector
+from ..desktop import EXCLUSIVE_PROCESSES
+from .evidence import observe
 from .geometry import StlProjection, group_numbers, owner_map
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
@@ -234,13 +237,13 @@ def verify_geometry(path, projection):
     return result
 
 
-def convert_geometry(run, projection):
+def convert_geometry(run, projection, *, executable):
     """Convert generated GEM without Refine or Fly. Validate before publication."""
     from hashlib import sha256
 
-    binary = _absolute(run.simion)
+    binary = _absolute(executable)
     gem, _, shape, _ = _array_spec(projection)
-    key = sha256((run.fingerprint(binary)+gem).encode("ascii")).hexdigest()
+    key = sha256((run.inputs.identify(binary)+gem).encode("ascii")).hexdigest()
 
     def prepare(work):
         if isinstance(projection, StlProjection):
@@ -249,6 +252,12 @@ def convert_geometry(run, projection):
         _write(path,gem)
         return [binary,"--nogui","--noprompt","gem2pa",path,work/"geometry.pa#"]
 
-    return run.native("prepare", "grid-gem/"+key, prepare,
-                      validate=lambda work: verify_geometry(work/"geometry.pa#", projection),
-                      space={run.root: 56 + 8*prod(shape) + len(gem)})
+    def collect(work):
+        verify_geometry(work/"geometry.pa#", projection)
+        names = ("geometry.gem", "geometry.pa#")
+        return Files(names + (("geometry.pa-surf",) if "surface=fractional" in gem else ()))
+
+    return run.native(Operation(method="simion.gem2pa.v1", kind="prepare", key=key, prepare=prepare,
+                                observe=lambda work, code: observe(work, code, action="gem2pa"),
+                                collect=collect, exclusive=EXCLUSIVE_PROCESSES,
+                                peak_bytes=56 + 8*prod(shape) + len(gem)))

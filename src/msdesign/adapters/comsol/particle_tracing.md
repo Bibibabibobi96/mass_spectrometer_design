@@ -5,7 +5,7 @@
 [终态入口](terminal.py) 面向三维带电粒子、同刻释放、固定母群和不复用槽位的单时间解。输入 MPH 的释放、粒子属性、作用域、力、壁面与研究必须已明确。按出生行提供真实 `pidx`、实验时钟原点与壁面表，禁止按数组长度推配。实际原生编号由粒子求值返回，限正整数且小于 2⁵³，仓库 ID 始终保持 int64。
 
 1. 以 `compiled_class(..., "TerminalRun")` 取得[原生入口](TerminalRun.java)。`WallBinding.electrode` 从本模型经核对的几何选择取具体实体边界。独立壁面或出口明确给出节点、面号、处理动作、类别与目标。不同节点不得重复认领同一面。只有明确的吸收模型可声明 `absorbing=True`。
-2. `terminal_request(..., operation=op, ...)` 返回 `key, prepare, validate`，由调度者调用 `run.native(op, key, prepare, validate=validate)`。只有 `solve` 打开原生状态记录并写入证据节点，保存 `particles.mph`。打开模型，按粒子属性、释放节点、研究时间、粒子数据集、带序号与实例名的 Wall 逐项核对。`read` 只读已存解，检查启用状态、实体选择、动作和表达式。只存了状态时用空壁面表，禁止按相邻位置补判。
+2. `request = terminal_request(run.inputs, bin_dir, bytecode, version, input_model, source, operation=op, ...)` 绑定动作、壁面与母群。由调度者调用 `run.native(request)`。只有 `solve` 打开原生状态记录并写入证据节点，保存 `particles.mph`。打开模型，按粒子属性、释放节点、研究时间、粒子数据集、带序号与实例名的 Wall 逐项核对。`read` 只读已存解，检查启用状态、实体选择、动作和表达式。只存了状态时用空壁面表，禁止按相邻位置补判。
 3. 离线 `read_terminal(path, source, native_ids=..., epoch_s=..., walls=...)` 读取 `terminal.json`。[Particle 求值](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_results.52.119.html) 的首末帧按编号配对，核对出生位置、速度、质量和电荷数。输出只含终态，不能声称轨迹或穿面完整。
 
 [状态量](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.02.html) `fs` 是最终状态，不能用作逐帧历史。活动粒子取末帧。冻结可保留非零速度，黏附位置可能随壁移动，不能把末帧贴回碰壁时刻。反射事件单列，出口按模型指定。参见[壁面作用](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.38.html)。
@@ -21,13 +21,17 @@
 
 ## 从已有解读什么
 
-[粒子提取](particle_tracing.py)通过 [ModelRun.java](ModelRun.java) 读出指定数据，`read_particles` 逐行校验。先定位 Study、解、数据集和存储时刻，再核释放槽位、原 ID 证据和单位。旧 V2 曾接受 NaN 或键冲突。实际核对时分别检查有限值、唯一粒子时刻键、时序与覆盖。缺失末态需区分壁面、离域、提前停止和求解失败。不可删掉短轨迹后重新计算到达分母。
+[粒子提取](particle_tracing.py)通过 [ParticleRun.java](ParticleRun.java) 读出指定数据，`read_particles` 逐行校验。先定位 Study、解、数据集和存储时刻，再核释放槽位、原 ID 证据和单位。旧 V2 曾接受 NaN 或键冲突。实际核对时分别检查有限值、唯一粒子时刻键、时序与覆盖。缺失末态需区分壁面、离域、提前停止和求解失败。不可删掉短轨迹后重新计算到达分母。
 
-旧快照入口的 Java 输出编号是槽位加一。编号文本直接按非负 int64 读入，禁止经过浮点。编号列的 `NaN` 表示身份未知，不能据此关联原粒子。跨软件逐粒子比较仍需当次槽位与原母群的对应依据。
+普通分窗提取用 `stored_blocks=False`。沿指定 Particle 数据集读取 `pidx`、三轴位置和速度，摘要 `id_basis=pidx`。含壁面辅助量和累加器时，不能假定三个坐标在解向量中相邻。窗口保留上一窗末帧，按行核对后去重。
+
+仅在已独立核实 6.4 固定释放的专用布局时显式用 `stored_blocks=True`。窗口须等于原生块长，校验连续三维坐标布局，并用原生 API 核对每块首尾。该路径输出 `id_basis=release_slot`，编号是槽位加一。旧快照没有 `id_basis` 时沿用其原有槽位证据。编号文本直接按非负 int64 读入，禁止经过浮点。编号列的 `NaN` 表示身份未知，不能据此关联原粒子。跨软件逐粒子比较仍需当次槽位与原母群的对应依据。
 
 只需逐粒子末状态时，`read_particle_ends(path, source, native_ids=按出生行排列的原生编号, epoch_s=软件零点的实验时刻)` 一次遍历已提取的样本，不打开 MPH。先独立确认编号映射，禁止按数组长度推配。每个粒子保留最后一个位置和速度均有限的样本。出生后应有的存储帧缺行、身份不明而无法对应或状态非有限，都使该粒子的记录不完整。中途缺测后重新出现也不恢复完整性。存储帧本身不能证明停止时刻、停止原因、损失或末帧仍存活。
 
 - **Java 粒子提取**　100 个固定释放槽位、163970 个存储时刻，共 16397000 行。初态和时间网格一致，入射外推时间差小于 4.5×10⁻¹⁹ s，横向差小于 1.1×10⁻¹⁴ m，末端差小于 9.5×10⁻¹³ m。交换中间帧的 x 可通过端点比较，故未证明全程粒子身份。外推时间不等同于夹住平面的真实穿面时间。
+
+**七粒子六壁面复核。** 含辅助量的模型曾因强求连续三坐标读取失败，退出码仍为零。未见完成标记的试次未发布。改用 Particle 数据集后，按每窗 5 个时刻读取 17 个时刻，去重后得到 119 条样本。与独立终态读回对照了首末帧，原生粒子 6 末帧仍有编号而六维状态缺失，消失壁面依据来自累加器。该例未重验旧大模型的专用分块读取。
 
 若要比较中间轨迹，另需逐帧身份和状态对照。将两个 ID 的中间 x 互换、保持两端不变，是端点证据能力的最小反例。
 

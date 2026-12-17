@@ -9,8 +9,8 @@ from functools import partial
 from pathlib import Path
 
 from ...fields.plates import Plate
-from ...store.assets import asset, fingerprint
-from .batch import Batch, _batch, _info, _run_model
+from ...store.assets import verify_copy
+from .batch import Batch, _batch, _info, _observe, _run_model, _settings
 
 
 def plate_run(
@@ -22,12 +22,12 @@ def plate_run(
     mesh_level: int | None = None,
     input_model: Path | str | None = None,
     input_identity: str | None = None,
-    fingerprint_model=None,
+    inputs=None,
 ) -> Batch:
     """mesh_level 构建并求解一次，input_model 在独立路径重开既有解。"""
     settings = _plate_settings(plate, mesh_level, input_model)
-    return _batch(bin_dir, bytecode, work, settings=settings, result="plate.csv", input_model=input_model,
-                  input_identity=input_identity, fingerprint_model=fingerprint_model)
+    return _batch(bin_dir, bytecode, work, settings=settings, input_model=input_model,
+                  input_identity=input_identity, inputs=inputs)
 
 
 def _plate_settings(plate, mesh_level, input_model):
@@ -50,7 +50,7 @@ def _plate_settings(plate, mesh_level, input_model):
     return settings
 
 
-def sample_plate(run, bin_dir, cache, version, *, plate, mesh_level=None, input_model=None, space_bytes=None):
+def sample_plate(run, bin_dir, version, *, plate, mesh_level=None, input_model=None, space_bytes=None):
     """Return the published attempt and its native mesh and samples, without assigning tolerances."""
     if type(plate) is not Plate:
         raise ValueError("须指定用于读回核对的平板")
@@ -62,10 +62,9 @@ def sample_plate(run, bin_dir, cache, version, *, plate, mesh_level=None, input_
             raise ValueError("原生网格等级与请求不符")
         return data
 
-    return _run_model(run, bin_dir, cache, version, kind="solve" if input_model is None else "read",
-                      operation=settings["operation"], parameters={**asdict(plate), "mesh_level": mesh_level},
-                      build=partial(_batch, settings=settings, result="plate.csv"), readback=readback,
-                      input_model=input_model, space_bytes=space_bytes)
+    return _run_model(run, bin_dir, version, operation=settings["operation"], parameters={**asdict(plate), "mesh_level": mesh_level},
+                      build=partial(_batch, settings=settings), readback=readback,
+                      input_model=input_model, space_bytes=space_bytes, source_name="PlateRun")
 
 
 def _rows(path: Path | str) -> tuple[tuple[float, ...], ...]:
@@ -121,13 +120,9 @@ def read_plate_pair(solve, reopen, plate):
     if solve == reopen:
         raise ValueError("求解与重开须为不同试次")
     for directory, starts, mode in ((solve, 1, "plate-solve"), (reopen, 0, "plate-read")):
-        trace = (directory / "process.log").read_text().splitlines()
-        lines = (directory / "input.properties").read_text().splitlines()
-        settings = dict(line.split("=", 1) for line in lines)
-        if (len(settings) != len(lines) or settings.get("operation") != mode
-                or trace.count("MSDESIGN_COMSOL_SOLVE_START") != starts
-                or trace.count("MSDESIGN_COMSOL_COMPLETE") != 1
-                or sum(line.startswith("MSDESIGN_COMSOL_LOAD_NS=") for line in trace) != 1-starts):
+        settings = _settings(directory, mode)
+        proof = _observe(directory, 0, operation=mode)
+        if not proof.complete or proof.starts != starts:
             raise ValueError(f"COMSOL 操作或启动证据不符 {directory}")
         if (directory / "batch.log").read_text().count("<---- Stationary Solver") != starts:
             raise ValueError(f"稳态求解次数不符 {directory}")
@@ -137,19 +132,8 @@ def read_plate_pair(solve, reopen, plate):
                 if name in settings and float(settings[name]) != value:
                     raise ValueError(f"平板输入与指定工况不符 {name}")
 
-    receipt = settings.get("input_identity")
-    if receipt and receipt.startswith("managed:"):
-        if solve.parent != reopen.parent:
-            raise ValueError("受管求解与重开须属于同一批次")
-        asset(solve.parent, solve.name, kind="solve")
-        asset(reopen.parent, reopen.name, kind="read")
-        model = f"managed:{solve.name}/plate.mph"
-    else:
-        model = fingerprint(solve / "plate.mph")
-        if receipt is None:
-            receipt = fingerprint(reopen / "input.mph")
-    if receipt != model:
-        raise ValueError("The cold-read input is not the solved model.")
+    model = verify_copy(solve/"plate.mph", reopen/"input.mph", settings.get("input_identity"),
+                        producer="solve", consumer="read")
     if any((solve / name).read_bytes() != (reopen / name).read_bytes()
            for name in ("plate.csv", "plate-info.csv")):
         raise ValueError("重开采样或网格与求解结果不符")

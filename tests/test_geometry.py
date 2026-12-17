@@ -181,7 +181,8 @@ def test_direct_geometry_and_field_have_no_dependency_on_instrument_packages(tmp
     import sys
     program = """
 import sys
-for package in ('msdesign.components', 'msdesign.assemblies', 'research', 'cadquery', 'msdesign.adapters.cadquery'):
+for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.execution',
+                'msdesign.compute', 'research', 'cadquery', 'msdesign.adapters.cadquery'):
     sys.modules[package] = None
 from msdesign.fields.drive import DriveTable, PulseDrive, StaticDrive
 from msdesign.fields.response import GridDomain, ResponseBasis

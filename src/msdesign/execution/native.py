@@ -1,47 +1,61 @@
 """串行原生调用。失败和状态不明均保留原工作目录。"""
-from pathlib import Path
-from time import perf_counter
-import json
-import shutil
 import os
+from pathlib import Path
+import shutil
 import subprocess
-from ..store.index import initialize, read_index, reserve, transaction
-from ..store.assets import asset, publish, fingerprint, identity
+from time import perf_counter
+
+from ..native.operation import Evidence, Files, Operation
+from ..store.assets import Inputs, asset, publish, seal
+from ..store.index import attempt, initialize, reserve, update_attempt
 
 
-def check_idle():
-    if os.name == 'nt':
-        tasks = subprocess.check_output(['tasklist','/fo','csv','/nh'],creationflags=subprocess.CREATE_NO_WINDOW)
+def check_idle(prefixes):
+    if prefixes and os.name == "nt":
+        names = tuple(b'"' + name.lower().encode("ascii") for name in prefixes)
+        tasks = subprocess.check_output(["tasklist", "/fo", "csv", "/nh"],
+                                        creationflags=subprocess.CREATE_NO_WINDOW)
         for line in tasks.lower().splitlines():
-            if line.startswith((b'"simion', b'"comsol')):
+            if line.startswith(names):
                 raise RuntimeError(f"原生程序占用，旧研究优先 {line[:55]!r}")
 
 
-def _outcome(work, kind, code):
-    # 只读主进程 stdout，避免 batch.log 转发的同一记录重复计费。
-    log = (work/"process.log").read_bytes().splitlines()
-    solves = log.count(b"MSDESIGN_COMSOL_SOLVE_START")
-    marker = work/"fly_started"
-    started = marker.is_file() and marker.read_bytes()==b"started\n"
-    flies = max(int(started),log.count(b"MSDESIGN_FLY_STARTED"))
-    if (solves and kind!="solve") or (flies and kind!="fly") or solves+flies>1:
-        return "unknown",max(1,solves+flies)
-    if kind=="fly":
-        if not started:
-            if (code and not flies and not marker.exists() and not (work/"trajectory.csv").exists()
-                    and any(line.startswith(b"lua: IOB file loading failed:") for line in log)):
-                return "failed", 0
-            return "unknown",1
-        end = work/"fly_completed"
-        raw = work/"trajectory.csv"
-        if not (end.is_file() and end.read_bytes()==b"completed\n" and raw.is_file() and raw.stat().st_size):
-            return "failed",1
-    if kind=="solve":
-        if not solves:
-            return "unknown",1
-        if b"MSDESIGN_COMSOL_COMPLETE" not in log[log.index(b"MSDESIGN_COMSOL_SOLVE_START")+1:]:
-            return "failed",1
-    return ("failed" if code else "finished"),solves+flies
+def _admit(kind, *, busy, failed, grant, spent):
+    if busy:
+        raise RuntimeError("存在在途或待核试次，请先核对原生证据")
+    if failed:
+        raise RuntimeError("存在失败试次，核查后方可显式重试")
+    if kind not in ("fly", "solve"):
+        return 0
+    if grant is None:
+        raise PermissionError("此工作根没有本批原生额度")
+    if grant[kind] is not None and spent >= grant[kind]:
+        raise RuntimeError(f"{kind} 额度用尽")
+    return 1
+
+
+def _outcome(op, work, code):
+    proof = op.observe(work, code)
+    if not isinstance(proof, Evidence):
+        raise TypeError("缺少原生凭据")
+    expected = op.kind if op.kind in ("solve", "fly") else None
+    meter = proof.meter or expected
+    count = proof.starts if proof.meter or not expected else None
+    if count is None or count > 1 or meter != expected:
+        state = "unknown"
+    elif code or not proof.complete or (expected and not count):
+        state = "failed"
+    else:
+        state = "finished"
+    return state, dict(starts=count, charged_kind=meter, charge=1 if count is None else count,
+                       completed=int(proof.complete))
+
+
+def _collect(op, work):
+    files = op.collect(work)
+    if not isinstance(files, Files):
+        raise TypeError("缺少原生产物声明")
+    return seal(work, files.products, files.copies)
 
 
 def space_preview(space, *, reserved=None, keep_free=None):
@@ -67,142 +81,95 @@ def space_preview(space, *, reserved=None, keep_free=None):
 
 
 class Run:
-    def __init__(self, root, *, simion=None, limits=None, reserved=None, keep_free=None):
+    def __init__(self, root, *, limits=None, reserved=None, keep_free=None):
+        if limits is not None and (set(limits) != {"fly", "solve"} or any(
+                n is not None and (type(n) is not int or n < 0) for n in limits.values())):
+            raise ValueError("须逐项明确本批额度，非负整数或已授权的不限次 None")
         self.root = Path(root).resolve()
-        self.simion = Path(simion) if simion else None
         initialize(self.root, limits)
-
+        self.inputs = Inputs(self.root)
         self.reserved, self.keep_free = reserved, keep_free
-        with read_index(self.root) as db:
-            self._frozen = {}
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='frozen_inputs'").fetchone():
-                self._frozen = {Path(p): (digest, json.loads(stamp)) for p, digest, stamp
-                                in db.execute("SELECT path,digest,stamp FROM frozen_inputs")}
-
-    def bind_snapshot(self, expected):
-        """显式接收已冻结的外部原件与独立 SHA-256。只在首次交接逐个确认。"""
-        for file, digest in expected.items():
-            path = Path(file).resolve(strict=True)
-            stamp = identity(path)
-            if path in self._frozen:
-                if self._frozen[path] != (digest.lower(), stamp):
-                    raise ValueError(f"冻结输入已变更 {path}")
-                continue
-            if fingerprint(path) != digest.lower() or identity(path) != stamp:
-                raise ValueError(f"原件与交接摘要不符 {path}")
-            with transaction(self.root) as db:
-                db.execute("CREATE TABLE IF NOT EXISTS frozen_inputs(path TEXT PRIMARY KEY,digest TEXT,stamp TEXT)")
-                db.execute("INSERT INTO frozen_inputs VALUES(?,?,?)", (str(path), digest.lower(), json.dumps(stamp)))
-            self._frozen[path] = (digest.lower(), stamp)
-
-    def fingerprint(self, file):
-        path = Path(file).resolve(strict=True)
-        if path in self._frozen:
-            digest, stamp = self._frozen[path]
-            if identity(path) != stamp:
-                raise ValueError(f"冻结输入已变更 {path}")
-            return digest
-        if path.parent.parent == self.root:
-            ident = path.parent.name
-            with read_index(self.root) as db:
-                row = db.execute("SELECT products,status FROM attempts WHERE id=?", (ident,)).fetchone()
-            if row:
-                if row["status"] != "published" or not row["products"]:
-                    raise ValueError(f"代次未发布或未绑定 {ident}")
-                if json.loads(row["products"]).get(path.name) != identity(path):
-                    raise ValueError(f"原始结果已变更或角色不符 {path}")
-                return f"managed:{ident}/{path.name}"
-        return fingerprint(path)
 
     def check_space(self, space):
         for volume in space_preview(space, reserved=self.reserved, keep_free=self.keep_free):
             if volume["shortfall"]:
                 raise OSError(f"可用空间不足 {volume}")
 
-    def native(self, kind, key, prepare, *, fresh=False, upstream=None, validate=None,
-               on_reserve=None, space=None):
-        ident, status = reserve(self.root, kind, key, fresh, upstream, on_reserve)
+    def native(self, op: Operation, *, fresh=False, upstream=None, on_reserve=None, space=None):
+        if not isinstance(op, Operation) or type(fresh) is not bool:
+            raise TypeError("需要完整原生请求和明确的独立重算选择")
+        ident, status = reserve(self.root, op.method, op.kind, op.key, upstream,
+                                fresh=fresh, admit=_admit, bind=on_reserve)
         if status == "published":
             return asset(self.root, ident)
         if status == "finished":
             return publish(self.root, ident)
         work = self.root / ("tmp-"+ident)
         start = perf_counter()
+        proc = None
         try:
-            if space:
-                self.check_space(space)
+            required = dict(space or {})
+            required[work] = required.get(work, 0) + op.peak_bytes
+            self.check_space(required)
             work.mkdir()
-            argv = list(map(str,prepare(work)))
-            settings = work/"input.properties"
-            if settings.exists():
-                operation = next((line for line in settings.read_text(encoding="ascii").splitlines()
-                                  if line.startswith("operation=")), "")
-                if operation and operation.endswith("-solve") != (kind=="solve"):
-                    raise ValueError("模型动作与预留类型不符")
-            check_idle()
-            with transaction(self.root) as db:
-                db.execute("UPDATE attempts SET command=?,prepare_s=?,status='running' WHERE id=?",
-                           (subprocess.list2cmdline(argv),perf_counter()-start,ident))
+            argv = list(map(str, op.prepare(work)))
+            check_idle(op.exclusive)
+            update_attempt(self.root, ident, status, "running", command=subprocess.list2cmdline(argv),
+                           prepare_s=perf_counter()-start)
+            status = "running"
             t = perf_counter()
-            with (work / "process.log").open("wb") as stream:
-                proc = subprocess.Popen(argv,cwd=work,stdout=stream,stderr=subprocess.STDOUT,
-                    creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+            with (work / "process.log").open("xb") as stream:
+                proc = subprocess.Popen(argv, cwd=work, stdout=stream, stderr=subprocess.STDOUT,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            update_attempt(self.root, ident, status, status, pid=proc.pid)
+            code = proc.wait()
         except Exception:
-            with transaction(self.root) as db:
-                db.execute("UPDATE attempts SET status='not_started',charge=0 WHERE id=?", (ident,))
+            if proc is None:
+                update_attempt(self.root, ident, status, "not_started", charge=0)
             raise
-        with transaction(self.root) as db:
-            db.execute("UPDATE attempts SET pid=? WHERE id=?", (proc.pid,ident))
-        code = proc.wait()
-        elapsed = perf_counter()-t
-        state, cost = _outcome(work,kind,code)
-        if state == 'finished' and validate:
+        timing = dict(exit_code=code, process_s=perf_counter()-t)
+        try:
+            state, facts = _outcome(op, work, code)
+        except Exception:
+            update_attempt(self.root, ident, status, "unknown", **timing)
+            raise
+        if state == "finished":
             try:
-                validate(work)
+                facts.update(_collect(op, work))
             except Exception:
-                state = 'failed'
+                update_attempt(self.root, ident, status, "failed", **timing, **facts)
                 raise
-            finally:
-                self._record(ident,state,cost,code,elapsed)
-        else:
-            self._record(ident,state,cost,code,elapsed)
-        if state != 'finished':
+        update_attempt(self.root, ident, status, state, **timing, **facts)
+        if state != "finished":
             raise RuntimeError(f"{state} {code} {work}")
-        return publish(self.root,ident)
+        return publish(self.root, ident)
 
-    def _record(self, ident, state, cost, code, elapsed):
-        with transaction(self.root) as db:
-            db.execute("UPDATE attempts SET status=?,charge=?,exit_code=?,process_s=? WHERE id=?",
-                       (state,cost,code,elapsed,ident))
-
-    def reconcile(self, ident, *, started, evidence, complete=False, validate=None):
-        """人工核查日志和进程后补登。没有完成依据不得补发。"""
-        if not evidence.strip() or (complete and not started):
+    def reconcile(self, ident, op: Operation, *, started, evidence, complete=False, upstream=None):
+        """人工核查进程与原生证据后补登。复用同一请求的判据，永不启动进程。"""
+        row = attempt(self.root, ident)
+        if (row["status"] not in ("running", "reserved", "failed", "unknown")
+                or (row["method"], row["kind"], row["key"], row["upstream"])
+                != (op.method, op.kind, op.key, upstream)):
+            raise ValueError("试次或原生请求不匹配")
+        if type(started) is not bool or type(complete) is not bool or not evidence.strip() or (complete and not started):
             raise ValueError("需要原生证据")
-        with transaction(self.root) as db:
-            row = db.execute("SELECT * FROM attempts WHERE id=?", (ident,)).fetchone()
-        if not row or row["status"] not in ("running","reserved","failed","unknown"):
-            raise ValueError(ident)
-        work = self.root/("tmp-"+ident)
-        kind = row["kind"]
-        state = "failed" if started else "not_started"
-        cost = int(started and kind in ("solve","fly"))
-        if (work/"process.log").exists():
-            observed, n = _outcome(work,kind,row["exit_code"])
-            if n>cost or (started and observed=="unknown"):
-                raise ValueError("启动证据冲突，保留原始试次待核")
-            if complete:
-                if observed!="finished" or (kind!="fly" and validate is None):
-                    raise ValueError("缺少完成依据或结果校验")
-                if validate:
-                    validate(work)
-                state="finished"
-        elif complete or (not started and (work/"fly_started").exists()):
-            raise ValueError("无法核实原生结果")
-        with transaction(self.root) as db:
-            changed = db.execute("UPDATE attempts SET status=?,charge=?,evidence=? WHERE id=? AND status=?",
-                                 (state,cost,evidence,ident,row["status"]))
-            if changed.rowcount!=1:
-                raise ValueError("试次状态已改变")
+        work = self.root / ("tmp-"+ident)
+        state, facts = _outcome(op, work, row["exit_code"])
+        if ((row["starts"] or 0) > (facts["starts"] or 0)
+                or row["charged_kind"] and row["charged_kind"] != facts["charged_kind"]
+                or row["completed"] and not facts["completed"]
+                or started and facts["charged_kind"] and facts["starts"] == 0
+                or not started and (facts["starts"] or facts["completed"])):
+            raise ValueError("启动证据冲突，保留原始试次待核")
         if complete:
-            return publish(self.root,ident)
+            if (state != "finished" or not (work/"process.log").is_file()
+                    or row["status"] in ("failed", "reserved") or row["products"]):
+                raise ValueError("缺少完成依据或结果校验")
+            facts.update(_collect(op, work))
+        else:
+            state = "failed" if started else "not_started"
+            if not started:
+                facts.update(charge=0, starts=0)
+        update_attempt(self.root, ident, row["status"], state, evidence=evidence, **facts)
+        if complete:
+            return publish(self.root, ident)

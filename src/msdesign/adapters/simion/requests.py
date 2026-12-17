@@ -3,19 +3,22 @@
 import json
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
+from functools import partial
 from hashlib import sha256
 from importlib.resources import files
 from math import ceil, prod
 from pathlib import Path
-from shutil import copyfile
 from types import MappingProxyType
 
 import numpy as np
 
 from ...fields.drive import RFDrive
+from ...native.operation import Files, Operation
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
-from ...store.assets import fingerprint, identity
+from ...store.assets import fingerprint, identity, stage_copy
+from ..desktop import EXCLUSIVE_PROCESSES
+from .evidence import observe
 from .geometry import numbered_voltages
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write
 
@@ -60,10 +63,10 @@ def programs(regional=False):
     return {name:sha256(files(__package__).joinpath(name).read_bytes()).hexdigest() for name in names}
 
 
-def sweep_inputs(run, seed_iob, field, *, executable_identity):
+def sweep_inputs(inputs, seed_iob, field, *, executable, executable_identity):
     """Bind the fixed inputs once for a scan on one published response."""
-    return dict(seed_iob=seed_iob, carrier_pa=field, executable_identity=executable_identity,
-                dependencies=native_inputs(seed_iob, field, identify=run.fingerprint),
+    return dict(seed_iob=seed_iob, carrier_pa=field, executable=executable, executable_identity=executable_identity,
+                dependencies=native_inputs(seed_iob, field, identify=inputs.identify),
                 program_ids=programs())
 
 
@@ -238,10 +241,10 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
             labels = carrier.with_suffix(".pa#")
             evidence.update(owners=meta["owners"], labels=labels.as_posix(), stamp=identity(labels))
     for part in family:
-        copyfile(part, working_pa.with_suffix(part.suffix))
+        stage_copy(part, working_pa.with_suffix(part.suffix))
     sidecar = carrier.with_suffix(".pa-surf")
     if sidecar.exists():
-        copyfile(sidecar, working_pa.with_suffix(".pa-surf"))
+        stage_copy(sidecar, working_pa.with_suffix(".pa-surf"))
     cfg = dict(paths, seed=seed.as_posix(), domains=[domain], rf=rf is not None,
                probes=probes, regional=regional)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
@@ -262,27 +265,32 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
     return _command(executable, work, "launch.lua", "config.lua")
 
 
-def basis_request(run, gem, voltages, convergence, *, executable_identity=None):
-    executable = _absolute(run.simion)
+def basis_request(inputs, gem, voltages, convergence, *, executable, namespace, executable_identity=None):
+    executable = _absolute(executable)
     if isinstance(gem, tuple):
         gem = gem[0], dict(gem[1])
     voltages = dict(voltages)
 
     def materialize(work):
-        # Numbered PA#, PA0 and one response for every group.
-        text = gem[0] if isinstance(gem, tuple) else gem.gem
-        dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
-        run.check_space({work: (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)})
         return prepare_command(executable, work, gem, electrode_voltages=voltages, convergence=convergence)
     key = preparation_key(executable, gem, voltages, convergence,
-                          identify=run.fingerprint if executable_identity is None else lambda _: executable_identity)
-    return key, materialize, "field.pa0"
+                          identify=inputs.identify if executable_identity is None else lambda _: executable_identity)
+    text = gem[0] if isinstance(gem, tuple) else gem.gem
+    dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
+    size = (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)
+    names = ("process.log", "geometry.gem", "field.json", "field.pa#", *(f"field.pa{i}" for i in range(len(voltages)+1)))
+    if "surface=fractional" in text:
+        names += ("field.pa-surf",)
+    return Operation(method="simion.refine.v2", kind="prepare", key=f"{namespace}/{key}",
+                     prepare=materialize, observe=partial(observe, action="refine"),
+                     collect=lambda _: Files(names), peak_bytes=size,
+                     exclusive=EXCLUSIVE_PROCESSES), "field.pa0"
 
 
-def flight_request(run, source, *, namespace, regions=(), dependencies=None,
+def flight_request(inputs, source, *, executable, namespace, regions=(), dependencies=None,
                    executable_identity=None, program_ids=None, **options):
     """Freeze mutable wire values once for both the key and the command."""
-    executable = _absolute(run.simion)
+    executable = _absolute(executable)
     regions, options = deepcopy((regions, options))
     if not len(source.particle_id):
         raise ValueError("原生 Fly 须有至少一个母粒子")
@@ -295,17 +303,36 @@ def flight_request(run, source, *, namespace, regions=(), dependencies=None,
     integer(options.get("quality", 8))
     _probes(options.get("probes_m", ()))
     key = flight_key(executable, source=source, regions=regions, dependencies=dependencies,
-                     identify=run.fingerprint, executable_identity=executable_identity,
+                     identify=inputs.identify, executable_identity=executable_identity,
                      program_ids=program_ids, **options)
+
+    carrier = Path(options["carrier_pa"])
+    family = _family(carrier)
+    sidecar = carrier.with_suffix(".pa-surf")
+    if sidecar.exists():
+        family += (sidecar,)
+    copied = tuple("carrier"+p.suffix for p in family)
+    sizes = {p: identity(p) for p in family}
+    copies = sum(stamp[2] for stamp in sizes.values())
+    copies += sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
+    samples = len(source.particle_id) * (2 + ceil(options["duration_s"]/options["max_step_s"]))
+    peak = copies + 256*(samples + len(options.get("probes_m", ())))
+
     def materialize(work):
-        carrier = Path(options["carrier_pa"])
-        sidecar = carrier.with_suffix(".pa-surf")
-        copies = sum(part.stat().st_size for part in _family(carrier))
-        if sidecar.exists():
-            copies += sidecar.stat().st_size
-        copies += sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
-        # Estimate using the requested step. Extra adaptive steps need a caller reserve.
-        samples = len(source.particle_id) * (2 + ceil(options["duration_s"]/options["max_step_s"]))
-        run.check_space({work: copies + 256*(samples + len(options.get("probes_m", ())))})
+        if any(identity(p) != stamp for p, stamp in sizes.items()):
+            raise ValueError("Fly 载体在准备期间已变更")
         return flight_command(executable, work, source=source, regions=regions, **options)
-    return f"{namespace}/{key}", materialize
+
+    def collect(work):
+        names = ("process.log", "fly_started", "fly_completed", "trajectory.csv", "terminal.json", "field_samples.csv",
+                 "config.lua", "run.iob", "run.fly2", "run.lua")
+        # A regional response is saved only when a particle actually enters its window.
+        adjusted = tuple(f"region{i}.pa0" for i, r in enumerate(regions, 1)
+                         if "volts" in r and (work/f"region{i}.pa0").is_file())
+        if regions:
+            names += ("regions.lua", "regional.lua")
+        return Files(names + copied + adjusted, copied + adjusted)
+
+    return Operation(method="simion.fly.v2", kind="fly", key=f"{namespace}/{key}",
+                     prepare=materialize, observe=partial(observe, action="fly"), collect=collect,
+                     peak_bytes=peak, exclusive=EXCLUSIVE_PROCESSES)

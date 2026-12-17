@@ -18,8 +18,10 @@ class Flight:
 
 
 def prepare_basis(gem, voltages, *, solver, run, convergence, namespace, space=None, **options):
-    key, prepare, name = solver.basis_request(run, gem, voltages, convergence, **options)
-    work = run.native("prepare", f"{namespace}/{key}", prepare, space=space)
+    op, name = solver.basis_request(run.inputs, gem, voltages, convergence, namespace=namespace, **options)
+    if op.kind != "prepare":
+        raise ValueError("场准备请求与动作不符")
+    work = run.native(op, space=space)
     return work / name
 
 
@@ -28,8 +30,10 @@ def trace(source, *, run, tracer, planes, namespace, fresh=False, upstream=None,
     """Only passive observation planes belong here. They cannot change native motion."""
     fresh, with_tracks = boolean(fresh), boolean(with_tracks)
     planes = recording_planes(planes)
-    key, prepare = tracer.flight_request(run, source, namespace=namespace, **options)
-    work = run.native("fly", key, prepare, fresh=fresh, upstream=upstream, space=space)
+    op = tracer.flight_request(run.inputs, source, namespace=namespace, **options)
+    if op.kind != "fly":
+        raise ValueError("粒子追踪请求与动作不符")
+    work = run.native(op, fresh=fresh, upstream=upstream, space=space)
     tracks = tracer.read_trajectories(work, source) if with_tracks else None
     obs = extract(work, source, planes, tracer=tracer, tracks=tracks)
     return Flight(work, obs, tracks)

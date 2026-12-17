@@ -35,8 +35,7 @@ def verify_plate(samples, plate):
 def audit_pair(solve, reopen, *, plate=REFERENCE_PLATE):
     model_identity, samples = read_plate_pair(solve, reopen, plate)
     original = verify_plate(samples, plate)
-    model_evidence = ("solved_model_identity" if model_identity.startswith("managed:") else "solved_model_sha256")
-    return {**asdict(original), model_evidence: model_identity,
+    return {**asdict(original), "solved_model_identity": model_identity,
             "solve_starts": 1, "cold_read_solve_starts": 0}
 
 

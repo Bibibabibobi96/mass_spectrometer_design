@@ -5,7 +5,7 @@ from pathlib import Path
 
 from ..store.assets import asset, published_asset
 from ..store.workpoints import (
-    bind_candidate, candidate_attempts, digest, find_point, point_chain, record_analysis, record_point, snapshot,
+    candidate_binding, candidate_attempts, digest, find_point, point_chain, record_analysis, record_point, snapshot,
 )
 
 STAGES = ("oa_focus","mirror","drift_period","first_prism","second_prism","stripe_focus","detector_measurement")
@@ -77,7 +77,7 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
     if end < start-int(parent is not None) or (start_from and end < start):
         raise ValueError("阶段窗口倒置")
     checked = set()
-    identify = run.fingerprint if identify is None else identify
+    identify = run.inputs.identify if identify is None else identify
     if parent and end>=start:
         _check_prerequisite(run,chain[-1:] if offline else chain,checked,identify=identify,
                             verify_inputs=not offline)
@@ -168,9 +168,7 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
         if blocked_admission:
             return replace(decision, action="stop", reason="previous_admission_failed"), None
         native_request = request(pair)
-        flight_key = native_request[0]
-
-        def on_reserve(db, ident):
-            bind_candidate(db, search, flight_key, pair, ident)
-
-        run.native("fly", *native_request, upstream=upstream, on_reserve=on_reserve)
+        if native_request.kind != "fly":
+            raise ValueError("棱镜候选只接受追踪请求")
+        run.native(native_request, upstream=upstream,
+                   on_reserve=candidate_binding(search, native_request.key, pair))

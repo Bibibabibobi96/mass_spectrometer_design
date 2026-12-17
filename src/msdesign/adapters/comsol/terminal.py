@@ -2,6 +2,7 @@
 
 from base64 import b64encode
 from dataclasses import asdict, dataclass
+from functools import partial
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -15,7 +16,7 @@ from ...physics.species import ELEMENTARY_CHARGE_C
 from ...tracing.observations import Observation
 from ...tracing.terminal import (Attribution, BoundaryEvent, BoundaryKind, Loss, ParticleStatus,
                                  State, StopReason, TrackEnd, boundary_key)
-from .batch import _batch, batch_key
+from .batch import _batch, _model_request
 
 
 def _tag(value):
@@ -97,9 +98,10 @@ def _disappearances(cells, numbers, walls):
     return hits
 
 
-def terminal_request(run, bin_dir, bytecode, version, input_model, source, *, operation, native_ids,
-                     epoch_s, walls, component, physics_id, solution, dataset, study=None, step=None):
-    """Return a key and command for Run.native(operation, ...). Only solve instruments a model."""
+def terminal_request(inputs, bin_dir, bytecode, version, input_model, source, *, operation, native_ids,
+                     epoch_s, walls, component, physics_id, solution, dataset, study=None, step=None,
+                     space_bytes=None):
+    """Bind one explicit native operation. Only solve instruments a model."""
     walls = tuple(walls)
     numbers, binding = _binding(source, native_ids, epoch_s, walls)
     if operation not in ("solve", "read") or Path(bytecode).stem != "TerminalRun":
@@ -119,21 +121,9 @@ def terminal_request(run, bin_dir, bytecode, version, input_model, source, *, op
         label = f"{i}  {wall.kind.value}  {' / '.join(wall.target)}  {wall.action}"
         settings[f"label{i}"] = b64encode(label.encode()).decode()
         settings[f"wall{i}"] = ",".join((wall.tag, wall.action, *map(str, wall.faces)))
-    stamp = run.fingerprint(input_model)
-    key = batch_key(bin_dir, bytecode, version, settings["operation"], settings, input_identity=stamp)
-    result = "particles.mph" if operation == "solve" else "terminal.json"
-
-    def prepare(work):
-        return _batch(bin_dir, bytecode, work, settings=settings, result=result, input_model=input_model,
-                      input_identity=stamp, fingerprint_model=run.fingerprint).argv
-
-    def validate(work):
-        if not (work/result).is_file() or "MSDESIGN_COMSOL_COMPLETE" not in (
-                work/"process.log").read_text(errors="replace"):
-            raise ValueError("COMSOL 未完成终态请求")
-
-    return key, prepare, validate
-
+    return _model_request(inputs, bin_dir, bytecode, version, operation=settings["operation"],
+                          parameters=settings, build=partial(_batch, settings=settings),
+                          input_model=input_model, stamp=inputs.identify(input_model), space_bytes=space_bytes)
 
 
 _STATUS = {1: ParticleStatus.ACTIVE, 2: ParticleStatus.FROZEN, 3: ParticleStatus.STUCK,

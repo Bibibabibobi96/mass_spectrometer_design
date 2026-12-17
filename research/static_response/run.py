@@ -29,11 +29,11 @@ SAMPLE_POINTS_M = ((0.002, 0.002, 0.003), (0.001, 0.003, 0.007))
 PLANES = (ObservationPlane.axial("entrance", 0.002), ObservationPlane.axial("exit", 0.008))
 
 
-def prepare(run, *, namespace="static-aba", pitch_m=.00025, executable_identity=None):
+def prepare(run, *, executable, namespace="static-aba", pitch_m=.00025, executable_identity=None):
     """一套原生可调电极阵列供各扫描点独立调压。"""
     gem = plate_gem(pitch_m=pitch_m, width_m=WIDTH_M, gap_m=GAP_M, backing_m=.001)
     return prepare_basis(gem, {("plates", "lower"): 0., ("plates", "upper"): 0.},
-                         solver=simion, run=run, convergence=CONVERGENCE_V,
+                         solver=simion, run=run, executable=executable, convergence=CONVERGENCE_V,
                          namespace=f"{namespace}/plate", executable_identity=executable_identity)
 
 
@@ -64,7 +64,7 @@ def _against_reference(source, observation, path, voltage, duration_s=DURATION_S
                 terminal_counts=[row._asdict() for row in terminal_counts(observation)])
 
 
-def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
+def run_case(run, seed_iob, *, executable, namespace="static-aba", pitch_m=.00025,
              voltages_v=(40., 80., 40.), source=None, planes=PLANES,
              max_step_s=STEP_S, duration_s=DURATION_S, fresh_a=False,
              compare_grid=False, compare_reference=False):
@@ -80,15 +80,15 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
         raise ValueError("需要有限的电压")
     duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     started = perf_counter()
-    binary = run.fingerprint(run.simion)
-    basis = prepare(run, namespace=namespace, pitch_m=pitch_m, executable_identity=binary)
+    binary = run.inputs.identify(executable)
+    basis = prepare(run, executable=executable, namespace=namespace, pitch_m=pitch_m, executable_identity=binary)
     basis_elapsed = perf_counter()-started
     if source is None:
         source = ParticleRelease(species=ion(100., 1), particle_id=[17, 83],
                                   weight=[1., 3.], time_s=[0.35e-6, 0.65e-6],
                                   position_m=[[.002, .002, .001], [.001, .003, .0015]],
                                   velocity_m_s=[[0., 0., 1000.], [0., 0., 1100.]])
-    fixed = simion.sweep_inputs(run, seed_iob, basis, executable_identity=binary)
+    fixed = simion.sweep_inputs(run.inputs, seed_iob, basis, executable=executable, executable_identity=binary)
 
     @cache
     def measure(voltage, fresh):
@@ -107,7 +107,7 @@ def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,
         flight, check = measure(voltage, i == len(voltages))
         results.append((flight.work, flight.observation, perf_counter()-current))
         references.append(deepcopy(check))
-    changed = prepare(run, namespace=namespace, pitch_m=pitch_m/2, executable_identity=binary) if compare_grid else None
+    changed = prepare(run, executable=executable, namespace=namespace, pitch_m=pitch_m/2, executable_identity=binary) if compare_grid else None
     return dict(work=[str(row[0]) for row in results], wall_s=[row[2] for row in results],
                 source=source, voltages_v=scan_voltages, observations=[row[1] for row in results],
                 basis_prepare_wall_s=basis_elapsed, basis=str(basis),

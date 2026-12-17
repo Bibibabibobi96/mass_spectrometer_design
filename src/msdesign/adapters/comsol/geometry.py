@@ -189,21 +189,21 @@ def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, mea
     return settings, exterior
 
 
-def run_geometry(run, bin_dir, cache, version, *, geometry, ideal_grids=(), sources=None,
+def run_geometry(run, bin_dir, version, *, geometry, ideal_grids=(), sources=None,
                  placed_steps=None, measurements=None, sample_atol_m=None, input_model=None, space_bytes=None):
     from functools import partial
 
-    action = "prepare" if input_model is None else "read"
+    action = "build" if input_model is None else "read"
     projected = projection(geometry, ideal_grids=ideal_grids, sources=sources,
                            placed_steps=placed_steps, measurements=measurements, sample_atol_m=sample_atol_m)
-    return _run_model(run, bin_dir, cache, version, kind=action, operation=f"geometry-{action}",
+    return _run_model(run, bin_dir, version, operation=f"geometry-{action}",
                       parameters=projected[0], build=partial(geometry_batch, projected=projected),
-                      readback=lambda work: geometry_result(work, projected, reopened=input_model is not None),
+                      readback=lambda work: verify_geometry(work/"geometry.json", projected),
                       input_model=input_model, space_bytes=space_bytes, source_name="GeometryRun")
 
 
 def geometry_batch(bin_dir, bytecode, work, projected, *, input_model=None, input_identity=None,
-                 fingerprint_model=None):
+                 inputs=None):
     if input_model is None:
         values, _ = projected
         for key, value in values.items():
@@ -215,16 +215,8 @@ def geometry_batch(bin_dir, bytecode, work, projected, *, input_model=None, inpu
     else:
         settings = {k: v for k, v in projected[0].items() if k.endswith((".edge_check", ".vertices_m"))}
         settings["operation"] = "geometry-read"
-    return _batch(bin_dir, bytecode, work, settings=settings, result="geometry.json",
-                  input_model=input_model, input_identity=input_identity, fingerprint_model=fingerprint_model)
-
-
-def geometry_result(work, projected, *, reopened):
-    log = (work/"process.log").read_bytes().splitlines()
-    loads = sum(line.startswith(b"MSDESIGN_COMSOL_LOAD_NS=") for line in log)
-    if log.count(b"MSDESIGN_COMSOL_COMPLETE") != 1 or loads != int(reopened):
-        raise ValueError("COMSOL 几何完成或重开证据不符")
-    return verify_geometry(work/"geometry.json", projected)
+    return _batch(bin_dir, bytecode, work, settings=settings,
+                  input_model=input_model, input_identity=input_identity, inputs=inputs)
 
 
 def _envelope(boxes):

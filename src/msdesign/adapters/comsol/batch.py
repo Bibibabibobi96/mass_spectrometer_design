@@ -5,12 +5,14 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
-import shutil
 from dataclasses import dataclass
+from functools import partial
 from importlib.resources import files
 from pathlib import Path
 
-from ...store.assets import fingerprint, identity
+from ...native.operation import Evidence, Files, Operation
+from ...store.assets import fingerprint, stage_copy
+from ..desktop import EXCLUSIVE_PROCESSES
 
 
 @dataclass(frozen=True)
@@ -22,71 +24,130 @@ class Batch:
     model: Path | None
 
 
-def compile_command(
-    bin_dir: Path | str, cache_root: Path | str, *, version: str,
-    source_name: str = "ModelRun",
-) -> tuple[Path, tuple[str, ...] | None]:
-    """按源、安装版本和编译器复用；没有缓存时返回 COMSOL 编译命令。"""
+def compile_request(bin_dir, *, version, source_name):
+    """Identify the compiler and exact source before reserving any workspace."""
     compiler = (Path(bin_dir) / "comsolcompile.exe").resolve(strict=True)
-    if source_name not in {"ModelRun", "GeometryRun", "TerminalRun"}:
-        raise ValueError("未知 COMSOL Java 入口。")
-    source = files(__package__).joinpath(f"{source_name}.java").read_bytes()
+    if not any(name == source_name for name, _ in _RESULTS):
+        raise ValueError("未知 COMSOL Java 入口")
+    java, bytecode = f"{source_name}.java", f"{source_name}.class"
+    source = files(__package__).joinpath(java).read_bytes()
     signature = hashlib.sha256(source)
     signature.update(f"{version}\n{compiler}\n{fingerprint(compiler)}".encode())
-    directory = Path(cache_root).resolve() / signature.hexdigest()[:20]
-    directory.mkdir(parents=True, exist_ok=True)
-    java = directory / f"{source_name}.java"
-    bytecode = directory / f"{source_name}.class"
-    if java.exists() and java.read_bytes() != source:
-        raise ValueError(f"编译缓存源码已改变：{java}")
-    if not java.exists():
-        java.write_bytes(source)
-    if bytecode.is_file() and bytecode.stat().st_size:
-        return bytecode, None
-    return bytecode, (str(compiler), str(java))
-
-
-def compiled_class(run, bin_dir, cache, version, source_name="ModelRun"):
-    """在同一执行索引下复用本机版本的 Java 类。"""
-    bytecode,command = compile_command(bin_dir,cache,version=version,source_name=source_name)
-    if command:
-        def verify(_):
-            if not bytecode.is_file() or bytecode.stat().st_size==0:
-                raise ValueError("COMSOL 编译未产生可用类")
-        run.native("compile",bytecode.parent.name,lambda _:command,validate=verify)
-        if not bytecode.exists():
-            raise FileNotFoundError(bytecode)
-    return bytecode
-
-
-def batch_key(bin_dir, bytecode, version, operation, parameters, *, input_identity=None):
-    executable = (Path(bin_dir) / "comsolbatch.exe").resolve(strict=True)
-    parts = (operation, version, fingerprint(bytecode),
-             (str(executable), fingerprint(executable)),
-             parameters, input_identity)
-    return hashlib.sha256(json.dumps(parts,sort_keys=True,allow_nan=False).encode()).hexdigest()
-
-
-def _run_model(run, bin_dir, cache, version, *, kind, operation, parameters, build, readback,
-               input_model, space_bytes, source_name="ModelRun", output_bytes=0):
-    """Run one Java operation. Check the same native output on new and reused attempts."""
-    stamp = run.fingerprint(input_model) if input_model is not None else None
-    bytecode = compiled_class(run, bin_dir, cache, version, source_name)
-    key = batch_key(bin_dir, bytecode, version, operation, parameters, input_identity=stamp)
 
     def prepare(work):
-        return build(bin_dir, bytecode, work, input_model=input_model, input_identity=stamp,
-                     fingerprint_model=run.fingerprint if input_model is not None else None).argv
+        (work/java).write_bytes(source)
+        return compiler, work/java
 
+    def collect(work):
+        with (work/bytecode).open("rb") as stream:
+            if stream.read(4) != bytes.fromhex("cafebabe") or (work/java).read_bytes() != source:
+                raise ValueError("COMSOL 编译未产生可用类")
+        return Files((java, bytecode))
+
+    return Operation(method=f"comsol.compile.{source_name}.v1", kind="compile", key=signature.hexdigest(),
+                     prepare=prepare, observe=partial(_observe, operation="compile"),
+                     collect=collect, exclusive=EXCLUSIVE_PROCESSES)
+
+
+def compiled_class(run, bin_dir, version, source_name):
+    op = compile_request(bin_dir, version=version, source_name=source_name)
+    return run.native(op) / f"{source_name}.class"
+
+
+def batch_key(bin_dir, bytecode, version, operation, parameters, *, input_identity=None, identify=fingerprint):
+    executable = (Path(bin_dir) / "comsolbatch.exe").resolve(strict=True)
+    parts = (operation, version, identify(bytecode), (str(executable), fingerprint(executable)),
+             parameters, input_identity)
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def _settings(work, operation):
+    lines = (work/"input.properties").read_text(encoding="ascii").splitlines()
+    settings = dict(line.split("=", 1) for line in lines)
+    if len(settings) != len(lines) or settings.get("operation") != operation:
+        raise ValueError("COMSOL 操作与请求不符")
+    return settings
+
+
+def _observe(work, code, *, operation, terminal=False):
+    """Only stdout counts starts. batch.log echoes some of the same messages."""
+    log = work/"process.log"
+    lines = log.read_bytes().splitlines() if log.is_file() else []
+    start, end = b"MSDESIGN_COMSOL_SOLVE_START", b"MSDESIGN_COMSOL_COMPLETE"
+    count = lines.count(start)
+    if operation == "compile" and not count:
+        return Evidence(code == 0)
+    solve = operation.endswith("-solve")
+    complete = [line for line in lines if line in (start, end)] == ([start, end] if solve else [end])
+    loads = sum(line.startswith(b"MSDESIGN_COMSOL_LOAD_NS=") for line in lines)
+    complete &= loads == int(operation.endswith("-read") and not terminal)
+    if count or solve:
+        return Evidence(complete, "solve", count or None)
+    return Evidence(complete)
+
+
+# One source of truth for the Java entry, metered action and required result files.
+# The first file is Batch.result. TerminalRun and ParticleRun give different particle reads.
+_RESULTS = {
+    ("PlateRun", "plate-solve"): ("solve", ("plate.csv", "plate-info.csv", "plate.mph")),
+    ("PlateRun", "plate-read"): ("read", ("plate.csv", "plate-info.csv")),
+    ("ParticleRun", "particle-read"): ("read", ("particles.csv", "particles-info.csv")),
+    ("GeometryRun", "geometry-build"): ("prepare", ("geometry.json", "geometry.mph")),
+    ("GeometryRun", "geometry-read"): ("read", ("geometry.json",)),
+    ("TerminalRun", "particle-solve"): ("solve", ("particles.mph",)),
+    ("TerminalRun", "particle-read"): ("read", ("terminal.json",)),
+}
+
+
+def _result_files(source, operation, input_model):
+    spec = _RESULTS.get((source, operation))
+    if spec is None or (input_model is None) != (operation in ("geometry-build", "plate-solve")):
+        raise ValueError("COMSOL 入口、动作与输入模型不符")
+    return spec
+
+
+def _model_request(inputs, bin_dir, bytecode, version, *, operation, parameters, build,
+                   input_model, stamp, space_bytes, readback=None, output_bytes=0):
+    source = Path(bytecode).stem
+    terminal = source == "TerminalRun"
+    kind, names = _result_files(source, operation, input_model)
+    key = batch_key(bin_dir, bytecode, version, operation, parameters, input_identity=stamp,
+                    identify=inputs.identify)
     if input_model is not None:
         space_bytes = max(space_bytes or 0, Path(input_model).stat().st_size + output_bytes)
+
+    def prepare(work):
+        batch = build(bin_dir, bytecode, work, input_model=input_model, input_identity=stamp,
+                      inputs=inputs)
+        _settings(work, operation)
+        return batch.argv
+
+    def collect(work):
+        _settings(work, operation)
+        if readback:
+            readback(work)
+        return Files(("input.properties", "process.log", "batch.log", *names), ("input.mph",) if stamp else ())
+
+    return Operation(method=f"comsol.{source}.{operation}.v2", kind=kind, key=key, prepare=prepare,
+                     observe=partial(_observe, operation=operation, terminal=terminal), collect=collect,
+                     peak_bytes=space_bytes or 0, exclusive=EXCLUSIVE_PROCESSES)
+
+
+def _run_model(run, bin_dir, version, *, operation, parameters, build, readback,
+               input_model, space_bytes, source_name, output_bytes=0):
+    """Check one result on first publication or read it once from the selected generation."""
     checked = None
 
     def validate(work):
         nonlocal checked
         checked = readback(work)
 
-    work = run.native(kind, key, prepare, validate=validate, space={run.root: space_bytes})
+    stamp = run.inputs.identify(input_model) if input_model is not None else None
+    bytecode = compiled_class(run, bin_dir, version, source_name)
+    op = _model_request(run.inputs, bin_dir, bytecode, version, operation=operation,
+                        parameters=parameters, build=build, readback=validate, input_model=input_model,
+                        stamp=stamp, space_bytes=space_bytes, output_bytes=output_bytes)
+    work = run.native(op)
     return work, checked if checked is not None else readback(work)
 
 
@@ -96,36 +157,19 @@ def _batch(
     work: Path | str,
     *,
     settings: dict[str, str | int | float],
-    result: str,
     input_model: Path | str | None,
     input_identity: str | None = None,
-    fingerprint_model=None,
+    inputs=None,
 ) -> Batch:
     executable = (Path(bin_dir) / "comsolbatch.exe").resolve(strict=True)
     bytecode = Path(bytecode).resolve(strict=True)
+    _, names = _result_files(bytecode.stem, settings["operation"], input_model)
     work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     if any(work.iterdir()):
         raise FileExistsError(f"COMSOL 工作目录须为空：{work}")
     if input_model is not None:
-        source = Path(input_model).resolve(strict=True)
-        before = identity(source)
-        if input_identity is None or input_identity.startswith("managed:"):
-            if input_identity is not None and (
-                fingerprint_model is None or fingerprint_model(source) != input_identity
-            ):
-                raise ValueError("COMSOL managed model differs from the requested model.")
-            shutil.copyfile(source, work / "input.mph")
-        else:
-            digest = hashlib.sha256()
-            with source.open("rb") as incoming, (work / "input.mph").open("xb") as staged:
-                while chunk := incoming.read(1024 * 1024):
-                    digest.update(chunk)
-                    staged.write(chunk)
-            if digest.hexdigest() != input_identity:
-                raise ValueError("COMSOL staged model differs from the requested model.")
-        if identity(source) != before:
-            raise ValueError("COMSOL source model changed while staging.")
+        stage_copy(input_model, work/"input.mph", expected=input_identity, inputs=inputs)
         if input_identity is not None:
             settings = {**settings, "input_identity": input_identity}
     (work / "input.properties").write_text(
@@ -142,10 +186,8 @@ def _batch(
         "-prefsdir", str(preferences), "-migrateprefs", "off", "-inputfile", str(bytecode),
         "-outputfile", str(work / "batch-output.mph"), "-batchlog", str(log),
     )
-    model_name = {"plate-solve": "plate.mph", "geometry-build": "geometry.mph",
-                  "particle-solve": "particles.mph"}.get(settings["operation"])
-    model = work / model_name if model_name else None
-    return Batch(argv, work, work / result, log, model)
+    model = next((work/name for name in names if name.endswith(".mph")), None)
+    return Batch(argv, work, work/names[0], log, model)
 
 
 def _info(path: Path) -> dict[str, str]:

@@ -96,9 +96,9 @@ def problem(base, scale, *, step_s=4e-9, duration_s=DURATION_S, tuning=None, fie
                 detector_plane=detector_plane, detector_offset_m=detector_offset_m))
 
 
-def stage_inputs(stage, config, run, *, sealed=None, identify=None):
+def stage_inputs(stage, config, run, *, sealed=None, identify=None, executable=None):
     base = Path(config["base"])
-    identify = run.fingerprint if identify is None else identify
+    identify = run.inputs.identify if identify is None else identify
     resolved = {key: config[key] for key in ("base","scale")}
     if sealed is not None:
         # A detector re-extraction consumes the Stripe trajectory and birth table.
@@ -134,8 +134,8 @@ def stage_inputs(stage, config, run, *, sealed=None, identify=None):
         versions = {key: config["field_versions"][key] for key in applicable}
         resolved["field_versions"] = versions
         resolved["programs"] = simion.programs(True)
-        if run.simion is not None:
-            resolved["executable"] = [str(run.simion.resolve()),identify(run.simion)]
+        if executable is not None:
+            resolved["executable"] = [str(Path(executable).resolve()),identify(executable)]
     if stage in ("second_prism","stripe_focus"):
         paths += ["run-0853/operating_request.json","0870/execution_request.json"]
         request = load(base/"run-0853/operating_request.json")
@@ -277,7 +277,8 @@ def measure(stage, inputs, parent, run, *, recent=None):
         raise ValueError("已调电压与固定条带场不符，需要相符的新场")
     if "executable" not in inputs:
         raise ValueError("新增原生追踪须指定 SIMION 程序")
-    options = dict(seed_iob=seed,carrier_pa=carrier,duration_s=inputs["duration_s"],
+    options = dict(executable=Path(inputs["executable"][0]), seed_iob=seed, carrier_pa=carrier,
+                   duration_s=inputs["duration_s"],
                    origin_m=np.array(inputs["grid"][0][0])*.001*s,scale=s,
                    max_step_s=inputs["step_s"],regional=True,dependencies=inputs["dependencies"],
                    executable_identity=inputs["executable"][1],program_ids=inputs["programs"])
@@ -320,7 +321,7 @@ def measure(stage, inputs, parent, run, *, recent=None):
             return field_regions(response(pair))
 
         def request(pair):
-            return simion.flight_request(run,source,namespace="mr/"+parent.ref,
+            return simion.flight_request(run.inputs,source,namespace="mr/"+parent.ref,
                                          regions=field_for(pair),**options)
 
         def analyze(pair,path):
@@ -358,17 +359,17 @@ def measure(stage, inputs, parent, run, *, recent=None):
         return dict(result,residual_m=phase.residual_m(turn_y_m=g.drift_length_m,phase_y_m=0),**asdict(phase))
 
 
-def study(run, base, scale, *, stop_after=None, resume=None, start_from=None,
+def study(run, base, scale, *, executable=None, stop_after=None, resume=None, start_from=None,
           step_s=4e-9, duration_s=DURATION_S, tuning=None, field_versions=None, pitch_m=None,
           prism_voltages_v=None, detector_plane=None, detector_offset_m=None):
     config = problem(base,scale,step_s=step_s,duration_s=duration_s,tuning=tuning,field_versions=field_versions,
                      pitch_m=pitch_m,prism_voltages_v=prism_voltages_v,detector_plane=detector_plane, detector_offset_m=detector_offset_m)
     recent = {}
 
-    identify = input_reader(run.fingerprint)
+    identify = input_reader(run.inputs.identify)
 
     def resolve(stage,config,run,**options):
-        return stage_inputs(stage,config,run,identify=identify,**options)
+        return stage_inputs(stage,config,run,identify=identify,executable=executable,**options)
 
     def measure_stage(stage,inputs,parent,run):
         return measure(stage,inputs,parent,run,recent=recent)

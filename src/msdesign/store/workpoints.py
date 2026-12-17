@@ -98,14 +98,18 @@ def candidate_attempts(root, search, upstream):
             for volts, ident, status, data in rows]
 
 
-def bind_candidate(db, search, key, pair, ident):
-    """Part of the reservation transaction, including reuse of an existing attempt."""
+def candidate_binding(search, key, pair):
+    """Attach the candidate in the same transaction that reserves or reuses its flight."""
     values = encode(pair)
-    db.execute("INSERT OR IGNORE INTO prism_candidates VALUES(?,?,?,?,NULL)", (search, key, values, ident))
-    bound = db.execute("SELECT attempt,voltages FROM prism_candidates WHERE search=? AND flight_key=?",
-                       (search, key)).fetchone()
-    if tuple(bound) != (ident, values):
-        raise ValueError("候选已绑定到其他试次")
+
+    def bind(db, ident):
+        db.execute("INSERT OR IGNORE INTO prism_candidates VALUES(?,?,?,?,NULL)", (search, key, values, ident))
+        bound = db.execute("SELECT attempt,voltages FROM prism_candidates WHERE search=? AND flight_key=?",
+                           (search, key)).fetchone()
+        if tuple(bound) != (ident, values):
+            raise ValueError("候选已绑定到其他试次")
+
+    return bind
 
 
 def record_analysis(root, search, pair, ident, analysis):

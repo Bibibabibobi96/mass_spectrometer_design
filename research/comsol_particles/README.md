@@ -13,7 +13,7 @@ python -m research.comsol_particles.compare JAVA_CSV LEGACY_DIR
 
 ## 原生操作
 
-需要实际在另一目录打开平板 MPH 时，主调度者核账并确认空闲后可调用 `python -m research.comsol_particles.run_plate BATCH BIN CACHE VERSION --input-model SOLVED_MPH`。这可能编译 Java 并启动 COMSOL 读取。已有相同记录时可直接复用。切勿把 `--mesh-level` 当作读回参数，它会请求新求解。
+需要实际在另一目录打开平板 MPH 时，主调度者核账并确认空闲后可调用 `python -m research.comsol_particles.run_plate BATCH BIN VERSION --input-model SOLVED_MPH`。这可能编译 Java 并启动 COMSOL 读取。已有相同记录时可直接复用。切勿把 `--mesh-level` 当作读回参数，它会请求新求解。
 
 [平板入口](run_plate.py) 只接受已有批次。新求解另需明确 `space_bytes` 和求解授权，输入模型和新网格互斥。切换输出目录不表示可重新求解。模型内容变化后不能只凭文件名复用。
 

@@ -14,7 +14,7 @@
 
 **构造候选时**，用 `dataclasses.replace` 从不可变的观测面产生新条件。`problem` 固定六区网格、场代次、调压设置和起始电压，后续修改外部列表不改变本次工况。P1、P2 和条带按 OA 焦点记录中的 `reference_particle_id` 找轨迹，参考粒子缺失时在 Fly 前停止。探测器统计仍使用完整出生母群。
 
-[study](run.py) 可能触发原生动作。已授权批次的 `run` 和仓外输入 `base` 备齐后，`point = study(run, base, .6, stop_after="drift_period")`，后续传 `resume=point.ref`。`pitch_m` 是未缩放的六组三轴格距，须与 `field_versions` 的 PA 头相符。自定义时同时传 `detector_plane`（实例 `mr_entry` 的矩形 `ObservationPlane`）及 `detector_offset_m`（沿负法向到撞击面的正距离），用未缩放米值。两者省略时读原探测面。出生轴始终取自原 OA 安装位姿。离线重测需保留这份位姿证据。另传 `prism_voltages_v`、`step_s` 和 `duration_s`。改 P2 后没有配套条带场就停在已有结果。
+[study](run.py) 可能触发原生动作。已授权批次的 `run` 和仓外输入 `base` 备齐后，`point = study(run, base, .6, stop_after="drift_period")`，后续传 `resume=point.ref`。新增原生追踪时显式传 `executable=程序路径`，纯解析和离线读回不要求配置商业软件。`pitch_m` 是未缩放的六组三轴格距，须与 `field_versions` 的 PA 头相符。自定义时同时传 `detector_plane`（实例 `mr_entry` 的矩形 `ObservationPlane`）及 `detector_offset_m`（沿负法向到撞击面的正距离），用未缩放米值。两者省略时读原探测面。出生轴始终取自原 OA 安装位姿。离线重测需保留这份位姿证据。另传 `prism_voltages_v`、`step_s` 和 `duration_s`。改 P2 后没有配套条带场就停在已有结果。
 
 **改格距不等于网格加密。** 当前 `problem` 沿用冻结的六区原点、点数和有效框，`pitch_m` 只替换间距。设置减半不能保持原覆盖；按固定覆盖新建不同点数的 PA 也不能直接通过这条冻结路径。该能力待验，不能将结果当作同域收敛对照。变更电压也需核对引用了哪一版边界与条带场。
 

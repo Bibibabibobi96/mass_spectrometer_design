@@ -49,7 +49,7 @@ def particle_read(
     window: int = 256,
     stored_blocks: bool = False,
     input_identity: str | None = None,
-    fingerprint_model=None,
+    inputs=None,
 ) -> Batch:
     """读取固定释放顺序的三维粒子。stored_blocks 仅适用于已核对的 6.4 单粒子场分块布局，window 必须等于原生块长。"""
     settings = _particle_settings(solution, dataset, physics_id, window, stored_blocks)
@@ -58,14 +58,13 @@ def particle_read(
         bytecode,
         work,
         settings=settings,
-        result="particles.csv",
         input_model=input_model,
         input_identity=input_identity,
-        fingerprint_model=fingerprint_model,
+        inputs=inputs,
     )
 
 
-def extract_particles(run, bin_dir, cache, version, input_model, *, solution, dataset, physics_id,
+def extract_particles(run, bin_dir, version, input_model, *, solution, dataset, physics_id,
                       window, stored_blocks, output_bytes, space_bytes=None):
     settings = _particle_settings(solution, dataset, physics_id, window, stored_blocks)
     output_bytes = integer(output_bytes)
@@ -73,26 +72,33 @@ def extract_particles(run, bin_dir, cache, version, input_model, *, solution, da
         raise ValueError("粒子提取需要已解模型与非负输出空间估计")
 
     def readback(work):
-        if not (work/"particles-info.csv").stat().st_size or not (work/"particles.csv").stat().st_size:
-            raise ValueError("粒子提取未完成")
+        info = _info(work/"particles-info.csv")
+        _layout(info)
+        if int(info["window_samples"]) != window or info.get("id_basis") != (
+                "release_slot" if stored_blocks else "pidx"):
+            raise ValueError("原生样本的窗口或编号依据与请求不符")
         return "particles.csv"
 
-    work, name = _run_model(run, bin_dir, cache, version, kind="read", operation=settings["operation"],
-                            parameters=settings, build=partial(_batch, settings=settings, result="particles.csv"),
-                            readback=readback,
+    work, name = _run_model(run, bin_dir, version, operation=settings["operation"],
+                            parameters=settings, build=partial(_batch, settings=settings),
+                            readback=readback, source_name="ParticleRun",
                             input_model=input_model, space_bytes=space_bytes, output_bytes=output_bytes)
     return work / name
 
 
-def read_particles(path: Path | str) -> Iterator[ParticleState]:
-    """逐行读取唯一原生样本，校验跨窗重行及原始时序，不推断碰撞实体。"""
-    path = Path(path)
-    info = _info(path.with_name("particles-info.csv"))
+def _layout(info):
     count = int(info["time_rows"])
     slots = int(info["particle_slots"])
     samples = int(info["window_samples"])
     if count <= 0 or slots <= 0 or samples < 2:
         raise ValueError("粒子结果摘要无效。")
+    return count, slots, samples
+
+
+def read_particles(path: Path | str) -> Iterator[ParticleState]:
+    """逐行读取唯一原生样本，校验跨窗重行及原始时序，不推断碰撞实体。"""
+    path = Path(path)
+    count, slots, samples = _layout(_info(path.with_name("particles-info.csv")))
     previous_row: list[list[str]] = []
     previous_time = -math.inf
     with path.open(newline="", encoding="utf-8") as file:

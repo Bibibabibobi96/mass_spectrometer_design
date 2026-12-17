@@ -7,6 +7,7 @@ from msdesign.adapters.simion.regional import response_settings_v
 from msdesign.components.multi_reflection_tof import prism
 from msdesign.compute.multi_reflection_tof import tune_prism
 from msdesign.execution import Run
+from msdesign.native.operation import Evidence, Files, Operation
 
 
 @pytest.mark.parametrize("old,active", [((500, 20), (0, 1)), ((90, 20), (1,))])
@@ -60,7 +61,6 @@ def test_response_mapping_checks_physical_electrodes_and_polarity():
 
 def test_named_tune_recovers_analysis_and_reuses_result(tmp_path, monkeypatch):
     # 这里只用 Python 写入试次标记，恢复逻辑与本机商业软件占用无关。
-    monkeypatch.setattr("msdesign.execution.native.check_idle", lambda: None)
     run = Run(tmp_path, limits={"fly": 5, "solve": 0})
     target = prism.PrismTarget(0, 0, .0001, .001)
     policy = prism.PrismPolicy((10, 20), ((1, 100), (1, 100)), 5)
@@ -77,7 +77,8 @@ Path('fly_started').write_bytes(b'started\\n')
 Path('fly_completed').write_bytes(b'completed\\n')
 Path('trajectory.csv').write_bytes(b'test data')
 """]
-        return key(pair), prepare
+        return Operation(method="fixture", kind="fly", key=key(pair), prepare=prepare, exclusive=(),
+                         observe=lambda *_: Evidence(True, "fly", 1), collect=lambda _: Files(("trajectory.csv",)))
 
     native = run.native
     def interrupt(*args, **kwargs):
@@ -119,6 +120,7 @@ Path('trajectory.csv').write_bytes(b'test data')
 
 
 def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
+    from msdesign.execution.native import _admit
     from msdesign.store.index import reserve, transaction
 
     run = Run(tmp_path, limits={"fly": 1, "solve": 0})
@@ -130,14 +132,16 @@ def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
 
     def control():
         return tune_prism(target,policy,run=run,field_id="field",upstream="p1",
-                          request=lambda pair: (str(pair),prepare),analyze=None)
+                          request=lambda pair: replace(pending, kind="fly", key=str(pair)), analyze=None)
 
-    ident, _ = reserve(tmp_path,"read","pending",False,None)
+    pending = Operation(method="fixture", kind="read", key="pending", prepare=prepare, exclusive=(),
+                        observe=lambda *_: Evidence(False), collect=lambda _: Files(("signal",)))
+    ident, _ = reserve(tmp_path, "fixture", "read", "pending", None, fresh=False, admit=_admit)
     with pytest.raises(RuntimeError):
         control()
     with transaction(tmp_path) as db:
         assert db.execute("SELECT COUNT(*) FROM prism_candidates").fetchone()[0] == 0
-    run.reconcile(ident,started=False,evidence="fixture did not start")
+    run.reconcile(ident, pending, started=False,evidence="fixture did not start")
     with pytest.raises(ValueError,match="fixture stopped"):
         control()
     decision, _ = control()

@@ -143,12 +143,13 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     restored = extract(work, mother, requested, tracer=simion)
     assert restored.planes == requested and restored.particle_id.tolist() == [17]
     keys = []
-    def published(kind, key, prepare, **kwargs):
-        assert kind == "fly"
-        keys.append(key)
+    def published(op, **kwargs):
+        assert op.kind == "fly"
+        keys.append(op.key)
         return work
-    run = SimpleNamespace(simion=sys.executable, native=published, fingerprint=lambda _: "test")
-    fixed = dict(run=run, tracer=simion, namespace="test", seed_iob=tmp_path/"seed.iob",
+    run = SimpleNamespace(native=published, inputs=SimpleNamespace(identify=lambda _: "test"))
+    (tmp_path/"field.pa").write_bytes(b"fixture")
+    fixed = dict(run=run, tracer=simion, executable=sys.executable, namespace="test", seed_iob=tmp_path/"seed.iob",
                  carrier_pa=tmp_path/"field.pa", dependencies={}, duration_s=2e-6, max_step_s=1e-8)
     with pytest.raises(ValueError):
         trace(mother, planes=requested, fresh="false", **fixed)
@@ -251,11 +252,11 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     work.mkdir()
     with pytest.raises(ValueError, match="电势组"):
         simion.flight_command(sys.executable, work, **dict(settings, voltages_v={("A","g"): 40.}))
-    run = SimpleNamespace(simion=sys.executable, fingerprint=lambda _: "test", check_space=lambda _: None)
-    _, stage = simion.flight_request(run, namespace="test", **settings)
+    inputs = SimpleNamespace(identify=lambda _: "test")
+    op = simion.flight_request(inputs, executable=sys.executable, namespace="test", **settings)
     settings["voltages_v"]["A","g"] = 99.
-    run.simion = "changed.exe"
-    assert stage(work)[0] == sys.executable
+    assert op.prepare(work)[0] == sys.executable
+    assert set(op.collect(work).copies) == {"carrier.pa0", "carrier.pa1", "carrier.pa2", "carrier.pa-surf"}
     settings["voltages_v"]["A","g"] = 40.
     assert '["voltages"]={[1]=40,[2]=0}' in (work/"config.lua").read_text()
     launch = (work/"launch.lua").read_text()
@@ -273,11 +274,7 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
 
 
 def test_flight_inputs_follow_all_bytes(tmp_path):
-    from msdesign.store.assets import _products
     root = tmp_path
-    (root/"field.pa").write_bytes(b"prepared")
-    (root/"field.pa-surf").write_bytes(b"fractional")
-    assert set(_products(root, "prepare")) == {"field.pa", "field.pa-surf"}
     settings = dict(seed_iob=root/"one.iob",carrier_pa=root/"world.pa",
                     source=source())
     paths = [root/name for name in ("one.iob","world.pa","world.pa-surf",
@@ -370,3 +367,25 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path):
     labels.write_bytes(b"changed")
     with pytest.raises(ValueError, match="阵列"):
         read()
+
+def test_native_callbacks_report_one_start_and_require_ordered_completion(tmp_path):
+    from msdesign.adapters.simion.evidence import observe
+    from msdesign.native.operation import Evidence
+
+    log = tmp_path/"process.log"
+    log.write_bytes(b"lua: IOB file loading failed: bad program\n")
+    assert observe(tmp_path, 1, action="fly") == Evidence(False, "fly", 0)
+    assert observe(tmp_path, 0, action="fly") == Evidence(False, "fly", None)
+    log.write_bytes(b"MSDESIGN_REFINE_STARTED file\n")
+    assert not observe(tmp_path, 0, action="refine").complete
+    log.write_bytes(log.read_bytes() + b"MSDESIGN_FIELD_COMPLETED\n")
+    assert observe(tmp_path, 0, action="refine").complete
+    (tmp_path/"fly_started").write_bytes(b"started\n")
+    assert observe(tmp_path, 0, action="refine") == Evidence(False, "fly", 1)
+    (tmp_path/"fly_completed").write_bytes(b"completed\n")
+    lines = [b"MSDESIGN_FLY_REQUESTED", b"MSDESIGN_FLY_STARTED",
+             b"MSDESIGN_FLY_COMPLETED", b"MSDESIGN_COMMAND_COMPLETED"]
+    log.write_bytes(b"\n".join(reversed(lines)))
+    assert observe(tmp_path, 0, action="fly") == Evidence(False, "fly", 1)
+    log.write_bytes(b"\n".join(lines))
+    assert observe(tmp_path, 0, action="fly") == Evidence(True, "fly", 1)

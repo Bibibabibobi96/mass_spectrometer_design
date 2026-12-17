@@ -13,7 +13,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("batch", type=Path)
     parser.add_argument("bin", type=Path)
-    parser.add_argument("cache", type=Path)
     parser.add_argument("version")
     parser.add_argument("--input-model", type=Path)
     parser.add_argument("--space-bytes", type=int)
@@ -21,7 +20,7 @@ if __name__ == "__main__":
     if not (args.batch / "index.sqlite").is_file():
         parser.error("Provide the existing batch root.")
     instrument = coaxial_example()
-    result, summary = run_geometry(Run(args.batch), args.bin, args.cache, args.version,
+    result, summary = run_geometry(Run(args.batch), args.bin, args.version,
                                    geometry=instrument.layout.electrode_geometry,
                                    ideal_grids=instrument.ideal_grids, input_model=args.input_model,
                                    space_bytes=args.space_bytes)

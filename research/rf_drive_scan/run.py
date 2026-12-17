@@ -123,7 +123,7 @@ def _check_case(work, source, selected, drive, *, tracks=None, geometry=RODS,
                 terminal_counts=[row._asdict() for row in terminal_counts(selected)])
 
 
-def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENTER_M,
+def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, center_m=CENTER_M,
              pitch_m=PITCH_M, drives=DRIVES, source=None, exit_plane=None,
              max_step_s=STEP_S, duration_s=DURATION_S, compare_reference=False):
     """Change one drive or scan several on the same unit response and experiment clock."""
@@ -153,11 +153,11 @@ def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENT
                                   position_m=[[center_m+.00004, center_m+.00003, z0],
                                               [center_m-.000035, center_m+.000045, z0]],
                                   velocity_m_s=[[0., 0., speed], [0., 0., speed]])
-    binary = run.fingerprint(run.simion)
+    binary = run.inputs.identify(executable)
     unit = geometry.balanced_mode("rf_quad")
-    field = prepare_basis(gem, unit, solver=simion, run=run,
+    field = prepare_basis(gem, unit, solver=simion, run=run, executable=executable,
                           convergence=CONVERGENCE_V, namespace=f"{namespace}/basis", executable_identity=binary)
-    fixed = simion.sweep_inputs(run, seed_iob, field, executable_identity=binary)
+    fixed = simion.sweep_inputs(run.inputs, seed_iob, field, executable=executable, executable_identity=binary)
     probes = ()
     if compare_reference:
         xy, z = sample_axes(geometry, pitch_m, center_m)

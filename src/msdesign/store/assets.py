@@ -1,9 +1,10 @@
 """试次目录发布后不可原地改写。外部可变输入按内容确认。"""
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
+import shutil
 import stat
 from pathlib import Path
-from .index import read_index, transaction
+from .index import attempt, read_index, transaction
 
 
 def fingerprint(path):
@@ -34,38 +35,117 @@ def input_reader(identify):
     return lookup
 
 
-def _products(path, kind):
-    names = []
-    if kind == "fly":
-        names = ["trajectory.csv", "fly_started", "fly_completed"]
-        if (path/"config.lua").is_file():
-            names.append("config.lua")
-            if (path/"run.iob").is_file():
-                names.extend(("run.iob", "run.fly2", "run.lua", "terminal.json"))
-                names.extend(p.name for p in path.glob("carrier.pa*"))
-                if (path/"regions.lua").is_file():
-                    names.extend(("regions.lua", "regional.lua"))
-                    names.extend(p.name for p in path.glob("region*.pa0"))
-    elif kind == "solve":
-        names = ["particles.mph" if (path/"particles.mph").is_file() else "plate.mph"]
-    elif kind == "prepare":
-        if (path/"prepare_config.lua").exists():
-            if (path/"field.json").is_file():
-                names = ["field.pa0", "field.json", "field.pa#"]
-                names.extend(p.name for p in path.glob("field.pa[1-9]*"))
-            else:
-                names = ["field.pa"]
-        else:
-            names = [next((n for n in ("geometry.mph", "field.pa") if (path/n).exists()), "geometry.pa#")]
-        if names[0] != "geometry.mph":
-            surface = Path(names[0]).with_suffix(".pa-surf").name
-            if (path/surface).is_file():
-                names.append(surface)
-    if kind in ("read", "prepare", "solve", "fly"):
-        names.extend(n for n in ("input.properties", "plate.csv", "plate-info.csv", "geometry.json",
-                                 "particles.csv", "particles-info.csv", "field_samples.csv", "terminal.json")
-                     if (path/n).exists())
-    return {name: identity(path/name) for name in dict.fromkeys(names)}
+class Inputs:
+    """Only explicit handoffs and sealed products can bypass a content read."""
+
+    def __init__(self, root):
+        self.root = root
+
+    def bind(self, expected):
+        pending = {}
+        with read_index(self.root) as db:
+            for file, digest in expected.items():
+                path = Path(file).resolve(strict=True)
+                stamp = identity(path)
+                row = db.execute("SELECT digest,stamp FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
+                if row:
+                    if row["digest"] != digest.lower() or json.loads(row["stamp"]) != stamp:
+                        raise ValueError(f"冻结输入已变更 {path}")
+                elif fingerprint(path) != digest.lower():
+                    raise ValueError(f"原件与交接摘要不符 {path}")
+                else:
+                    pending[path] = digest.lower(), stamp
+        if pending:
+            with transaction(self.root) as db:
+                for path, (digest, stamp) in pending.items():
+                    if identity(path) != stamp:
+                        raise ValueError(f"交接期间原件已变更 {path}")
+                    db.execute("INSERT INTO frozen_inputs VALUES(?,?,?)", (str(path), digest, json.dumps(stamp)))
+
+    def identify(self, file):
+        path = Path(file).resolve(strict=True)
+        return self._bound(path) or fingerprint(path)
+
+    def _bound(self, path):
+        with read_index(self.root) as db:
+            if path.parent.parent == self.root:
+                ident = path.parent.name
+                row = db.execute("SELECT products,status FROM attempts WHERE id=?", (ident,)).fetchone()
+                if row:
+                    if row["status"] != "published" or not row["products"]:
+                        raise ValueError(f"代次未发布或未绑定 {ident}")
+                    if json.loads(row["products"]).get(path.name) != identity(path):
+                        raise ValueError(f"原始结果已变更或角色不符 {path}")
+                    return f"managed:{ident}/{path.name}"
+            frozen = db.execute("SELECT digest,stamp FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
+        if frozen:
+            if json.loads(frozen["stamp"]) != identity(path):
+                raise ValueError(f"冻结输入已变更 {path}")
+            return frozen["digest"]
+        return None
+
+
+def stage_copy(source, target, *, expected=None, inputs=None):
+    """Check a mutable input during the copy. A confirmed immutable input needs only its stamp."""
+    source = Path(source).resolve(strict=True)
+    before = identity(source)
+    bound = inputs._bound(source) if inputs is not None else None
+    if bound is not None or expected is None:
+        if expected is not None and bound != expected:
+            raise ValueError("工作副本与指定原件不符")
+        shutil.copyfile(source, target)
+    else:
+        digest = sha256()
+        with source.open("rb") as incoming, target.open("xb") as staged:
+            while chunk := incoming.read(1024 * 1024):
+                digest.update(chunk)
+                staged.write(chunk)
+        if digest.hexdigest() != expected:
+            raise ValueError("工作副本与指定原件不符")
+    if identity(source) != before:
+        raise ValueError("制作工作副本期间原件已变更")
+
+
+def verify_copy(source, copy, receipt, *, producer, consumer):
+    """Verify two exact generations or independently check an external digest."""
+    if receipt and receipt.startswith("managed:"):
+        root = source.parent.parent
+        if copy.parent.parent != root:
+            raise ValueError("受管原件与副本须属于同一批次")
+        asset(root, source.parent.name, kind=producer)
+        asset(root, copy.parent.name, kind=consumer)
+        expected = Inputs(root).identify(source)
+    else:
+        expected = fingerprint(source)
+        if receipt is None:
+            receipt = fingerprint(copy)
+    if receipt != expected:
+        raise ValueError("副本与指定原件不符")
+    return expected
+
+
+def seal(work, products, copies=()):
+    """Bind all required outputs before marking a process result finished."""
+    if not products or len(set(products)) != len(products) or len(set(copies)) != len(copies):
+        raise ValueError("产物为空或重复")
+    names = dict.fromkeys((*products, *copies))
+    if any(not name or Path(name).name != name or name == ".." or ":" in name or "\\" in name for name in names):
+        raise ValueError("产物必须是试次目录内的文件名")
+    stamps = {name: identity(work/name) for name in names}
+    return dict(products=json.dumps({n: stamps[n] for n in products}),
+                copies=json.dumps({n: stamps[n] for n in copies}))
+
+
+def _verify(path, products):
+    if not products or not (stamps := json.loads(products)):
+        raise ValueError(f"{path.name} 未绑定原件")
+    if not path.is_dir():
+        raise FileNotFoundError(path)
+    if path.resolve() != path.absolute():
+        raise ValueError(f"试次目录异常 {path}")
+    for name, expected in stamps.items():
+        if identity(path/name) != expected:
+            raise ValueError(f"{path.name} 原始结果已变更 {name}")
 
 
 def asset(root, ident, *, kind=None):
@@ -74,51 +154,33 @@ def asset(root, ident, *, kind=None):
 
 def published_asset(root, ident, *, kind=None):
     """Verify one exact attempt and return its path and recorded reconciliation evidence."""
-    with read_index(root) as db:
-        row = db.execute("SELECT * FROM attempts WHERE id=?", (ident,)).fetchone()
-    path = root / ident
-    if not row or row["status"] != "published" or not path.is_dir():
+    row = attempt(root, ident)
+    if row["status"] != "published":
         raise FileNotFoundError(ident)
     if kind and kind != row["kind"]:
         raise ValueError("实际动作与所需前置不符")
-    if "products" in row.keys() and row["products"]:
-        for name, expected in json.loads(row["products"]).items():
-            if identity(path/name) != expected:
-                raise ValueError(f"{ident} 原始结果已变更 {name}")
-    elif row["kind"] in ("solve", "prepare", "fly"):
-        # 旧批没有发布身份时，只能按原有内容凭据核验，不能给当前文件补签。
-        if not row["product_sha"]:
-            raise ValueError(f"{ident} 旧代未绑定，先核实原件")
-        primary = next(iter(_products(path, row["kind"])))
-        if fingerprint(path/primary) != row["product_sha"]:
-            raise ValueError(f"{ident} 原始结果已变更")
-        if row["kind"] == "fly":
-            for tag in ("started", "completed"):
-                if (path/("fly_"+tag)).read_bytes() != (tag+"\n").encode():
-                    raise ValueError(f"{ident} Fly {tag} 标记不符")
+    path = root / ident
+    _verify(path, row["products"] if "products" in row.keys() else None)
     return path, row["evidence"]
 
 
 def publish(root, ident):
     with transaction(root) as db:
-        row = db.execute("SELECT status,kind FROM attempts WHERE id=?", (ident,)).fetchone()
+        row = db.execute("SELECT status,products FROM attempts WHERE id=?", (ident,)).fetchone()
         if not row or row["status"] != "finished":
             raise ValueError("缺少完成证据")
-        path = root / ident
-        work = root / ("tmp-"+ident)
+        path, work = root / ident, root / ("tmp-"+ident)
         try:
-            products = _products(work if work.exists() else path, row["kind"])
+            if work.exists() and path.exists():
+                raise FileExistsError(path)
+            _verify(work if work.exists() else path, row["products"])
         except (OSError, ValueError) as exc:
-            # Keep the actual charge and failed workspace without blocking unrelated work.
             db.execute("UPDATE attempts SET status='failed' WHERE id=?", (ident,))
             failure = exc
         else:
             if work.exists():
-                if path.exists():
-                    raise FileExistsError(path)
                 work.rename(path)
-            db.execute("UPDATE attempts SET status='published',products=? WHERE id=?",
-                       (json.dumps(products), ident))
+            db.execute("UPDATE attempts SET status='published' WHERE id=?", (ident,))
             return path
     raise failure
 
@@ -129,26 +191,18 @@ def preview_copies(root, attempts, *, cache_bytes=None, added_bytes=0, limit_byt
     entries = []
     with read_index(root) as db:
         for ident in attempts:
-            row = db.execute("SELECT kind,status FROM attempts WHERE id=?", (ident,)).fetchone()
-            if row is None:
-                entries.append((ident, 0, "未知试次，保护"))
+            row = db.execute("SELECT * FROM attempts WHERE id=?", (ident,)).fetchone()
+            if not row or row["status"] != "published" or "copies" not in row.keys() or not row["copies"]:
+                entries.append((ident, 0, "副本未登记或未发布，保护"))
                 continue
-            kind, status = row
-            work = root / (ident if status == "published" else "tmp-"+ident)
-            if status != "published" or work.resolve().parent != root:
-                entries.append((ident, 0, "未发布或归属不明，保护"))
-                continue
-            paths = [work/"input.mph"]
-            if kind == "fly":
-                paths = [*work.glob("carrier.pa*"), *work.glob("region*.pa0"), *work.glob("carrier/carrier.pa*")]
-            for path in paths:
-                if not path.is_file() or path.resolve() != path:
+            work = root / ident
+            products = json.loads(row["products"])
+            for name, stamp in json.loads(row["copies"]).items():
+                path = work / name
+                if work.resolve().parent != root or not path.is_file() or path.resolve() != path:
                     continue
-                reason = "受保护，未证明可独立恢复"
-                if kind == "read" and (work/"input.properties").exists():
-                    settings = (work/"input.properties").read_text(encoding="ascii")
-                    if "input_identity=managed:" in settings:
-                        reason = "重开副本候选，清理前仍需确认原件、占用及引用"
+                protected = name in products or not path.stat().st_size or identity(path) != stamp
+                reason = "受保护，原件或身份已变更" if protected else "工作副本，清理前仍需确认原件、占用及引用"
                 entries.append((str(path), path.stat().st_size, reason))
     excess = 0
     if limit_bytes is not None:

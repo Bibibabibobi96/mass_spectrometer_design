@@ -1,11 +1,15 @@
 """故障注入只启动普通 Python 子进程，不占真实批次。"""
+from dataclasses import replace
+from functools import partial
 import sqlite3
 import sys
 import pytest
 from msdesign.compute.multi_reflection_tof import operating_point, read_point
 from msdesign.execution import Run
+from msdesign.execution.native import _admit
+from msdesign.native.operation import Evidence, Files, Operation
 from msdesign.store.assets import asset
-from msdesign.store.index import reserve, transaction
+from msdesign.store.index import attempt, read_index, reserve, transaction
 
 
 def test_window_and_rejection(tmp_path):
@@ -116,7 +120,7 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
         identify(external)
     (tmp_path/"run-0855").mkdir()
     (tmp_path/"run-0855/oa_focus.json").write_text('{"reference_particle_id": 22}')
-    inputs = mr.stage_inputs("first_prism", problem, SimpleNamespace(simion=None), identify=lambda _: "test")
+    inputs = mr.stage_inputs("first_prism", problem, SimpleNamespace(), identify=lambda _: "test")
     assert inputs["reference_id"] == 22
     assert inputs["extraction_method"] == mr.simion.EXTRACTION_METHOD
     legacy = dict(inputs, native={}, request={})
@@ -154,105 +158,191 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
                                        reference_ids=source.particle_id, birth_axis=config["birth_axis"])
 
 
+def _op(kind="read", key="fixed"):
+    meter = kind if kind in ("fly", "solve") else None
+    def observe(work, code):
+        if not meter:
+            return Evidence(code == 0)
+        return Evidence(code == 0, meter, 1 if code == 0 else None)
+
+    return Operation(method="fixture.v1", kind=kind, key=key, exclusive=(),
+                     prepare=lambda _: [sys.executable, "-c", "open('signal.dat','wb').write(b'value')"],
+                     observe=observe,
+                     collect=lambda _: Files(("signal.dat",)))
+
+
+def _reserve(root, op):
+    return reserve(root, op.method, op.kind, op.key, None, fresh=False, admit=_admit)[0]
+
+
 def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
-    # 仅用 Python 子进程打印模拟标记，不占用真实求解器。
-    monkeypatch.setattr("msdesign.execution.native.check_idle", lambda: None)
-    run = Run(tmp_path, limits={"fly":1,"solve":3})
-    def command(work):
-        return [sys.executable,"-c","print(42)"]
-    first = run.native("read","fixed",command)
-    assert run.native("read","fixed",None)==first
-    second = run.native("read","fixed",command,fresh=True)
-    assert second!=first
-    assert Run(tmp_path).native("read", "fixed", None) == first
-    assert asset(tmp_path,first.name)==first
-    first.rename(tmp_path/"missing")
-    with pytest.raises(FileNotFoundError):
-        run.native("read", "fixed", None)
-    with pytest.raises(FileNotFoundError):
-        asset(tmp_path,first.name)
-    ident,_ = reserve(tmp_path,"fly","pending",False,None)
-    with pytest.raises(RuntimeError):
-        reserve(tmp_path,"solve","other",False,None)
-    run.reconcile(ident,started=False,evidence="fixture: stopped before launch")
-    with transaction(tmp_path) as db:
-        assert db.execute("SELECT sum(charge) FROM attempts").fetchone()[0]==0
-    # A rejected workbench load is distinguishable from a missing Fly receipt.
-    from msdesign.execution.native import _outcome
-    loading = tmp_path/"loading"
-    loading.mkdir()
-    (loading/"process.log").write_bytes(b"lua: IOB file loading failed: bad program\n")
-    assert _outcome(loading, "fly", 1) == ("failed", 0)
-    (loading/"fly_started").write_bytes(b"started\n")
-    assert _outcome(loading, "fly", 1) == ("failed", 1)
-
-    def empty_solve(work):
-        (work/"plate.mph").touch()
-        return [sys.executable, "-c", "print('MSDESIGN_COMSOL_SOLVE_START'); print('MSDESIGN_COMSOL_COMPLETE')"]
-    with pytest.raises(ValueError, match="plate.mph"):
-        run.native("solve", "empty", empty_solve)
+    run = Run(tmp_path, limits={"fly": 1, "solve": 1})
+    op = _op()
+    first = run.native(op)
+    assert run.native(op) == first
+    assert run.native(op, fresh=True) != first
+    assert run.native(replace(op, method="another.v1")) != first
+    assert Run(tmp_path).native(op) == asset(tmp_path, first.name) == first
+    (first/"signal.dat").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="已变更"):
+        run.native(op)
+    pending = _op("fly")
+    ident = _reserve(tmp_path, pending)
+    with pytest.raises(RuntimeError, match="在途"):
+        run.native(_op("solve"))
+    with pytest.raises(ValueError, match="不匹配"):
+        run.reconcile(ident, op, started=False, evidence="wrong method")
+    run.reconcile(ident, pending, started=False, evidence="stopped before launch")
+    assert attempt(tmp_path, ident)["charge"] == 0
     with pytest.raises(RuntimeError, match="失败试次"):
-        run.native("solve", "empty", None)
-    for i in range(2):
-        ident,_ = reserve(tmp_path,"solve",str(i),False,None)
-        run.reconcile(ident,started=True,evidence="fixture: failed after start")
-    with pytest.raises(RuntimeError):
-        reserve(tmp_path,"solve","fourth",False,None)
-    ident,_ = reserve(tmp_path,"read","interrupted",False,None)
-    (tmp_path/ident).mkdir()
-    with transaction(tmp_path) as db:
-        db.execute("UPDATE attempts SET status='finished' WHERE id=?",(ident,))
-    assert run.native("read","interrupted",None)==tmp_path/ident
-    assert run.native("read","interrupted",None).name==ident
+        run.native(pending)
+    pending = replace(pending, key="another")
+    broken = replace(_op("solve"), collect=lambda _: Files(("absent",)))
+    with pytest.raises(FileNotFoundError):
+        run.native(broken)
+    with read_index(tmp_path) as db:
+        assert tuple(db.execute("SELECT completed,starts,charge,status FROM attempts WHERE kind='solve'").fetchone()) == (1, 1, 1, "failed")
+    with pytest.raises(RuntimeError, match="失败试次"):
+        run.native(broken)
+    with pytest.raises(RuntimeError, match="额度"):
+        run.native(_op("solve", "other"))
+    with monkeypatch.context() as m:
+        m.setattr("msdesign.execution.native.publish", lambda *_: sys.exit(1))
+        with pytest.raises(SystemExit):
+            run.native(pending)
+    with read_index(tmp_path) as db:
+        ident, = db.execute("SELECT id FROM attempts WHERE status='finished'").fetchone()
+    work = tmp_path / ("tmp-"+ident)
+    published = tmp_path / work.name[4:]
+    work.rename(published)
+    assert Run(tmp_path).native(pending) == published
 
-@pytest.mark.parametrize("kind,n", [("read",1),("solve",2)])
-def test_wrong_number_of_starts_is_quarantined(tmp_path, monkeypatch, kind, n):
-    monkeypatch.setattr("msdesign.execution.native.check_idle", lambda: None)
-    run = Run(tmp_path,limits={"fly":0,"solve":3})
+
+def test_reconcile_requires_matching_request_and_keeps_completion_evidence(tmp_path):
+    from msdesign.adapters.comsol.batch import _observe as _observe_solve
+    from msdesign.store.index import update_attempt
+
+    run = Run(tmp_path, limits={"fly": 0, "solve": 1})
+    op = replace(_op("solve"), observe=partial(_observe_solve, operation="plate-solve"))
+    ident = _reserve(tmp_path, op)
+    update_attempt(tmp_path, ident, "reserved", "running")
+    work = tmp_path/("tmp-"+ident)
+    work.mkdir()
+    (work/"signal.dat").write_bytes(b"value")
+    log = work/"process.log"
+    log.write_bytes(b"MSDESIGN_COMSOL_SOLVE_START\n")
+    with pytest.raises(ValueError, match="完成依据"):
+        run.reconcile(ident, op, started=True, evidence="partial", complete=True)
+    log.write_bytes(log.read_bytes()+b"MSDESIGN_COMSOL_COMPLETE\n")
+    path = run.reconcile(ident, op, started=True, evidence="process stopped", complete=True)
+    assert run.native(op) == path
+    assert attempt(tmp_path, ident)["charge"] == 1
+
+
+def test_recovery_never_signs_a_substituted_result(tmp_path, monkeypatch):
+    run = Run(tmp_path)
+    with monkeypatch.context() as m:
+        m.setattr("msdesign.execution.native.publish", lambda *_: sys.exit(1))
+        with pytest.raises(SystemExit):
+            run.native(_op())
+    work, = tmp_path.glob("tmp-*")
+    (work/"signal.dat").write_bytes(b"substituted")
+    with pytest.raises(ValueError, match="已变更"):
+        run.native(_op())
+    assert attempt(tmp_path, work.name[4:])["status"] == "failed"
+    with pytest.raises(RuntimeError, match="失败试次"):
+        run.native(_op())
+
+
+@pytest.mark.parametrize("kind,n", [("read", 1), ("solve", 2), ("solve", 0)])
+def test_wrong_number_of_starts_is_quarantined(tmp_path, kind, n):
+    from msdesign.adapters.comsol.batch import _observe
+    run = Run(tmp_path, limits={"fly": 0, "solve": max(1, n)})
     markers = "MSDESIGN_COMSOL_SOLVE_START\nMSDESIGN_COMSOL_COMPLETE\n"*n
-    command = lambda _: [sys.executable,"-c",f"print({markers!r})"]
-    with pytest.raises(RuntimeError,match="unknown"):
-        run.native(kind,"bad",command)
-    with transaction(tmp_path) as db:
-        ident,status,cost = db.execute("SELECT id,status,charge FROM attempts").fetchone()
-    assert (status,cost)==("unknown",n)
-    for started in (True,False):
+    op = replace(_op(kind), prepare=lambda _: [sys.executable, "-c", f"print({markers!r})"],
+                 observe=partial(_observe, operation="plate-"+kind))
+    with pytest.raises(RuntimeError, match="unknown"):
+        run.native(op)
+    with read_index(tmp_path) as db:
+        row = db.execute("SELECT * FROM attempts").fetchone()
+    assert (row["status"], row["charged_kind"], row["starts"], row["charge"]) == ("unknown", "solve", n or None, max(n, 1))
+    with pytest.raises(ValueError):
+        run.reconcile(row["id"], op, started=True, evidence="conflicting markers", complete=True)
+    if n:
         with pytest.raises(ValueError):
-            run.reconcile(ident,started=started,evidence="conflicting markers",complete=started)
-    with pytest.raises(RuntimeError):
-        run.native("solve","other",command)
+            run.reconcile(row["id"], op, started=False, evidence="ignore launches")
+    with pytest.raises(RuntimeError, match="待核"):
+        run.native(_op("solve", "other"))
+    run.reconcile(row["id"], op, started=True, evidence="confirmed failed")
+    with pytest.raises(RuntimeError, match="额度"):
+        run.native(_op("solve", "other"))
 
 
 def test_no_implicit_new_budget(tmp_path):
-    Run(tmp_path)
     with pytest.raises(PermissionError):
-        reserve(tmp_path,"fly","new",False,None)
-    Run(tmp_path,limits={"fly":1,"solve":0})
+        Run(tmp_path).native(_op("fly"))
+    Run(tmp_path, limits={"fly": 1, "solve": 0})
     with pytest.raises(ValueError):
-        Run(tmp_path,limits={"fly":2,"solve":0})
-    other = tmp_path/"explicit"
-    Run(other, limits={"fly":None, "solve":0})
+        Run(tmp_path, limits={"fly": 2, "solve": 0})
+    run = Run(tmp_path/"explicit", limits={"fly": None, "solve": 0})
     with pytest.raises(RuntimeError, match="额度"):
-        reserve(other, "solve", "denied", False, None)
-    ident, _ = reserve(other, "fly", "allowed", False, None)
-    from msdesign.store.index import read_index
-    with read_index(other) as db:
-        assert db.execute("SELECT charge FROM attempts WHERE id=?", (ident,)).fetchone()[0] == 1
+        run.native(_op("solve"))
+    work = run.native(_op("fly"))
+    assert attempt(run.root, work.name)["charge"] == 1
 
 
-@pytest.mark.parametrize("damage", ["marker","trajectory","status","field","replace"])
+def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypatch):
+    from msdesign.store.assets import fingerprint
+    root = tmp_path/"run"
+    a, b = tmp_path/"a", tmp_path/"b"
+    a.write_bytes(b"one")
+    b.write_bytes(b"two")
+    expected = {p: fingerprint(p) for p in (a, b)}
+    run = Run(root)
+    with pytest.raises(ValueError):
+        run.inputs.bind({a: expected[a], b: "wrong"})
+    with read_index(root) as db:
+        assert not db.execute("SELECT * FROM frozen_inputs").fetchall()
+    run.inputs.bind(expected)
+    monkeypatch.setattr("msdesign.store.assets.fingerprint", lambda *_: pytest.fail("unexpected hash"))
+    new = Run(root)
+    new.inputs.bind(expected)
+    assert new.inputs.identify(a) == expected[a]
+    from msdesign.store.assets import stage_copy
+    monkeypatch.setattr("msdesign.store.assets.sha256", lambda: pytest.fail("unnecessary copy hash"))
+    stage_copy(a, tmp_path/"copy", inputs=new.inputs, expected=expected[a])
+    assert (tmp_path/"copy").read_bytes() == a.read_bytes()
+    b.write_bytes(b"replaced")
+    with pytest.raises(ValueError, match="冻结输入"):
+        new.inputs.identify(b)
+
+
+def test_only_registered_copies_are_visible_and_required_ones_stay_protected(tmp_path):
+    from msdesign.store.assets import preview_copies
+
+    def prepare(work):
+        for name in ("left", "right", "unlisted"):
+            (work/name).write_bytes(b"fixture")
+        return [sys.executable, "-c", "pass"]
+
+    op = replace(_op(), prepare=prepare, collect=lambda _: Files(("left",), ("left", "right")))
+    run = Run(tmp_path)
+    work = run.native(op)
+    copies = preview_copies(tmp_path, [work.name])["copies"]
+    assert [name for name, *_ in copies] == [str(work/"left"), str(work/"right")]
+    assert "保护" in copies[0][2] and "工作副本" in copies[1][2]
+    (work/"right").unlink()
+    assert run.native(op) == work
+    with pytest.raises(ValueError, match="文件名"):
+        run.native(replace(op, key="invalid", collect=lambda _: Files(("../left",))))
+
+
+@pytest.mark.parametrize("damage", ["empty","trajectory","status","field","replace"])
 def test_summary_survives_but_broken_attempt_never_resumes(tmp_path,damage):
-    from msdesign.store.assets import fingerprint, publish
-    run = Run(tmp_path,limits={"fly":1,"solve":0})
-    ident,_ = reserve(tmp_path,"fly","case",False,None)
-    w = tmp_path/("tmp-"+ident)
-    w.mkdir()
-    (w/"fly_started").write_bytes(b"started\n")
-    (w/"fly_completed").write_bytes(b"completed\n")
-    (w/"trajectory.csv").write_bytes(b"original")
-    with transaction(tmp_path) as db:
-        db.execute("UPDATE attempts SET status='finished'")
-    path = publish(tmp_path,ident)
+    from msdesign.store.assets import fingerprint
+    run = Run(tmp_path, limits={"fly": 1, "solve": 0})
+    path = run.native(_op("fly"))
+    ident = path.name
     field = tmp_path/"basis.pa"
     field.write_bytes(b"one")
     def measure(stage,*args):
@@ -260,12 +350,12 @@ def test_summary_survives_but_broken_attempt_never_resumes(tmp_path,damage):
         return dict(valid=True,accepted=True,attempt=ident if stage=="first_prism" else None,
                     dependencies={str(field):fingerprint(field)})
     p1 = operating_point({"model":"fixture"},run=run,measure=measure,stop_after="first_prism")
-    if damage=="marker":
-        (path/"fly_completed").write_bytes(b"")
+    if damage=="empty":
+        (path/"signal.dat").write_bytes(b"")
     elif damage=="trajectory":
-        (path/"trajectory.csv").unlink()
+        (path/"signal.dat").unlink()
     elif damage=="replace":
-        (path/"trajectory.csv").write_bytes(b"modified")
+        (path/"signal.dat").write_bytes(b"modified")
     elif damage=="field":
         field.write_bytes(b"two")
     else:
