@@ -13,14 +13,13 @@ from types import MappingProxyType
 import numpy as np
 
 from ...fields.drive import RFDrive
-from ...native.operation import Files, Operation
+from ...invocations.operation import Files, InputFiles, Operation
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
-from ...store.assets import fingerprint, identity, stage_copy
-from ..desktop import EXCLUSIVE_PROCESSES
+from ..desktop import EXCLUSIVE_PROCESSES, file_stamp
 from .evidence import observe
 from .geometry import numbered_voltages
-from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write
+from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write, birth_binding
 
 
 def _command(executable, work, program, config):
@@ -37,7 +36,7 @@ def _family(carrier):
     return tuple(sorted(carrier.parent.glob(carrier.stem+".pa[0-9]*")))
 
 
-def native_inputs(seed_iob, carrier_pa, *, regions=(), identify=fingerprint):
+def native_inputs(seed_iob, carrier_pa, *, regions=(), identify):
     """实际读取的响应分文件、碰撞表面和种子。缺失文件的出现也改变身份。"""
     carrier = Path(carrier_pa)
     paths = {Path(seed_iob), *_family(carrier)}
@@ -54,7 +53,7 @@ def native_inputs(seed_iob, carrier_pa, *, regions=(), identify=fingerprint):
     inputs = {str(p.resolve()):identify(p) if p.is_file() else None for p in sorted(paths)}
     if carrier.suffix == ".pa0":
         labels = carrier.with_suffix(".pa#").resolve()
-        inputs[str(labels)] = identity(labels)
+        inputs[str(labels)] = file_stamp(labels)
     return inputs
 
 
@@ -63,7 +62,7 @@ def programs(regional=False):
     return {name:sha256(files(__package__).joinpath(name).read_bytes()).hexdigest() for name in names}
 
 
-def sweep_inputs(inputs, seed_iob, field, *, executable, executable_identity):
+def sweep_inputs(inputs: InputFiles, seed_iob, field, *, executable, executable_identity):
     """Bind the fixed inputs once for a scan on one published response."""
     return dict(seed_iob=seed_iob, carrier_pa=field, executable=executable, executable_identity=executable_identity,
                 dependencies=native_inputs(seed_iob, field, identify=inputs.identify),
@@ -91,12 +90,7 @@ def _digest(values):
                              separators=(",", ":")).encode()).hexdigest()
 
 
-def birth_binding(source):
-    """Bind the one-based SIMION ordinals to the supplied ordered release, outside Lua arithmetic."""
-    return "-- msdesign ordered births sha256 " + source.birth_digest
-
-
-def preparation_key(executable, gem_text, voltages, convergence, *, identify=fingerprint):
+def preparation_key(executable, gem_text, voltages, convergence, *, identify):
     gem_text, keys, voltages, convergence = _basis_inputs(gem_text, voltages, convergence)
     binary = _absolute(executable)
     return _digest((str(binary), identify(binary), gem_text, keys, voltages, convergence,
@@ -104,7 +98,7 @@ def preparation_key(executable, gem_text, voltages, convergence, *, identify=fin
 
 
 def flight_key(executable, *, seed_iob, carrier_pa, source, dependencies=None,
-               identify=fingerprint, executable_identity=None, program_ids=None, **conditions):
+               identify, executable_identity=None, program_ids=None, **conditions):
     if "planes" in conditions:
         raise ValueError("离线观测面只交给提取操作")
     binary = _absolute(executable)
@@ -190,7 +184,8 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
     return _command(executable, work, "prepare.lua", "prepare_config.lua")
 
 
-def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s,
+def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa, source, duration_s,
+                   dependencies=None,
                    voltages_v=None, rf=None, origin_m=(0., 0., 0.), scale=1.,
                    max_step_s, probes_m=(), regional=False, regions=(), quality=8):
     """准备一次原生 Fly，保留原始逐步回调和请求/完成标记。"""
@@ -239,12 +234,17 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
             domain["voltages"] = numbered_voltages(groups, voltages_v)
         if meta["owners"] and not regional:
             labels = carrier.with_suffix(".pa#")
-            evidence.update(owners=meta["owners"], labels=labels.as_posix(), stamp=identity(labels))
-    for part in family:
-        stage_copy(part, working_pa.with_suffix(part.suffix))
+            evidence.update(owners=meta["owners"], labels=labels.as_posix(), stamp=file_stamp(labels))
     sidecar = carrier.with_suffix(".pa-surf")
     if sidecar.exists():
-        stage_copy(sidecar, working_pa.with_suffix(".pa-surf"))
+        family += (sidecar,)
+    for part in family:
+        expected = None
+        if dependencies is not None:
+            expected = dependencies.get(str(part.resolve()))
+            if not expected:
+                raise ValueError(f"缺少本次请求绑定的载体文件 {part.name}")
+        inputs.stage_copy(part, working_pa.with_suffix(part.suffix), expected=expected)
     cfg = dict(paths, seed=seed.as_posix(), domains=[domain], rf=rf is not None,
                probes=probes, regional=regional)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
@@ -265,7 +265,7 @@ def flight_command(executable, work, *, seed_iob, carrier_pa, source, duration_s
     return _command(executable, work, "launch.lua", "config.lua")
 
 
-def basis_request(inputs, gem, voltages, convergence, *, executable, namespace, executable_identity=None):
+def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable, namespace, executable_identity=None):
     executable = _absolute(executable)
     if isinstance(gem, tuple):
         gem = gem[0], dict(gem[1])
@@ -287,7 +287,7 @@ def basis_request(inputs, gem, voltages, convergence, *, executable, namespace, 
                      exclusive=EXCLUSIVE_PROCESSES), "field.pa0"
 
 
-def flight_request(inputs, source, *, executable, namespace, regions=(), dependencies=None,
+def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None,
                    executable_identity=None, program_ids=None, **options):
     """Freeze mutable wire values once for both the key and the command."""
     executable = _absolute(executable)
@@ -302,26 +302,31 @@ def flight_request(inputs, source, *, executable, namespace, regions=(), depende
     _placement(options.get("origin_m", (0., 0., 0.)), options.get("scale", 1.))
     integer(options.get("quality", 8))
     _probes(options.get("probes_m", ()))
+    carrier = Path(options["carrier_pa"])
+    if dependencies is None:
+        dependencies = native_inputs(options["seed_iob"], carrier, regions=regions, identify=inputs.identify)
+    else:
+        dependencies = dict(dependencies)
     key = flight_key(executable, source=source, regions=regions, dependencies=dependencies,
                      identify=inputs.identify, executable_identity=executable_identity,
                      program_ids=program_ids, **options)
 
-    carrier = Path(options["carrier_pa"])
     family = _family(carrier)
     sidecar = carrier.with_suffix(".pa-surf")
     if sidecar.exists():
         family += (sidecar,)
     copied = tuple("carrier"+p.suffix for p in family)
-    sizes = {p: identity(p) for p in family}
+    sizes = {p: file_stamp(p) for p in family}
     copies = sum(stamp[2] for stamp in sizes.values())
     copies += sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
     samples = len(source.particle_id) * (2 + ceil(options["duration_s"]/options["max_step_s"]))
     peak = copies + 256*(samples + len(options.get("probes_m", ())))
 
     def materialize(work):
-        if any(identity(p) != stamp for p, stamp in sizes.items()):
+        if any(file_stamp(p) != stamp for p, stamp in sizes.items()):
             raise ValueError("Fly 载体在准备期间已变更")
-        return flight_command(executable, work, source=source, regions=regions, **options)
+        return flight_command(executable, work, inputs=inputs, source=source, regions=regions,
+                              dependencies=dependencies, **options)
 
     def collect(work):
         names = ("process.log", "fly_started", "fly_completed", "trajectory.csv", "terminal.json", "field_samples.csv",

@@ -1,5 +1,5 @@
 """Read the native command stream once. A callback file confirms the same Fly."""
-from ...native.operation import Evidence
+from ...invocations.operation import Evidence
 
 _FLY = [b"MSDESIGN_FLY_REQUESTED", b"MSDESIGN_FLY_STARTED",
         b"MSDESIGN_FLY_COMPLETED", b"MSDESIGN_COMMAND_COMPLETED"]

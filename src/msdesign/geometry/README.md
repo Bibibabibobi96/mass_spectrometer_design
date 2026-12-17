@@ -43,7 +43,7 @@
 
 ## 从局部设计到装配
 
-部件给局部尺寸、实体、电势组和观测面。装配给 [Instance 与 Layout](layout.py) 确定安装名称和位姿。只算局部几何就直接用部件。只用面时取 `layout.planes`，不会为此构造实体或调用软件。查询一个实验坐标点落在哪些实体内部用 `layout.containing(point_m)`，重叠时保留全部命中。
+部件给局部尺寸、实体、电势组和观测面。装配保留部件设计，把名称、位姿和当次所需的独立电极、观测面传入 [Instance 与 Layout](layout.py)。禁止传完整部件或返回部件的回调。只用面时仅传 `planes=`，取 `layout.planes`，无需构造实体。查询一个实验坐标点落在哪些实体内部用 `layout.containing(point_m)`，重叠时保留全部命中。
 
 | 要辨认的对象 | 唯一依据 | 允许的重复 |
 |---|---|---|
@@ -57,9 +57,10 @@ from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 
-def pair(design):
+def pair(electrodes, planes):
     shift = Placement(translation_m=(0., 0., .1))
-    return Layout("pair", (Instance("first", design), Instance("second", design, shift)))
+    local = dict(electrodes=tuple(electrodes), planes=tuple(planes))
+    return Layout("pair", (Instance("first", **local), Instance("second", shift, **local)))
 
 slot = ObservationPlane.axial("slot", .02, half_widths_m=(.003, .001))
 pose = Placement([[0, 0, 1], [1, 0, 0], [0, 1, 0]], [.1, 0., 0.])

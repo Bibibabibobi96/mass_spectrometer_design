@@ -64,7 +64,7 @@ def particle_read(
     )
 
 
-def extract_particles(run, bin_dir, version, input_model, *, solution, dataset, physics_id,
+def extract_particles(scope, bin_dir, version, input_model, *, solution, dataset, physics_id,
                       window, stored_blocks, output_bytes, space_bytes=None):
     settings = _particle_settings(solution, dataset, physics_id, window, stored_blocks)
     output_bytes = integer(output_bytes)
@@ -79,7 +79,7 @@ def extract_particles(run, bin_dir, version, input_model, *, solution, dataset, 
             raise ValueError("原生样本的窗口或编号依据与请求不符")
         return "particles.csv"
 
-    work, name = _run_model(run, bin_dir, version, operation=settings["operation"],
+    work, name = _run_model(scope, bin_dir, version, operation=settings["operation"],
                             parameters=settings, build=partial(_batch, settings=settings),
                             readback=readback, source_name="ParticleRun",
                             input_model=input_model, space_bytes=space_bytes, output_bytes=output_bytes)

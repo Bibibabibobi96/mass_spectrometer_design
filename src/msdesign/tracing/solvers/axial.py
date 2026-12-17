@@ -6,12 +6,12 @@ from sys import float_info
 
 import numpy as np
 
-from ..fields.electric import AxialField, AxialVoltages
-from ..geometry.shapes import ObservationPlane
-from ..physics.quantities import real64
-from .observations import Observation
+from ...fields.electric import AxialField, AxialVoltages
+from ...geometry.shapes import ObservationPlane
+from ...physics.quantities import real64
+from ..observations import Observation
 from .propagation import Crossings, cutoffs, stop_key
-from .terminal import Attribution, BoundaryEvent, BoundaryKind, State, StopReason
+from ..terminal import Attribution, BoundaryEvent, BoundaryKind, State, StopReason
 
 
 @dataclass(frozen=True, slots=True)

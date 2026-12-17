@@ -10,6 +10,11 @@ import numpy as np
 _GEOMETRY_ONLY_PREFIX = "; MSDesign geometry only: "
 
 
+def birth_binding(source):
+    """Bind the one-based SIMION ordinals to the supplied ordered release, outside Lua arithmetic."""
+    return "-- msdesign ordered births sha256 " + source.birth_digest
+
+
 def _number(value):
     value = float(value)
     if not isfinite(value):

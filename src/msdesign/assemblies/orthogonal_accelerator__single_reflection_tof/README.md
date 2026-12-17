@@ -1,10 +1,10 @@
 # OA → 单反射 TOF
 
-[assemble](instrument.py) 把 OA 与下游实例放到实验系。共用原始出生和时钟，经过接口时保留身份和权重。[解析与独立数值追踪](../../tracing/README.md#选择追踪算法)使用同一组相容的共轴场段和安装后的背板。装配指定首次负向穿过 `("tof", "detector")` 有效面时停算。研究入口 [run_case](../../../../research/oa_single_reflection_tof/run.py) 的 `plane`、`direction` 和 `crossing` 只选择分析事件，不改变该停止条件。共轴示例中，三粒子在 60 µs 截止前共记录 18 次有效穿面和 3 次转向。解析与数值路径的穿面顺序、方向和终态分类一致。这项检查共用同一轴向模型，不验证三维端场。要判断是否联合聚焦，读[焦面与到达时间](theory.md)。
+[Instrument](instrument.py) 保留 `accelerator` 和 `downstream` 两个设计，用 `oa_placement` 与 `tof_placement` 分别安装到实验系。共用原始出生和时钟，经过接口时保留身份和权重。[解析与独立数值追踪](../../tracing/README.md#选择追踪算法)使用同一组相容的共轴场段和安装后的背板。装配指定首次负向穿过 `("tof", "detector")` 有效面时停算。研究入口 [run_case](../../../../research/oa_single_reflection_tof/run.py) 的 `plane`、`direction` 和 `crossing` 只选择分析事件，不改变该停止条件。共轴示例中，三粒子在 60 µs 截止前共记录 18 次有效穿面和 3 次转向。解析与数值路径的穿面顺序、方向和终态分类一致。这项检查共用同一轴向模型，不验证三维端场。要判断是否联合聚焦，读[焦面与到达时间](theory.md)。
 
 ## 几何与投影
 
-只取共轴示例仪器时，调用 [coaxial_example](coaxial.py)。`instrument.layout` 给出安装实例、实验系观测面和实体查询。用 `geometry = instrument.layout.electrode_geometry` 取得 STEP、COMSOL 和 SIMION 共用的实体。需要带驱动和通孔检查的离散投影时用 `project_grid(geometry, drives=instrument.group_drives(), ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores)`。共轴解析计算要求两件只平移，OA 出口中心与 TOF 漂移入口中心的三维偏差不超过 10⁻¹² m。单独移动一件后不能仅凭轴向间隔为零认定共轴。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个参考粒子。
+只取共轴示例仪器时，调用 [coaxial_example](coaxial.py)。只取观测面用 `instrument.planes`，无需生成电极。`instrument.layout` 交付与部件分离的安装几何。用 `geometry = instrument.layout.electrode_geometry` 取得 STEP、COMSOL 和 SIMION 共用的实体。需要带驱动和通孔检查的离散投影时用 `project_grid(geometry, drives=instrument.group_drives(), ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores)`。共轴解析计算要求两件只平移，OA 出口中心与 TOF 漂移入口中心的三维偏差不超过 10⁻¹² m。单独移动一件后不能仅凭轴向间隔为零认定共轴。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个参考粒子。
 
 **改压时保留基准。** `Instrument` 固定两个实例和各自位姿，按 OA 已定义的组名保存只读驱动表。显式驱动给出该组实际电压，未绑定的组使用部件静态电势。只改部件静态值不会改写已绑定的脉冲。共轴示例要联动两者时重新传入 `potentials_v` 构造。仅扫描一路脉冲时用 `dataclasses.replace`，其余驱动、实例与原出生均可复用。
 

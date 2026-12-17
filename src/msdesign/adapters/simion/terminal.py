@@ -7,9 +7,9 @@ import struct
 import numpy as np
 
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
-from ...store.assets import identity
 from ...tracing.terminal import (Attribution, BoundaryEvent, BoundaryKind, ParticleStatus, State,
                                  StopReason, TrackEnd)
+from ..desktop import file_stamp
 
 
 class TerminalEvidence:
@@ -46,7 +46,7 @@ class TerminalEvidence:
 
     def _labels(self):
         path = Path(self.config["labels"])
-        if identity(path) != self.config["stamp"]:
+        if file_stamp(path) != self.config["stamp"]:
             raise ValueError("原始电极编号阵列已变化")
         with path.open("rb") as stream:
             mode,sym,maximum,nx,ny,nz,flags,*pitch = struct.unpack("<iidiiiiddd",stream.read(56))

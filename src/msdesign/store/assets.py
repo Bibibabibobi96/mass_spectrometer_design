@@ -1,4 +1,5 @@
 """试次目录发布后不可原地改写。外部可变输入按内容确认。"""
+from dataclasses import dataclass
 from hashlib import file_digest, sha256
 import json
 import shutil
@@ -35,40 +36,42 @@ def input_reader(identify):
     return lookup
 
 
+def bind_inputs(root, expected):
+    pending = {}
+    with read_index(root) as db:
+        for file, digest in expected.items():
+            path = Path(file).resolve(strict=True)
+            stamp = identity(path)
+            row = db.execute("SELECT digest,stamp FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
+            if row:
+                if row["digest"] != digest.lower() or json.loads(row["stamp"]) != stamp:
+                    raise ValueError(f"冻结输入已变更 {path}")
+            elif fingerprint(path) != digest.lower():
+                raise ValueError(f"原件与交接摘要不符 {path}")
+            else:
+                pending[path] = digest.lower(), stamp
+    if pending:
+        with transaction(root) as db:
+            for path, (digest, stamp) in pending.items():
+                if identity(path) != stamp:
+                    raise ValueError(f"交接期间原件已变更 {path}")
+                db.execute("INSERT INTO frozen_inputs VALUES(?,?,?)", (str(path), digest, json.dumps(stamp)))
+
+
+@dataclass(frozen=True, slots=True)
 class Inputs:
-    """Only explicit handoffs and sealed products can bypass a content read."""
-
-    def __init__(self, root):
-        self.root = root
-
-    def bind(self, expected):
-        pending = {}
-        with read_index(self.root) as db:
-            for file, digest in expected.items():
-                path = Path(file).resolve(strict=True)
-                stamp = identity(path)
-                row = db.execute("SELECT digest,stamp FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
-                if row:
-                    if row["digest"] != digest.lower() or json.loads(row["stamp"]) != stamp:
-                        raise ValueError(f"冻结输入已变更 {path}")
-                elif fingerprint(path) != digest.lower():
-                    raise ValueError(f"原件与交接摘要不符 {path}")
-                else:
-                    pending[path] = digest.lower(), stamp
-        if pending:
-            with transaction(self.root) as db:
-                for path, (digest, stamp) in pending.items():
-                    if identity(path) != stamp:
-                        raise ValueError(f"交接期间原件已变更 {path}")
-                    db.execute("INSERT INTO frozen_inputs VALUES(?,?,?)", (str(path), digest, json.dumps(stamp)))
+    """Identify or stage an input. Only the owner of the ledger can register frozen inputs."""
+    _root: Path | None = None
 
     def identify(self, file):
         path = Path(file).resolve(strict=True)
         return self._bound(path) or fingerprint(path)
 
     def _bound(self, path):
-        with read_index(self.root) as db:
-            if path.parent.parent == self.root:
+        if self._root is None:
+            return None
+        with read_index(self._root) as db:
+            if path.parent.parent == self._root:
                 ident = path.parent.name
                 row = db.execute("SELECT products,status FROM attempts WHERE id=?", (ident,)).fetchone()
                 if row:
@@ -84,26 +87,26 @@ class Inputs:
             return frozen["digest"]
         return None
 
-
-def stage_copy(source, target, *, expected=None, inputs=None):
-    """Check a mutable input during the copy. A confirmed immutable input needs only its stamp."""
-    source = Path(source).resolve(strict=True)
-    before = identity(source)
-    bound = inputs._bound(source) if inputs is not None else None
-    if bound is not None or expected is None:
-        if expected is not None and bound != expected:
-            raise ValueError("工作副本与指定原件不符")
-        shutil.copyfile(source, target)
-    else:
-        digest = sha256()
-        with source.open("rb") as incoming, target.open("xb") as staged:
-            while chunk := incoming.read(1024 * 1024):
-                digest.update(chunk)
-                staged.write(chunk)
-        if digest.hexdigest() != expected:
-            raise ValueError("工作副本与指定原件不符")
-    if identity(source) != before:
-        raise ValueError("制作工作副本期间原件已变更")
+    def stage_copy(self, source, target, *, expected=None):
+        """Check a mutable input during the copy. A confirmed immutable input needs only its stamp."""
+        source = Path(source).resolve(strict=True)
+        before = identity(source)
+        bound = self._bound(source)
+        if bound is not None or expected is None:
+            if expected is not None and bound != expected:
+                raise ValueError("工作副本与指定原件不符")
+            with source.open("rb") as incoming, Path(target).open("xb") as staged:
+                shutil.copyfileobj(incoming, staged, 1024 * 1024)
+        else:
+            digest = sha256()
+            with source.open("rb") as incoming, Path(target).open("xb") as staged:
+                while chunk := incoming.read(1024 * 1024):
+                    digest.update(chunk)
+                    staged.write(chunk)
+            if digest.hexdigest() != expected:
+                raise ValueError("工作副本与指定原件不符")
+        if identity(source) != before:
+            raise ValueError("制作工作副本期间原件已变更")
 
 
 def verify_copy(source, copy, receipt, *, producer, consumer):
@@ -164,12 +167,16 @@ def published_asset(root, ident, *, kind=None):
     return path, row["evidence"]
 
 
+def staging_directory(root, ident):
+    return root / ("tmp-" + ident)
+
+
 def publish(root, ident):
     with transaction(root) as db:
         row = db.execute("SELECT status,products FROM attempts WHERE id=?", (ident,)).fetchone()
         if not row or row["status"] != "finished":
             raise ValueError("缺少完成证据")
-        path, work = root / ident, root / ("tmp-"+ident)
+        path, work = root / ident, staging_directory(root, ident)
         try:
             if work.exists() and path.exists():
                 raise FileExistsError(path)

@@ -3,36 +3,13 @@
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from types import MappingProxyType
 from typing import Mapping
 
-from .index import read_index, transaction
-
-
-def encode(value):
-    def plain(item):
-        if isinstance(item, MappingProxyType):
-            return dict(item)
-        raise TypeError(type(item))
-
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False, default=plain)
+from .index import decode, encode, read_index, snapshot, transaction
 
 
 def digest(value):
     return sha256(encode(value).encode()).hexdigest()
-
-
-def _freeze(value):
-    if isinstance(value, dict):
-        return MappingProxyType({k: _freeze(v) for k, v in value.items()})
-    if isinstance(value, list):
-        return tuple(map(_freeze, value))
-    return value
-
-
-def snapshot(value):
-    """Own a read-only copy in exactly the representation that will survive a cold read."""
-    return _freeze(json.loads(encode(value)))
 
 
 @dataclass(frozen=True)
@@ -45,7 +22,7 @@ class Point:
 
 
 def _decode(row):
-    inputs, result = (_freeze(json.loads(row[k])) for k in ("inputs", "result"))
+    inputs, result = (decode(row[k]) for k in ("inputs", "result"))
     point = Point(row["ref"], row["stage"], row["parent"], inputs, result)
     shared = row["contract"] == digest(inputs)
     if ((not shared and row["contract"] != digest([point.parent, inputs]))
@@ -86,36 +63,24 @@ def record_point(root, contract, stage, parent, inputs, result):
     return Point(ref, stage, parent, inputs, result)
 
 
-def candidate_attempts(root, search, upstream):
-    """Only the bound Fly can supply evidence, even if a newer Fly has the same key."""
+def candidate_attempts(root, search, upstream, *, kind):
+    """Keep broken bindings visible. A newer attempt with the same key cannot replace one."""
     with read_index(root) as db:
         rows = db.execute("""
-            SELECT c.voltages, a.id, a.status, c.analysis FROM prism_candidates c
-            LEFT JOIN attempts a ON a.id=c.attempt
-            AND a.kind='fly' AND a.key=c.flight_key AND a.upstream IS ?
-            WHERE c.search=? ORDER BY c.rowid""", (upstream, search)).fetchall()
-    return [(tuple(json.loads(volts)), ident, status, json.loads(data) if data else None)
-            for volts, ident, status, data in rows]
+            SELECT c.parameters, a.id, a.status, c.analysis FROM candidates c
+            LEFT JOIN attempts a ON a.id=c.attempt AND a.method=c.method
+            AND a.kind=c.kind AND a.kind=? AND a.key=c.request_key AND a.upstream IS ?
+            WHERE c.search=? ORDER BY c.rowid""", (kind, upstream, search)).fetchall()
+    return [(decode(params), ident, status, json.loads(data) if ident and data else None)
+            for params, ident, status, data in rows]
 
 
-def candidate_binding(search, key, pair):
-    """Attach the candidate in the same transaction that reserves or reuses its flight."""
-    values = encode(pair)
-
-    def bind(db, ident):
-        db.execute("INSERT OR IGNORE INTO prism_candidates VALUES(?,?,?,?,NULL)", (search, key, values, ident))
-        bound = db.execute("SELECT attempt,voltages FROM prism_candidates WHERE search=? AND flight_key=?",
-                           (search, key)).fetchone()
-        if tuple(bound) != (ident, values):
-            raise ValueError("候选已绑定到其他试次")
-
-    return bind
-
-
-def record_analysis(root, search, pair, ident, analysis):
+def record_analysis(root, search, parameters, ident, analysis):
     with transaction(root) as db:
-        updated = db.execute("""UPDATE prism_candidates SET analysis=?
-            WHERE search=? AND voltages=? AND attempt=? AND analysis IS NULL""",
-            (encode(analysis), search, encode(pair), ident))
+        updated = db.execute("""UPDATE candidates SET analysis=?
+            WHERE search=? AND parameters=? AND attempt=? AND analysis IS NULL
+            AND EXISTS (SELECT 1 FROM attempts a WHERE a.id=candidates.attempt AND a.status='published'
+                        AND a.method=candidates.method AND a.kind=candidates.kind AND a.key=candidates.request_key)""",
+            (encode(analysis), search, encode(parameters), ident))
         if updated.rowcount != 1:
             raise ValueError("候选测量无法唯一对应试次")

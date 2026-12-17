@@ -5,8 +5,8 @@ import shutil
 import subprocess
 from time import perf_counter
 
-from ..native.operation import Evidence, Files, Operation
-from ..store.assets import Inputs, asset, publish, seal
+from ..invocations.operation import KINDS, Evidence, Files, Operation, Submission
+from ..store.assets import Inputs, asset, publish, seal, staging_directory
 from ..store.index import attempt, initialize, reserve, update_attempt
 
 
@@ -95,16 +95,34 @@ class Run:
             if volume["shortfall"]:
                 raise OSError(f"可用空间不足 {volume}")
 
-    def native(self, op: Operation, *, fresh=False, upstream=None, on_reserve=None, space=None):
-        if not isinstance(op, Operation) or type(fresh) is not bool:
+    def scope(self, kind: str, *, compile_first=False) -> Submission:
+        """Delegate only the named sequence. Consume each permission before attempting it."""
+        if kind not in KINDS or type(compile_first) is not bool or kind == "compile" and compile_first:
+            raise ValueError("需要明确的操作范围")
+        expected = "compile" if compile_first else kind
+
+        def send(op):
+            nonlocal expected
+            if type(op) is not Operation or op.kind != expected:
+                raise PermissionError("请求超出授权动作或已提交")
+            expected = None
+            work = self.submit(op)
+            if compile_first and op.kind == "compile":
+                expected = kind
+            return work
+
+        return Submission(kind, self.inputs, send)
+
+    def submit(self, op: Operation, *, fresh=False, upstream=None, candidate=None, space=None):
+        if type(op) is not Operation or type(fresh) is not bool:
             raise TypeError("需要完整原生请求和明确的独立重算选择")
         ident, status = reserve(self.root, op.method, op.kind, op.key, upstream,
-                                fresh=fresh, admit=_admit, bind=on_reserve)
+                                fresh=fresh, admit=_admit, candidate=candidate)
         if status == "published":
             return asset(self.root, ident)
         if status == "finished":
             return publish(self.root, ident)
-        work = self.root / ("tmp-"+ident)
+        work = staging_directory(self.root, ident)
         start = perf_counter()
         proc = None
         try:
@@ -153,7 +171,7 @@ class Run:
             raise ValueError("试次或原生请求不匹配")
         if type(started) is not bool or type(complete) is not bool or not evidence.strip() or (complete and not started):
             raise ValueError("需要原生证据")
-        work = self.root / ("tmp-"+ident)
+        work = staging_directory(self.root, ident)
         state, facts = _outcome(op, work, row["exit_code"])
         if ((row["starts"] or 0) > (facts["starts"] or 0)
                 or row["charged_kind"] and row["charged_kind"] != facts["charged_kind"]

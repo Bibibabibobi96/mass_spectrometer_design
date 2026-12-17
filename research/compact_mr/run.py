@@ -19,7 +19,7 @@ from msdesign.compute.flight import extract, trace
 from msdesign.analysis.beam import terminal_counts
 from msdesign.adapters import simion
 from msdesign.adapters.simion.regional import region_files, response_settings_v
-from msdesign.store.assets import asset, input_reader
+from msdesign.store.assets import input_reader
 from msdesign.store.workpoints import digest
 
 
@@ -96,9 +96,8 @@ def problem(base, scale, *, step_s=4e-9, duration_s=DURATION_S, tuning=None, fie
                 detector_plane=detector_plane, detector_offset_m=detector_offset_m))
 
 
-def stage_inputs(stage, config, run, *, sealed=None, identify=None, executable=None):
+def stage_inputs(stage, config, *, identify, sealed=None, executable=None):
     base = Path(config["base"])
-    identify = run.inputs.identify if identify is None else identify
     resolved = {key: config[key] for key in ("base","scale")}
     if sealed is not None:
         # A detector re-extraction consumes the Stripe trajectory and birth table.
@@ -200,7 +199,7 @@ def release(base, scale):
         position_m=scale_points(table["position_m"],factor=scale))
 
 
-def measure(stage, inputs, parent, run, *, recent=None):
+def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
     base, s = Path(inputs["base"]),inputs["scale"]
     result = dict(valid=True,accepted=True,qualified=None)
     if stage=="oa_focus":
@@ -251,10 +250,10 @@ def measure(stage, inputs, parent, run, *, recent=None):
         plane = ObservationPlane(**inputs["detector_plane"]).scaled(s)
         offset = inputs["detector_offset_m"] * s
         ident = parent.result["attempt"]
-        # study passes its trajectory cache after operating_point verifies the parent.
-        path = run.root / ident if recent is not None else asset(run.root,ident,kind="fly")
+        if previous_work is None or previous_work.name != ident:
+            raise ValueError("缺少匹配的已核对条带试次")
         tracks = recent.get(ident) if recent is not None else None
-        obs = extract(path,source,[plane],tracer=simion,tracks=tracks)
+        obs = extract(previous_work, source, [plane], tracer=simion, tracks=tracks)
         arrivals = obs.select(plane=plane,direction=-1)
         focus = detector.detector_focus(arrivals, offset_m=offset, reference_ids=source.particle_id,
                                         birth_axis=inputs["birth_axis"])
@@ -368,11 +367,12 @@ def study(run, base, scale, *, executable=None, stop_after=None, resume=None, st
 
     identify = input_reader(run.inputs.identify)
 
-    def resolve(stage,config,run,**options):
-        return stage_inputs(stage,config,run,identify=identify,executable=executable,**options)
+    def resolve(stage, config, **options):
+        return stage_inputs(stage, config, identify=identify, executable=executable, **options)
 
-    def measure_stage(stage,inputs,parent,run):
-        return measure(stage,inputs,parent,run,recent=recent)
+    def measure_stage(stage, inputs, parent, previous_work):
+        native = run if stage in NATIVE_STAGES else None
+        return measure(stage, inputs, parent, previous_work, run=native, recent=recent)
     return operating_point(config,run=run,measure=measure_stage,stage_inputs=resolve,identify=identify,
                            check_inputs=check_archived_inputs,offline_stage="detector_measurement",
                            stop_after=stop_after,resume=resume,start_from=start_from)

@@ -5,7 +5,8 @@ from ...components.single_reflection_tof.ion_mirror import Reflectron
 from ...fields.drive import PulseDrive
 from ...components.orthogonal_accelerator.geometry import open_plates
 from ...physics.quantities import vector
-from .instrument import assemble
+from ...geometry.placement import Placement
+from .instrument import Instrument
 
 
 def coaxial_example(*, potentials_v=(100., 70., 30., 0.), pulse_start_s=2e-6,
@@ -30,5 +31,6 @@ def coaxial_example(*, potentials_v=(100., 70., 30., 0.), pulse_start_s=2e-6,
         detector_radius_m=.004, detector_thickness_m=.001)
     drives = {name: PulseDrive(voltage, pulse_start_s, pulse_stop_s)
               for name, voltage in oa.potentials_v.items()}
-    return assemble(oa, tof, name="coaxial_software_demonstration_v1", oa_placement=oa_placement,
-                    placement=tof_placement or oa_placement, drives=drives)
+    front = Placement() if oa_placement is None else oa_placement
+    return Instrument(oa, tof, name="coaxial_software_demonstration_v1", drives=drives,
+                      oa_placement=front, tof_placement=front if tof_placement is None else tof_placement)

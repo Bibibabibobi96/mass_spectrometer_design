@@ -7,7 +7,7 @@ from msdesign.adapters.simion.regional import response_settings_v
 from msdesign.components.multi_reflection_tof import prism
 from msdesign.compute.multi_reflection_tof import tune_prism
 from msdesign.execution import Run
-from msdesign.native.operation import Evidence, Files, Operation
+from msdesign.invocations.operation import Evidence, Files, Operation
 
 
 @pytest.mark.parametrize("old,active", [((500, 20), (0, 1)), ((90, 20), (1,))])
@@ -80,9 +80,9 @@ Path('trajectory.csv').write_bytes(b'test data')
         return Operation(method="fixture", kind="fly", key=key(pair), prepare=prepare, exclusive=(),
                          observe=lambda *_: Evidence(True, "fly", 1), collect=lambda _: Files(("trajectory.csv",)))
 
-    native = run.native
+    submit = run.submit
     def interrupt(*args, **kwargs):
-        native(*args, **kwargs)
+        submit(*args, **kwargs)
         raise RuntimeError("interrupted after flight")
 
     def analyze(pair, work):
@@ -94,10 +94,10 @@ Path('trajectory.csv').write_bytes(b'test data')
         return tune_prism(target, policy, run=run, field_id="field", upstream="p1",
                           request=request, analyze=analyze)
 
-    monkeypatch.setattr(run, "native", interrupt)
+    monkeypatch.setattr(run, "submit", interrupt)
     with pytest.raises(RuntimeError, match="interrupted"):
         control()
-    monkeypatch.setattr(run, "native", native)
+    monkeypatch.setattr(run, "submit", submit)
     decision, result = control()
     assert (decision.action, decision.flights, decision.fit_points) == ("qualified", 2, 2)
     assert (run.root / result["attempt"] / "trajectory.csv").is_file()
@@ -107,11 +107,11 @@ Path('trajectory.csv').write_bytes(b'test data')
     assert len(calls) == 4
     from msdesign.store.index import transaction
     with transaction(tmp_path) as db:
-        db.execute("UPDATE prism_candidates SET flight_key='other' WHERE attempt=?", (result["attempt"],))
+        db.execute("UPDATE candidates SET request_key='other' WHERE attempt=?", (result["attempt"],))
     assert control()[0].reason == "execution_unknown"
     assert len(calls) == 4
     with transaction(tmp_path) as db:
-        db.execute("UPDATE prism_candidates SET flight_key=? WHERE attempt=?",
+        db.execute("UPDATE candidates SET request_key=? WHERE attempt=?",
                    (key(decision.voltages_v), result["attempt"]))
     (run.root / result["attempt"] / "trajectory.csv").write_bytes(b"changed")
     with pytest.raises(ValueError, match="原始结果已变更"):
@@ -120,7 +120,7 @@ Path('trajectory.csv').write_bytes(b'test data')
 
 
 def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
-    from msdesign.execution.native import _admit
+    from msdesign.execution.runner import _admit
     from msdesign.store.index import reserve, transaction
 
     run = Run(tmp_path, limits={"fly": 1, "solve": 0})
@@ -140,7 +140,7 @@ def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
     with pytest.raises(RuntimeError):
         control()
     with transaction(tmp_path) as db:
-        assert db.execute("SELECT COUNT(*) FROM prism_candidates").fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
     run.reconcile(ident, pending, started=False,evidence="fixture did not start")
     with pytest.raises(ValueError,match="fixture stopped"):
         control()

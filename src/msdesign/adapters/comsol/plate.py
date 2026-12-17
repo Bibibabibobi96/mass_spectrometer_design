@@ -9,7 +9,6 @@ from functools import partial
 from pathlib import Path
 
 from ...fields.plates import Plate
-from ...store.assets import verify_copy
 from .batch import Batch, _batch, _info, _observe, _run_model, _settings
 
 
@@ -50,7 +49,7 @@ def _plate_settings(plate, mesh_level, input_model):
     return settings
 
 
-def sample_plate(run, bin_dir, version, *, plate, mesh_level=None, input_model=None, space_bytes=None):
+def sample_plate(scope, bin_dir, version, *, plate, mesh_level=None, input_model=None, space_bytes=None):
     """Return the published attempt and its native mesh and samples, without assigning tolerances."""
     if type(plate) is not Plate:
         raise ValueError("须指定用于读回核对的平板")
@@ -62,7 +61,7 @@ def sample_plate(run, bin_dir, version, *, plate, mesh_level=None, input_model=N
             raise ValueError("原生网格等级与请求不符")
         return data
 
-    return _run_model(run, bin_dir, version, operation=settings["operation"], parameters={**asdict(plate), "mesh_level": mesh_level},
+    return _run_model(scope, bin_dir, version, operation=settings["operation"], parameters={**asdict(plate), "mesh_level": mesh_level},
                       build=partial(_batch, settings=settings), readback=readback,
                       input_model=input_model, space_bytes=space_bytes, source_name="PlateRun")
 
@@ -114,7 +113,7 @@ def read_plate(path: Path | str, plate: Plate):
     return mesh_level, elements, rows
 
 
-def read_plate_pair(solve, reopen, plate):
+def read_plate_pair(solve, reopen, plate, *, verify_copy):
     """Check independent solve and cold-read evidence without reopening managed models."""
     solve, reopen = Path(solve).resolve(), Path(reopen).resolve()
     if solve == reopen:

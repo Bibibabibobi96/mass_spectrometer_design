@@ -124,7 +124,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     from research.static_response import run as dc
 
     assert rf.run_case(None, None, executable=None, drives=iter(())) == dict(source=None, field=None, results=[])
-    placed = Instance("rf", rf.RODS, Placement(translation_m=(.015, .015, 0.)))
+    placed = Instance("rf", Placement(translation_m=(.015, .015, 0.)), electrodes=rf.RODS.electrodes)
     rods = Layout("rods", (placed,))
     gem, groups = native_gem(rods.electrode_geometry, surface="none", pitch_m=.00025, extent_m=(.03, .03, .011))
     assert groups == {("rf", "x"): 1, ("rf", "y"): 2}
@@ -138,7 +138,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     def native(op, *, fresh=False, **kwargs):
         return tmp_path / op.key / ("fresh" if fresh else "original")
 
-    run = SimpleNamespace(inputs=SimpleNamespace(identify=lambda _: "fixture"), native=native)
+    run = SimpleNamespace(inputs=SimpleNamespace(identify=lambda _: "fixture"), submit=native)
     monkeypatch.setattr("msdesign.adapters.simion.requests.native_inputs", lambda *a, **kw: {"seed": "fixture"})
     def recorded(work, source, planes, **kwargs):
         ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in source.particle_id)

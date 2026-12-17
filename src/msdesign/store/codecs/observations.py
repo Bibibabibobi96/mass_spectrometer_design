@@ -1,17 +1,18 @@
 """将同一结果的母群和事件分别存入两个 Parquet 表。"""
 
 from dataclasses import asdict
+from hashlib import sha256
 import json
 from pathlib import Path
 from uuid import uuid4
 
 import numpy as np
 
-from ..geometry.shapes import ObservationPlane
-from ..particles.release import ParticleRelease
-from ..physics.species import Species
-from ..tracing.observations import Observation
-from ..tracing.terminal import BoundaryEvent, State, TrackEnd
+from ...geometry.shapes import ObservationPlane
+from ...particles.release import ParticleRelease
+from ...physics.species import Species
+from ...tracing.observations import Observation
+from ...tracing.terminal import BoundaryEvent, State, TrackEnd
 
 _UNITS = {"position_m": "m", "velocity_m_s": "m/s", "time_s": "s", "stop_s": "s",
           "mass_kg": "kg", "charge_c": "C", "weight": "1"}
@@ -22,6 +23,36 @@ _VECTOR_COLUMNS = ("position_m", "velocity_m_s")
 
 class ObservationCoverageMismatch(ValueError):
     """已读到配套观测，但观测面或覆盖范围不满足请求。"""
+
+
+def _location(work, planes, method):
+    spec = json.dumps([method, [asdict(p) for p in planes]], sort_keys=True, allow_nan=False)
+    variant = sha256(spec.encode()).hexdigest()[:20]
+    return work.parent / "observations" / f"{work.name}-{variant}"
+
+
+def find_observations(work, source, planes, method):
+    path = _location(work, planes, method)
+    if path.exists():
+        return read_observations(path, attempt=work.name, source=source, planes=planes, method=method)[1]
+    return None
+
+
+def publish_observations(work, source, planes, obs):
+    """Stage both tables before moving any previous, incomplete observation aside."""
+    path = _location(work, planes, obs.method)
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_name(uuid4().hex)
+    write_observations(tmp, source, obs, attempt=work.name)
+    prior = path.with_name(path.name + ".invalid-" + tmp.name)
+    if path.exists():
+        path.rename(prior)
+    try:
+        tmp.rename(path)
+    except OSError:
+        if prior.exists() and not path.exists():
+            prior.rename(path)
+        raise
 
 
 def _table(pa, role, meta, columns, types):

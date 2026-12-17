@@ -11,7 +11,8 @@ from msdesign.adapters.comsol.particle_tracing import extract_particles, read_pa
 def extract_candidate(run, bin_dir, version, input_model, *, space_bytes=None):
     """仅供已确认分块布局的 candidate_n100 只读副本。"""
     # The retained candidate_n100 extraction wrote 2,534,168,224 bytes.
-    return extract_particles(run, bin_dir, version, input_model, solution="sol2", dataset="pdset1",
+    scope = run.scope("read", compile_first=True)
+    return extract_particles(scope, bin_dir, version, input_model, solution="sol2", dataset="pdset1",
                              physics_id="cpt", window=3484, stored_blocks=True,
                              output_bytes=2534168224, space_bytes=space_bytes)
 

@@ -18,7 +18,7 @@ from ...geometry.solids import (
     Frustum, Moved, Revolve, bore, half_widths,
 )
 from ...physics.quantities import integer, real64, vector
-from ...store.assets import fingerprint, identity
+from ..desktop import file_stamp
 from .inputs import _absolute, _GEOMETRY_ONLY_PREFIX
 
 
@@ -229,12 +229,12 @@ class StlProjection:
 
     def require_field_support(self):
         for path, state in self.files:
-            if identity(path) != state:
+            if file_stamp(path) != state:
                 raise ValueError(f"STL changed after projection: {path}")
 
 
 def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
-            deflection_m, angle_rad, ideal_grids, mesh_keys=None, identify=fingerprint):
+            deflection_m, angle_rad, ideal_grids, identify, mesh_keys=None):
     """Use a verified placed STL package directly. No second placement or resampling."""
     if ideal_grids is None or grid_members(ideal_grids):
         raise ValueError("STL 不能代替理想栅，确认无栅时用 ideal_grids=()")
@@ -266,8 +266,8 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
                 instance, e.body.name, e.group, i, f"electrode-{i}.stl", definition_signature(e.body)):
             raise ValueError("STL 实体、位姿或电势组不符")
         path = root / row["file"]
-        state = identity(path)
-        if identify(path) != row["sha256"] or identity(path) != state:
+        state = file_stamp(path)
+        if identify(path) != row["sha256"] or file_stamp(path) != state:
             raise ValueError(f"STL content mismatch: {path}")
         files.append((path, state))
         low, high = frame.position(row["bounds_m"])

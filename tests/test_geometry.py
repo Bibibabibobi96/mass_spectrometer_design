@@ -16,7 +16,7 @@ from msdesign.geometry.shapes import ObservationPlane
 from msdesign.geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved, bored,
 )
-from msdesign.tracing.axial_exact import trace_axial
+from msdesign.tracing import trace_axial
 from research.oa_single_reflection_tof.run import demonstration
 
 
@@ -47,8 +47,6 @@ def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
 
 
 def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
-    from types import SimpleNamespace
-
     parent = Placement([[0, -1, 0], [1, 0, 0], [0, 0, 1]], [.20, .04, 0])
     child = Placement([[1, 0, 0], [0, 0, -1], [0, 1, 0]], [.01, 0, -.02])
     pose = parent.compose(child)
@@ -62,8 +60,14 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     with pytest.raises(ValueError):
         Placement(np.diag([-1, 1, 1]))
 
-    front, _ = coaxial_example().layout.instances
-    other = Instance("second", front.component, pose)
+    device = coaxial_example()
+    assert device.planes == device.layout.planes
+    front, _ = device.layout.instances
+    other = replace(front, name="second", placement=pose)
+    with pytest.raises(ValueError, match="位姿"):
+        Instance("bad", device.accelerator)
+    with pytest.raises(ValueError, match="独立观测面"):
+        Instance("bad", planes=(device.accelerator,))
     layout = Layout("double", [front, other])
     assert layout.containing(pose.position([0, 0, -.0005])) == (("second", "repeller"),)
     assert layout.containing([0, 0, -.0005]) == (("oa", "repeller"),)
@@ -77,10 +81,10 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     with pytest.raises(ValueError, match="实例名"):
         Layout("double", [front, front])
     with pytest.raises(ValueError, match="实体名称"):
-        bad = replace(front.component, electrodes=front.component.electrodes * 2)
-        Layout("dup", [replace(front, component=bad)]).containing([0, 0, 0])
+        bad = replace(front, electrodes=front.electrodes * 2)
+        Layout("dup", [bad]).containing([0, 0, 0])
     with pytest.raises(ValueError, match="实体电极"):
-        _ = Instance("bad", SimpleNamespace(electrodes=(exit_plane,))).electrode_geometry
+        Instance("bad", electrodes=(exit_plane,))
     for operation in (projection, project_grid):
         with pytest.raises(TypeError, match="ElectrodeSet"):
             operation(layout)
@@ -96,12 +100,12 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
 
 def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(tmp_path):
     pytest.importorskip("cadquery")
-    from msdesign.adapters.cadquery import cold_read, export_step, export_simion_stl
+    from msdesign.adapters.cadquery import cold_read, export_step, export_stl
     from msdesign.components.rf_multipole import CircularQuadrupole
 
     rods = CircularQuadrupole(.004, .0045, .001, .009)
-    one = Instance("first", rods)
-    two = Instance("second", rods, Placement(translation_m=(.05, .02, 0.)))
+    one = Instance("first", electrodes=rods.electrodes)
+    two = replace(one, name="second", placement=Placement(translation_m=(.05, .02, 0.)))
     layout = Layout("double", (one, two)).electrode_geometry
     path = export_step(layout, tmp_path/"delivery", mode="parts")
     assert len(cold_read(path, layout)) == 8
@@ -126,7 +130,7 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     single = export_step(one.electrode_geometry, tmp_path/"one.step")
     assert len(cold_read(single, one.electrode_geometry)) == 4
     from msdesign.adapters.simion.geometry import native_gem, stl_gem
-    thinner = replace(two, component=replace(rods, rod_radius_m=.003)).electrode_geometry
+    thinner = replace(two, electrodes=replace(rods, rod_radius_m=.003).electrodes).electrode_geometry
     params, _ = projection(thinner)
     assert params["b0.rx"] == .003 and params["b0.x"] == pytest.approx(.057)
     gem, _ = native_gem(thinner, surface="none", pitch_m=.00025, extent_m=(.07, .04, .011))
@@ -136,7 +140,7 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     assert rod.Volume() == pytest.approx(pi*3**2*8)
     assert rods.rod_radius_m == .0045
 
-    folder = export_simion_stl(two.electrode_geometry, tmp_path/"stl", deflection_m=1e-5, angle_rad=.1)
+    folder = export_stl(two.electrode_geometry, tmp_path/"stl", deflection_m=1e-5, angle_rad=.1)
     meshes = json.loads((folder/"geometry.json").read_text())
     assert meshes["unit"] == "mm" and len(meshes["members"]) == 4
     assert not list(folder.glob("*.step"))
@@ -152,13 +156,14 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
         np.testing.assert_allclose([xyz.min(axis=0), xyz.max(axis=0)], np.multiply([low, high], 1000),
                                    atol=.011, rtol=0.)
     from msdesign.adapters.cadquery import verify_stl
-    options = dict(pitch_m=.00025, extent_m=(.08,.04,.012), origin_m=(0.,0.,0.),
+    from msdesign.store.assets import fingerprint
+    options = dict(identify=fingerprint, pitch_m=.00025, extent_m=(.08,.04,.012), origin_m=(0.,0.,0.),
                    surface="fractional", deflection_m=1e-5, angle_rad=.1, ideal_grids=())
     placed = stl_gem(two.electrode_geometry, folder, **options)
     assert placed.gem.count('stl("') == 4 and len(placed.groups) == 2
     placed.require_field_support()
     selection = ElectrodeSet("double", two.electrode_geometry.members)
-    subset = export_simion_stl(selection, tmp_path/"subset", deflection_m=1e-5, angle_rad=.1)
+    subset = export_stl(selection, tmp_path/"subset", deflection_m=1e-5, angle_rad=.1)
     with pytest.raises(ValueError, match="交付集合"):
         stl_gem(layout, subset, **options)
     mixed = stl_gem(layout, subset, mesh_keys=selection.groups.keys(), **(options | dict(
@@ -182,7 +187,8 @@ def test_direct_geometry_and_field_have_no_dependency_on_instrument_packages(tmp
     program = """
 import sys
 for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.execution',
-                'msdesign.compute', 'research', 'cadquery', 'msdesign.adapters.cadquery'):
+                'msdesign.compute', 'msdesign.store', 'msdesign.tracing', 'msdesign.particles',
+                'research', 'cadquery', 'msdesign.adapters.cadquery'):
     sys.modules[package] = None
 from msdesign.fields.drive import DriveTable, PulseDrive, StaticDrive
 from msdesign.fields.response import GridDomain, ResponseBasis

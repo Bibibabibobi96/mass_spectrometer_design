@@ -4,11 +4,11 @@
 
 ## 求场、飞行与补提取
 
-[flight.py](flight.py) 的 `prepare_basis` 请求基础响应。两种请求都把 `run.inputs` 交给适配器确定输入身份。求场只接收 `prepare`，追踪只接收 `fly`。`trace(source, run=..., tracer=..., namespace=..., planes=..., **conditions)` 用本次母群和条件生成请求，通过 `run.native` 获取试次，缺少相符记录时可能启动 Fly。结果 `Flight` 的 `work` 定位试次，`observation` 给出观测。`tracks` 默认是 `None`，指定 `with_tracks=True` 才交付配套轨迹，补提取共用这一次读取。
+[flight.py](flight.py) 的 `prepare_basis` 请求基础响应。两种请求都把 `run.inputs` 交给适配器确定输入身份。求场只接收 `prepare`，追踪只接收 `fly`。`trace(source, run=..., tracer=..., namespace=..., planes=..., **conditions)` 用本次母群和条件生成请求，通过 `run.submit` 获取试次，缺少相符记录时可能启动 Fly。结果 `Flight` 的 `work` 定位试次，`observation` 给出观测。`tracks` 默认是 `None`，指定 `with_tracks=True` 才交付配套轨迹，补提取共用这一次读取。
 
 已有轨迹只想换面，用 `extract(work, source, planes, tracer=...)`。已有两张观测表只想重选方向或次数，用 `read_observations` 和 `select`。新提取和重读都核对试次对应、母群、方法和请求的面，要求完整双向覆盖。被动面不能控制运动。
 
-**补提取会写入派生观测。** 已有目录中两表配套、试次、母群与方法相符而面或覆盖不足时，`extract` 从留存轨迹补提取并保留原副本。输入冲突或读取失败时停止，原目录不动。首次提取或换面没有对应副本时，调用方仍须由原试次确定实际出生。SIMION 步点记录飞行时长，无法单独证明实验时钟上的出生时刻。
+**补提取会写入派生观测。** 计算层选择是否补提取，存储层负责[观测两表的定位与发布](../store/codecs/observations.py)。 已有目录中两表配套、试次、母群与方法相符而面或覆盖不足时，`extract` 从留存轨迹补提取并保留原副本。输入冲突或读取失败时停止，原目录不动。首次提取或换面没有对应副本时，调用方仍须由原试次确定实际出生。SIMION 步点记录飞行时长，无法单独证明实验时钟上的出生时刻。
 
 ## 预飞和控制重放
 
@@ -18,7 +18,7 @@
 
 [MR 计算](multi_reflection_tof.py)中 `operating_point` 是推进入口。`resume` 指定从哪个工作点继续，`start_from` 指定进入位置，省略 `stop_after` 时可能一直推进到探测器测量。只要求恢复历史时不要调用它。只推进到 P2 时传 `stop_after="second_prism"`。先读已有链，确认连续性与实际受影响的输入，再解析当前阶段需要的原件。读到漂移周期不需要下游六区场。
 
-**工作点使用同一份确定输入。** `operating_point` 先把当前阶段的小型记录固定为只读映射和元组，再据此确定身份、调用 `measure` 和保存。`Point.inputs` 和 `Point.result` 在新算与重读时都深层只读。调整电压等生效量时从基准另建请求。
+**工作点使用同一份确定输入。** 输入解析器只接收阶段和工况，离线核对时另给封存记录。测量函数接收阶段、确定输入、前置工作点与已核对的前置试次位置。没有对应试次时位置为 `None`。禁止按批次目录结构拼路径，也不向解析器传 `Run`。 `operating_point` 先把当前阶段的小型记录固定为只读映射和元组，再据此确定身份、调用 `measure` 和保存。`Point.inputs` 和 `Point.result` 在新算与重读时都深层只读。调整电压等生效量时从基准另建请求。
 
 仅查看已有工作点用 `read_point(root, ref)`。它在同一只读事务内核对工作点链，不构造 `Run`，索引缺失时不创建。读到摘要只证明链中记录相符，不能证明原生资产仍可用于续算。
 

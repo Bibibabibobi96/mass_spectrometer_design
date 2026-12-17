@@ -4,8 +4,8 @@
 
 [终态入口](terminal.py) 面向三维带电粒子、同刻释放、固定母群和不复用槽位的单时间解。输入 MPH 的释放、粒子属性、作用域、力、壁面与研究必须已明确。按出生行提供真实 `pidx`、实验时钟原点与壁面表，禁止按数组长度推配。实际原生编号由粒子求值返回，限正整数且小于 2⁵³，仓库 ID 始终保持 int64。
 
-1. 以 `compiled_class(..., "TerminalRun")` 取得[原生入口](TerminalRun.java)。`WallBinding.electrode` 从本模型经核对的几何选择取具体实体边界。独立壁面或出口明确给出节点、面号、处理动作、类别与目标。不同节点不得重复认领同一面。只有明确的吸收模型可声明 `absorbing=True`。
-2. `request = terminal_request(run.inputs, bin_dir, bytecode, version, input_model, source, operation=op, ...)` 绑定动作、壁面与母群。由调度者调用 `run.native(request)`。只有 `solve` 打开原生状态记录并写入证据节点，保存 `particles.mph`。打开模型，按粒子属性、释放节点、研究时间、粒子数据集、带序号与实例名的 Wall 逐项核对。`read` 只读已存解，检查启用状态、实体选择、动作和表达式。只存了状态时用空壁面表，禁止按相邻位置补判。
+1. 以 `compiled_class(run.scope("compile"), bin_dir, version, "TerminalRun")` 取得[原生入口](TerminalRun.java)。`WallBinding.electrode` 从本模型经核对的几何选择取具体实体边界。独立壁面或出口明确给出节点、面号、处理动作、类别与目标。不同节点不得重复认领同一面。只有明确的吸收模型可声明 `absorbing=True`。
+2. `request = terminal_request(run.inputs, bin_dir, bytecode, version, input_model, source, operation=op, ...)` 绑定动作、壁面与母群。由调度者调用 `run.submit(request)`。只有 `solve` 打开原生状态记录并写入证据节点，保存 `particles.mph`。打开模型，按粒子属性、释放节点、研究时间、粒子数据集、带序号与实例名的 Wall 逐项核对。`read` 只读已存解，检查启用状态、实体选择、动作和表达式。只存了状态时用空壁面表，禁止按相邻位置补判。
 3. 离线 `read_terminal(path, source, native_ids=..., epoch_s=..., walls=...)` 读取 `terminal.json`。[Particle 求值](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_results.52.119.html) 的首末帧按编号配对，核对出生位置、速度、质量和电荷数。输出只含终态，不能声称轨迹或穿面完整。
 
 [状态量](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.02.html) `fs` 是最终状态，不能用作逐帧历史。活动粒子取末帧。冻结可保留非零速度，黏附位置可能随壁移动，不能把末帧贴回碰壁时刻。反射事件单列，出口按模型指定。参见[壁面作用](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.38.html)。

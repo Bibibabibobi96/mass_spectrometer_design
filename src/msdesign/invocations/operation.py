@@ -3,6 +3,15 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
+
+KINDS = frozenset(("prepare", "compile", "read", "solve", "fly"))
+
+
+class InputFiles(Protocol):
+    """The only input operations a request builder may use."""
+    def identify(self, file: str | Path) -> str: ...
+    def stage_copy(self, source: str | Path, target: Path, *, expected: str | None = None) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -45,11 +54,20 @@ class Operation:
     peak_bytes: int = 0
 
     def __post_init__(self):
-        if (self.kind not in ("prepare", "compile", "read", "solve", "fly")
+        if (self.kind not in KINDS
                 or any(not isinstance(s, str) or not s.strip() for s in (self.method, self.key))
                 or type(self.peak_bytes) is not int or self.peak_bytes < 0
                 or not all(map(callable, (self.prepare, self.observe, self.collect)))):
             raise ValueError("原生请求须绑定动作、方法、输入、命令、凭据和产物")
-        if isinstance(self.exclusive, str) or any(not name for name in self.exclusive):
+        names = tuple(self.exclusive)
+        if isinstance(self.exclusive, str) or any(type(name) is not str or not name.strip() for name in names):
             raise ValueError("须逐项列出互斥程序")
-        object.__setattr__(self, "exclusive", tuple(self.exclusive))
+        object.__setattr__(self, "exclusive", names)
+
+
+@dataclass(frozen=True, slots=True)
+class Submission:
+    """A request channel for one purpose. The issuer enforces the permitted sequence."""
+    kind: str
+    inputs: InputFiles
+    send: Callable[[Operation], Path]

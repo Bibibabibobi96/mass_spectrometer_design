@@ -8,7 +8,7 @@ import pytest
 from msdesign.adapters.simion import prepare_command
 from msdesign.adapters.simion.grid import project_grid
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
-from msdesign.tracing.axial_exact import trace_axial
+from msdesign.tracing import trace_axial
 from research.oa_single_reflection_tof.run import demonstration
 
 
@@ -59,7 +59,7 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     for ring in range(1, 4):
         assert p.open_bores["tof", f"reflectron_stage1_ring_{ring}"] == 3
     assert p.node_counts["tof", "detector"] == 591
-    detector, = [plane for plane in coaxial_example().layout.planes if plane.name == "detector"]
+    detector, = [plane for plane in coaxial_example().planes if plane.name == "detector"]
     assert (detector.instance, detector.center_m, detector.radius_m) == (
         "tof", (.01, 0., .02), .004)
     assert set(p.unsupported_groups) == {("oa", "intermediate_grid_2"), ("oa", "exit_grid"),
@@ -122,7 +122,9 @@ def test_explicit_ideal_grids_include_ground_and_shared_metal_group(volts, tmp_p
 
 def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
     import struct
-    from msdesign.adapters.simion.grid import verify_geometry
+    import sys
+    from msdesign.adapters.simion.grid import geometry_request, verify_geometry
+    from msdesign.store.assets import Inputs
     header = "pa_define(3,3,3,planar,none,electrostatic,,0.5,0.5,0.25,surface=none)"
     groups = {("a","first"):1, ("b","first"):2}
     path = tmp_path/"geometry.pa#"
@@ -131,7 +133,11 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
     def write(label):
         data[1,2,2] = 200000 + label
         path.write_bytes(struct.pack("<iidiiiiddd", -2,1,100000,3,3,3,1600,.5,.5,.25)+data.tobytes())
+    request = geometry_request(Inputs(), (header, groups), executable=sys.executable)
+    assert request.kind == "prepare"
+    assert request.prepare(tmp_path)[3] == "gem2pa"
     write(2)
+    assert "geometry.pa#" in request.collect(tmp_path).products
     assert verify_geometry(path, (header,groups)) == dict.fromkeys(groups,1)
     write(1)
     with pytest.raises(ValueError, match="消失"):

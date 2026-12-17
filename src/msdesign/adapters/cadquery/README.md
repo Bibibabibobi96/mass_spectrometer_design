@@ -51,7 +51,7 @@ print(len(solids), geometry_relations(solids, cross_instance_only=False))
 
 - **机械设计**　用 [SOLIDWORKS 支持的 STEP](https://help.solidworks.com/2026/english/solidworks/sldworks/c_import_export_file_information.htm) 核对单位、基准、安装方向、孔和间隙。需要持续改型时在机械端维护原生零件、装配、配合和图纸。不能假定 STEP 传递了参数历史、材料、公差及可制造性。若导入有缺陷且有可靠的直接导出器，可另验 [Parasolid](https://help.solidworks.com/2025/english/SolidWorks/sldworks/c_Parasolid_Files.htm)。本入口未输出该格式。
 - **COMSOL**　有相应 CAD 导入许可时，按[官方导入说明](https://doc.comsol.com/6.4/doc/com.comsol.help.cad/cad_ug_cad_import_repair_defeaturing.5.05.html)启用单独对象选择。按名称、位置和孔径核对修复及最终建域后的对象和边界，再按组绑定工况。不能依赖易变的域号、颜色或导入顺序。内部已有直接几何投影的计算无需绕经 STEP。
-- **SIMION**　已有 GEM 或 PA 优先沿用。确需 [SL Tools 导入](https://simion.com/info/sltools_stl.html) 时，另调 `export_simion_stl(geometry, directory, deflection_m=…, angle_rad=…)`，从安装后的实体直接生成每电极一份二进制 STL 和独立索引。用 `electrode-%.stl` 批量导入。各文件使用同一原点、方向和 mm 尺度，STL 本身不声明单位。文件编号用来区分电极，按索引重新绑定实际电势组和驱动。按最薄壁、最小间隙及 PA 格距选弦偏差和角偏差，再核网格化后的连通、孔和间隙。该入口只处理通用实体电极，不含理想电边界，不生成 PA。
+- **SIMION**　已有 GEM 或 PA 优先沿用。确需 [SL Tools 导入](https://simion.com/info/sltools_stl.html) 时，另调 `export_stl(geometry, directory, deflection_m=…, angle_rad=…)`，从安装后的实体直接生成每电极一份二进制 STL 和独立索引。用 `electrode-%.stl` 批量导入。各文件使用同一原点、方向和 mm 尺度，STL 本身不声明单位。文件编号用来区分电极，按索引重新绑定实际电势组和驱动。按最薄壁、最小间隙及 PA 格距选弦偏差和角偏差，再核网格化后的连通、孔和间隙。该入口只处理通用实体电极，不含理想电边界，不生成 PA。
 
 导出时 `verify_stl` 一次读取核对二进制长度、有限坐标、退化三角形、边闭合、朝向、有向体积与包络，同时生成内容摘要。索引绑定实体定义、安装位置、电势组及两项离散条件。包络误差在限内不能证明每个曲面点都满足同一误差，孔壁和小间隙仍须按用途另验。
 

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from msdesign.adapters.simion import read_flight
-from msdesign.adapters.simion.requests import birth_binding
+from msdesign.adapters.simion.inputs import birth_binding
 from msdesign.analysis.beam import final_transmission, transmission
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import focus_distance_m, three_zone
@@ -14,8 +14,7 @@ from msdesign.fields.electric import AxialField, AxialVoltages
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
-from msdesign.tracing.axial_exact import trace_axial
-from msdesign.tracing.reference import trace_axial_reference
+from msdesign.tracing import trace_axial, trace_axial_reference
 from msdesign.tracing.terminal import StopReason
 from research.oa_single_reflection_tof.run import demonstration, historical
 
@@ -27,7 +26,7 @@ def release(z, v, *, x=0., t=0., charge=1):
 
 def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
     instrument, source = demonstration()
-    oa, mirror = (part.component for part in instrument.layout.instances)
+    oa, mirror = instrument.accelerator, instrument.downstream
     for mapping in (replace(instrument).drives, oa.potentials_v, mirror.potentials_v):
         with pytest.raises(TypeError):
             mapping["repeller"] = 101.
@@ -352,7 +351,7 @@ def test_stopping_at_a_switch_is_not_necessarily_a_turn(tracer):
 
 
 def test_named_end_electrodes_are_independent_of_observations(tmp_path):
-    from msdesign.store import read_observations, write_observations
+    from msdesign.store.codecs.observations import read_observations, write_observations
 
     field = AxialField([0., .01], [0.])
     plate = ObservationPlane.axial("arbitrary", 0., "left", radius_m=.001)

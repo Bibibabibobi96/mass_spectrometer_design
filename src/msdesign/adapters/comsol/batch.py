@@ -10,8 +10,7 @@ from functools import partial
 from importlib.resources import files
 from pathlib import Path
 
-from ...native.operation import Evidence, Files, Operation
-from ...store.assets import fingerprint, stage_copy
+from ...invocations.operation import Evidence, Files, Operation, Submission
 from ..desktop import EXCLUSIVE_PROCESSES
 
 
@@ -24,7 +23,7 @@ class Batch:
     model: Path | None
 
 
-def compile_request(bin_dir, *, version, source_name):
+def compile_request(bin_dir, *, version, source_name, identify):
     """Identify the compiler and exact source before reserving any workspace."""
     compiler = (Path(bin_dir) / "comsolcompile.exe").resolve(strict=True)
     if not any(name == source_name for name, _ in _RESULTS):
@@ -32,7 +31,7 @@ def compile_request(bin_dir, *, version, source_name):
     java, bytecode = f"{source_name}.java", f"{source_name}.class"
     source = files(__package__).joinpath(java).read_bytes()
     signature = hashlib.sha256(source)
-    signature.update(f"{version}\n{compiler}\n{fingerprint(compiler)}".encode())
+    signature.update(f"{version}\n{compiler}\n{identify(compiler)}".encode())
 
     def prepare(work):
         (work/java).write_bytes(source)
@@ -49,14 +48,14 @@ def compile_request(bin_dir, *, version, source_name):
                      collect=collect, exclusive=EXCLUSIVE_PROCESSES)
 
 
-def compiled_class(run, bin_dir, version, source_name):
-    op = compile_request(bin_dir, version=version, source_name=source_name)
-    return run.native(op) / f"{source_name}.class"
+def compiled_class(scope: Submission, bin_dir, version, source_name):
+    op = compile_request(bin_dir, version=version, source_name=source_name, identify=scope.inputs.identify)
+    return scope.send(op) / f"{source_name}.class"
 
 
-def batch_key(bin_dir, bytecode, version, operation, parameters, *, input_identity=None, identify=fingerprint):
+def batch_key(bin_dir, bytecode, version, operation, parameters, *, identify, input_identity=None):
     executable = (Path(bin_dir) / "comsolbatch.exe").resolve(strict=True)
-    parts = (operation, version, identify(bytecode), (str(executable), fingerprint(executable)),
+    parts = (operation, version, identify(bytecode), (str(executable), identify(executable)),
              parameters, input_identity)
     return hashlib.sha256(json.dumps(parts, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
@@ -133,7 +132,7 @@ def _model_request(inputs, bin_dir, bytecode, version, *, operation, parameters,
                      peak_bytes=space_bytes or 0, exclusive=EXCLUSIVE_PROCESSES)
 
 
-def _run_model(run, bin_dir, version, *, operation, parameters, build, readback,
+def _run_model(scope: Submission, bin_dir, version, *, operation, parameters, build, readback,
                input_model, space_bytes, source_name, output_bytes=0):
     """Check one result on first publication or read it once from the selected generation."""
     checked = None
@@ -142,12 +141,15 @@ def _run_model(run, bin_dir, version, *, operation, parameters, build, readback,
         nonlocal checked
         checked = readback(work)
 
-    stamp = run.inputs.identify(input_model) if input_model is not None else None
-    bytecode = compiled_class(run, bin_dir, version, source_name)
-    op = _model_request(run.inputs, bin_dir, bytecode, version, operation=operation,
+    kind, _ = _result_files(source_name, operation, input_model)
+    if type(scope) is not Submission or scope.kind != kind:
+        raise PermissionError("COMSOL 动作超出本次提交范围")
+    stamp = scope.inputs.identify(input_model) if input_model is not None else None
+    bytecode = compiled_class(scope, bin_dir, version, source_name)
+    op = _model_request(scope.inputs, bin_dir, bytecode, version, operation=operation,
                         parameters=parameters, build=build, readback=validate, input_model=input_model,
                         stamp=stamp, space_bytes=space_bytes, output_bytes=output_bytes)
-    work = run.native(op)
+    work = scope.send(op)
     return work, checked if checked is not None else readback(work)
 
 
@@ -169,7 +171,9 @@ def _batch(
     if any(work.iterdir()):
         raise FileExistsError(f"COMSOL 工作目录须为空：{work}")
     if input_model is not None:
-        stage_copy(input_model, work/"input.mph", expected=input_identity, inputs=inputs)
+        if inputs is None:
+            raise ValueError("重开模型需要工作副本能力")
+        inputs.stage_copy(input_model, work/"input.mph", expected=input_identity)
         if input_identity is not None:
             settings = {**settings, "input_identity": input_identity}
     (work / "input.properties").write_text(

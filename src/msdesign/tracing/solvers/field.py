@@ -7,14 +7,14 @@ import numpy as np
 from scipy.integrate import DOP853
 from scipy.optimize import brentq
 
-from ..fields.electric import UniformField
-from ..fields.multipole import MultipoleField
-from ..fields.response import SampledField
-from ..physics.quantities import array64, boolean, real64
-from .motion import SampledTrack
-from .observations import Observation
+from ...fields.electric import UniformField
+from ...fields.multipole import MultipoleField
+from ...fields.response import SampledField
+from ...physics.quantities import array64, boolean, real64
+from ..motion import SampledTrack
+from ..observations import Observation
 from .propagation import Crossings, cutoffs
-from .terminal import Attribution, BoundaryEvent, BoundaryKind, Loss, StopReason
+from ..terminal import Attribution, BoundaryEvent, BoundaryKind, Loss, StopReason
 
 
 @dataclass(frozen=True)

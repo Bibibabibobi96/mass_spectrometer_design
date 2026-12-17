@@ -6,7 +6,7 @@ import json
 import numpy as np
 from msdesign.analysis.beam import arrival_totals
 from msdesign.analysis.population import moments
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import assemble, arrival_slope, coaxial_example
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import Instrument, arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.fields.drive import PulseDrive
@@ -55,7 +55,7 @@ def historical():
                      shield_gap_m=t["shield_axial_gap"], detector_z_m=t["detector_z"],
                      detector_center_m=(c["detector_x"]*1e-3, 0.),
                      detector_radius_m=t["detector_radius"], detector_thickness_m=t["detector_thickness"])
-    return assemble(oa, tof, name=HISTORICAL, drives={
+    return Instrument(oa, tof, name=HISTORICAL, drives={
         name: PulseDrive(entry["on_voltage_v"]-entry["off_voltage_v"], start, end, entry["off_voltage_v"])
         for name, entry in groups.items() if entry["kind"] == "pulse"})
 
@@ -64,8 +64,7 @@ def demonstration(*, source=None, **parameters):
     """Pair coaxial_example(**parameters) with a world-frame source or three reference particles."""
     instrument = coaxial_example(**parameters)
     if source is None:
-        front = instrument.layout.instances[0]
-        oa, oa_placement = front.component, front.placement
+        oa, oa_placement = instrument.accelerator, instrument.oa_placement
         repeller_z, first_grid_z = oa.field.edges_m[:2]
         gap = first_grid_z - repeller_z
         birth_positions = [[0., 0., repeller_z+fraction*gap] for fraction in (.2, .4, .6)]
@@ -86,7 +85,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     totals = arrival_totals(source, arrival)
     if totals.parents.count != totals.events.count:
         raise ValueError("束斑与时间展宽须选定每粒子一次穿面")
-    print(instrument.layout.name)
+    print(instrument.name)
     pulse = instrument.drives["repeller"]
     birth_tof = arrival.tof_s()
     pulse_tof = arrival.time_s - pulse.start_s

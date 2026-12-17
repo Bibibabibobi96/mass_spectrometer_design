@@ -137,7 +137,7 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
     if center_m <= geometry.inscribed_radius_m + 2 * geometry.rod_radius_m:
         raise ValueError("四极圆杆须位于求场区域内")
     pose = Placement(translation_m=(center_m, center_m, 0.))
-    layout = Layout("rf", (Instance("rf_quad", geometry, pose),))
+    layout = Layout("rf", (Instance("rf_quad", pose, electrodes=geometry.electrodes, planes=geometry.planes),))
     gem = native_gem(layout.electrode_geometry, surface="none", ideal_grids=(), pitch_m=pitch_m,
                                extent_m=(2*center_m, 2*center_m, geometry.rod_z_max_m+.002))
     if exit_plane is None:

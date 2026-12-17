@@ -1,14 +1,61 @@
 """同一批次只有一个 SQLite 索引。事务不跨越进程调用。"""
+import json
 import sqlite3
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from uuid import uuid4
+
+
+_INDEX = "index.sqlite"
+
+
+def has_index(root):
+    return (Path(root) / _INDEX).is_file()
+
+
+def encode(value):
+    def plain(item):
+        if isinstance(item, MappingProxyType):
+            return dict(item)
+        raise TypeError(type(item))
+
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False, default=plain)
+
+
+def _freeze(value):
+    if isinstance(value, dict):
+        return MappingProxyType({k: _freeze(v) for k, v in value.items()})
+    if isinstance(value, list):
+        return tuple(map(_freeze, value))
+    return value
+
+
+def decode(value):
+    return _freeze(json.loads(value))
+
+
+def snapshot(value):
+    """Own a read-only copy in exactly the representation that will survive a cold read."""
+    return decode(encode(value))
+
+
+@dataclass(frozen=True)
+class Candidate:
+    search: str
+    parameters: object
+
+    def __post_init__(self):
+        if not isinstance(self.search, str) or not self.search.strip():
+            raise ValueError("候选须绑定明确的搜索")
+        object.__setattr__(self, "parameters", snapshot(self.parameters))
 
 
 @contextmanager
 def read_index(root):
     """在同一只读事务内查询已有批次，索引缺失时不创建。"""
-    uri = (Path(root) / "index.sqlite").resolve().as_uri() + "?mode=ro"
+    uri = (Path(root) / _INDEX).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
@@ -17,7 +64,7 @@ def read_index(root):
 
 @contextmanager
 def transaction(root):
-    db = sqlite3.connect(root / "index.sqlite", timeout=10)
+    db = sqlite3.connect(root / _INDEX, timeout=10)
     db.row_factory = sqlite3.Row
     try:
         with db:
@@ -30,24 +77,22 @@ def transaction(root):
 def initialize(root, limits=None):
     root.mkdir(exist_ok=True, parents=True)
     with transaction(root) as db:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "attempts" in tables and "candidates" not in tables:
+            raise ValueError("旧批次缺少通用候选绑定，只读保留原索引，请使用新批次")
         db.execute("""CREATE TABLE IF NOT EXISTS attempts(
             id TEXT PRIMARY KEY, kind TEXT, key TEXT, status TEXT, charge INTEGER,
             created TEXT DEFAULT CURRENT_TIMESTAMP, pid INTEGER, exit_code INTEGER,
             prepare_s REAL, process_s REAL, command TEXT, upstream TEXT, evidence TEXT,
             method TEXT, products TEXT, copies TEXT, charged_kind TEXT, starts INTEGER, completed INTEGER)""")
-        columns = {r[1] for r in db.execute("PRAGMA table_info(attempts)")}
-        for column in ("method", "products", "copies", "charged_kind", "starts", "completed"):
-            if column not in columns:
-                dtype = "INTEGER" if column in ("starts", "completed") else "TEXT"
-                db.execute(f"ALTER TABLE attempts ADD COLUMN {column} {dtype}")
         db.execute("CREATE INDEX IF NOT EXISTS lookup ON attempts(kind,key,status)")
         db.execute("CREATE TABLE IF NOT EXISTS frozen_inputs(path TEXT PRIMARY KEY,digest TEXT,stamp TEXT)")
         db.execute("""CREATE TABLE IF NOT EXISTS points(
             ref TEXT PRIMARY KEY, contract TEXT, stage TEXT, parent TEXT,
             inputs TEXT, result TEXT, UNIQUE(contract,stage))""")
-        db.execute("""CREATE TABLE IF NOT EXISTS prism_candidates(
-            search TEXT, flight_key TEXT, voltages TEXT, attempt TEXT, analysis TEXT,
-            PRIMARY KEY(search,flight_key))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS candidates(
+            search TEXT, parameters TEXT, attempt TEXT, method TEXT, kind TEXT, request_key TEXT,
+            analysis TEXT, PRIMARY KEY(search,parameters), UNIQUE(search,method,kind,request_key))""")
         db.execute("""CREATE TABLE IF NOT EXISTS authorization(
             root TEXT PRIMARY KEY, fly INTEGER, solve INTEGER)""")
         if limits is not None:
@@ -67,7 +112,7 @@ def attempt(root, ident):
     return row
 
 
-def reserve(root, method, kind, key, upstream, *, fresh, admit, bind=None):
+def reserve(root, method, kind, key, upstream, *, fresh, admit, candidate: Candidate | None = None):
     """Match, check admission against one consistent ledger and bind a candidate atomically."""
     with transaction(root) as db:
         match = (method, kind, key, upstream)
@@ -89,8 +134,14 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, bind=None):
             ident, status = uuid4().hex[:12], "reserved"
             db.execute("""INSERT INTO attempts(id,method,kind,key,upstream,status,charge)
                        VALUES(?,?,?,?,?,?,?)""", (ident, *match, status, charge))
-        if bind:
-            bind(db, ident)
+        if candidate is not None:
+            params = encode(candidate.parameters)
+            db.execute("INSERT OR IGNORE INTO candidates VALUES(?,?,?,?,?,?,NULL)",
+                       (candidate.search, params, ident, method, kind, key))
+            row = db.execute("SELECT attempt,method,kind,request_key FROM candidates WHERE search=? AND parameters=?",
+                             (candidate.search, params)).fetchone()
+            if not row or tuple(row) != (ident, method, kind, key):
+                raise ValueError("候选与试次不唯一或请求不匹配")
         return ident, status
 
 

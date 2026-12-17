@@ -9,12 +9,13 @@ import numpy as np
 import pytest
 
 from msdesign.adapters import simion
-from msdesign.adapters.simion.requests import birth_binding
+from msdesign.adapters.simion.inputs import birth_binding
 from msdesign.analysis.beam import transmission
 from msdesign.fields.drive import RFDrive
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
+from msdesign.store.assets import Inputs, fingerprint
 from msdesign.tracing.motion import SampledTrack
 from msdesign.tracing.terminal import StopReason, TrackEnd
 
@@ -69,7 +70,7 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
 
 def test_oblique_rectangle_preserves_orientation_and_crossing_direction(tmp_path):
     from msdesign.geometry.placement import Placement
-    from msdesign.store import read_observations, write_observations
+    from msdesign.store.codecs.observations import read_observations, write_observations
 
     pose = Placement([[.8, 0, .6], [0, 1, 0], [-.6, 0, .8]], [.1, -.02, .04])
     local = ObservationPlane.axial("slot", 0., half_widths_m=(.002, .0005))
@@ -127,7 +128,7 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     # Replacing both Parquet tables with a valid pair for another plane must
     # only re-extract from the accepted steps, never relabel the other events.
     from msdesign.compute.flight import Flight, extract, trace
-    from msdesign.store import write_observations
+    from msdesign.store.codecs.observations import write_observations
     work = tmp_path / "attempt"
     work.mkdir()
     for name in ("config.lua", "trajectory.csv", "fly_started", "fly_completed"):
@@ -147,7 +148,7 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
         assert op.kind == "fly"
         keys.append(op.key)
         return work
-    run = SimpleNamespace(native=published, inputs=SimpleNamespace(identify=lambda _: "test"))
+    run = SimpleNamespace(submit=published, inputs=SimpleNamespace(identify=lambda _: "test"))
     (tmp_path/"field.pa").write_bytes(b"fixture")
     fixed = dict(run=run, tracer=simion, executable=sys.executable, namespace="test", seed_iob=tmp_path/"seed.iob",
                  carrier_pa=tmp_path/"field.pa", dependencies={}, duration_s=2e-6, max_step_s=1e-8)
@@ -209,12 +210,12 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
                     max_step_s=2e-9, rf=rf)
     stopped = dict(settings, rf=replace(rf, stop_s=5e-6))
     with pytest.raises(ValueError, match="连续射频"):
-        simion.flight_key(sys.executable, **stopped)
+        simion.flight_key(sys.executable, identify=fingerprint, **stopped)
     with pytest.raises(ValueError, match="连续射频"):
-        simion.flight_command(sys.executable, tmp_path, **stopped)
+        simion.flight_command(sys.executable, tmp_path, inputs=Inputs(), **stopped)
     assert not (tmp_path / "carrier").exists()
     settings["rf"] = replace(rf, polarity=-1)
-    cmd = simion.flight_command(sys.executable, tmp_path, **settings)
+    cmd = simion.flight_command(sys.executable, tmp_path, inputs=Inputs(), **settings)
     assert cmd[-2:] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
     fly = (tmp_path / "run.fly2").read_text()
     assert "tob=2," in fly and "tob=3," in fly and "velocity=vector(1,0,0)" in fly
@@ -229,12 +230,12 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     assert "integrate_static" not in program and "segment.fast_adjust" not in program
     plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
     with pytest.raises(ValueError, match="离线观测面"):
-        simion.flight_key(sys.executable, planes=(plane,), **settings)
-    initial_key = simion.flight_key(sys.executable, **settings)
+        simion.flight_key(sys.executable, identify=fingerprint, planes=(plane,), **settings)
+    initial_key = simion.flight_key(sys.executable, identify=fingerprint, **settings)
     shorter = dict(settings, max_step_s=1e-9)
-    assert simion.flight_key(sys.executable, **shorter) != initial_key
+    assert simion.flight_key(sys.executable, identify=fingerprint, **shorter) != initial_key
     seed.write_bytes(b"different seed")
-    assert simion.flight_key(sys.executable, **settings) != initial_key
+    assert simion.flight_key(sys.executable, identify=fingerprint, **settings) != initial_key
     working_pa = tmp_path / "carrier.pa"
     assert working_pa.read_bytes() == b"ordinary PA"
     working_pa.write_bytes(b"private write")
@@ -251,8 +252,8 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     work = tmp_path/"work"
     work.mkdir()
     with pytest.raises(ValueError, match="电势组"):
-        simion.flight_command(sys.executable, work, **dict(settings, voltages_v={("A","g"): 40.}))
-    inputs = SimpleNamespace(identify=lambda _: "test")
+        simion.flight_command(sys.executable, work, inputs=Inputs(), **dict(settings, voltages_v={("A","g"): 40.}))
+    inputs = Inputs()
     op = simion.flight_request(inputs, executable=sys.executable, namespace="test", **settings)
     settings["voltages_v"]["A","g"] = 99.
     assert op.prepare(work)[0] == sys.executable
@@ -265,12 +266,20 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     for ext in (".pa0", ".pa1", ".pa2", ".pa-surf"):
         copy = work/("carrier"+ext)
         assert not copy.samefile(pa.with_suffix(ext))
-    key = simion.flight_key(sys.executable, **settings)
+    key = simion.flight_key(sys.executable, identify=fingerprint, **settings)
     settings["voltages_v"]["A","g"] = 80.
-    assert simion.flight_key(sys.executable, **settings) != key
+    assert simion.flight_key(sys.executable, identify=fingerprint, **settings) != key
+    stored = simion.native_inputs(settings["seed_iob"], pa, identify=fingerprint)
+    pa.with_suffix(".pa2").write_bytes(b"replacement")
+    stale = simion.flight_request(inputs, executable=sys.executable, namespace="test",
+                                  dependencies=stored, **settings)
+    staging = tmp_path / "stale"
+    staging.mkdir()
+    with pytest.raises(ValueError, match="工作副本"):
+        stale.prepare(staging)
     pa.with_suffix(".pa2").unlink()
     with pytest.raises(ValueError, match="电极编号"):
-        simion.flight_command(sys.executable, work, **settings)
+        simion.flight_command(sys.executable, work, inputs=Inputs(), **settings)
 
 
 def test_flight_inputs_follow_all_bytes(tmp_path):
@@ -283,7 +292,7 @@ def test_flight_inputs_follow_all_bytes(tmp_path):
         path.write_bytes(b"old")
     settings.update(regions=[dict(path=paths[3],volts=[1.,2.],boundary=paths[-1])])
     def key():
-        return simion.flight_key(sys.executable,**settings)
+        return simion.flight_key(sys.executable, identify=fingerprint, **settings)
     settings["origin_m"] = np.array([.123456781, 0., 0.])
     settings["probes_m"] = np.zeros((400,3))
     before = key()
@@ -318,7 +327,7 @@ def test_workbench_exit_can_coincide_with_a_live_pa_instance(tmp_path):
 
 
 def test_grid_identity_departure_and_ambiguous_contact(tmp_path):
-    from msdesign.store.assets import identity
+    from msdesign.adapters.desktop import file_stamp
     from msdesign.tracing.terminal import Attribution, ParticleStatus
 
     write_raw(tmp_path, [
@@ -337,7 +346,7 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path):
     nodes[1, 1, 3] = 201.
     labels.write_bytes(struct.pack("<iidiiiiddd", -2,1,100.,10,3,3,0,1.,1.,1.)+nodes.tobytes())
     config = dict(origin_m=[-.001]*3, duration_s=2e-6, scale=1, guard=True, native_births=True,
-                  labels=str(labels), stamp=identity(labels), owners=[
+                  labels=str(labels), stamp=file_stamp(labels), owners=[
                       [1, "A", "rod", "electrode", [.003,0,0], [.004,.002,.002]],
                       [1, "B", "rod", "electrode", [.007,0,0], [.008,.002,.002]]])
     data = dict(shape=[10,3,3], pitch_mm=[1]*3, ends=[[2,2,0,None,3,100,1],[1,2,1,None,2,100,1]])
@@ -370,7 +379,7 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path):
 
 def test_native_callbacks_report_one_start_and_require_ordered_completion(tmp_path):
     from msdesign.adapters.simion.evidence import observe
-    from msdesign.native.operation import Evidence
+    from msdesign.invocations.operation import Evidence
 
     log = tmp_path/"process.log"
     log.write_bytes(b"lua: IOB file loading failed: bad program\n")

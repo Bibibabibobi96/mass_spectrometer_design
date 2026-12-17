@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 
 from ..store.assets import asset, published_asset
+from ..store.index import Candidate, snapshot
 from ..store.workpoints import (
-    candidate_binding, candidate_attempts, digest, find_point, point_chain, record_analysis, record_point, snapshot,
+    candidate_attempts, digest, find_point, point_chain, record_analysis, record_point,
 )
 
 STAGES = ("oa_focus","mirror","drift_period","first_prism","second_prism","stripe_focus","detector_measurement")
@@ -23,17 +24,16 @@ def read_point(root, ref):
     return _read_chain(root,ref)[0]
 
 
-def _check_prerequisite(run, chain, checked, *, identify, verify_inputs=True):
+def _check_prerequisite(root, chain, checked, *, identify, verify_inputs=True):
     """历史摘要仍可读。续算只接受对应代次、已发布且原始记录完好的前置。"""
-    root = run.root
     for current in chain:
         attempt = current.result.get("attempt")
         if not attempt or attempt in checked:
             continue
         try:
-            _, proof = published_asset(root, attempt, kind="fly")
+            work, proof = published_asset(root, attempt, kind="fly")
             if not verify_inputs:
-                checked.add(attempt)
+                checked[attempt] = work
                 continue
             paths = current.result.get("dependencies",{})
             if current.result.get("mode")=="native" and not paths:
@@ -48,7 +48,7 @@ def _check_prerequisite(run, chain, checked, *, identify, verify_inputs=True):
                     raise ValueError(f"前置输入已变更 {path}")
         except (OSError,ValueError) as error:
             raise ValueError(f"{current.stage} 不能续算，最后前置 {current.parent}。核对原件再补提取。{error}") from error
-        checked.add(attempt)
+        checked[attempt] = work
 
 
 def operating_point(problem=None, *, run, resume=None, start_from=None, stop_after=None,
@@ -69,22 +69,22 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
     elif parent and problem is not None:
         for point in chain:
             options = {"sealed": point.inputs} if offline else {}
-            expected = snapshot(stage_inputs(point.stage,problem,run,**options))
+            expected = snapshot(stage_inputs(point.stage, problem, **options))
             if point.inputs != expected and not (check_inputs and check_inputs(point,expected)):
                 raise ValueError(f"{point.stage} 前置工况已改变 {point.ref}")
     if start_from and STAGES.index(start_from) != start:
         raise ValueError("起点缺少匹配的直接前置")
     if end < start-int(parent is not None) or (start_from and end < start):
         raise ValueError("阶段窗口倒置")
-    checked = set()
+    checked = {}
     identify = run.inputs.identify if identify is None else identify
     if parent and end>=start:
-        _check_prerequisite(run,chain[-1:] if offline else chain,checked,identify=identify,
+        _check_prerequisite(run.root,chain[-1:] if offline else chain,checked,identify=identify,
                             verify_inputs=not offline)
     for stage in STAGES[start:end+1]:
         prev = parent.ref if parent else None
         if stage_inputs is not None:
-            inputs = snapshot(stage_inputs(stage,problem,run))
+            inputs = snapshot(stage_inputs(stage, problem))
         contract = digest(inputs if stage_inputs is None else [prev,inputs])
         cached = find_point(run.root, contract, stage)
         if cached is not None:
@@ -92,16 +92,17 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
             if parent.parent != prev:
                 raise ValueError("工作点分叉")
             chain.append(parent)
-            _check_prerequisite(run,[parent],checked,identify=identify,verify_inputs=not offline)
+            _check_prerequisite(run.root,[parent],checked,identify=identify,verify_inputs=not offline)
             continue
         if measure is None:
             raise ValueError(f"{stage} 尚无结果，须指定测量技术")
-        result = measure(stage,inputs,parent,run)
+        previous_work = checked.get(parent.result.get("attempt")) if parent else None
+        result = measure(stage, inputs, parent, previous_work)
         if not result["valid"] or not result["accepted"]:
             raise ValueError(f"{stage} 未获可用测量，最后前置 {prev}: {result}")
-        if result.get("attempt") and result["attempt"] not in checked:
-            asset(run.root,result["attempt"],kind="fly")
-            checked.add(result["attempt"])
+        ident = result.get("attempt")
+        if ident and ident not in checked:
+            checked[ident] = asset(run.root, ident, kind="fly")
         parent = record_point(run.root, contract, stage, prev, inputs, result)
         chain.append(parent)
     return parent
@@ -129,7 +130,7 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
     while True:
         trials, attempts, results = [], {}, {}
         blocked_admission = False
-        for pair, ident, state, analysis in candidate_attempts(run.root, search, upstream):
+        for pair, ident, state, analysis in candidate_attempts(run.root, search, upstream, kind="fly"):
             if state in ("finished", "published"):
                 attempts[pair] = ident, state
                 if analysis is not None:
@@ -170,5 +171,4 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
         native_request = request(pair)
         if native_request.kind != "fly":
             raise ValueError("棱镜候选只接受追踪请求")
-        run.native(native_request, upstream=upstream,
-                   on_reserve=candidate_binding(search, native_request.key, pair))
+        run.submit(native_request, upstream=upstream, candidate=Candidate(search, pair))

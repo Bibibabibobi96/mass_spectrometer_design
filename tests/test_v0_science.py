@@ -14,7 +14,7 @@ from msdesign.analysis.population import event_totals, moments, tally, weighted_
 from msdesign.components import orthogonal_accelerator as oa
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.store import read_observations, write_observations
+from msdesign.store.codecs.observations import read_observations, write_observations
 from msdesign.tracing.observations import Observation
 from msdesign.tracing.terminal import Loss, StopReason, TrackEnd
 
@@ -380,8 +380,8 @@ import sys
 for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.adapters',
                 'msdesign.compute', 'msdesign.execution', 'research', 'cadquery'):
     sys.modules[package] = None
-sys.modules['msdesign.tracing.reference'] = None
-sys.modules['msdesign.tracing.field'] = None
+sys.modules['msdesign.tracing.solvers.reference'] = None
+sys.modules['msdesign.tracing.solvers.field'] = None
 sys.modules['scipy.integrate'] = None
 from msdesign.particles import particle_rng
 assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
@@ -394,7 +394,7 @@ del sys.modules['msdesign.tracing']
 from msdesign.analysis.beam import transmission
 from msdesign.analysis.comparison import paired_arrivals
 del sys.modules['msdesign.store']
-from msdesign.store import read_observations
+from msdesign.store.codecs.observations import read_observations
 from msdesign.tracing.motion import SampledTrack
 from msdesign.tracing.snapshots import PositionSnapshots
 from msdesign.tracing.crossings import observe_tracks
@@ -423,7 +423,7 @@ print(transmission(source, obs.select(plane="exit", direction=1)))
     write_observations(tmp_path / "empty", release, zero)
     assert transmission(*read_observations(tmp_path / "empty")) == 0
     with monkeypatch.context() as old:
-        old.setattr("msdesign.store.observations._FORMAT_VERSION", 2)
+        old.setattr("msdesign.store.codecs.observations._FORMAT_VERSION", 2)
         write_observations(tmp_path / "legacy", release, zero)
     with pytest.raises(ValueError, match="版本"):
         read_observations(tmp_path / "legacy")

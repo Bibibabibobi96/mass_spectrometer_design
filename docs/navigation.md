@@ -8,7 +8,7 @@
 
 | 任务 | 阅读顺序 | 何时再多读一步 |
 |---|---|---|
-| 讨论架构、划分职责 | 总体架构 → 受影响的专业入口 | 核对已有能力才查实现，判断已验证范围才查证据 |
+| 讨论架构、划分职责 | 总体架构 → 受影响的专业入口 | 核对跨模块依赖时直达[依赖方向](architecture.md#依赖方向)，判断已验证范围才查证据 |
 | 设计公共能力或判断是否增加计算入口 | 总体架构中的「公共能力的分工」→ 开发原则中的「何时将能力移出研究入口」 | 确定返回实际数据或引用时查「输出按科学含义选择」 |
 | 区分查询、分析、恢复、继续与执行 | 研究与计算中的「本次请求允许做什么」→ 相关专业入口 | 设计接口查开发原则中的「怎样让调用范围清楚」。确认外部动作或处理在途试次查执行与资源 |
 | 新建、扩展研究或跨研究复用 | 总体架构中的「研究入口负责什么」→ 开发原则中的「何时将能力移出研究入口」 | 只需重用已有结果时查「数据归属与共享」，改科学定义时查负责的部件或装配 |
@@ -54,7 +54,7 @@
 |---|---|
 | 粒子与统计 | [物种、能量和碰撞](../src/msdesign/physics/README.md) · [出生、ID 和权重](../src/msdesign/particles/README.md) · [束流统计与分辨率分析](../src/msdesign/analysis/theory.md) |
 | 建模与传播 | [几何、位姿与电极](../src/msdesign/geometry/README.md) · [场响应与驱动](../src/msdesign/fields/theory.md) · [追踪、事件与终态](../src/msdesign/tracing/README.md) |
-| 结果与运行 | [计算与恢复](../src/msdesign/compute/README.md) · [存储与复用](../src/msdesign/store/README.md) · [执行、资源与试次](../src/msdesign/execution/README.md) |
+| 结果与运行 | [计算与恢复](../src/msdesign/compute/README.md) · [存储与复用](../src/msdesign/store/README.md) · [单次调用约定](../src/msdesign/invocations/operation.py) · [执行、资源与试次](../src/msdesign/execution/README.md) |
 | 电子发射与电离 | [Wehnelt 电子枪](../src/msdesign/components/transverse_helical_filament_wehnelt_electron_gun/README.md) · [电子轰击离子源 EI](../src/msdesign/components/apertured_tube_electron_impact_ion_source/README.md) |
 | 传输、捕获与加速 | [RF 多极杆](../src/msdesign/components/rf_multipole/README.md) · [离子处理器 IP](../src/msdesign/components/ion_processor/README.md) · [正交加速器 OA](../src/msdesign/components/orthogonal_accelerator/README.md) |
 | 反射与聚焦 | [单反射 TOF](../src/msdesign/components/single_reflection_tof/README.md) · [多反射 TOF（MR、棱镜与条带）](../src/msdesign/components/multi_reflection_tof/README.md) |

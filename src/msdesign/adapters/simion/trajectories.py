@@ -10,7 +10,7 @@ import numpy as np
 from ...particles.release import ParticleRelease, numeric
 from ...tracing.crossings import observe_tracks
 from ...tracing.motion import SampledTrack, checked_tracks
-from .requests import birth_binding
+from .inputs import birth_binding
 from .terminal import TerminalEvidence, terminal
 
 

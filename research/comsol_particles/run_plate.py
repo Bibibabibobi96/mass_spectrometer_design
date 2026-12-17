@@ -7,11 +7,13 @@ from msdesign.adapters.comsol import plate as comsol_plate
 from msdesign.fields.plates import Plate
 from research.comsol_particles.plate_evidence import REFERENCE_PLATE, verify_plate
 from msdesign.execution import Run
+from msdesign.store.index import has_index
 
 
 def run_plate(run, bin_dir, version, *, plate=REFERENCE_PLATE, mesh_level=None,
               input_model=None, space_bytes=None):
-    work, samples = comsol_plate.sample_plate(run, bin_dir, version, plate=plate,
+    scope = run.scope("read" if input_model is not None else "solve", compile_first=True)
+    work, samples = comsol_plate.sample_plate(scope, bin_dir, version, plate=plate,
                                            mesh_level=mesh_level, input_model=input_model, space_bytes=space_bytes)
     verify_plate(samples, plate)
     return work
@@ -29,7 +31,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + name.replace("_", "-"), type=float, default=value)
     parser.add_argument("--space-bytes", type=int)
     args = parser.parse_args()
-    if not (args.batch / "index.sqlite").is_file():
+    if not has_index(args.batch):
         parser.error("Provide the existing authorized batch root.")
     print(run_plate(Run(args.batch), args.bin, args.version,
                     plate=Plate(**{name: getattr(args, name) for name in asdict(REFERENCE_PLATE)}),

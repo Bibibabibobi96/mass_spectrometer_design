@@ -5,7 +5,7 @@ from scipy.fft import dstn, idstn
 from msdesign.adapters.simion.regional import potential_block, potential_nodes
 from msdesign.analysis.comparison import event_sequence
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.store import read_observations
+from msdesign.store.codecs.observations import read_observations
 from msdesign.particles import ids
 from msdesign.geometry.placement import scale_points
 from msdesign.components.orthogonal_accelerator import focus_distance_m

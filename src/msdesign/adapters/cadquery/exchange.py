@@ -113,7 +113,7 @@ def verify_stl(path, *, expected_bounds_m, deflection_m):
     return digest.hexdigest()
 
 
-def write_simion_meshes(directory, geometry, solids, *, deflection_m, angle_rad):
+def write_meshes(directory, geometry, solids, *, deflection_m, angle_rad):
     """Tessellate the original placed conductors. File ordinals carry no physical voltage."""
     directory = Path(directory)
     if directory.exists():

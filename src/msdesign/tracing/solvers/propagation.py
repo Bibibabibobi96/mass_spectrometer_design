@@ -2,9 +2,9 @@
 
 import numpy as np
 
-from ..physics.quantities import integer, real64
-from .observations import Observation, recording_planes, resolve_plane_index
-from .terminal import ParticleStatus, StopReason, TrackEnd
+from ...physics.quantities import integer, real64
+from ..observations import Observation, recording_planes, resolve_plane_index
+from ..terminal import ParticleStatus, StopReason, TrackEnd
 
 
 def cutoffs(source, stop_s, duration_s):

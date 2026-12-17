@@ -125,7 +125,7 @@
 先在仓根安装 `python -m pip install ".[io]"`。进入仓外的新目录，运行 README 中的 OA 代码，再在同一 Python 进程中执行以下两行。目标目录必须尚不存在。
 
 ```python
-from msdesign.store import write_observations
+from msdesign.store.codecs.observations import write_observations
 write_observations("oa_run", source, obs)
 ```
 
@@ -134,7 +134,7 @@ write_observations("oa_run", source, obs)
 已安装 `io` 可选依赖且已有观测目录时，可直接在新进程运行下例，无需求场或追踪。`oa_run` 是首页示例的保存目录，读取其他结果时换成实际目录的路径。目录中需要配对的 `particles.parquet` 与 `events.parquet`，分别是一行一个出生粒子和一行一次事件，不要按行号拼接。
 
 ```python
-from msdesign.store import read_observations
+from msdesign.store.codecs.observations import read_observations
 from msdesign.analysis.beam import arrival_totals
 
 source, obs = read_observations("oa_run")

@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from msdesign.adapters.comsol.plate import read_plate_pair
+from msdesign.store.assets import verify_copy
 from msdesign.fields.plates import Plate
 
 
@@ -33,7 +34,7 @@ def verify_plate(samples, plate):
 
 
 def audit_pair(solve, reopen, *, plate=REFERENCE_PLATE):
-    model_identity, samples = read_plate_pair(solve, reopen, plate)
+    model_identity, samples = read_plate_pair(solve, reopen, plate, verify_copy=verify_copy)
     original = verify_plate(samples, plate)
     return {**asdict(original), "solved_model_identity": model_identity,
             "solve_starts": 1, "cold_read_solve_starts": 0}

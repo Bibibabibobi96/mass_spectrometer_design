@@ -1,0 +1,93 @@
+"""Check source dependencies once in pytest, without importing solvers or running studies."""
+import ast
+from graphlib import TopologicalSorter
+from importlib.util import find_spec, resolve_name
+from pathlib import Path
+
+
+SCIENCE = {"physics", "geometry", "particles", "fields", "tracing", "analysis"}
+DESIGN = {"components", "assemblies"}
+ALLOWED = {
+    "physics": set(),
+    "geometry": {"physics"},
+    "particles": {"physics"},
+    "fields": {"physics", "geometry"},
+    "tracing": {"physics", "geometry", "particles", "fields"},
+    "analysis": {"physics", "particles", "tracing"},
+    "components": SCIENCE,
+    "assemblies": SCIENCE | {"components"},
+    "invocations": set(),
+    "store": SCIENCE - {"analysis"},
+    "execution": {"invocations", "store"},
+    "adapters": (SCIENCE - {"analysis"}) | {"invocations"},
+    "compute": SCIENCE | DESIGN | {"invocations", "execution", "store"},
+}
+
+
+def _imports(path, package, names):
+    for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+        if isinstance(node, ast.Name) and node.id == "__import__":
+            raise AssertionError(f"{path}:{node.lineno} 使用静态导入")
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield node.lineno, alias.name
+        if isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), package)
+            for alias in node.names:
+                child = f"{base}.{alias.name}"
+                yield node.lineno, child if child in names else base
+
+
+def _check(source, target, families, where):
+    owner, _, local = source.partition(".")
+    first = local.split(".")[0]
+    external, _, name = target.partition(".")
+    assert external not in {"tests", "research", "msplatform", "src"} and target != "importlib", where
+    if external in {"subprocess", "sqlite3"}:
+        assert owner == {"subprocess": "execution", "sqlite3": "store"}[external], where
+    if external != "msdesign":
+        return
+
+    other, _, item = name.partition(".")
+    group = item.split(".")[0]
+    assert other == owner or other in ALLOWED.get(owner, ()), where
+    if owner == other and owner in families and group in families[owner]:
+        # A shared helper cannot call a concrete family, even as an intermediary.
+        assert first == group, where
+    if owner == "compute":
+        if other in DESIGN:
+            assert group == first and group in families[other], where
+        if other == "compute" and any(group in families[d] for d in DESIGN):
+            assert first == group, where
+    if owner == "geometry" and other == "physics":
+        assert group == "quantities", where
+    if owner == "store" and first != "codecs":
+        assert other == "store" and group != "codecs", where
+    if owner == "execution" and other == "store":
+        assert group != "codecs", where
+    if other == "tracing" and (owner in {"analysis", "store"} or
+                              owner == "tracing" and local and first != "solvers"):
+        assert group and group != "solvers", where
+
+
+def test_module_dependencies():
+    root = Path(__file__).resolve().parents[1] / "src/msdesign"
+    if not root.is_dir():
+        root = Path(find_spec("msdesign").origin).parent
+    files = {".".join(p.relative_to(root.parent).with_suffix("").parts).removesuffix(".__init__"): p
+             for p in root.rglob("*.py")}
+    names = {prefix for name in files for prefix in (name, name.rpartition(".")[0])}
+    modules = {name.split(".")[1] for name in files if "." in name}
+    assert modules == ALLOWED.keys()
+    families = {owner: {p.name for p in (root / owner).iterdir() if p.is_dir() and p.name != "__pycache__"}
+                for owner in DESIGN | {"adapters"}}
+    graph = TopologicalSorter()
+    for name, path in files.items():
+        package = ".".join(path.parent.relative_to(root.parent).parts)
+        for line, target in _imports(path, package, names):
+            _check(name.removeprefix("msdesign."), target, families, f"{name}:{line} → {target}")
+            if target.startswith("msdesign."):
+                graph.add(name, target)
+    # Check both module policy and actual source cycles, including function-local imports.
+    TopologicalSorter(ALLOWED).prepare()
+    graph.prepare()

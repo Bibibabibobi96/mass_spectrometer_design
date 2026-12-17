@@ -1,7 +1,8 @@
 """Place an OA and a single-reflection analyzer on the experiment clock."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from types import MappingProxyType
 
 import numpy as np
@@ -18,34 +19,51 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class Instrument:
-    layout: Layout
+    accelerator: ThreeZone
+    downstream: Reflectron
+    name: str
     drives: Mapping[str, StaticDrive | PulseDrive]
+    oa_placement: Placement = field(default_factory=Placement)
+    tof_placement: Placement = field(default_factory=Placement)
 
     def __post_init__(self):
-        front, rear = self.layout.instances
-        oa = front.component
-        if ((front.name, rear.name) != ("oa", "tof") or not isinstance(oa, ThreeZone)
-                or not isinstance(rear.component, Reflectron)):
-            raise ValueError("装配须按 oa、tof 提供三区加速器、单反射分析器及各自位姿")
+        if (not isinstance(self.accelerator, ThreeZone) or not isinstance(self.downstream, Reflectron)
+                or not isinstance(self.name, str) or not self.name.strip()
+                or not all(isinstance(p, Placement) for p in (self.oa_placement, self.tof_placement))):
+            raise ValueError("装配须有名称、三区加速器、单反射分析器及各自位姿")
         drives = dict(self.drives)
-        oa.require_drives(drives)
+        self.accelerator.require_drives(drives)
         object.__setattr__(self, "drives", MappingProxyType(drives))
+
+    def _parts(self):
+        return ("oa", self.accelerator, self.oa_placement), ("tof", self.downstream, self.tof_placement)
+
+    def _layout(self, *, solids):
+        return Layout(self.name, tuple(Instance(name, pose, planes=part.planes,
+                                               electrodes=part.electrodes if solids else ())
+                                       for name, part, pose in self._parts()))
+
+    @cached_property
+    def layout(self):
+        return self._layout(solids=True)
+
+    @cached_property
+    def planes(self):
+        return self._layout(solids=False).planes
 
     @property
     def ideal_grids(self):
-        return tuple(replace(g, plane=g.plane.placed(part.placement, instance=part.name))
-                     for part in self.layout.instances for g in part.component.ideal_grids)
+        return tuple(replace(g, plane=g.plane.placed(pose, instance=name))
+                     for name, part, pose in self._parts() for g in part.ideal_grids)
 
     @property
     def required_bores(self):
-        return tuple((part.name, key) for part in self.layout.instances for key in part.component.required_bores)
+        return tuple((name, key) for name, part, _ in self._parts() for key in part.required_bores)
 
     def group_drives(self):
-        """Assign even ideal boundaries to the owning instance, before native numbering."""
-        front, rear = self.layout.instances
-        oa = front.component.group_drives(self.drives)
-        return DriveTable({(front.name, k): d for k, d in oa.items()} |
-                          {(rear.name, k): StaticDrive(v) for k, v in rear.component.potentials_v.items()})
+        oa = self.accelerator.group_drives(self.drives)
+        return DriveTable({("oa", k): d for k, d in oa.items()} |
+                          {("tof", k): StaticDrive(v) for k, v in self.downstream.potentials_v.items()})
 
     def trace(self, source, *, tracer, stop_s):
         """Ideal piecewise field for aligned, adjoining OA and TOF domains."""
@@ -53,26 +71,18 @@ class Instrument:
         return tracer(source, field, stop_s=stop_s, **options)
 
     def _axial_inputs(self):
-        front, rear = self.layout.instances
-        oa, tof = front.component, rear.component
-        oa_edges = np.asarray(oa.edges_m) + front.placement.require_translation()[2]
-        tof_edges = np.asarray(tof.edges_m) + rear.placement.require_translation()[2]
-        exit_grid = next(p for p in self.layout.planes if p.key == ("oa", "exit_grid"))
-        entrance = ObservationPlane.axial("drift_entrance", tof_edges[0], rear.name,
-                                          center_xy_m=np.add(tof.center_m, rear.placement.translation_m[:2]))
+        oa, tof = self.accelerator, self.downstream
+        oa_edges = np.asarray(oa.edges_m) + self.oa_placement.require_translation()[2]
+        tof_edges = np.asarray(tof.edges_m) + self.tof_placement.require_translation()[2]
+        exit_grid = next(p for p in self.planes if p.key == ("oa", "exit_grid"))
+        entrance = ObservationPlane.axial("drift_entrance", tof_edges[0], "tof",
+                                          center_xy_m=np.add(tof.center_m, self.tof_placement.translation_m[:2]))
         check_connection(exit_grid, entrance, position_tolerance_m=1e-12, angular_tolerance_rad=0.)
         boundaries = (*oa.voltage_drives(self.drives), *(StaticDrive(v) for v in tof.endpoint_voltages_v))
         field = AxialVoltages(np.r_[oa_edges, tof_edges[1:]], boundaries)
-        plate = tof.backplate.placed(rear.placement, instance=rear.name)
-        return field, dict(planes=self.layout.planes, end_electrodes=(plate,),
-                           stop_on=((rear.name, "detector"), -1))
-
-
-def assemble(accelerator, downstream, *, name, placement=None, oa_placement=None, drives=None):
-    """Bind the physical instances and OA group drives to their shared clock."""
-    layout = Layout(name, (Instance("oa", accelerator, oa_placement or Placement()),
-                           Instance("tof", downstream, placement or Placement())))
-    return Instrument(layout, drives or {})
+        plate = tof.backplate.placed(self.tof_placement, instance="tof")
+        return field, dict(planes=self.planes, end_electrodes=(plate,),
+                           stop_on=(("tof", "detector"), -1))
 
 
 def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_vz_m_s=None,

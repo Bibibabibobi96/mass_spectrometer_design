@@ -9,7 +9,7 @@ from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof import inj
 from msdesign.components.orthogonal_accelerator import two_zone_field
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.store import read_observations, write_observations
+from msdesign.store.codecs.observations import read_observations, write_observations
 from msdesign.tracing.observations import Observation
 from msdesign.tracing.terminal import StopReason, TrackEnd
 

@@ -3,7 +3,7 @@
 from ...geometry.electrodes import members
 from ...physics.quantities import real64
 from .solids import build_bodies
-from .exchange import read_step, write_step, write_simion_meshes
+from .exchange import read_step, write_step, write_meshes
 
 
 def placed_solids(geometry, *, sources=None):
@@ -51,9 +51,9 @@ def export_step(geometry, path, *, mode="assembly", sources=None):
     return write_step(path, geometry.name, solids, geometry.groups, mode=mode)
 
 
-def export_simion_stl(geometry, directory, *, deflection_m, angle_rad, sources=None):
+def export_stl(geometry, directory, *, deflection_m, angle_rad, sources=None):
     solids = _delivery(geometry, sources)
-    return write_simion_meshes(directory, geometry, solids,
+    return write_meshes(directory, geometry, solids,
                                deflection_m=deflection_m, angle_rad=angle_rad)
 
 
