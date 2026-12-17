@@ -43,6 +43,8 @@ print(len(solids), geometry_relations(solids, cross_instance_only=False))
 
 ## 查询复杂实体
 
+`measure_solid(shape)` 从一个已安装的实体提取 SI 包络、体积和形面依据。只有全部面都由 [geomType](https://cadquery.readthedocs.io/en/latest/classreference.html#cadquery.Shape.geomType) 识别为平面、圆柱面、锥面或直线拉伸面时才确认有直母线。一般样条面及未知面保留为未确认。复用已有实体即可，不必为测量另存 STEP。
+
 [空间查询](queries.py) 直接复用 `placed_solids` 或 `cold_read` 返回的已安装形体。输入点、长度容差和 `bounds_m` 输出用 m。`contains` 排除边界，`section` 按点和法向返回全部截面并保留内孔，`face_at` 用已知表面点定位唯一面，未命中或同时命中多面即拒绝。返回的 CAD 对象仍用 mm，面积、体积换算到 SI 分别乘 10⁻⁶、10⁻⁹。一个定位点能确认一个面，不能据此把整个零件设成发射面。
 
 ## 收件人怎样使用

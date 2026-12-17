@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..physics.quantities import real64, vector
+from ..physics.quantities import boolean, real64, vector
 from .curves import Path, Arc, bezier_spans
 from .placement import Placement
 
@@ -128,6 +128,22 @@ class ExactSolid:
         for value in (self.source_id, self.version, self.member):
             if type(value) is not str or not value.strip():
                 raise ValueError("外部精确实体须给出来源、版本和成员")
+
+
+@dataclass(frozen=True)
+class SolidMeasure:
+    """Independent measurements in the installed frame. Unknown faces give no edge guarantee."""
+    bounds_m: tuple
+    volume_m3: float
+    straight_generators: bool = False
+
+    def __post_init__(self):
+        lo, hi = (vector(row, 3) for row in self.bounds_m)
+        if any(a >= b for a, b in zip(lo, hi)):
+            raise ValueError("实体包络须有正的三轴跨度")
+        object.__setattr__(self, "bounds_m", (lo, hi))
+        _positive(self, "volume_m3")
+        object.__setattr__(self, "straight_generators", boolean(self.straight_generators))
 
 
 @dataclass(frozen=True)

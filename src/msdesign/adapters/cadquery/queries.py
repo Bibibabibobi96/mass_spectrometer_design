@@ -2,12 +2,22 @@
 import numpy as np
 
 from ...geometry.placement import unit_vector
+from ...geometry.solids import SolidMeasure
 from ...physics.quantities import real64, vector
 
 
 def bounds_m(shape):
     box = shape.BoundingBox()
     return np.array([[box.xmin, box.ymin, box.zmin], [box.xmax, box.ymax, box.zmax]])*1e-3
+
+
+def measure_solid(shape):
+    """Use only known surface types to certify that edges carry all coordinate extrema."""
+    faces = shape.Faces()
+    if not faces or len(shape.Solids()) != 1:
+        raise ValueError("逐件参考须来自一个实体")
+    ruled = all(face.geomType() in {"PLANE", "CYLINDER", "CONE", "EXTRUSION"} for face in faces)
+    return SolidMeasure(bounds_m(shape), shape.Volume(tol=1e-8)*1e-9, ruled)
 
 
 def _mm(point):

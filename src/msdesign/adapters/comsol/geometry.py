@@ -14,7 +14,7 @@ from ...geometry.electrodes import definition_signature, grid_members, members
 from ...geometry.placement import Placement
 from ...geometry.solids import (
     Boolean, Box, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved,
-    Revolve, Sweep, bore, half_widths,
+    Revolve, SolidMeasure, Sweep, bore, half_widths,
 )
 from ...physics.quantities import real64
 from ...store.assets import identity
@@ -94,9 +94,10 @@ def _feature(shape, pose, sources):
     return p
 
 
-def _volume(s):
+def _ruled_volume(s):
+    """Analytic cases where all coordinate extrema occur on edges."""
     if isinstance(s, Moved):
-        return _volume(s.shape)
+        return _ruled_volume(s.shape)
     if isinstance(s, Box):
         return s.width_m*s.depth_m*s.length_m
     if isinstance(s, (Cylinder, EllipticCylinder)):
@@ -105,7 +106,7 @@ def _volume(s):
         a, b = s.bottom_m, s.top_m
         return math.pi*s.length_m*(a*a+a*b+b*b)/3
     if bore(s) is not None and len(s.tools) == 1:
-        return _volume(s.base)-_volume(s.tools[0])
+        return _ruled_volume(s.base)-_ruled_volume(s.tools[0])
     return None
 
 
@@ -125,6 +126,9 @@ def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, mea
     placed_steps = {} if placed_steps is None else dict(placed_steps)
     if placed_steps.keys() - geometry.groups.keys():
         raise ValueError("安装后 STEP 与本次实体不对应")
+    measurements = {} if measurements is None else dict(measurements)
+    if measurements.keys() - geometry.groups.keys():
+        raise ValueError("测量依据须对应本次指定的实体")
     sample_atol_m = {} if sample_atol_m is None else dict(sample_atol_m)
     if sample_atol_m.keys() - geometry.groups.keys():
         raise ValueError("采样包络的容差须对应本次指定的实体")
@@ -138,23 +142,26 @@ def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, mea
         except ValueError as error:
             raise ValueError(f"{instance}/{b.name} 的 COMSOL 投影失败，{error}") from error
         values.update(_names(instance, b.name, electrode.group))
-        expected = _volume(b.shape)
-        if expected is not None:
-            boxes.append(b.bounds_m)
-        elif measurements and key in measurements:
-            box, volume = measurements[key]
-            box, expected = np.asarray(box, dtype=float), real64(volume)
-            if box.shape != (2, 3) or not np.isfinite(box).all() or np.any(box[0] >= box[1]) or expected <= 0:
-                raise ValueError("几何参考量须为有效包络和体积")
-            boxes.append(box)
+        volume = _ruled_volume(b.shape)
+        ref = measurements.get(key)
+        if volume is not None:
+            ref = SolidMeasure(b.bounds_m, volume, straight_generators=True)
+        elif ref is not None and not isinstance(ref, SolidMeasure):
+            box, measured_volume = ref
+            ref = SolidMeasure(box, measured_volume)
+        if ref is not None:
+            boxes.append(np.transpose(ref.bounds_m).ravel())
+            values["volume"] = ref.volume_m3
+            values["bounds"] = _numbers(boxes[-1])
+            if ref.straight_generators:
+                values["edge_check"] = "on"
         elif any(k.endswith("shape") and v == "Import" for k, v in values.items()):
             raise ValueError(f"{instance}/{b.name} 精确导入需独立的安装后包络和体积")
-        if expected is not None:
-            values["volume"] = expected
-            values["bounds"] = _numbers(np.transpose(boxes[-1]).flat)
         if key in sample_atol_m:
             tol = real64(sample_atol_m[key])
-            if not measurements or key not in measurements or expected is None or tol <= 0:
+            if "edge_check" in values:
+                raise ValueError("可按边线核对的实体不能改用显示采样")
+            if ref is None or tol <= 0:
                 raise ValueError("以采样包络核对须有独立参考和明确的正容差")
             values["sample_atol_m"] = tol
         settings.update({f"b{i}.{k}": v for k, v in values.items()})
@@ -167,13 +174,11 @@ def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, mea
         else:
             values.update(shape="Rectangle", widths=_numbers(plane.half_widths_m),
                           area=4*math.prod(plane.half_widths_m))
-        values["bounds"] = _numbers(np.transpose(boundary.bounds_m).flat)
+        boxes.append(np.transpose(boundary.bounds_m).ravel())
+        values["bounds"] = _numbers(boxes[-1])
+        values["edge_check"] = "on"
         settings.update({f"g{i}.{k}": v for k, v in values.items()})
-        boxes.append(boundary.bounds_m)
-    exterior = None
-    if len(boxes) == len(entries)+len(grids):
-        exterior = tuple(float(v) for axis in range(3) for v in
-                         (min(lo[axis] for lo, _ in boxes), max(hi[axis] for _, hi in boxes)))
+    exterior = _envelope(boxes) if len(boxes) == len(entries)+len(grids) else None
     return settings, exterior
 
 
@@ -188,7 +193,8 @@ def geometry_run(bin_dir, bytecode, work, projected, *, input_model=None, input_
                     raise ValueError(f"STEP 投影后已变更 {path}")
         settings = dict(values, operation="geometry-build")
     else:
-        settings = {"operation": "geometry-read"}
+        settings = {k: v for k, v in projected[0].items() if k.endswith(".edge_check")}
+        settings["operation"] = "geometry-read"
     return _batch(bin_dir, bytecode, work, settings=settings, result="geometry.json",
                   input_model=input_model, input_identity=input_identity, fingerprint_model=fingerprint_model)
 
@@ -199,6 +205,19 @@ def geometry_result(work, projected, *, reopened):
     if log.count(b"MSDESIGN_COMSOL_COMPLETE") != 1 or loads != int(reopened):
         raise ValueError("COMSOL 几何完成或重开证据不符")
     return verify_geometry(work/"geometry.json", projected)
+
+
+def _envelope(boxes):
+    a = np.asarray(boxes)
+    return tuple(map(float, np.column_stack((a[:, ::2].min(axis=0), a[:, 1::2].max(axis=0))).flat))
+
+
+def _native_box(item, tag, field):
+    box = tuple(map(real64, item.get(field, ())))
+    if len(box) != 6 or any(a > b or (tag.startswith("body") and a == b)
+                            for a, b in zip(box[::2], box[1::2])):
+        raise ValueError(f"{tag} 缺少有效的实体或栅面包络 {field}")
+    return box
 
 
 def verify_geometry(path: Path, projected, *, atol_m=1e-8):
@@ -215,7 +234,8 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
     features = report["features"]
     domains, boundaries, unchecked = {}, {}, []
     groups, selections, faces = {}, [], set()
-    kernel_boxes, sampled = [], {}
+    kernel_boxes, strict_boxes, sample_boxes = [], [], []
+    sampled, edges = {}, {}
 
     def selection(tag, prefix):
         item = features.pop(tag, None)
@@ -225,25 +245,27 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
         if faces.intersection(ids):
             raise ValueError("Duplicate assembly boundary.")
         faces.update(ids)
-        measured = tuple(map(real64, item["bounds_m"]))
-        if len(measured) != 6 or any(a > b for a,b in zip(measured[::2], measured[1::2])):
-            raise ValueError(f"{tag} 原生包络无效")
+        measured = _native_box(item, tag, "bounds_m")
         kernel_boxes.append(measured)
         reference = settings.get(prefix+"bounds")
         if reference:
             target = np.fromstring(reference, sep=" ")
             limit = settings.get(prefix+"sample_atol_m", atol_m)
-            if prefix+"sample_atol_m" in settings:
-                # The kernel box may include spline poles, but must cover the reference.
-                excess = (np.array(measured)-target)*np.tile([1,-1], 3)
-                if np.any(excess > limit):
-                    raise ValueError(f"{tag} 内核包络未覆盖参考实体")
-                measured = tuple(map(real64, item["sample_bounds_m"]))
-                if len(measured) != 6 or any(a >= b for a,b in zip(measured[::2], measured[1::2])):
-                    raise ValueError(f"{tag} 采样包络无效")
+            # A conservative kernel box must still contain the independent reference.
+            if np.any((np.array(measured)-target)*np.tile([1,-1], 3) > limit):
+                raise ValueError(f"{tag} 内核包络未覆盖参考实体")
+            if prefix+"edge_check" in settings:
+                measured = _native_box(item, tag, "edge_bounds_m")
+                name = "grid/"+item["name"] if tag.startswith("grid") else item["name"]
+                edges[name] = measured
+            elif prefix+"sample_atol_m" in settings:
+                sample_boxes.append(measured)
+                measured = _native_box(item, tag, "sample_bounds_m")
                 sampled[item["name"]] = measured
             if not np.allclose(measured, target, atol=limit, rtol=0):
                 raise ValueError(f"{tag} 原生包络与定义或测量依据不符")
+            if prefix+"sample_atol_m" not in settings:
+                strict_boxes.append(measured)
         return item, ids
 
     for i in range(count):
@@ -270,15 +292,19 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
         raise ValueError("Native potential-group selections differ from the SI input.")
     if features or report["definition"] != settings["definition"]:
         raise ValueError("Native geometry definition differs from the requested solids or grids.")
-    boxes = np.asarray(kernel_boxes).reshape(-1, 3, 2)
-    envelope = np.stack((boxes[:,:,0].min(axis=0), boxes[:,:,1].max(axis=0)), axis=1).ravel()
-    if not np.allclose(bounds, envelope, atol=atol_m, rtol=0):
+    if not np.allclose(bounds, _envelope(kernel_boxes), atol=atol_m, rtol=0):
         raise ValueError("原生总包络与逐件包络不一致")
-    checked = exterior is not None and np.allclose(bounds, exterior, atol=atol_m, rtol=0)
+    # A sampled body cannot establish an exterior limit. Its entire kernel box must
+    # lie within the strict envelope before an internal part can be ignored.
+    envelope = _envelope(strict_boxes) if strict_boxes else None
+    checked = exterior is not None and envelope is not None and np.allclose(envelope, exterior, atol=atol_m, rtol=0)
+    if sample_boxes and checked:
+        checked = np.allclose(_envelope([envelope, *sample_boxes]), envelope, atol=atol_m, rtol=0)
     if exterior is not None and not checked and not sampled:
         raise ValueError("原生总包络与独立参考不一致")
-    return {"domains": count, "bounds_m": bounds, "boundaries": boundaries, "domain_ids": domains,
-            "unchecked_volumes": tuple(unchecked), "bounds_checked": checked, "sample_bounds_m": sampled}
+    return {"domains": count, "bounds_m": envelope if checked else None, "kernel_bounds_m": bounds,
+            "boundaries": boundaries, "domain_ids": domains, "unchecked_volumes": tuple(unchecked),
+            "bounds_checked": checked, "edge_bounds_m": edges, "sample_bounds_m": sampled}
 
 
 def _ids(values):

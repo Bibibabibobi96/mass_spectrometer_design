@@ -183,6 +183,7 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     reopen = geometry_run(bin_dir, bytecode, tmp_path / "read", projected, input_model=batch.model)
     assert (reopen.cwd / "input.mph").read_bytes() == batch.model.read_bytes()
     assert "operation=geometry-read" in (reopen.cwd / "input.properties").read_text()
+    assert "g0.edge_check=on" in (reopen.cwd / "input.properties").read_text()
     features = {}
     for i in range(10):
         group = parameters[f"b{i}.group"]
@@ -197,6 +198,7 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     for tag, feature in features.items():
         prefix = tag[0]+tag[4:]+"."
         feature["bounds_m"] = list(map(float, parameters[prefix+"bounds"].split()))
+        feature["edge_bounds_m"] = feature["bounds_m"].copy()
         if tag.startswith("grid"):
             feature["area_m2"] = parameters[prefix+"area"]
     report = dict(length_unit="m", domains=10, bounds_m=bounds, features=features,
@@ -205,6 +207,8 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     reopen.result.write_text(json.dumps(report))
     verified = verify_geometry(reopen.result, projected)
     assert verified["domains"] == 10 and verified["bounds_checked"] and not verified["unchecked_volumes"]
+    assert verified["bounds_m"] == bounds == verified["kernel_bounds_m"]
+    assert len(verified["edge_bounds_m"]) == 14
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from research.comsol_particles import run_geometry as study
     monkeypatch.setattr(study, "compiled_class", lambda *args: bytecode)
@@ -231,6 +235,18 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     assert checked == verified
     assert verified["domain_ids"][parameters["b1.name"]] == 2
     assert verified["boundaries"]["grid/"+parameters["g0.name"]] == (11,)
+    # A loose grid box can hide inside the assembly. Its own edge limits still have to match.
+    grid = features["grid0"]
+    before = grid["bounds_m"][3]
+    grid["bounds_m"][3] += 471e-6
+    reopen.result.write_text(json.dumps(report))
+    assert verify_geometry(reopen.result, projected) == verified
+    grid["edge_bounds_m"][3] += 2e-8
+    reopen.result.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="grid0"):
+        verify_geometry(reopen.result, projected)
+    grid["edge_bounds_m"][3] = grid["bounds_m"][3] = before
+    reopen.result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="包络"):
         shifted = replace(device.ideal_grids[0].plane, center_m=(1e-5,0,.005))
         grids = (replace(device.ideal_grids[0], plane=shifted), *device.ideal_grids[1:])

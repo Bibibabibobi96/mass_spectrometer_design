@@ -35,7 +35,7 @@ public final class GeometryRun {
                 default:
                     throw new IllegalArgumentException("Expected a geometry build or a cold read.");
             }
-            writeGeometry(model, work.resolve("geometry.json"));
+            writeGeometry(model, work.resolve("geometry.json"), inputs);
         } finally {
             if (Arrays.asList(ModelUtil.tags()).contains(TAG)) {
                 ModelUtil.remove(TAG);
@@ -211,7 +211,44 @@ public final class GeometryRun {
         return Double.parseDouble(p.getProperty(key));
     }
 
-    private static void writeGeometry(Model model, Path output) throws IOException {
+    // On a bounded face swept by straight lines each coordinate reaches its extrema
+    // on the boundary. Use the actual finalized edges, never the rendering mesh.
+    private static double[] edgeBounds(GeomSequence geom, int[] edges) {
+        if (edges.length == 0) throw new IllegalStateException("Missing bounding edges");
+        double[] box = new double[6];
+        for (int j = 0; j < 6; j++) box[j] = j % 2 == 0 ? Double.POSITIVE_INFINITY : Double.NEGATIVE_INFINITY;
+        for (int edge : edges) {
+            double[] r = geom.edgeParamRange(edge);
+            // Bracket stationary points, then solve for the actual parameter on the edge.
+            double[] t = new double[17];
+            for (int i = 0; i < t.length; i++) t[i] = r[0] + (r[1]-r[0])*i/(t.length-1);
+            t[t.length-1] = r[1];
+            double[][] x = geom.edgeX(edge, t);
+            double[][] d = geom.edgeDX(edge, t);
+            for (int axis = 0; axis < 3; axis++) {
+                for (int i = 0; i < t.length; i++) {
+                    extend(box, axis, x[i][axis]);
+                    if (i == 0 || d[i-1][axis]*d[i][axis] >= 0) continue;
+                    double lo = t[i-1], hi = t[i];
+                    for (int n = 0; n < 36; n++) {
+                        double mid = (lo+hi)/2;
+                        double slope = geom.edgeDX(edge, new double[]{mid})[0][axis];
+                        if (slope*d[i-1][axis] > 0) lo = mid;
+                        else hi = mid;
+                    }
+                    extend(box, axis, geom.edgeX(edge, new double[]{(lo+hi)/2})[0][axis]);
+                }
+            }
+        }
+        return box;
+    }
+
+    private static void extend(double[] box, int axis, double value) {
+        box[2*axis] = Math.min(box[2*axis], value);
+        box[2*axis+1] = Math.max(box[2*axis+1], value);
+    }
+
+    private static void writeGeometry(Model model, Path output, Properties inputs) throws IOException {
         var comp = model.component("comp1");
         GeomSequence geom = comp.geom("geom1");
         if (!"m".equals(geom.lengthUnit()) || !geom.label().matches("[0-9a-f]{64}")) {
@@ -246,7 +283,12 @@ public final class GeometryRun {
                     measure.selection().geom(2).set(faces);
                     writer.write(",\"area_m2\":" + measure.getArea());
                 }
-                // Component measurements use rendering vertices. Query the actual geometry object.
+                String prefix = tag.charAt(0) + tag.substring(4);
+                if (inputs.containsKey(prefix + ".edge_check")) {
+                    int[] edges = comp.selection("geom1_" + tag + "_edg").entities(1);
+                    writer.write(",\"edge_bounds_m\":" + Arrays.toString(edgeBounds(geom, edges)));
+                }
+                // Preserve both raw enclosures for diagnostics.
                 String[] objects = geom.feature(tag).objectNames();
                 if (objects.length != 1) throw new IllegalStateException("Expected one object for " + tag);
                 double[] box = geom.obj(objects[0]).getBoundingBox();

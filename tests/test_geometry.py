@@ -280,9 +280,10 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     solid = cold_read(out, copy, sources=src)["imported","spline"]
     assert solid.Volume() == pytest.approx(16/3)
     assert solid.BoundingBox().xmin == pytest.approx(58., abs=1e-5)
-    from msdesign.adapters.cadquery import bounds_m, contains, section, face_at
+    from msdesign.adapters.cadquery import bounds_m, contains, section, face_at, measure_solid
     from msdesign.adapters.comsol.geometry import geometry_run
     cone = parts["fixture","0"]
+    assert measure_solid(cone).straight_generators
     assert contains(cone, (0,0,.003)) and not contains(cone, (0,0,0))
     disk, = section(cone, (0,0,.003), (0,0,1))
     assert disk.Area() == pytest.approx(pi*2.5**2)
@@ -309,7 +310,8 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
         verify_geometry(result, imported)
     sampled = projection(copy, sources=source, measurements=measured, sample_atol_m={("imported","spline"):1e-7})
     checked = verify_geometry(result, sampled)
-    assert not checked["bounds_checked"] and checked["sample_bounds_m"][item["name"]] == box
+    assert not checked["bounds_checked"] and checked["bounds_m"] is None
+    assert checked["sample_bounds_m"][item["name"]] == box
     item["sample_bounds_m"] = [box[0]+9.88e-7, *box[1:]]
     result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="包络"):
@@ -317,6 +319,58 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     out.write_bytes(b"replaced")
     with pytest.raises(ValueError, match="变更"):
         geometry_run(None, None, tmp_path, imported)
+
+
+def test_step_edge_extrema_resolve_padding_without_trusting_rendering(tmp_path):
+    cq = pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import measure_solid
+    from msdesign.adapters.comsol.geometry import verify_geometry
+
+    # A cylinder has straight generators. A sphere's extrema may lie inside its faces.
+    assert not measure_solid(cq.Solid.makeSphere(5)).straight_generators
+    solid = cq.Solid.makeCylinder(5, 1).cut(cq.Solid.makeCylinder(2, 1))
+    step = tmp_path/"cap.step"
+    solid.exportStep(str(step))
+    part = ExactSolid("cap", "v1", "ring")
+    g = ElectrodeSet.local("turn", [Electrode(Body("cap", part), "lens")])
+    key = ("turn", "cap")
+    kw = dict(sources={("cap","v1","ring"):step}, measurements={key:measure_solid(solid)})
+    projected = projection(g, **kw)
+    params, target = projected
+    assert params["b0.edge_check"] == "on"
+    with pytest.raises(ValueError, match="边线"):
+        projection(g, **kw, sample_atol_m={key:1e-5})
+    raw = (np.array(target) + np.tile([-2.5e-6, 2.5e-6], 3)).tolist()
+    display = list(target)
+    display[3] -= 9.88e-7
+    edge = list(target)
+    edge[3] -= 1e-10
+    item = dict(name=params["b0.name"], group=params["b0.group"], domain=1, group_domains=[1],
+                volume_m3=params["b0.volume"], boundaries=[1, 2], bounds_m=raw,
+                edge_bounds_m=edge, sample_bounds_m=display)
+    report = dict(length_unit="m", domains=1, bounds_m=raw, features={"body0": item},
+                  definition=params["definition"])
+    path = tmp_path/"geometry.json"
+
+    def check():
+        path.write_text(json.dumps(report))
+        return verify_geometry(path, projected)
+
+    result = check()
+    assert result["bounds_checked"] and result["bounds_m"] == tuple(edge)
+    assert result["kernel_bounds_m"] == tuple(raw) and not result["sample_bounds_m"]
+    # Even a plausible render cannot excuse a real overrun, missing edges or a clipped box.
+    item["sample_bounds_m"] = target
+    item["edge_bounds_m"] = raw
+    with pytest.raises(ValueError, match="包络"):
+        check()
+    del item["edge_bounds_m"]
+    with pytest.raises(ValueError, match="包络"):
+        check()
+    item["edge_bounds_m"] = edge
+    raw[3] = display[3]
+    with pytest.raises(ValueError, match="未覆盖"):
+        check()
 
 
 def test_knot_insertion_and_adaptive_subdivision_preserve_definition():
