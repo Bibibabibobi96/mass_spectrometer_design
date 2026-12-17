@@ -5,8 +5,9 @@ from math import isfinite
 import numpy as np
 
 from ...geometry.placement import unit_vector
-from ...tracing.crossings import sampled_crossings, track_columns
-from ...tracing.terminal import TerminalReason
+from ...physics.quantities import real64
+from ...tracing.crossings import sampled_crossings
+from ...tracing.terminal import State, StopReason
 
 
 @dataclass(frozen=True)
@@ -16,28 +17,35 @@ class DetectorMeasurement:
     status: str
 
 
-def detector_focus(arrivals, *, collision_ids, reference_ids,
+def detector_focus(arrivals, *, offset_m, reference_ids,
                    birth_axis, maximum_abs_slope_s_m: float | None = None):
     """Fit TOF against birth coordinate for the declared symmetric triplet.
 
-    The caller selects the detector effective face and direction. Detector
-    collision IDs must separately come from the corresponding native terminal.
+    The effective plane and the physical face are separated along the inward normal.
     """
     arrivals.require_recorded_window()
     source = arrivals.source
     indices = source.rows_for(reference_ids, coverage="subset")
-    hits = source.rows_for(collision_ids, coverage="subset")
-    if len(indices) != 3 or not np.isin(indices, hits).all():
-        raise ValueError("detector needs three distinct declared physical hits")
-    if any(arrivals.terminal_reason[i] != TerminalReason.COLLISION for i in hits):
-        raise ValueError("探测器命中 ID 与同一试次的终态不符")
+    offset_m = real64(offset_m)
+    if len(indices) != 3 or offset_m < 0:
+        raise ValueError("detector needs three distinct declared references and a nonnegative offset")
     selected = arrivals.event_mask()
     events = []
     for row in indices:
         found = np.flatnonzero(selected & (arrivals.parent_rows == row))
         if len(found) != 1:
             raise ValueError("detector needs a unique selected arrival per reference particle")
-        events.append(found[0])
+        event = found[0]
+        plane = arrivals.planes[arrivals.plane_index[event]]
+        end = arrivals.ends[row]
+        if plane.radius_m is None and plane.half_widths_m is None:
+            raise ValueError("探测器入射面须有有限孔径")
+        if (arrivals.direction[event] != -1 or end.reason is not StopReason.CONTACT
+                or end.last is None or end.last.time_s != end.stop_s or end.last.time_s < arrivals.time_s[event]
+                or not plane.in_aperture(end.last.position_m)
+                or abs(plane.signed_distance_m(end.last.position_m)+offset_m) >= 1e-8):
+            raise ValueError("探测器入射与同一试次的实体接触终态不符")
+        events.append(event)
     axis = unit_vector(birth_axis)
     offsets = source.position_m[indices] - source.position_m[indices[0]]
     x = offsets @ axis
@@ -59,19 +67,12 @@ def detector_focus(arrivals, *, collision_ids, reference_ids,
         status = "qualified" if abs(slope) <= maximum_abs_slope_s_m else "outside_tolerance"
     return DetectorMeasurement(slope, tuple(source.particle_id[indices].tolist()), status)
 
-@dataclass(frozen=True)
-class DetectorIncident:
-    time_s: float
-    position_m: tuple[float, float, float]
-    velocity_m_s: tuple[float, float, float]
 
-
-def incident_crossing(time_s, position_m, velocity_m_s, *, plane, after_time_s=-np.inf, coverage_complete=True):
+def incident_crossing(track, *, plane, after_time_s=-np.inf):
     """First inward crossing through the declared finite aperture."""
-    t, pos, vel = track_columns(time_s, position_m, velocity_m_s, coverage_complete=coverage_complete)
     if plane.radius_m is None and plane.half_widths_m is None:
         raise ValueError("探测器入射面须有有限孔径")
-    for time, point, velocity, sign in sampled_crossings(t, pos, vel, plane):
+    for time, point, velocity, sign in sampled_crossings(track, plane):
         if time > after_time_s and sign < 0:
-            return DetectorIncident(float(time), tuple(map(float, point)), tuple(map(float, velocity)))
+            return State(time, point, velocity)
     raise ValueError("no inward detector incident aperture crossing")

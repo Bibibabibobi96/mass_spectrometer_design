@@ -11,10 +11,11 @@ from ..geometry.shapes import ObservationPlane
 from ..particles.release import ParticleRelease
 from ..physics.species import Species
 from ..tracing.observations import Observation
+from ..tracing.terminal import State, TrackEnd
 
-_UNITS = {"position_m": "m", "velocity_m_s": "m/s", "time_s": "s",
+_UNITS = {"position_m": "m", "velocity_m_s": "m/s", "time_s": "s", "stop_s": "s",
           "mass_kg": "kg", "charge_c": "C", "weight": "1"}
-_FORMAT_VERSION = 2  # Oriented 3D planes, including the first axis of rectangular apertures.
+_FORMAT_VERSION = 3  # Separate per-birth coverage, stopping, loss and last reliable state.
 _METADATA = b"msdesign.observations"
 _VECTOR_COLUMNS = ("position_m", "velocity_m_s")
 
@@ -46,7 +47,6 @@ def write_observations(path, source, obs, *, attempt=None):
         "observation": {
             "planes": [asdict(plane) for plane in obs.planes],
             "directions": obs.directions,
-            "complete": obs.complete,
             "selected_plane": obs.selected_plane,
             "selected_direction": obs.selected_direction,
             "selected_crossing": obs.selected_crossing,
@@ -54,14 +54,20 @@ def write_observations(path, source, obs, *, attempt=None):
         },
     }
     integers, floats, vectors = pa.int64(), pa.float64(), pa.list_(pa.float64(), 3)
+    last_state = pa.struct([("time_s", floats), ("position_m", pa.list_(floats)),
+                            ("velocity_m_s", pa.list_(floats))])
     particles = _table(pa, "particles", metadata, {
         "particle_id": source.particle_id,
         "weight": source.weight,
         "time_s": source.time_s,
         "position_m": source.position_m.tolist(),
         "velocity_m_s": source.velocity_m_s.tolist(),
-        "terminal_reason": [reason.value for reason in obs.terminal_reason],
-    }, (integers, floats, floats, vectors, vectors, pa.string()))
+        "stop_reason": [end.reason.value for end in obs.ends],
+        "stop_s": [end.stop_s for end in obs.ends],
+        "loss": [None if end.loss is None else end.loss.value for end in obs.ends],
+        "complete": [end.complete for end in obs.ends],
+        "last": [None if end.last is None else asdict(end.last) for end in obs.ends],
+    }, (integers, floats, floats, vectors, vectors, pa.string(), floats, pa.string(), pa.bool_(), last_state))
     events = _table(pa, "events", metadata, {
         "particle_id": obs.particle_id,
         "time_s": obs.time_s,
@@ -106,7 +112,11 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
         raise ValueError("母群和事件表来自不同结果或元数据不一致")
     if attempt is not None and particle_meta.get("attempt") != attempt:
         raise ValueError("观测与原始试次不符")
-    terminal = particles.pop("terminal_reason")
+    ends = tuple(TrackEnd(pid, reason, complete=complete, stop_s=stop, loss=loss,
+                          last=State(**last) if last is not None else None)
+                 for pid, reason, stop, loss, complete, last in zip(
+                     particles["particle_id"], particles.pop("stop_reason"), particles.pop("stop_s"),
+                     particles.pop("loss"), particles.pop("complete"), particles.pop("last"), strict=True))
     stored = ParticleRelease(species=Species(**particle_meta["species"]),
                              cohort=particle_meta.get("cohort"), **particles)
     if source is None:
@@ -115,7 +125,7 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
         stored.require_same_births(source)
     spec = particle_meta["observation"]
     spec["planes"] = [ObservationPlane(**plane) for plane in spec["planes"]]
-    obs = Observation(**spec, **events, terminal_reason=terminal, source=source)
+    obs = Observation(**spec, **events, ends=ends, source=source)
     if method is not None and method != obs.method:
         raise ValueError("事件提取方法不符")
     if planes is not None and (obs.planes != tuple(planes) or obs.directions != (-1, 1)

@@ -9,7 +9,7 @@ from ..geometry.shapes import ObservationPlane
 from ..physics.quantities import integer, real64
 from .axial_boundary import launch_zone
 from .observations import Observation
-from .terminal import TerminalReason
+from .terminal import Loss, StopReason, TrackEnd
 
 
 def _advance(particle, velocity, field, plane, direction, duration_s, charge_to_mass, solve_ivp):
@@ -18,10 +18,10 @@ def _advance(particle, velocity, field, plane, direction, duration_s, charge_to_
     z = state[2]
     segment = launch_zone(edges, z, state[5], lambda i: charge_to_mass * field.ez_v_m[i])
     if not 0 <= segment < len(field.ez_v_m):
-        return 0.0, state, TerminalReason.DOMAIN_EXIT
+        return 0.0, state, StopReason.DOMAIN_EXIT
     sign = np.sign(state[5] or charge_to_mass * field.ez_v_m[segment])
     if sign == 0:
-        return 0.0, state, TerminalReason.STATIONARY
+        return 0.0, state, StopReason.STATIONARY
     elapsed = 0.0
     while 0 <= segment < len(field.ez_v_m):
         edge = edges[segment + int(sign > 0)]
@@ -60,17 +60,17 @@ def _advance(particle, velocity, field, plane, direction, duration_s, charge_to_
         if len(events) == 2 and result.t_events[1].size:
             raise ValueError("参考追踪仅支持单调轴向运动，粒子在域内转向")
         if not result.t_events[0].size:
-            return elapsed, state, TerminalReason.DURATION
+            return elapsed, state, StopReason.DURATION
         state[2] = destination
         if target and state[5] * direction > 0:
             state[2] = plane.z_m
-            return elapsed, state, TerminalReason.OBSERVED
+            return elapsed, state, StopReason.PLANE
         if state[5] * sign <= 0:
             raise ValueError("参考追踪仅支持单调轴向运动，粒子在边界停住")
         segment += int(sign)
         if elapsed >= duration_s:
-            return elapsed, state, TerminalReason.DURATION
-    return elapsed, state, TerminalReason.DOMAIN_EXIT
+            return elapsed, state, StopReason.DURATION
+    return elapsed, state, StopReason.DOMAIN_EXIT
 
 
 def trace_reference(source, *, field, plane_z_m, direction, duration_s=None, stop_s=None):
@@ -100,18 +100,18 @@ def trace_reference(source, *, field, plane_z_m, direction, duration_s=None, sto
     ):
         duration = stop_s - time if stop_s is not None else duration_s
         if duration == 0:
-            terminal.append(TerminalReason.DURATION)
+            terminal.append(TrackEnd.at_state(particle_id, StopReason.DURATION, time, position, velocity))
             continue
         elapsed, state, reason = _advance(position, velocity, field, plane, direction,
                                           duration, source.species.charge_to_mass_c_kg, solve_ivp)
-        terminal.append(reason)
-        if reason == TerminalReason.OBSERVED:
+        terminal.append(TrackEnd.at_state(particle_id, reason, time+elapsed, state[:3], state[3:]))
+        if reason == StopReason.PLANE:
             particle_ids.append(particle_id)
             times.append(time + elapsed)
             positions.append(state[:3])
             velocities.append(state[3:])
     count = len(times)
-    return Observation((plane,), (direction,), True, particle_ids, times, positions, velocities,
+    return Observation((plane,), (direction,), particle_ids, times, positions, velocities,
                        [0] * count, [direction] * count, [1] * count, terminal,
                        method="piecewise DOP853 event", source=source)
 
@@ -144,10 +144,11 @@ def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32)
         source.particle_id, source.time_s, source.position_m, source.velocity_m_s, strict=True
     ):
         if not field.z_min_m <= position[2] < plane.z_m:
-            terminal.append(TerminalReason.DOMAIN_EXIT)
+            terminal.append(TrackEnd.at_state(particle_id, StopReason.DOMAIN_EXIT, time, position, velocity))
             continue
         if field.clearance_m(position) <= 0:
-            terminal.append(TerminalReason.LOST)
+            terminal.append(TrackEnd.at_state(particle_id, StopReason.APERTURE, time, position, velocity,
+                                              loss=Loss.APERTURE))
             continue
         if velocity[2] <= 0:
             raise ValueError("参考多极追踪仅支持沿 +z 注入")
@@ -163,22 +164,22 @@ def trace_rf_reference(source, *, field, plane, duration_s, steps_per_period=32)
         )
         if not result.success:
             raise RuntimeError(f"理想多极 DOP853 追踪失败：{result.message}")
+        state = result.y[:, -1]
         if result.t_events[0].size:
-            state = result.y_events[0][0]
+            reason = StopReason.PLANE
             state[2] = plane.z_m
             if plane.in_aperture(state[:3]):
                 particle_ids.append(particle_id)
                 times.append(time + result.t_events[0][0])
                 positions.append(state[:3])
                 velocities.append(state[3:])
-                terminal.append(TerminalReason.OBSERVED)
-            else:
-                terminal.append(TerminalReason.LOST)
         elif result.t_events[1].size:
-            terminal.append(TerminalReason.LOST)
+            reason = StopReason.APERTURE
         else:
-            terminal.append(TerminalReason.DURATION)
+            reason = StopReason.DURATION
+        terminal.append(TrackEnd.at_state(particle_id, reason, time+result.t[-1], state[:3], state[3:],
+                                          loss=Loss.APERTURE if reason is StopReason.APERTURE else None))
     count = len(times)
-    return Observation((plane,), (1,), True, particle_ids, times, positions, velocities,
+    return Observation((plane,), (1,), particle_ids, times, positions, velocities,
                        [0] * count, [1] * count, [1] * count, terminal,
                        method="ideal multipole DOP853 event", source=source)

@@ -2,7 +2,8 @@
 
 import numpy as np
 from scipy.fft import dstn, idstn
-from msdesign.adapters.simion.regional import potential_block
+from msdesign.adapters.simion.regional import potential_block, potential_nodes
+from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store import read_observations
 from msdesign.particles import ids
 from msdesign.geometry.placement import scale_points
@@ -86,7 +87,8 @@ def compare(original, compact, *, scale=.6):
     b,y = read_observations(compact)
     rows = a.rows_for(b.particle_id, coverage="complete")
     if (a.cohort != b.cohort or a.species != b.species
-            or tuple(x.terminal_reason[i] for i in rows) != y.terminal_reason):
+            or any((x.ends[i].reason, x.ends[i].loss) != (end.reason, end.loss)
+                   for i, end in zip(rows, y.ends, strict=True))):
         raise ValueError("母群、物种或逐粒子终止原因不符")
     np.testing.assert_allclose(scale_points(a.position_m[rows], factor=scale), b.position_m, rtol=0, atol=1e-15)
     if _observation_scope(x, scale) != _observation_scope(y, 1.):
@@ -96,7 +98,7 @@ def compare(original, compact, *, scale=.6):
     def order(obs):
         keys = [(obs.planes[j].instance,obs.planes[j].name,pid,d,k)
                 for j,pid,d,k in zip(obs.plane_index,obs.particle_id,obs.direction,obs.crossing,strict=True)]
-        indices = np.lexsort((obs.time_s,obs.particle_id))
+        indices = sorted(range(len(keys)), key=lambda i: (obs.particle_id[i], obs.time_s[i], keys[i]))
         return indices,[keys[i] for i in indices]
     i,first = order(x)
     j,second = order(y)
@@ -108,33 +110,43 @@ def compare(original, compact, *, scale=.6):
                 max_velocity_error_m_s=float(np.max(abs(y.velocity_m_s[j]-x.velocity_m_s[i]))))
 
 
-def seam_errors(base, flight, scale):
-    """0876 场在三粒子实飞穿缝处的邻区差。限定 x=0，y 线性内插，Ez 中心差分。"""
-    import pyarrow.csv as csv
+def seam_planes(scale):
+    """Shared z boundaries of the frozen local windows, in the experiment frame."""
     from .run import GRID
 
-    table = csv.read_csv(flight/"trajectory.csv")
-    ids = table["ion"].to_numpy()
-    xyz = np.stack([table[name].to_numpy() for name in ("x_mm", "y_mm", "z_mm")], axis=1)/scale
-    assert set(ids)=={1,2,3} and np.max(abs(xyz[:,0])) < 1e-10
-    for i, z in enumerate((131.5,72,-72,-131.5), 1):
-        crossings = []
-        for pid in (1,2,3):
-            y, zz = xyz[ids==pid,1:].T
-            k = np.flatnonzero((zz[:-1]>z)!=(zz[1:]>z))
-            crossings.extend(y[k]+(z-zz[k])*(y[k+1]-y[k])/(zz[k+1]-zz[k]))
-        loc = np.asarray(crossings)
+    return tuple(ObservationPlane.axial(f"seam_{i}", item[3][3]*.001, "mr").scaled(scale)
+                 for i, item in enumerate(GRID[1:-1], 1))
+
+
+def seam_errors(base, obs, scale):
+    """0876 场在三粒子实飞穿缝处的邻区差。限定 x=0，y 线性内插，Ez 中心差分。"""
+    from .run import GRID
+
+    obs.require_recorded_window()
+    if (len(obs.source.particle_id) != 3 or set(obs.directions) != {-1, 1}
+            or any(v is not None for v in (obs.selected_plane, obs.selected_direction, obs.selected_crossing))):
+        raise ValueError("穿缝对照需要三粒子的双向完整观测")
+    planes = seam_planes(scale)
+    if not set(planes) <= set(obs.planes):
+        raise ValueError("缺少相应缩尺下的穿缝观测面")
+    for i, plane in enumerate(planes, 1):
+        points = obs.position_m[obs.plane_index == obs.planes.index(plane)] / (.001*scale)
+        if not len(points) or np.max(abs(points[:, 0])) >= 1e-10:
+            raise ValueError("缺少穿缝事件或超出 x=0 切面")
+        z, loc = GRID[i][3][3], points[:, 1]
         pairs = []
-        for j in (i,i+1):
+        for j in (i, i+1):
             origin, h, size, box = GRID[j]
-            assert np.all((loc>=box[1]) & (loc<=box[2]))
-            pa = np.memmap(base/"0876"/f"{j}.pa",mode="r",dtype="<f8",offset=56,shape=size[::-1])
+            if np.any((loc < box[1]) | (loc > box[2])):
+                raise ValueError("穿缝位置超出邻区有效范围")
             iz = round((z-origin[2])/h[2])
             v = (loc-origin[1])/h[1]
             lo = v.astype(int)
             r = v-lo
-            a = np.array([pa[m,lo,0]*(1-r)+pa[m,lo+1,0]*r for m in (iz-1,iz,iz+1)])
-            assert np.max(abs(a))<1e5
-            pairs.append([a[1],(a[0]-a[2])*500/h[2]/scale])
+            nodes, pitch = potential_nodes(base/"0876"/f"{j}.pa",
+                (np.arange(iz-1, iz+2)[:, None, None], np.stack([lo, lo+1]), 0),
+                size_xyz=size, pitch_mm=h)
+            a = nodes[:, 0]*(1-r)+nodes[:, 1]*r
+            pairs.append([a[1], (a[0]-a[2])/(2*pitch[2]*scale)])
         dv, de = np.abs(np.subtract(*pairs)).max(axis=1)
         yield dict(z_mm=z*scale, crossings=len(loc), delta_v=float(dv), delta_ez_v_m=float(de))

@@ -27,4 +27,6 @@
 
 在 SIMION 8.2.0.11 上实测，`surface=none` 的实体外边界要用 `within_inside_or_on`。普通 `within` 会向外扩展，EI 的两块极板在 0.2 mm 格距下曾多填 1104 个节点。椭圆柱 `cylinder` 从给定端面向负 z 延伸，必须把起始面放在局部 z 等于长度的位置。否则与锥台取交只剩端面。修正后，EI、RF、倾斜双四极杆和九件对照的独立节点检查均通过。
 
+只取局部真空节点时用 [potential_nodes](regional.py)，传 z、y、x 节点索引及已知的 x、y、z 点数与未缩尺毫米格距。限 x 对称的标量 PA。返回电势 V 和 x、y、z 格距 m。只检查所需节点，不展开全场。
+
 准备请求与飞行请求分开。`preparation_key` 看实际几何文本、程序、电压与求解条件。`flight_key` 绑定飞行输入，离线提取的面不改变此处的 Fly。

@@ -2,8 +2,6 @@
 
 import numpy as np
 
-from ..tracing.terminal import TerminalReason
-
 
 def transmission(source, obs) -> float:
     """Weighted arrival fraction over the complete recorded observation window."""
@@ -26,11 +24,11 @@ def _transmission(source, obs, *, final):
     arrived = np.unique(obs.parent_rows[obs.event_mask()])
     if final:
         # A stop at another plane, domain exit or contact alone cannot rule out arrival.
-        unresolved = (np.asarray(obs.terminal_reason) != TerminalReason.LOST) & (source.weight > 0)
+        unresolved = np.fromiter((end.loss is None for end in obs.ends), bool) & (source.weight > 0)
         unresolved[arrived] = False
         if np.any(unresolved):
             i = np.argmax(unresolved)
             raise ValueError(f"最终传输率不可计算：仍有粒子结局未知，例如 ID {source.particle_id[i]} "
-                             f"未见目标事件，终止标记为 {obs.terminal_reason[i].value}")
+                             f"未见目标事件，终止标记为 {obs.ends[i].reason.value}")
     return float(np.sum(source.weight[arrived]) / total)
 

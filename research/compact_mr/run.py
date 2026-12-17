@@ -20,7 +20,6 @@ from msdesign.compute.flight import extract, trace
 from msdesign.adapters import simion
 from msdesign.adapters.simion.regional import region_files, response_settings_v
 from msdesign.store.assets import asset, identity
-from msdesign.tracing.terminal import TerminalReason
 
 
 def load(path):
@@ -112,6 +111,8 @@ def stage_inputs(stage, config, run, *, sealed=None, identify=None):
             resolved["hashes"] = dict(sealed["hashes"]) | {name: identify(base/name)}
         return resolved
     paths = list(STAGE_FILES.get(stage, ()))
+    if stage in NATIVE_STAGES or stage == "detector_measurement":
+        resolved["extraction_method"] = simion.EXTRACTION_METHOD
     if stage == "drift_period":
         resolved["slow_search_v"] = [4.,5.,6.,7.]
     if stage in NATIVE_STAGES:
@@ -162,7 +163,8 @@ def check_archived_inputs(point, expected):
         return False
     if any(DEFAULT_FIELD_VERSIONS[key]!=value for key,value in expected.get("field_versions", {}).items()):
         return False
-    for key in ("base","scale","grid","step_s","slow_search_v","programs","family","prism_v","tuning"):
+    for key in ("base","scale","grid","step_s","slow_search_v","programs","family","prism_v","tuning",
+                "extraction_method"):
         if key in expected and archived.get(key) != expected[key]:
             return False
     if "duration_s" in expected and expected["duration_s"] != DURATION_S:
@@ -237,14 +239,9 @@ def measure(stage, inputs, parent, run, *, recent=None):
         # study passes its trajectory cache after operating_point verifies the parent.
         path = run.root / ident if recent is not None else asset(run.root,ident,kind="fly")
         tracks = recent.get(ident) if recent is not None else None
-        if tracks is None:
-            tracks = simion.read_trajectories(path,source)
         obs = extract(path,source,[plane],tracer=simion,tracks=tracks)
         arrivals = obs.select(plane=plane,direction=-1)
-        hits = [t.particle_id for t in tracks if t.terminal_reason==TerminalReason.COLLISION
-                and plane.in_aperture(t.position_m[-1])
-                and abs(plane.signed_distance_m(t.position_m[-1])+offset)<1e-8]
-        focus = detector.detector_focus(arrivals, collision_ids=hits, reference_ids=source.particle_id,
+        focus = detector.detector_focus(arrivals, offset_m=offset, reference_ids=source.particle_id,
                                         birth_axis=inputs["birth_axis"])
         return dict(result,mode="extracted",attempt=ident,field=parent.result["field"],
                     target_k=parent.result["target_k"],scale=s,
@@ -274,11 +271,11 @@ def measure(stage, inputs, parent, run, *, recent=None):
     def evidence(path, field, tracks):
         return dict(result,attempt=path.name,field=str(field[-1]["path"]),
                     dependencies=inputs["dependencies"],
-                    terminal=[item.terminal_reason.value for item in tracks])
+                    terminal=[item.end.reason.value for item in tracks.tracks])
 
     def handoff(track):
         limits = arm["mirror_regions"]["positive"]
-        return prism.measure_prism_handoff(track.time_s,track.position_m,track.velocity_m_s,
+        return prism.measure_prism_handoff(track,
             first_prism_exit=surfaces["first_prism_exit"],negative_mirror_entrance=surfaces["negative_mirror_entrance"],
             second_prism_entry=surfaces["second_prism_entry"],stage=stage,
             second_entry_y_m=np.array(arm["entry_path"][-1]["y_bounds_mm"])*.001*s,
@@ -317,7 +314,7 @@ def measure(stage, inputs, parent, run, *, recent=None):
             extract(path,source,planes,tracer=simion,tracks=tracks)
             data = evidence(path,field_for(pair),tracks)
             try:
-                state = handoff(tracks[0])
+                state = handoff(tracks.tracks[0])
             except ValueError as exc:
                 return prism.PrismTrial(pair,field_id,"invalid"), dict(data,valid=False,reason=str(exc))
             trial = prism.PrismTrial(pair,field_id,"valid",state.turn_y_m,state.angle_rad)
@@ -334,7 +331,7 @@ def measure(stage, inputs, parent, run, *, recent=None):
     request = simion.flight_request(run,source,planes,namespace="mr",regions=field,**options)
     path,_,tracks = trace(source,run=run,tracer=simion,planes=planes,request=request,
                           with_tracks=True,upstream=parent.ref)
-    track = tracks[0]
+    track = tracks.tracks[0]
     result = evidence(path,field,tracks)
     if stage=="first_prism":
         return dict(result,target_angle_rad=parent.result["injection_angle_rad"],**asdict(handoff(track)))
@@ -343,7 +340,7 @@ def measure(stage, inputs, parent, run, *, recent=None):
             recent.clear()
             recent[path.name] = tracks
         g = geometry.from_physical_model(load(base/"asset-0211/physical_model.json")).scaled(s)
-        phase = stripe.phase_from_track(track.time_s,track.position_m,track.velocity_m_s,
+        phase = stripe.phase_from_track(track,
                                       target_k=target_k,after_time_s=parent.result["time_s"])
         return dict(result,residual_m=phase.residual_m(turn_y_m=g.drift_length_m,phase_y_m=0),**asdict(phase))
 

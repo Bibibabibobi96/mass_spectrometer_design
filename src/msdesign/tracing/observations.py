@@ -6,8 +6,8 @@ import numpy as np
 
 from ..geometry.shapes import ObservationPlane
 from ..particles.release import ParticleRelease, ids, numeric
-from ..physics.quantities import boolean, immutable, integer
-from .terminal import TerminalReason
+from ..physics.quantities import immutable, integer
+from .terminal import TrackEnd, checked_ends
 
 
 def resolve_plane_index(planes, plane):
@@ -21,14 +21,10 @@ def resolve_plane_index(planes, plane):
 
 @dataclass(frozen=True)
 class Observation:
-    """Events in the recorded window. complete describes coverage, even at a cutoff.
-
-    source fixes the row order of terminal_reason for final statistics and storage.
-    """
+    """Directed, aperture-qualified crossings and one independent end record per birth."""
 
     planes: tuple[ObservationPlane, ...]
     directions: tuple[int, ...]
-    complete: bool
     particle_id: np.ndarray
     time_s: np.ndarray
     position_m: np.ndarray
@@ -36,25 +32,26 @@ class Observation:
     plane_index: np.ndarray
     direction: np.ndarray
     crossing: np.ndarray
-    terminal_reason: tuple[TerminalReason, ...]
+    ends: tuple[TrackEnd, ...]
     selected_plane: int | None = None
     selected_direction: int | None = None
     selected_crossing: int | None = None
-    method: str = "exact"
+    method: str = field(kw_only=True)
     source: ParticleRelease = field(kw_only=True, repr=False, compare=False)
     parent_rows: np.ndarray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        if not isinstance(self.method, str) or not self.method.strip():
+            raise ValueError("观测须说明实际的事件提取方法")
         planes = tuple(self.planes)
         directions = tuple(map(integer, self.directions))
-        object.__setattr__(self, "complete", boolean(self.complete))
-        if not planes or len({p.key for p in planes}) != len(planes):
+        if (not planes or any(type(p) is not ObservationPlane for p in planes)
+                or len({p.key for p in planes}) != len(planes)):
             raise ValueError("观测面须按实例和面名唯一")
-        if not directions or not set(directions) <= {-1, 1}:
+        if not directions or len(set(directions)) != len(directions) or not set(directions) <= {-1, 1}:
             raise ValueError("方向须取 -1 或 +1")
         object.__setattr__(self, "planes", planes)
         object.__setattr__(self, "directions", directions)
-        object.__setattr__(self, "terminal_reason", tuple(map(TerminalReason, self.terminal_reason)))
         object.__setattr__(self, "particle_id", ids(self.particle_id))
         count = len(self.particle_id)
         for column in ("plane_index", "direction", "crossing"):
@@ -66,17 +63,17 @@ class Observation:
                               ("velocity_m_s", (count, 3))):
             object.__setattr__(self, column, numeric(getattr(self, column), shape))
         if (np.any(self.plane_index < 0) or np.any(self.plane_index >= len(planes))
-                or not set(self.direction) <= {-1, 1} or np.any(self.crossing < 1)):
+                or not set(self.direction) <= set(directions) or np.any(self.crossing < 1)):
             raise ValueError("事件面索引、方向或过面序号无效")
         if not isinstance(self.source, ParticleRelease):
             raise ValueError("观测必须绑定出生母群")
-        if len(self.terminal_reason) != len(self.source.particle_id):
-            raise ValueError("每个母粒子须有一个终止原因")
+        object.__setattr__(self, "ends", checked_ends(self.source, self.ends))
         rows = self.source.rows_for(self.particle_id, coverage="events")
         if np.any(self.time_s < self.source.time_s[rows]):
             raise ValueError("事件早于相应粒子的出生时间")
         object.__setattr__(self, "parent_rows", immutable(rows))
         self._validate_selection()
+        self._validate_events()
 
     def _validate_selection(self):
         for name in ("selected_plane", "selected_direction", "selected_crossing"):
@@ -89,9 +86,39 @@ class Observation:
         if self.selected_crossing is not None and self.selected_crossing < 1:
             raise ValueError("过面序号从 1 起")
 
+    def _validate_events(self):
+        for plane_i in np.unique(self.plane_index):
+            plane = self.planes[plane_i]
+            mask = self.plane_index == plane_i
+            p = self.position_m[mask]
+            scale = np.max(np.abs(p) + np.abs(plane.center_m), axis=1)
+            if (np.any(abs(plane.signed_distance_m(p)) > 16*np.finfo(float).eps*scale)
+                    or not np.all(plane.in_aperture(p))
+                    or np.any((self.velocity_m_s[mask] @ plane.normal)*self.direction[mask] <= 0)):
+                raise ValueError("穿面须在有效面内且法向速度与方向相符")
+        previous = {}
+        for row, plane, direction, n, t in zip(self.parent_rows, self.plane_index, self.direction,
+                                              self.crossing, self.time_s, strict=True):
+            end = self.ends[row]
+            if end.stop_s is not None and t > end.stop_s:
+                raise ValueError("事件晚于停止时刻")
+            if ((self.selected_plane is not None and self.selected_plane != plane)
+                    or (self.selected_direction is not None and self.selected_direction != direction)):
+                raise ValueError("事件与观测选择不符")
+            key = row, plane, direction
+            prior, time = previous.get(key, (0, -np.inf))
+            if (t <= time or (self.selected_crossing is None and n != prior+1)
+                    or (self.selected_crossing is not None and (n != self.selected_crossing or prior))):
+                raise ValueError("同粒子同面同向的有效穿面须按时间递增并依次编号")
+            previous[key] = n, t
+
+    @property
+    def complete(self):
+        return all(end.complete for end in self.ends)
+
     def require_recorded_window(self):
         """Reject known gaps. This does not certify event detection or numerical accuracy."""
-        if not self.complete or TerminalReason.DATA_MISSING in self.terminal_reason:
+        if not self.complete:
             raise ValueError("观测覆盖不足，记录不完整或有缺测标记")
 
     def select(self, *, plane, direction, crossing=None):
@@ -123,7 +150,6 @@ class Observation:
         mask = (self.plane_index == plane) & (self.direction == direction)
         if crossing is not None:
             mask &= self.crossing == crossing
-        mask[mask] = self.planes[plane].in_aperture(self.position_m[mask])
         return mask
 
     def event_rows_in_birth_order(self):

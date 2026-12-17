@@ -4,36 +4,7 @@ from math import isfinite
 
 import numpy as np
 
-
-@dataclass(frozen=True)
-class StripeMeasurement:
-    turn_y_m: float
-    phase_y_m: float
-    turn_time_s: float
-    phase_time_s: float
-
-    def residual_m(self, *, turn_y_m, phase_y_m):
-        return self.turn_y_m - turn_y_m, self.phase_y_m - phase_y_m
-
-
-def measure_stripe(time_s, y_m, vy_m_s, *, entry_time_s, phase_time_s) -> StripeMeasurement:
-    """Locate a slow turn across an accepted positive-to-negative velocity bracket."""
-    time, y, vy = (np.asarray(column, dtype=float) for column in (time_s, y_m, vy_m_s))
-    if (time.ndim != 1 or len(time) < 2 or time.shape != y.shape or time.shape != vy.shape
-            or np.any(np.diff(time) <= 0) or not np.isfinite([time, y, vy]).all()
-            or not isfinite(entry_time_s) or not isfinite(phase_time_s)
-            or not time[0] <= entry_time_s < phase_time_s <= time[-1]):
-        raise ValueError("stripe measurement requires ordered, finite and covering samples")
-    found = np.flatnonzero((time[:-1] >= entry_time_s) & (time[1:] <= phase_time_s)
-                           & (vy[:-1] > 0) & (vy[1:] <= 0))
-    if len(found) != 1:
-        raise ValueError("stripe measurement requires one forward slow turn")
-    index = found[0]
-    fraction = vy[index] / (vy[index] - vy[index + 1])
-    turn_t = time[index] + fraction * (time[index + 1] - time[index])
-    turn_y = y[index] + fraction * (y[index + 1] - y[index])
-    return StripeMeasurement(float(turn_y), float(np.interp(phase_time_s, time, y)),
-                             float(turn_t), phase_time_s)
+from ...tracing.crossings import linear_transitions
 
 
 def stripe_correction(residual_m, jacobian_m_v, *, voltages_v, bounds_v, corrections_used=0):
@@ -115,35 +86,19 @@ def measure_stripe_phase(time_s, position_m, velocity_m_s, kinds, half_cycles, d
                        int(directions[center[0]]), (int(np.sign(vel[left, 1])), int(np.sign(vel[right, 1]))))
 
 
-def phase_from_track(time_s, position_m, velocity_m_s, *, target_k,
-                     after_time_s=-np.inf, coverage_complete=True):
+def phase_from_track(track, *, target_k, after_time_s=-np.inf):
     """Locate interpolated phase events in a full-resolution centre track.
 
     after_time_s should be the accepted P2 reference crossing when available.
     The input must sample the fast crossings and both velocity reversals.
     """
-    t, pos, vel = (np.asarray(column, dtype=float) for column in (time_s, position_m, velocity_m_s))
-    if (t.ndim != 1 or len(t) < 3 or pos.shape != (len(t), 3) or vel.shape != pos.shape
-            or not np.isfinite(t).all() or not np.all(np.diff(t) > 0)
-            or not np.isfinite(pos).all() or not np.isfinite(vel).all() or not coverage_complete
-            or not isfinite(target_k) or target_k <= 0 or not float(2 * target_k).is_integer()):
+    t, pos, vel = track.continuous_columns()
+    if len(t) < 3 or not isfinite(target_k) or target_k <= 0 or not float(2 * target_k).is_integer():
         raise ValueError("stripe phase requires a complete ordered track and a half-cycle target")
     count = int(2 * target_k)
     events = []
 
-    def brackets(values):
-        for index in np.flatnonzero((values[:-1] * values[1:] <= 0) & (values[:-1] != 0)):
-            if values[index + 1] == 0 and (
-                    index + 2 == len(values) or values[index] * values[index + 2] >= 0):
-                continue
-            fraction = values[index] / (values[index] - values[index + 1])
-            ti = t[index] + fraction * (t[index + 1] - t[index])
-            pi = pos[index] + fraction * (pos[index + 1] - pos[index])
-            vi = vel[index] + fraction * (vel[index + 1] - vel[index])
-            sign = 1 if values[index] < 0 else -1
-            yield ti, pi, vi, sign
-
-    turns = [(ti, pi, vi) for ti, pi, vi, sign in brackets(vel[:, 2])
+    turns = [(ti, pi, vi) for ti, pi, vi, sign in linear_transitions(track, vel[:, 2])
              if ti > after_time_s and sign * pi[2] < 0]
     start = next((index for index, (_, pi, _) in enumerate(turns) if pi[2] > 0), None)
     if start is None or len(turns) - start <= count:
@@ -154,10 +109,10 @@ def phase_from_track(time_s, position_m, velocity_m_s, *, target_k,
         events.append((ti, pi, vi, kind, ordinal, 0))
 
     begin, end = turns[0][0], turns[-1][0]
-    for ti, pi, vi, sign in brackets(pos[:, 2]):
+    for ti, pi, vi, sign in linear_transitions(track, pos[:, 2]):
         if begin < ti < end:
             events.append((ti, pi, vi, "mr_central_plane", 0, sign))
-    for ti, pi, vi, sign in brackets(vel[:, 1]):
+    for ti, pi, vi, sign in linear_transitions(track, vel[:, 1]):
         if begin < ti < end and sign < 0:
             events.append((ti, pi, vi, "mr_first_slow_turn", 0, 0))
             break

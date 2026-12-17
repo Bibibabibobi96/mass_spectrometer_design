@@ -4,6 +4,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from msdesign.tracing.motion import SampledTrack
+from msdesign.tracing.terminal import StopReason, TrackEnd
+
 from msdesign.geometry.curves import BSplineCurve, Polynomial
 from msdesign.geometry.placement import scale_points
 from msdesign.geometry.shapes import ObservationPlane
@@ -129,7 +132,7 @@ def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
     vy = 2 * (1.7 - t)
     pos = np.column_stack((np.zeros_like(t), y, z))
     v = np.column_stack((np.zeros_like(t), vy, vz))
-    result = stripe.phase_from_track(t, pos, v, target_k=1.5)
+    result = stripe.phase_from_track(SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True)), target_k=1.5)
     assert result.fast_turn_numbers == (1, 2)
     assert result.central_direction_z == 1
     assert result.adjacent_slow_velocity_signs == (1, -1)
@@ -137,7 +140,8 @@ def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
     assert result.slow_turn_y_m == pytest.approx(4., abs=3e-5)
     assert result.phase_y_m == pytest.approx(4 - 1.3 ** 2, abs=3e-5)
     with pytest.raises(ValueError, match="complete Stripe fast phase"):
-        stripe.phase_from_track(t[:-50], pos[:-50], v[:-50], target_k=1.5)
+        short = SampledTrack(t[:-50], pos[:-50], v[:-50], TrackEnd(1, StopReason.DURATION, complete=True))
+        stripe.phase_from_track(short, target_k=1.5)
 
 
 def test_sampled_axial_period_matches_constant_field_mirrors():
@@ -161,18 +165,19 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
     options = dict(first_prism_exit=ObservationPlane.axial("p1", -.100),
                    negative_mirror_entrance=ObservationPlane.axial("mirror", -.102),
                    second_prism_entry=ObservationPlane.axial("p2", -.026), second_entry_y_m=(-.026, 0.))
-    first = prism.measure_prism_handoff(t, pos, vel, **options)
+    track = SampledTrack(t, pos, vel, TrackEnd(1, StopReason.DURATION, complete=True))
+    first = prism.measure_prism_handoff(track, **options)
     assert first.position_m[2] == pytest.approx(-.026)
     assert first.velocity_m_s[2] == 40000.
     second = prism.measure_prism_handoff(
-        t, pos, vel, **options, stage="second_prism", p2_reference=ObservationPlane.axial("reference", .033),
+        track, **options, stage="second_prism", p2_reference=ObservationPlane.axial("reference", .033),
         p2_aperture_xy_m=((-0.002, 0.002), (-.032, .003)),
         positive_mirror_bounds_z_m=(.102, .320))
     assert second.time_s > first.time_s
     assert second.angle_rad == pytest.approx(math.atan(1 / 40))
     assert second.turn_time_s > second.time_s
     with pytest.raises(ValueError, match="required signed"):
-        prism.measure_prism_handoff(t, pos, vel, **(options | {"second_entry_y_m": (-.004, 0.)}))
+        prism.measure_prism_handoff(track, **(options | {"second_entry_y_m": (-.004, 0.)}))
 
 def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity():
     from msdesign.components.multi_reflection_tof.detector import incident_crossing
@@ -181,7 +186,8 @@ def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity
     pos = np.column_stack((np.zeros(6), [7, 7, 7, 0, 0, 0], [1, -1, 0, 1, -1, -2]))
     velocity = np.column_stack((np.zeros(6), np.zeros(6), [-1, -1, 1, -1, -1, -1]))
     plane = ObservationPlane.axial("detector", 0., half_widths_m=(1., 1.))
-    hit = incident_crossing(time, pos, velocity, plane=plane)
+    track = SampledTrack(time, pos, velocity, TrackEnd(1, StopReason.DURATION, complete=True))
+    hit = incident_crossing(track, plane=plane)
     assert hit.time_s == pytest.approx(3.5)
     assert hit.velocity_m_s[2] < 0
 
@@ -218,11 +224,13 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
 
     source = ParticleRelease(ion(524, 1), [1, 2, 3], [1]*3, [0]*3,
                              placement.position([[0, 0, z] for z in (-.001, 0, .001)]), np.zeros((3, 3)))
-    arrivals = Observation((plane,), (-1,), True, [3, 1, 2], [3e-6, 1e-6, 2e-6],
+    contact = np.array(plane.center_m) - offset*np.asarray(plane.normal)
+    arrivals = Observation((plane,), (-1,), [3, 1, 2], [3e-6, 1e-6, 2e-6],
                            [plane.center_m]*3, [[0, 0, -1]]*3, [0]*3, [-1]*3, [1]*3,
-                           ["collision"]*3, source=source)
+                           [TrackEnd.at_state(pid, StopReason.CONTACT, 4e-6, contact, (0,0,-1))
+                            for pid in source.particle_id], method="fixture", source=source)
     def slope(axis):
-        return detector_focus(arrivals, reference_ids=[2, 3, 1], collision_ids=[1, 2, 3],
+        return detector_focus(arrivals, reference_ids=[2, 3, 1], offset_m=offset,
                               birth_axis=axis).slope_s_m
     assert slope(birth_axis) == pytest.approx(.001)
     assert slope(-birth_axis) == pytest.approx(-.001)

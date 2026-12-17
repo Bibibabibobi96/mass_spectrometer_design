@@ -13,7 +13,7 @@ from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store import read_observations, write_observations
 from msdesign.tracing.observations import Observation
-from msdesign.tracing.terminal import TerminalReason
+from msdesign.tracing.terminal import Loss, StopReason, TrackEnd
 
 E = 1.602176634e-19
 U = 1.66053906660e-27
@@ -102,7 +102,7 @@ def test_birth_on_plane_and_boundary_crossing():
     release = source(physics.ion(100, 1), z=0.004, vz=1000)
     obs = tracing.trace_reference(release, field=field, plane_z_m=0.004, direction=1, duration_s=1e-5)
     assert transmission(release, obs) == 0
-    assert obs.terminal_reason == (TerminalReason.DOMAIN_EXIT,)
+    assert obs.ends[0].reason is StopReason.DOMAIN_EXIT
     release = source(physics.ion(100, 1), vz=1000)
     obs = tracing.trace_reference(release, field=field, plane_z_m=0.004, direction=1, duration_s=1e-5)
     assert obs.crossing.tolist() == [1]
@@ -132,10 +132,13 @@ def counted_observation():
         time_s=[1e-6, 2e-6, 3e-6], position_m=np.zeros((3, 3)), velocity_m_s=np.zeros((3, 3)),
     )
     plane = ObservationPlane.axial("exit", 0.01, instance="fixture", radius_m=0.001)
-    obs = Observation((plane,), (1,), True, [23, 17, 17], [5e-6, 6e-6, 7e-6],
+    obs = Observation((plane,), (-1, 1), [23, 17, 17], [5e-6, 6e-6, 7e-6],
                       [[0, 0, 0.01]] * 3, [[0, 0, -2], [0, 0, 2], [0, 0, 3]],
                       [0] * 3, [-1, 1, 1], [1, 1, 2],
-                      ["observed", "domain_exit", "lost"], source=release)
+                      [TrackEnd(17, StopReason.PLANE, complete=True),
+                       TrackEnd(23, StopReason.DOMAIN_EXIT, complete=True),
+                       TrackEnd(41, StopReason.CONTACT, complete=True, loss=Loss.ABSORBED)],
+                      method="fixture", source=release)
     return release, obs
 
 
@@ -162,24 +165,62 @@ def test_batch_rows_preserve_exact_ids_and_original_denominator():
     assert release.birth_digest != release.batch([low, 0, high]).birth_digest
 
 
+def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection():
+    from msdesign.tracing.motion import SampledTrack
+    from msdesign.tracing.crossings import sampled_crossings
+    from msdesign.tracing.terminal import State
+
+    p = np.array([[0.,0.,0.], [0.,0.,2.], [0.,0.,2.], [0.,0.,0.]])
+    v = np.array([[0.,0.,2.]]*2 + [[0.,0.,-2.]]*2)
+    track = SampledTrack([0.,1.,1.,2.], p, v, TrackEnd(17, StopReason.DURATION, complete=True, stop_s=2.))
+    p.fill(99.)
+    with pytest.raises(ValueError, match="作用前"):
+        track.state_at(1.)
+    assert track.state_at(1., side="before").velocity_m_s[2] == 2.
+    assert track.state_at(1., side="after").velocity_m_s[2] == -2.
+    assert track.state_at(.5) is None and track.state_at(.5, max_gap_s=.99) is None
+    assert track.state_at(3., max_gap_s=2.) is None
+    assert track.state_at(.5, max_gap_s=1.) == State(.5, (0,0,1), (0,0,2))
+    assert track.state_at(1.5, max_gap_s=1.) == State(1.5, (0,0,1), (0,0,-2))
+    np.testing.assert_equal(track.positions_at([1., .5, -1., 1.5, 3.], max_gap_s=1.)[:, 2],
+                            [2., 1., np.nan, 1., np.nan])
+    incomplete = replace(track, end=replace(track.end, complete=False))
+    assert incomplete.state_at(.5, max_gap_s=2.) is None
+    with pytest.raises(ValueError, match="缺测"):
+        list(sampled_crossings(incomplete, ObservationPlane.axial("probe", 1.)))
+    assert not list(sampled_crossings(track, ObservationPlane.axial("turn", 2.)))
+    assert [row[-1] for row in sampled_crossings(track, ObservationPlane.axial("monitor", 1.))] == [1,-1]
+    with pytest.raises(ValueError):
+        track.velocity_m_s.setflags(write=True)
+    with pytest.raises(ValueError):
+        replace(track.end, stop_s=1.)
+    with pytest.raises(ValueError):
+        replace(track.end, loss=Loss.ABSORBED)
+
+
 def test_transmission_counting():
     release, obs = counted_observation()
     with pytest.raises(ValueError):
-        replace(obs, complete=1)
+        replace(obs.ends[0], complete=1)
     with pytest.raises(ValueError):
         obs.select(plane="exit", direction=True)
     with pytest.raises(ValueError):
         obs.select(plane="exit", direction=1, crossing=1.)
-    assert transmission(release, obs) == 0.25
+    assert transmission(release, obs.select(plane="exit", direction=1)) == 0.25
+    for bad in (dict(method=""), dict(ends=obs.ends[::-1]), dict(crossing=[1, 1, 1]),
+                dict(direction=[1, 1, 1]), dict(directions=[1]),
+                dict(ends=(replace(obs.ends[0], stop_s=6e-6), *obs.ends[1:]))):
+        with pytest.raises(ValueError):
+            replace(obs, **bad)
     with pytest.raises(ValueError, match="恰有一个"):
         obs.event_rows_in_birth_order()  # Three events for three particles, but one is absent.
-    reordered = replace(obs, particle_id=release.particle_id[[2, 0, 1]])
+    reordered = replace(obs, particle_id=release.particle_id[[2, 0, 1]], crossing=[1, 1, 1])
     assert reordered.event_rows_in_birth_order().tolist() == [1, 2, 0]
     assert obs.tof_s() == pytest.approx([3e-6, 5e-6, 6e-6])
     assert obs.select(plane=("fixture", "exit"), direction=1, crossing=2).particle_id.tolist() == [17]
     assert transmission(release, obs.select(plane="exit", direction=1, crossing=3)) == 0
     with pytest.raises(ValueError, match="覆盖不足"):
-        transmission(release, replace(obs, complete=False))
+        transmission(release, replace(obs, ends=(replace(obs.ends[0], complete=False), *obs.ends[1:])))
     with pytest.raises(ValueError, match="ID"):
         transmission(release, replace(obs, particle_id=[99, 17, 17]))
     with pytest.raises(ValueError, match="母群"):
@@ -195,7 +236,10 @@ def test_parquet_offline(tmp_path, monkeypatch):
     release, obs = counted_observation()
     high = 2**53
     release = replace(release, particle_id=[high + 1, 23, high], cohort="first")
-    obs = replace(obs, source=release, particle_id=[23, high + 1, high + 1])
+    ends = tuple(replace(e, particle_id=pid) for e, pid in zip(obs.ends, release.particle_id, strict=True))
+    from msdesign.tracing.terminal import State
+    ends = (replace(ends[0], last=State(7e-6, (0,0,.01), (0,0,3)), stop_s=7e-6), *ends[1:])
+    obs = replace(obs, source=release, particle_id=[23, high + 1, high + 1], ends=ends)
     data = tmp_path / "counted"
     write_observations(data, release, obs)
     with pytest.raises(FileExistsError):
@@ -207,12 +251,14 @@ def test_parquet_offline(tmp_path, monkeypatch):
         read_observations(data, source=replace(release, cohort="second"))
     assert loaded_release.particle_id.tolist() == [high + 1, 23, high]
     assert loaded_obs.particle_id.tolist() == [23, high + 1, high + 1]
-    assert loaded_obs.terminal_reason[-1] == TerminalReason.LOST
+    assert loaded_obs.ends == obs.ends and loaded_obs.ends[-1].loss is Loss.ABSORBED
     assert loaded_obs.planes == obs.planes
-    assert transmission(loaded_release, loaded_obs) == 0.25
+    selected = loaded_obs.select(plane="exit", direction=1)
+    assert transmission(loaded_release, selected) == 0.25
     with pytest.raises(ValueError, match="结局未知.*ID 23.*domain_exit"):
-        final_transmission(release, loaded_obs)
-    resolved = replace(loaded_obs, terminal_reason=("observed", "lost", "lost"))
+        final_transmission(release, selected)
+    loss = replace(ends[1], reason=StopReason.CONTACT, loss=Loss.ABSORBED)
+    resolved = replace(selected, ends=(ends[0], loss, ends[2]))
     assert final_transmission(release, resolved) == 0.25
     other = replace(release, weight=[2, 1, 1])
     with pytest.raises(ValueError, match="母群"):
@@ -231,7 +277,18 @@ from msdesign.particles import particle_rng
 assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
 from msdesign.store import read_observations
 from msdesign.analysis.beam import transmission
-print(transmission(*read_observations(sys.argv[1])))
+from msdesign.tracing.motion import SampledTrack
+from msdesign.tracing.snapshots import PositionSnapshots
+from msdesign.tracing.crossings import observe_tracks
+source, obs = read_observations(sys.argv[1])
+first = source.batch([obs.ends[0].particle_id])
+end = obs.ends[0]
+track = SampledTrack([first.time_s[0], end.stop_s], [first.position_m[0], end.last.position_m],
+                     [first.velocity_m_s[0], end.last.velocity_m_s], end)
+grid = PositionSnapshots.from_tracks(first, [track], [end.stop_s])
+assert grid.position_m[0, 0, 2] == .01
+assert not observe_tracks(first, [track], obs.planes, method="linear").time_s.size
+print(transmission(source, obs.select(plane="exit", direction=1)))
 """
     result = subprocess.run([sys.executable, "-c", code, str(data)], cwd=tmp_path,
                             check=True, capture_output=True, text=True)
@@ -240,7 +297,7 @@ print(transmission(*read_observations(sys.argv[1])))
     write_observations(tmp_path / "empty", release, zero)
     assert transmission(*read_observations(tmp_path / "empty")) == 0
     with monkeypatch.context() as old:
-        old.setattr("msdesign.store.observations._FORMAT_VERSION", 1)
+        old.setattr("msdesign.store.observations._FORMAT_VERSION", 2)
         write_observations(tmp_path / "legacy", release, zero)
     with pytest.raises(ValueError, match="版本"):
         read_observations(tmp_path / "legacy")

@@ -99,7 +99,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
         events = result.observation.select(plane=event_plane, direction=event_direction, crossing=1)
         print(event_plane, event_direction, list(zip(events.particle_id.tolist(), events.time_s.tolist(), strict=True)))
     print("turning points (ID, time in s, z in m, zone)",
-          [(pid, float(t), float(p[2]), zone) for pid, t, p, zone in result.turns])
+          [(turn.particle_id, turn.state.time_s, turn.state.position_m[2], turn.zone) for turn in result.turns])
     if delta_z_m is not None:
         print("d(arrival time)/d(birth z), fixed birth time and velocity",
               arrival_slope(instrument, source, delta_z_m=delta_z_m, tracer=trace_axial,

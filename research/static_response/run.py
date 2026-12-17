@@ -64,7 +64,7 @@ def _against_reference(source, observation, path, voltage, duration_s=DURATION_S
     return dict(potential_error_v=float(max(abs(actual_v-expected_v))),
                 field_error_v_m=float(np.max(abs(actual_field-expected_field))),
                 time_error_s=float(max(timing_errors)), velocity_error_m_s=float(max(velocity_errors)),
-                terminal=[str(reason) for reason in observation.terminal_reason])
+                terminal=[end.reason.value for end in observation.ends])
 
 
 def run_case(run, seed_iob, *, namespace="static-aba", pitch_m=.00025,

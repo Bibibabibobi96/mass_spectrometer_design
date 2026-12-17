@@ -109,7 +109,7 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
         branches = {
             pid: (tuple(segment.zone for segment in trace.segments
                         if segment.particle_id == pid and segment.start_s < time),
-                  tuple(turn[3] for turn in trace.turns if turn[0] == pid and turn[1] < time))
+                  tuple(turn.zone for turn in trace.turns if turn.particle_id == pid and turn.state.time_s < time))
             for pid, time in accepted.items()
         }
         by_scale.append((accepted, branches))

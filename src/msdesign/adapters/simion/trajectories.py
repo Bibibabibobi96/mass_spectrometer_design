@@ -7,23 +7,35 @@ from pathlib import Path
 
 import numpy as np
 
-from ...particles.release import ParticleRelease, id64
-from ...tracing.crossings import sampled_crossings
-from ...tracing.observations import Observation
-from ...tracing.terminal import TerminalReason
+from ...particles.release import ParticleRelease, numeric
+from ...tracing.crossings import observe_tracks
+from ...tracing.motion import SampledTrack, checked_tracks
+from ...tracing.terminal import StopReason, TrackEnd
 from .requests import birth_binding
 
 
 @dataclass(frozen=True)
-class Trajectory:
-    particle_id: int
-    time_s: np.ndarray
-    position_m: np.ndarray
-    velocity_m_s: np.ndarray
-    terminal_reason: TerminalReason
-    rf_voltage_v: np.ndarray | None = None
-    source: ParticleRelease = field(kw_only=True, repr=False, compare=False)
-    work: Path = field(kw_only=True, repr=False)
+class FlightTracks:
+    """One native run and ordered release. Only the SI tracks enter common calculations."""
+
+    work: Path
+    source: ParticleRelease = field(repr=False)
+    tracks: tuple[SampledTrack, ...]
+    rf_voltage_v: tuple[np.ndarray, ...] | None = None
+
+    def __post_init__(self):
+        object.__setattr__(self, "work", Path(self.work).absolute())
+        object.__setattr__(self, "tracks", checked_tracks(self.source, self.tracks))
+        for i, track in enumerate(self.tracks):
+            if track.time_s[0] != self.source.time_s[i]:
+                raise ValueError("原生轨迹须从出生时刻开始")
+            if (not np.allclose(track.position_m[0], self.source.position_m[i], atol=1e-12, rtol=0.)
+                    or not np.allclose(track.velocity_m_s[0], self.source.velocity_m_s[i], atol=1e-8, rtol=0.)):
+                raise ValueError("原生出生位置或速度与母群不同")
+        if self.rf_voltage_v is not None:
+            series = tuple(numeric(volts, track.time_s.shape)
+                           for volts, track in zip(self.rf_voltage_v, self.tracks, strict=True))
+            object.__setattr__(self, "rf_voltage_v", series)
 
 
 def read_trajectories(work, source):
@@ -43,10 +55,12 @@ def read_trajectories(work, source):
         expected_columns = ("kind", "ion", "tof_us", "x_mm", "y_mm", "z_mm",
                             "vx_mm_us", "vy_mm_us", "vz_mm_us", "instance", "splat")
         header = next(reader, ())
-        if tuple(header[:len(expected_columns)]) != expected_columns:
+        if tuple(header) not in (expected_columns, (*expected_columns, "rf_voltage_v")):
             raise ValueError("SIMION trajectory CSV header differs")
         has_rf = header[11:12] == ["rf_voltage_v"]
         for record in reader:
+            if len(record) != len(header):
+                raise ValueError("SIMION 轨迹记录列数不符")
             kind, number = record[:2]
             i = int(number) - 1
             if not 0 <= i < len(tracks):
@@ -60,13 +74,14 @@ def read_trajectories(work, source):
                 # The duration stop is requested from Other_Actions after
                 # recording the attempted step. Terminate can return the
                 # exact preceding accepted state, even with no native splat.
-                if (kind == "duration" and len(track) >= 14 and state[0] < track[-7]
-                        and list(track[-14:-7]) == state):
+                rollback = (kind == "duration" and len(track) >= 14 and state[0] < track[-7]
+                            and list(track[-14:-7]) == state)
+                if rollback:
                     del track[-7:]
                     if has_rf:
                         voltages[i].pop()
                 track.extend(state)
-                endpoints[i] = kind, instance, splat
+                endpoints[i] = kind, instance, splat, rollback
             elif (kind == "birth" and not track) or kind == "step":
                 # Native Other_Actions can report the failed contact attempt
                 # at a later time than the last accepted state in Terminate.
@@ -77,7 +92,7 @@ def read_trajectories(work, source):
             if has_rf and len(voltages[i]) < len(track)//7:
                 voltages[i].append(float(record[11]))
 
-    result = []
+    result, rf = [], []
     for i, raw in enumerate(tracks):
         if len(raw) < 14 or endpoints[i] is None:
             raise ValueError("SIMION source or termination callback missing")
@@ -87,73 +102,45 @@ def read_trajectories(work, source):
         velocity = native[:, 4:7]*1e3
         if not np.all(np.isfinite(native)) or elapsed[0] != 0 or np.any(np.diff(elapsed) < 0):
             raise ValueError("原生轨迹须有限且按粒子飞行时刻单调")
-        if (not np.allclose(position[0], source.position_m[i], atol=1e-12, rtol=0.)
-                or not np.allclose(velocity[0], source.velocity_m_s[i], atol=1e-8, rtol=0.)):
-            raise ValueError("原生出生位置或速度与母群不同")
         same_time = np.flatnonzero(np.diff(elapsed) == 0)
         if np.any(native[same_time + 1] != native[same_time]):
             raise ValueError("原生同一时刻有冲突位置或速度")
         keep = np.r_[True, np.diff(elapsed) > 0]
-        end, instance, splat = endpoints[i]
+        end, instance, splat, rollback = endpoints[i]
         if end == "duration":
-            reason = TerminalReason.DURATION
+            reason = StopReason.DURATION
         elif splat == -1 and instance > 0:
-            reason = TerminalReason.COLLISION
+            reason = StopReason.CONTACT
         elif instance == 0:
-            reason = TerminalReason.DOMAIN_EXIT
+            reason = StopReason.DOMAIN_EXIT
         else:
-            reason = TerminalReason.UNKNOWN
-        result.append(Trajectory(int(source.particle_id[i]), source.time_s[i]+elapsed[keep],
-                                 position[keep], velocity[keep], reason,
-                                 np.asarray(voltages[i])[keep] if has_rf else None, source=source, work=work))
-    return tuple(result)
+            reason = StopReason.UNKNOWN
+        time = source.time_s[i]+elapsed[keep]
+        if np.any(np.diff(time) <= 0):
+            raise ValueError("实验时钟无法分辨相邻原生步点")
+        terminal = TrackEnd(source.particle_id[i], reason, complete=True,
+                            stop_s=None if rollback else time[-1])
+        result.append(SampledTrack(time, position[keep], velocity[keep], terminal))
+        if has_rf:
+            voltage = np.asarray(voltages[i])
+            if np.any(voltage[same_time + 1] != voltage[same_time]):
+                raise ValueError("原生同一时刻有冲突的 RF 电压")
+            rf.append(voltage[keep])
+    return FlightTracks(work, source, tuple(result), tuple(rf) if has_rf else None)
 
 
-EXTRACTION_METHOD = "simion_accepted_step_linear_v3"
+EXTRACTION_METHOD = "simion_accepted_step_linear_v4"
 
 
 def require_tracks(work, source, tracks):
-    """Cached terminal evidence must come from this same flight and ordered release."""
-    work = Path(work).absolute()
-    if len(tracks) != len(source.particle_id):
-        raise ValueError("轨迹未覆盖完整母群")
-    if not tracks:
-        return
-    bound = tracks[0].source
-    source.require_same_births(bound)
-    for track, pid in zip(tracks, source.particle_id, strict=True):
-        if track.work != work:
-            raise ValueError("轨迹与所选试次不符")
-        if track.source is not bound or id64(track.particle_id) != pid:
-            raise ValueError("轨迹 ID 与出生母群行序不符")
+    if tracks.work != Path(work).absolute():
+        raise ValueError("轨迹与所选试次不符")
+    source.require_same_births(tracks.source)
 
 
 def read_flight(work, source, planes, *, tracks=None):
-    """线性内插已留存的原生步点；剔除出生在面和同侧切触。"""
-    planes = tuple(planes)
-    ids, times, points, velocities, plane_indices, directions, crossings = ([] for _ in range(7))
     if tracks is None:
         tracks = read_trajectories(work, source)
     else:
         require_tracks(work, source, tracks)
-    reasons = []
-    for track in tracks:
-        reasons.append(track.terminal_reason)
-        for index, plane in enumerate(planes):
-            counts = {-1: 0, 1: 0}
-            for time, point, velocity, sign in sampled_crossings(
-                    track.time_s, track.position_m, track.velocity_m_s, plane,
-                    include_final=track.terminal_reason == TerminalReason.DURATION):
-                counts[sign] += 1
-                ids.append(track.particle_id)
-                times.append(time)
-                points.append(point)
-                velocities.append(velocity)
-                plane_indices.append(index)
-                directions.append(sign)
-                crossings.append(counts[sign])
-    return Observation(tuple(planes), (-1, 1), True, np.array(ids, dtype=np.int64), np.asarray(times),
-                       np.array(points).reshape((-1, 3)), np.array(velocities).reshape((-1, 3)),
-                       np.array(plane_indices, dtype=np.int64), np.array(directions, dtype=np.int64),
-                       np.array(crossings, dtype=np.int64),
-                       tuple(reasons), method=EXTRACTION_METHOD, source=source)
+    return observe_tracks(source, tracks.tracks, planes, method=EXTRACTION_METHOD)

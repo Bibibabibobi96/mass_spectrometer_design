@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator
 
-from ...particles.release import id64
+from ...particles.release import id64, ids
+from ...physics.quantities import real64
+from ...tracing.terminal import State, StopReason, TrackEnd
 from .batch import Batch, _batch, _info
 
 
@@ -103,3 +105,40 @@ def read_particles(path: Path | str) -> Iterator[ParticleState]:
                 previous_time = float(frame[0][1])
         if next(reader, None) is not None:
             raise ValueError("粒子结果超出声明的样本范围。")
+
+
+def read_particle_ends(path, source, *, native_ids, epoch_s):
+    """Stream snapshots. Native IDs follow birth order and require independent mapping evidence."""
+    epoch_s = real64(epoch_s)
+    native_ids = ids(native_ids)
+    by_id = {int(pid): i for i, pid in enumerate(native_ids)}
+    count = len(source.particle_id)
+    if len(native_ids) != count or len(by_id) != count or any(pid < 0 for pid in by_id):
+        raise ValueError("需给出与出生行一一对应的原生编号")
+    last = [None]*count
+    complete = [True]*count
+    time = -math.inf
+    for sample in read_particles(path):
+        if sample.slot == 0:
+            previous, time = time, real64(epoch_s+sample.time_s)
+            if time <= previous:
+                raise ValueError("实验时钟无法区分相邻存储时刻")
+        if sample.particle_id is None:
+            continue
+        if sample.particle_id not in by_id:
+            raise ValueError("出现未绑定的原生粒子编号")
+        i = by_id[sample.particle_id]
+        if not all(map(math.isfinite, (*sample.position_m, *sample.velocity_m_s))):
+            continue
+        if time < source.time_s[i]:
+            raise ValueError("原生状态早于出生")
+        if (previous >= source.time_s[i]
+                and (last[i] is None or last[i].solution_index != sample.solution_index-1)):
+            complete[i] = False
+        last[i] = sample
+    ends = []
+    for pid, ok, row in zip(source.particle_id, complete, last, strict=True):
+        state = None if row is None else State(epoch_s+row.time_s, row.position_m, row.velocity_m_s)
+        ends.append(TrackEnd(pid, StopReason.UNKNOWN, last=state,
+                             complete=ok and state is not None and state.time_s == time))
+    return tuple(ends)

@@ -8,7 +8,7 @@ from scipy.optimize import lsq_linear
 
 from ...fields.response import endpoint_weights
 from ...physics.quantities import array64, integer, real64, vector
-from ...tracing.crossings import sampled_crossings, track_columns
+from ...tracing.crossings import linear_transitions, sampled_crossings
 
 Pair = tuple[float, float]
 
@@ -284,15 +284,15 @@ def accepts_handoff(decision: PrismDecision, angle_rad: float) -> bool:
     return decision.action in ("measured", "qualified") and np.isfinite(angle_rad) and angle_rad > 0
 
 
-def measure_prism_handoff(time_s, position_m, velocity_m_s, *, first_prism_exit,
+def measure_prism_handoff(track, *, first_prism_exit,
                           negative_mirror_entrance, second_prism_entry,
                           stage="first_prism", second_entry_y_m=None, p2_reference=None, p2_aperture_xy_m=None,
-                          positive_mirror_bounds_z_m=None, coverage_complete=True):
+                          positive_mirror_bounds_z_m=None):
     """Use ordered signed crossings of a centre-track at surveyed MR planes."""
-    t, p, v = track_columns(time_s, position_m, velocity_m_s, coverage_complete=coverage_complete)
+    _, _, v = track.continuous_columns()
 
     def crossing(plane, direction, after, aperture=None):
-        for time, point, velocity, _ in sampled_crossings(t, p, v, plane):
+        for time, point, velocity, _ in sampled_crossings(track, plane):
             if time <= after or direction * velocity[2] <= 0:
                 continue
             if aperture is None or all(lo <= x <= hi for x, (lo, hi) in zip(point[:2], aperture, strict=True)):
@@ -309,13 +309,9 @@ def measure_prism_handoff(time_s, position_m, velocity_m_s, *, first_prism_exit,
     if stage != "second_prism" or p2_reference is None or positive_mirror_bounds_z_m is None:
         raise ValueError("second prism requires reference and positive mirror geometry")
     reference = crossing(p2_reference, 1, enter_second[0], aperture=p2_aperture_xy_m)
-    turns = np.flatnonzero((v[:-1, 2] > 0) & (v[1:, 2] <= 0) & (t[1:] > reference[0]))
     lo, hi = positive_mirror_bounds_z_m
-    for index in turns:
-        fraction = v[index, 2] / (v[index, 2] - v[index + 1, 2])
-        time = t[index] + fraction * (t[index + 1] - t[index])
-        point = p[index] + fraction * (p[index + 1] - p[index])
-        if time > reference[0] and lo <= point[2] <= hi:
+    for time, point, _, sign in linear_transitions(track, v[:, 2]):
+        if sign < 0 and time > reference[0] and lo <= point[2] <= hi:
             return PrismHandoff(stage, *reference, float(time), float(point[1]),
                                 forward_angle_rad(reference[2][1], reference[2][2]))
     raise ValueError("positive mirror turn is absent after the P2 reference crossing")

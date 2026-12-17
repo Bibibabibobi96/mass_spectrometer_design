@@ -11,6 +11,7 @@ from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store import read_observations, write_observations
 from msdesign.tracing.observations import Observation
+from msdesign.tracing.terminal import StopReason, TrackEnd
 
 
 def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
@@ -31,12 +32,49 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     assert launch.entrance.velocity_m_s[0] == pytest.approx([vx, vz, -vy])
     assert launch.entrance.particle_id.tolist() == [17]
     assert launch.entrance.weight.tolist() == [2.5]
-    mr_obs = replace(oa_obs, source=launch.entrance, time_s=oa_obs.time_s + 4e-6)
+    mr_obs = replace(oa_obs, source=launch.entrance, time_s=oa_obs.time_s + 4e-6,
+                     ends=(TrackEnd(17, StopReason.PLANE, complete=True),))
     with pytest.raises(ValueError, match="母群"):
         launch.tof_s(oa_obs)
     assert launch.tof_s(mr_obs) == pytest.approx(4e-6 + oa_obs.tof_s())
     with pytest.raises(ValueError, match="覆盖不足"):
-        injection_from_oa(source, replace(oa_obs, complete=False), placement)
+        injection_from_oa(source, replace(oa_obs, ends=(replace(oa_obs.ends[0], complete=False),)), placement)
+
+
+def test_seam_fields_use_only_shared_crossings_and_selected_pa_nodes(tmp_path, monkeypatch):
+    import struct
+
+    pytest.importorskip("pyarrow")
+    from research.compact_mr import run
+    from research.compact_mr.compare import seam_errors, seam_planes
+    from msdesign.tracing.crossings import observe_tracks
+    from msdesign.tracing.motion import SampledTrack
+
+    # One shared seam at z = 1 mm before scaling, different potentials on each side.
+    region = ((0, 0, .5), (.5, 2, .5), (3, 3, 3))
+    monkeypatch.setattr(run, "GRID", [None, (*region, (1, 0, 4, 1, 2)), (*region, (1, 0, 4, 0, 1))])
+    source = particles.ParticleRelease(physics.ion(524, 1), [83, 17, 91], [1]*3, [0]*3,
+                                        [[0,.000375,0]]*3, [[0,0,1000]]*3)
+    tracks = [SampledTrack([0., 1e-6], [[0,.000375,0], [0,.000375,.001]], [[0,0,1000]]*2,
+                           TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=1e-6))
+              for pid in source.particle_id]
+    obs = observe_tracks(source, tracks, seam_planes(.5), method="linear")
+    with pytest.raises(ValueError, match="缩尺"):
+        list(seam_errors(tmp_path, obs, 1.))
+    (tmp_path/"0876").mkdir()
+    header = struct.pack("<iidiiiiddd", -2, 1, 100000, *region[2], 1601, *region[1])
+    z, y, x = np.indices((3, 3, 3))
+    for i in (1, 2):
+        data = np.where(x == 0, (z+y)*i, np.nan).astype("<f8")
+        (tmp_path/"0876"/f"{i}.pa").write_bytes(header + data.tobytes())
+    from msdesign.adapters.simion.regional import validate_region_grids
+
+    declared = dict(path=tmp_path/"0876"/"1.pa", size=region[2], pitch=region[1])
+    validate_region_grids([declared])
+    with pytest.raises(ValueError, match="网格"):
+        validate_region_grids([dict(declared, pitch=(.5, .5, .5))])
+    report, = seam_errors(tmp_path, obs, .5)
+    assert report == pytest.approx(dict(z_mm=.5, crossings=3, delta_v=1.375, delta_ez_v_m=4000.))
 
 
 def test_offset_rectangular_plane_round_trip(tmp_path):
@@ -51,10 +89,12 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
         species=physics.ion(100, 1), time_s=[0, 0], particle_id=[10, 11], weight=[1, 3],
         position_m=np.zeros((2, 3)), velocity_m_s=np.zeros((2, 3)),
     )
-    obs = Observation((plane,), (1,), True, [10, 11], [1e-6, 2e-6],
-                      [[0.5, 0.125, 0.25], [0.625, 0.125, 0.375]],
-                      [[0, 1, 0], [0, 1, 0]], [0, 0], [1, 1], [1, 1],
-                      ["observed", "lost"], source=source)
+    obs = Observation((plane,), (1,), [10], [1e-6], [[0.5, 0.125, 0.25]],
+                      [[0, 1, 0]], [0], [1], [1],
+                      [TrackEnd(10, StopReason.PLANE, complete=True),
+                       TrackEnd(11, StopReason.CONTACT, complete=True)], method="fixture", source=source)
+    with pytest.raises(ValueError, match="有效面"):
+        replace(obs, position_m=[[.625, .125, .375]])
     assert transmission(source, obs) == 0.25
     write_observations(tmp_path / "detector", source, obs)
     loaded_source, loaded_obs = read_observations(tmp_path / "detector")
@@ -66,7 +106,7 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     write_observations(tmp_path / "scaled", source, scaled)
     assert compare(tmp_path / "detector", tmp_path / "scaled")["max_ratio_error"] == pytest.approx(0.)
     reversed_source = source.batch([11, 10])
-    reordered = replace(scaled, source=reversed_source, terminal_reason=scaled.terminal_reason[::-1])
+    reordered = replace(scaled, source=reversed_source, ends=scaled.ends[::-1])
     write_observations(tmp_path / "reordered", reversed_source, reordered)
     assert compare(tmp_path / "detector", tmp_path / "reordered")["max_ratio_error"] == pytest.approx(0.)
     with pytest.raises(ValueError, match="母群"):
@@ -77,7 +117,7 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     with pytest.raises(ValueError, match="孔径"):
         compare(tmp_path / "detector", tmp_path / "wider")
     for name, data in (("a", obs), ("b", scaled)):
-        write_observations(tmp_path / name, source, replace(data, terminal_reason=("observed", "data_missing")))
+        write_observations(tmp_path / name, source, replace(data, ends=(data.ends[0], replace(data.ends[1], complete=False))))
     with pytest.raises(ValueError, match="缺测"):
         compare(tmp_path / "a", tmp_path / "b")
 

@@ -4,9 +4,11 @@
 
 ## 先做离线比较
 
-对两份已保存的 MR 观测目录，可在仓根导入 `from research.compact_mr.compare import compare`，调用 `compare(original_dir, compact_dir, scale=0.6)`。[compare.py](compare.py) 按实例、面名、ID、方向和穿越次序配对，比较 TOF 比、归一化位置和速度偏差，分母为各粒子原版飞行年龄。`seam_errors` 只检查留存穿缝位置上的特定切面，不给全域保证。
+对两份已保存的 MR 观测目录，可在仓根导入 `from research.compact_mr.compare import compare`，调用 `compare(original_dir, compact_dir, scale=0.6)`。[compare.py](compare.py) 按实例、面名、ID、方向和穿越次序配对，比较 TOF 比、归一化位置和速度偏差，分母为各粒子原版飞行年龄。`seam_planes(scale)` 给出冻结 0876 邻区交界面。用同一试次和母群取得这些面的完整双向观测，再调 `seam_errors(base, obs, scale)`。只对 x = 0 切面的实际穿缝位置比较相邻区域的电势和轴向场，不给全域保证。
 
-**判断相似性前**，`compare` 拒绝已知缺测或记录不完整的输入，按实例和面名核对轴向、缩放后的位置、中心、孔径及事件选择范围。面表可换序，面定义按给定比例精确比较。母群名和物种须相同，ID 须完整对应。`compare` 按 ID 同步对齐出生和终态，不得单独排序 ID 或改写原表。零误差只说明对应记录的数值相符，场是否相似、事件有无漏检和精度是否足够仍须另有依据。
+棱镜、条带和探测器的测量输入包含提取方法。方法改变后，旧测量仍可查阅，不能直接当作新方法的结果。探测器重测复用同一试次、母群、提取方法与面的完整观测，按[探测器判据](../../src/msdesign/components/multi_reflection_tof/theory/detector.md)核对接触。已有配套观测就不重读原始轨迹。换面时从已接受步补提取，不增加飞行。
+
+**判断相似性前**，`compare` 拒绝已知缺测或记录不完整的输入，按实例和面名核对轴向、缩放后的位置、中心、孔径及事件选择范围。面表可换序，面定义按给定比例精确比较。母群名和物种须相同，ID 须完整对应。`compare` 按 ID 同步对齐出生、停止原因与损失依据，不得单独排序 ID 或改写原表。零误差只说明对应记录的数值相符，场是否相似、事件有无漏检和精度是否足够仍须另有依据。
 
 ## 需要推进时
 

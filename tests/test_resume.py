@@ -74,14 +74,23 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
 
     source = ParticleRelease(ion(524,1),[11,22,33],[1,1,1],[0,0,0],
                              [[0,0,z] for z in (.9,1,1.1)],[[0,0,-1]]*3)
-    tracks = tuple(mr.simion.Trajectory(pid,np.array([0.,2.]),
-                   np.array([position,[0.,0.,-.1]]),source.velocity_m_s[:2],
-                   mr.TerminalReason.COLLISION, source=source, work=tmp_path/"stripe")
-                   for pid,position in zip(source.particle_id,source.position_m,strict=True))
+    from msdesign.tracing.motion import SampledTrack
+    from msdesign.tracing.terminal import StopReason, TrackEnd
+
+    tracks = mr.simion.FlightTracks(tmp_path/"stripe", source, tuple(
+        SampledTrack([0., 2.], [position, [0., 0., -.1]], source.velocity_m_s[:2],
+                     TrackEnd(pid, StopReason.CONTACT, complete=True, stop_s=2.))
+        for pid, position in zip(source.particle_id, source.position_m, strict=True)))
     stripe = SimpleNamespace(result={"attempt":"stripe","field":"published.pa","target_k":1.})
     (tmp_path/"stripe").mkdir()
     monkeypatch.setattr(mr,"release",lambda *_: source)
     monkeypatch.setattr(mr,"asset",lambda *_args,**_kwargs: tmp_path/"stripe")
+    problem = mr.problem(tmp_path, 1.)
+    inputs = mr.stage_inputs("first_prism", problem, SimpleNamespace(simion=None), identify=lambda _: "test")
+    assert inputs["extraction_method"] == mr.simion.EXTRACTION_METHOD
+    legacy = dict(inputs, native={}, request={})
+    del legacy["extraction_method"]
+    assert not mr.check_archived_inputs(SimpleNamespace(inputs=legacy), inputs)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("detector attempted native flight or reread tracks")
@@ -96,13 +105,20 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     assert len(result["tof_s"]) == 3
     assert len(list((tmp_path/"observations").iterdir())) == 1
     # Cached arrivals must not be combined with collision evidence from another flight.
-    mixed = (replace(tracks[0], work=tmp_path/"other"), *tracks[1:])
+    # A cold read obtains the contact state from the matched observation alone.
+    assert mr.measure("detector_measurement", config, stripe, Run(tmp_path)) == result
+    mixed = replace(tracks, work=tmp_path/"other")
     with pytest.raises(ValueError, match="试次"):
         mr.measure("detector_measurement",config,stripe,Run(tmp_path),recent={"stripe":mixed})
-    arrivals = read_observations(next((tmp_path/"observations").iterdir()))[1]
-    with pytest.raises(ValueError, match="终态"):
-        mr.detector.detector_focus(replace(arrivals, terminal_reason=("lost", "collision", "collision")),
-                                   collision_ids=source.particle_id, reference_ids=source.particle_id, birth_axis=config["birth_axis"])
+    raw = read_observations(next((tmp_path/"observations").iterdir()))[1]
+    arrivals = raw.select(plane=plane, direction=-1)
+    end = arrivals.ends[0]
+    for wrong in (replace(end, reason=StopReason.DOMAIN_EXIT), replace(end, stop_s=None),
+                  replace(end, last=replace(end.last, position_m=(0., 0., -.2))),
+                  replace(end, last=replace(end.last, position_m=(2., 0., -.1)))):
+        with pytest.raises(ValueError, match="终态"):
+            mr.detector.detector_focus(replace(arrivals, ends=(wrong, *arrivals.ends[1:])), offset_m=.1,
+                                       reference_ids=source.particle_id, birth_axis=config["birth_axis"])
 
 
 def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):

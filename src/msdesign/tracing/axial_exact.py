@@ -10,7 +10,7 @@ from ..fields.electric import AxialField, AxialVoltages
 from ..physics.quantities import boolean, integer, real64
 from .axial_boundary import launch_zone
 from .observations import Observation, resolve_plane_index
-from .terminal import TerminalReason
+from .terminal import State, StopReason, TrackEnd
 
 
 @dataclass(frozen=True)
@@ -24,9 +24,12 @@ class Segment:
     acceleration_m_s2: float
 
     def state(self, time_s):
-        return self.state_after(time_s - self.start_s)
+        time_s = real64(time_s)
+        if not self.start_s <= time_s <= self.end_s:
+            raise ValueError("解析段不能向记录范围外推算")
+        return State(time_s, *self._state_after(time_s - self.start_s))
 
-    def state_after(self, dt):
+    def _state_after(self, dt):
         position = np.asarray(self.position_m) + np.asarray(self.velocity_m_s)*dt
         position[2] += self.acceleration_m_s2*dt*dt/2
         velocity = np.asarray(self.velocity_m_s).copy()
@@ -35,12 +38,17 @@ class Segment:
 
 
 @dataclass(frozen=True)
+class Turn:
+    particle_id: int
+    state: State
+    zone: int
+
+
+@dataclass(frozen=True)
 class AxialTrace:
     observation: Observation
     segments: tuple[Segment, ...]
-    turns: tuple
-    terminal: tuple
-    event_segments: tuple[tuple[int, int], ...]
+    turns: tuple[Turn, ...]
     field: AxialField | AxialVoltages
     stop_s: float
     backplate: bool
@@ -107,20 +115,18 @@ def trace_axial(source, field, *, planes, stop_s, backplate=False, stop_on=None)
         return field.ez_at(zone, time_s) * q_m
 
     rows, segments, terminals, turns = [], [], [], []
-    reasons = []
-    event_segments = []
     for pid, initial_t, initial_p, initial_v in zip(source.particle_id, source.time_s,
                                                    source.position_m, source.velocity_m_s):
         t, p, v = initial_t, initial_p.copy(), initial_v.copy()
         counts = {}
         zone = None
-        reason = TerminalReason.DURATION
+        reason = StopReason.DURATION
         while t < stop_s:
             if zone is None:
                 zone = launch_zone(edges, p[2], v[2], lambda i: acceleration_at(i, t))
             if not 0 <= zone < len(edges)-1:
-                reason = (TerminalReason.COLLISION if backplate and zone == len(edges)-1
-                          else TerminalReason.DOMAIN_EXIT)
+                reason = (StopReason.CONTACT if backplate and zone == len(edges)-1
+                          else StopReason.DOMAIN_EXIT)
                 break
             acceleration = acceleration_at(zone, t)
             end_drive = next((edge for edge in breaks if edge > t), inf)
@@ -149,7 +155,7 @@ def trace_axial(source, field, *, planes, stop_s, backplate=False, stop_on=None)
             if step_end <= t:
                 raise ArithmeticError("实验时钟分辨率不足以区分连续事件")
             segment = Segment(int(pid), zone, t, step_end, tuple(p), tuple(v), acceleration)
-            new_p, new_v = segment.state_after(dt)
+            new_p, new_v = segment._state_after(dt)
             if at_edge or (at_turn and grazing_edge):
                 new_p[2] = edge
             if at_edge:
@@ -167,7 +173,7 @@ def trace_axial(source, field, *, planes, stop_s, backplate=False, stop_on=None)
                 )
                 if not in_window or direction*axial_speed <= 0:
                     continue
-                location, speed = segment.state_after(crossing_dt)
+                location, speed = segment._state_after(crossing_dt)
                 location[2] = plane.z_m
                 speed[2] = axial_speed
                 if plane.in_aperture(location):
@@ -180,7 +186,6 @@ def trace_axial(source, field, *, planes, stop_s, backplate=False, stop_on=None)
                 key = (index, direction)
                 counts[key] = counts.get(key, 0) + 1
                 rows.append((pid, crossing_t, location, speed, index, direction, counts[key]))
-                event_segments.append((len(segments), len(segments)))
                 if key == stop_key:
                     step_end = crossing_t
                     new_p, new_v = location, speed
@@ -188,23 +193,23 @@ def trace_axial(source, field, *, planes, stop_s, backplate=False, stop_on=None)
             segments.append(Segment(int(pid), zone, t, step_end, tuple(p), tuple(v), acceleration))
             t, p, v = step_end, new_p, new_v
             if isfinite(arrival_dt):
-                reason = TerminalReason.OBSERVED
+                reason = (StopReason.CONTACT if touches_backplate and arrival_dt == edge_dt
+                          else StopReason.PLANE)
                 break
             if at_turn:
-                turns.append((int(pid), t, tuple(p), zone))
+                turns.append(Turn(int(pid), State(t, p, v), zone))
             if at_edge:
                 zone += direction
                 if not 0 <= zone < len(edges)-1:
-                    reason = (TerminalReason.COLLISION if backplate and direction > 0
-                              else TerminalReason.DOMAIN_EXIT)
+                    reason = (StopReason.CONTACT if backplate and direction > 0
+                              else StopReason.DOMAIN_EXIT)
                     break
             elif t == end_drive and v[2] == 0:
                 # The new drive determines the launch direction after a wait.
                 zone = None
-        reasons.append(reason)
-        terminals.append((int(pid), t, tuple(p), tuple(v), reason))
+        terminals.append(TrackEnd.at_state(pid, reason, t, p, v))
     columns = tuple(zip(*rows)) if rows else ((),)*7
-    observation = Observation(planes, (-1, 1), True, *columns, tuple(reasons),
+    observation = Observation(planes, (-1, 1), *columns, tuple(terminals),
                               method="exact_piecewise_axial", source=source)
-    return AxialTrace(observation, tuple(segments), tuple(turns), tuple(terminals), tuple(event_segments),
+    return AxialTrace(observation, tuple(segments), tuple(turns),
                       field=field, stop_s=stop_s, backplate=backplate, stop_key=stop_key)

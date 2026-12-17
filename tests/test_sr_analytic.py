@@ -16,7 +16,7 @@ from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.axial_exact import trace_axial
 from msdesign.tracing.reference import trace_reference
-from msdesign.tracing.terminal import TerminalReason
+from msdesign.tracing.terminal import StopReason
 from research.oa_single_reflection_tof.run import demonstration, historical
 
 
@@ -91,10 +91,10 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
 
     flat = AxialField(edges, [0., 0.])
     waiting = trace_axial(source, flat, planes=(plane,), stop_s=1e-5)
-    assert waiting.terminal[0][1] == 1e-5 and len(waiting.segments) == 1
+    assert waiting.observation.ends[0].stop_s == 1e-5 and len(waiting.segments) == 1
     assert not len(waiting.observation.time_s)
     assert trace_reference(source, field=flat, plane_z_m=plane.z_m, direction=1,
-                           stop_s=1e-5).terminal_reason == (TerminalReason.STATIONARY,)
+                           stop_s=1e-5).ends[0].reason is StopReason.STATIONARY
     drives = (PulseDrive(-.2, 2e-6, 9e-6), PulseDrive(-.1, 2e-6, 9e-6), StaticDrive(0))
     field = AxialVoltages(edges, drives)
     assert field.breaks_s == (2e-6, 9e-6)
@@ -121,8 +121,8 @@ def test_reflection_oracle_tangent_and_reentry():
     assert detector.time_s[0] == pytest.approx(28.794818496e-6, abs=2e-10)
     assert detector.velocity_m_s[0,2] == pytest.approx(-13891.388135, abs=2e-4)
     turn = result.turns[0]
-    assert turn[1] == pytest.approx(14.397409248e-6, abs=2e-10)
-    assert turn[2][2] == pytest.approx(.15, abs=1e-7)
+    assert turn.state.time_s == pytest.approx(14.397409248e-6, abs=2e-10)
+    assert turn.state.position_m[2] == pytest.approx(.15, abs=1e-7)
     assert not len(obs.select(plane="detector", direction=1).time_s)
     assert not len(obs.select(plane="touch", direction=1).time_s)
     assert not len(obs.select(plane="touch", direction=-1).time_s)
@@ -137,14 +137,15 @@ def test_two_stages_and_backplate(energy, turn_zone):
     source = release(0., np.sqrt(2*energy*species.charge_to_mass_c_kg))
     result = mirror.trace(source, tracer=trace_axial, stop_s=1e-4)
     if turn_zone is None:
-        assert result.observation.terminal_reason == (TerminalReason.COLLISION,)
-        assert result.terminal[0][2][2] == pytest.approx(.2)
+        assert result.observation.ends[0].reason is StopReason.CONTACT
+        assert result.observation.ends[0].loss is None
+        assert result.observation.ends[0].last.position_m[2] == pytest.approx(.2)
         detector = result.observation.select(plane="detector", direction=-1)
         assert not len(detector.time_s)
-        with pytest.raises(ValueError, match="结局未知.*collision"):
+        with pytest.raises(ValueError, match="结局未知.*contact"):
             final_transmission(source, detector)
     else:
-        assert result.turns[0][3] == turn_zone
+        assert result.turns[0].zone == turn_zone
 
 
 @pytest.mark.parametrize(("x", "count"), [(.01, 1), (.01001, 0)])
@@ -153,7 +154,22 @@ def test_effective_radius(x, count):
                         detector_radius_m=.01, detector_thickness_m=.001)
     result = mirror.trace(release(0., 13891.388135, x=x), tracer=trace_axial, stop_s=40e-6)
     assert len(result.observation.select(plane="detector", direction=-1).time_s) == count
-    assert result.terminal[0][-1] == (TerminalReason.OBSERVED if count else TerminalReason.DOMAIN_EXIT)
+    assert result.observation.ends[0].reason == (StopReason.PLANE if count else StopReason.DOMAIN_EXIT)
+
+
+def test_coincident_backplate_contact_records_crossing_and_does_not_infer_absorption():
+    field = AxialField([0., .01], [0.])
+    plane = ObservationPlane.axial("watch", .01, "rear")
+    source = release(.005, 1000.)
+    for stop in (None, (plane.key, 1)):
+        trace = trace_axial(source, field, planes=(plane,), stop_s=1e-5, backplate=True, stop_on=stop)
+        end, = trace.observation.ends
+        assert end.reason is StopReason.CONTACT and end.loss is None
+        assert end.last.time_s == end.stop_s == trace.observation.time_s[0]
+        assert trace.segments[0].state(end.stop_s) == end.last
+        with pytest.raises(ValueError, match="外推"):
+            trace.segments[0].state(1e-5)
+        assert final_transmission(source, trace.observation.select(plane=plane, direction=1)) == 1.
 
 
 def test_directed_stop_and_downstream_outcome():
@@ -167,17 +183,17 @@ def test_directed_stop_and_downstream_outcome():
 
     for stop in (None, (("second", "detector"), 1)):
         full = trace(stop)
-        assert full.terminal[0][1] == 6e-6
+        assert full.observation.ends[0].stop_s == 6e-6
         assert final_transmission(source, full.observation.select(plane="later", direction=-1)) == 1.
     for name in ("detector", "probe"):
         observed = (planes[0], replace(planes[1], name=name), *planes[2:])
         stopped = trace((("second", name), -1), observed)
         assert stopped.observation.time_s == pytest.approx([2e-6, 3e-6, 3e-6])
-        assert stopped.terminal[0][1] == stopped.observation.time_s[-1]
-        assert stopped.terminal[0][-1] == TerminalReason.OBSERVED
+        assert stopped.observation.ends[0].stop_s == stopped.observation.time_s[-1]
+        assert stopped.observation.ends[0].reason == StopReason.PLANE
         later = stopped.observation.select(plane="later", direction=-1)
         assert transmission(source, later) == 0.
-        with pytest.raises(ValueError, match="结局未知.*ID 19.*observed"):
+        with pytest.raises(ValueError, match="结局未知.*ID 19.*plane"):
             final_transmission(source, later)
     with pytest.raises(ValueError, match="唯一确定"):
         trace(("detector", -1))
@@ -200,23 +216,23 @@ def test_oa_divided_energy_focus_and_signed_particle():
     assert abs(np.polyfit(positions, np.array(time)+focus/np.array(speed),1)[0]) < 1e-12
     assert focus_distance_m([0.,1.], [1.,2.], [1.,.5]) == -1.
     negative = oa.trace(release(.002, 500., charge=-1), tracer=trace_axial, stop_s=20e-6)
-    assert negative.turns[0][2][2] < .005
+    assert negative.turns[0].state.position_m[2] < .005
     assert not len(negative.observation.select(plane="intermediate_grid_1", direction=1).time_s)
 
 
 def test_cutoff_and_clock():
     instrument, source = demonstration()
     long = instrument.trace(source, tracer=trace_axial, stop_s=60e-6)
-    assert long.observation.terminal_reason == (TerminalReason.OBSERVED,)*3
+    assert all(e.reason is StopReason.PLANE for e in long.observation.ends)
     short = instrument.trace(source, tracer=trace_axial, stop_s=11e-6)
-    assert short.observation.terminal_reason == (TerminalReason.DURATION,)*3
+    assert all(e.reason is StopReason.DURATION for e in short.observation.ends)
     arrivals = short.observation.select(plane="detector", direction=-1)
     assert transmission(source, arrivals) == 0.
     with pytest.raises(ValueError, match="结局未知"):
         final_transmission(source, arrivals)
     for segment in short.segments:
         full = next(s for s in long.segments if (s.particle_id,s.start_s)==(segment.particle_id,segment.start_s))
-        np.testing.assert_array_equal(full.state(segment.end_s), segment.state(segment.end_s))
+        assert full.state(segment.end_s) == segment.state(segment.end_s)
     delay = 50e-6
     shifted = replace(instrument, drives={name:replace(d,start_s=d.start_s+delay,stop_s=d.stop_s+delay)
                                          for name,d in instrument.drives.items()})
@@ -253,7 +269,8 @@ def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
     with pytest.raises(ValueError, match="母群"):
         slope(instrument.trace(replace(source, time_s=source.time_s+1e-6), tracer=trace_axial, stop_s=stop))
     with pytest.raises(ValueError, match="覆盖不足"):
-        slope(replace(baseline, observation=replace(baseline.observation, complete=False)))
+        ends = tuple(replace(e, complete=False) for e in baseline.observation.ends)
+        slope(replace(baseline, observation=replace(baseline.observation, ends=ends)))
     assert not calls
     result = slope(baseline)
     assert len(calls) == 4
@@ -271,12 +288,12 @@ def test_historical_membership():
 def test_clock_origin_preserves_near_critical_events(birth):
     q_m = ion(100., 1).charge_to_mass_c_kg
     mirror = Reflectron(drift_m=.1, stages_m=(.05, .05), endpoint_voltages_v=(0., 100., 200.))
-    for energy, reason in ((200.-1e-8, TerminalReason.DOMAIN_EXIT),
-                           (200., TerminalReason.COLLISION),
-                           (200.+1e-8, TerminalReason.COLLISION)):
+    for energy, reason in ((200.-1e-8, StopReason.DOMAIN_EXIT),
+                           (200., StopReason.CONTACT),
+                           (200.+1e-8, StopReason.CONTACT)):
         source = release(0., np.sqrt(2*energy*q_m), t=birth)
         flight = mirror.trace(source, tracer=trace_axial, stop_s=birth+100e-6)
-        assert flight.observation.terminal_reason == (reason,)
+        assert flight.observation.ends[0].reason is reason
     mirror = Reflectron(drift_m=.1, stages_m=(.08,), endpoint_voltages_v=(0., 160.))
     close_planes = tuple(ObservationPlane.axial(name, .11+offset) for name, offset in
                          (("below", -1e-13), ("touch", 0.), ("above", 1e-13)))
@@ -314,6 +331,6 @@ def test_cutoff_agrees_across_techniques(tmp_path, duration_us, expected):
         else:
             with pytest.raises(ValueError, match="结局未知"):
                 final_transmission(source, selected)
-        missing = replace(selected, terminal_reason=(TerminalReason.DATA_MISSING,))
+        missing = replace(selected, ends=(replace(selected.ends[0], complete=False),))
         with pytest.raises(ValueError, match="覆盖不足"):
             transmission(source, missing)

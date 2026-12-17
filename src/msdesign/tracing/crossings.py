@@ -4,33 +4,67 @@ from itertools import chain
 
 import numpy as np
 
-from ..physics.quantities import array64, boolean
+from ..physics.quantities import array64
+from .motion import SampledTrack, checked_tracks
+from .observations import Observation
+from .terminal import StopReason
 
 
-def track_columns(time_s, position_m, velocity_m_s, *, coverage_complete):
-    t, p, v = map(array64, (time_s, position_m, velocity_m_s))
-    if (not boolean(coverage_complete) or t.ndim != 1 or len(t) < 2 or p.shape != (len(t), 3)
-            or v.shape != p.shape or not np.all(np.diff(t) > 0)):
-        raise ValueError("穿面需要完整、严格递增的时刻和对应的三维位置与速度")
-    return t, p, v
-
-
-def sampled_crossings(t, p, v, plane, *, include_final=False):
-    """Use checked columns. A single on-plane sample needs opposite sides to rule out a touch."""
-    distance = plane.signed_distance_m(p)
-    off = np.flatnonzero(distance)
+def linear_transitions(track: SampledTrack, values, *, include_final=False):
+    """Directed sign changes of a sampled scalar. Do not bridge touches or jumps."""
+    t, p, v = track.time_s, track.position_m, track.velocity_m_s
+    if not track.end.complete:
+        raise ValueError("缺测轨迹不能推断完整过零事件")
+    values = array64(values)
+    if values.shape != t.shape:
+        raise ValueError("过零量须与采样时刻一一对应")
+    off = np.flatnonzero(values)
     left, right = off[:-1], off[1:]
-    crossed = (np.signbit(distance[left]) != np.signbit(distance[right])) & (right-left <= 2)
+    crossed = np.signbit(values[left]) != np.signbit(values[right])
+    if np.any(crossed & (right-left > 2)):
+        raise ValueError("跨越多个连续零点，无法唯一定位过零事件")
     pairs = zip(left[crossed], right[crossed], strict=True)
-    if include_final and len(t) > 1 and distance[-1] == 0 and distance[-2] != 0:
+    if include_final and len(t) > 1 and values[-1] == 0 and values[-2] != 0:
         pairs = chain(pairs, [(len(t)-2, len(t)-1)])
     for i, j in pairs:
-        sign = -int(np.sign(distance[i]))
+        if t[i] == t[j]:
+            continue
+        sign = -int(np.sign(values[i]))
         if j == i + 2:
-            time, point, velocity = t[i+1], p[i+1], v[i+1]
+            if t[i] == t[i+1] or t[i+1] == t[j]:
+                raise ValueError("瞬时作用处的过零须单独给出事件证据")
+            yield t[i+1], p[i+1], v[i+1], sign
+        elif values[j] == 0:
+            yield t[j], p[j], v[j], sign
         else:
-            fraction = distance[i] / (distance[i] - distance[j])
-            time, point, velocity = (a[i] + fraction*(a[j]-a[i]) for a in (t, p, v))
-            point = point - plane.signed_distance_m(point) * np.asarray(plane.normal)
-        if sign * (velocity @ plane.normal) > 0 and plane.in_aperture(point):
+            f = values[i] / (values[i]-values[j])
+            time, point, velocity = (a[i] + f*(a[j]-a[i]) for a in (t, p, v))
+            yield time, point, velocity, sign
+
+
+def sampled_crossings(track: SampledTrack, plane, *, include_cutoff=False):
+    distance = plane.signed_distance_m(track.position_m)
+    include_final = (include_cutoff and track.end.reason is StopReason.DURATION
+                     and track.end.stop_s == track.time_s[-1])
+    for time, point, velocity, sign in linear_transitions(track, distance, include_final=include_final):
+        point = point - plane.signed_distance_m(point)*np.asarray(plane.normal)
+        if sign*(velocity @ plane.normal) > 0 and plane.in_aperture(point):
             yield float(time), point, velocity, sign
+
+
+def observe_tracks(source, tracks, planes, *, method):
+    """Extract passive crossings from ordered SI histories, without touching a solver."""
+    planes, tracks = tuple(planes), checked_tracks(source, tracks)
+    rows = []
+    for track, birth in zip(tracks, source.time_s, strict=True):
+        if (track.time_s[0] != birth
+                or (track.end.stop_s is not None and track.time_s[-1] != track.end.stop_s)):
+            raise ValueError("完整穿面观测须覆盖出生和已知停止时刻")
+        for index, plane in enumerate(planes):
+            counts = {-1: 0, 1: 0}
+            for time, point, velocity, sign in sampled_crossings(track, plane, include_cutoff=True):
+                counts[sign] += 1
+                rows.append((track.particle_id, time, point, velocity, index, sign, counts[sign]))
+    columns = tuple(zip(*rows)) if rows else ((),)*7
+    return Observation(planes, (-1, 1), *columns, tuple(t.end for t in tracks),
+                       method=method, source=source)

@@ -52,10 +52,12 @@ def _sampled_field(work, xy, z, drive):
 
 def _clock_error(tracks, drive):
     errors = []
-    for track in tracks:
+    if tracks.rf_voltage_v is None:
+        raise ValueError("缺少逐步 RF 电压记录")
+    for track, voltage in zip(tracks.tracks, tracks.rf_voltage_v, strict=True):
         expected = drive.voltage_v(track.time_s)
-        np.testing.assert_allclose(track.rf_voltage_v, expected, atol=3e-11, rtol=0.)
-        errors.append(np.max(abs(track.rf_voltage_v-expected)))
+        np.testing.assert_allclose(voltage, expected, atol=3e-11, rtol=0.)
+        errors.append(np.max(abs(voltage-expected)))
     return float(max(errors))
 
 
@@ -87,8 +89,9 @@ def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
                 pitch_m=PITCH_M, center_m=CENTER_M, max_step_s=STEP_S):
     xy, z = sample_axes(geometry, pitch_m, center_m)
     field = _sampled_field(work, xy, z, drive)
-    track_by_particle = tracks if tracks is not None else simion.read_trajectories(work, source)
-    clock = _clock_error(track_by_particle, drive)
+    tracks = tracks if tracks is not None else simion.read_trajectories(work, source)
+    clock = _clock_error(tracks, drive)
+    track_by_particle = tracks.tracks
     peak = pi/2 if drive.waveform == "sine" else 0.
     peak_time = drive.time_zero_s + (peak-drive.phase_rad)/(2*pi*drive.frequency_hz)
     ideal = IdealQuadrupole(geometry.inscribed_radius_m, z[0], z[-1]).driven_by(drive)
@@ -129,7 +132,7 @@ def _check_case(work, source, observation, drive, *, tracks=None, geometry=RODS,
                 velocity_error_m_s=float(max(speed_errors)), reference_step_error_m=float(max(step_errors)),
                 observed_max_step_s=max(steps), particle_max_step_s=steps, transmission=1.,
                 exit_position_m=selected.position_m[event_rows].tolist(),
-                terminal=[str(reason) for reason in observation.terminal_reason])
+                terminal=[end.reason.value for end in observation.ends])
 
 
 def run_case(run, seed_iob, *, namespace="rf-quad", geometry=RODS, center_m=CENTER_M,

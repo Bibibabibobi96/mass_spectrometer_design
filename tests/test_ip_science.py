@@ -5,7 +5,6 @@ import pytest
 
 from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import (
     IP_COMPATIBLE_FRAME,
-    check_prefix,
     ordered_arrivals,
 )
 from msdesign.components.ion_processor import (
@@ -14,7 +13,11 @@ from msdesign.components.ion_processor import (
 from msdesign.geometry.shapes import ObservationPlane, check_connection
 from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
+from msdesign.tracing.crossings import observe_tracks
 from msdesign.tracing.observations import Observation
+from msdesign.tracing.motion import SampledTrack, prepare_prefix_check
+from msdesign.tracing.terminal import Loss, State, StopReason, TrackEnd
+from msdesign.tracing.snapshots import PositionSnapshots, SampleStatus
 
 
 def release():
@@ -82,14 +85,19 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
     p = np.full((2, 2, 3), np.nan)
     mask = lambda position: position[..., 0] > 0
     def trigger(order):
-        return occupancy_trigger(release(), p, [0, 1], particle_ids=order,
-                                 window_s=(0, 1), in_capture_region=mask)
+        grid = PositionSnapshots(release(), [0., 1.], order, p)
+        return occupancy_trigger(grid, window_s=(0, 1), capture_mask=mask(p))
 
+    with pytest.raises(ValueError, match="缺测"):
+        trigger([11, 23])
+    p[:, 0] = 0.
     result = trigger([11, 23])
     assert result[0] is None
     p[1, 1] = [1, 0, 0]
     with pytest.raises(ValueError, match="出生"):
         trigger([11, 23])
+    p[:, 0] = np.nan
+    p[0, 1] = 0.
     assert trigger([23, 11])[2].tolist() == [0, 2]
     for wrong in ([11], [11, 11], [11, 99]):
         with pytest.raises(ValueError):
@@ -101,14 +109,37 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
     samples = np.zeros((2, 4, 3))
     samples[0, [0, 1, 2], 0] = samples[1, [0, 3], 0] = 1.
     def choose(order):
-        return occupancy_trigger(beam, samples[:, order], [1., 2.], particle_ids=beam.particle_id[order],
-                                 window_s=(1, 2), in_capture_region=mask)
+        grid = PositionSnapshots(beam, [1., 2.], beam.particle_id[order], samples[:, order])
+        return occupancy_trigger(grid, window_s=(1, 2), capture_mask=mask(grid.position_m))
 
     first, _, weights = choose([0, 1, 2, 3])
     second, _, permuted = choose([0, 1, 3, 2])
     assert first == second == 1.
     np.testing.assert_array_equal(weights, [1e16 + 2, 1e16 + 2])
     np.testing.assert_array_equal(weights, permuted)
+
+
+def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing():
+    source = release()
+    def samples(loss):
+        first = SampledTrack([0, 1], [[0,0,0], [1,0,0]], [[0,0,0], [1,0,0]],
+                             TrackEnd(11, StopReason.CONTACT, complete=True, stop_s=1., loss=loss))
+        second = SampledTrack([2, 3], [[0,0,0], [3,0,0]], [[0,0,0], [3,0,0]],
+                              TrackEnd(23, StopReason.DURATION, complete=True, stop_s=4.))
+        with pytest.raises(ValueError, match="覆盖出生"):
+            observe_tracks(source, (first, second), [ObservationPlane.axial("probe", 1.)], method="linear")
+        return PositionSnapshots.from_tracks(source, (first, second), [0., 1., 2., 2.5, 3., 4.], max_gap_s=1.)
+
+    grid = samples(Loss.ABSORBED)
+    assert grid.status[0, 1] == SampleStatus.NOT_BORN
+    assert grid.status[1, 0] == SampleStatus.PRESENT
+    assert grid.status[2, 0] == SampleStatus.LOST
+    assert grid.status[-1, 1] == SampleStatus.MISSING
+    assert grid.position_m[3, 1, 0] == 1.5
+    trigger, counts, _ = occupancy_trigger(grid, window_s=(2., 3.), capture_mask=grid.position_m[..., 0] > 0)
+    assert trigger == 2.5 and np.isnan(counts[-1])
+    with pytest.raises(ValueError, match="缺测"):
+        occupancy_trigger(samples(None), window_s=(2., 3.), capture_mask=grid.position_m[..., 0] > 0)
 
 
 def test_replay_needs_complete_preflight_and_keeps_original_samples():
@@ -121,19 +152,26 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
         calls.append(quench_s)
         if quench_s is not None:
             position[0] += 1.e-6
-        return dict(source=source, occupancy_particle_id=source.particle_id,
-                    occupancy_complete=True, occupancy_time_s=[2.],
-                    occupancy_position_m=np.ones((1, 2, 3)), prefix=prefix, observations=())
+            prefix[0] = (11, State(1., position, np.zeros(3)))
+        occupancy = PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3)))
+        return dict(source=source, occupancy=occupancy, prefix=prefix)
 
-    options = dict(window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
+    options = dict(candidate_times_s=[2.], window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
                    selections=(), required_prefix_keys=[(11, 1.)],
                    position_atol_m=0., velocity_atol_m_s=0.)
+    with pytest.raises(ValueError, match="严格递增"):
+        automatic(release(), trace, **(options | {"candidate_times_s": [2., 2.]}))
+    assert not calls
     with pytest.raises(ValueError, match="预飞采样"):
         automatic(release(), trace, **options)
     assert calls == [None]
 
     calls.clear()
-    prefix.append((11, 1., position, np.zeros(3)))
+    with pytest.raises(ValueError, match="完整候选时刻"):
+        automatic(release(), trace, **(options | {"candidate_times_s": [1., 2.]}))
+    assert calls == [None]
+    calls.clear()
+    prefix.append((11, State(1., position, np.zeros(3))))
     with pytest.raises(ValueError, match="状态偏差"):
         automatic(release(), trace, **options)
     assert calls == [None, 2.]
@@ -195,36 +233,37 @@ def test_pose_and_common_prefix_counterexamples():
     with pytest.raises(ValueError, match="法向"):
         check_connection(end, replace(end, normal=(0, 0, 1)),
                          position_tolerance_m=0, angular_tolerance_rad=0)
-    p = [(11, 1, point, [0, 0, 1])]
-    check_prefix(release(), p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
-                 required_keys=[(11, 1)])
+    p = [(11, State(1, point, [0, 0, 1]))]
+    tolerances = dict(before_s=2, position_atol_m=0, velocity_atol_m_s=0)
+    compare = prepare_prefix_check(release(), p, required_keys=[(11, 1)], **tolerances)
+    compare(p)
     with pytest.raises(ValueError, match="预先规定"):
-        check_prefix(release(), p, p, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
-                     required_keys=[(11, 1), (11, 1.5)])
+        prepare_prefix_check(release(), p, required_keys=[(11, 1), (11, 1.5)], **tolerances)
     with pytest.raises(ValueError, match="状态偏差"):
-        check_prefix(release(), p, [(11, 1, point, [0, 0, -1])], before_s=2,
-                     position_atol_m=0, velocity_atol_m_s=0, required_keys=[(11, 1)])
+        compare([(11, State(1, point, [0, 0, -1]))])
+    with pytest.raises(ValueError, match="重复"):
+        compare(p + p)
     for vector in (0, [np.inf] * 3):
-        with pytest.raises(ValueError, match="有限三维"):
-            bad = [(11, 1, vector, [0, 0, 1])]
-            check_prefix(release(), bad, bad, before_s=2, position_atol_m=0, velocity_atol_m_s=0,
-                         required_keys=[(11, 1)])
+        with pytest.raises(ValueError):
+            State(1, vector, [0, 0, 1])
 
 
 def test_joint_directed_apertures_and_time_order():
-    def crossing(name, clock, x, direction, terminal="domain_exit"):
-        return Observation(
-            (ObservationPlane.axial(name, 0, radius_m=0.1),), (-1, 1), True,
-            [11], [clock], [[x, 0, 0]], [[0, 0, direction]], [0], [direction], [1],
-            ("observed", terminal), source=release(),
-        )
-
+    planes = tuple(ObservationPlane.axial(name, 0, radius_m=.1) for name in ("rf_ip", "ip_mr"))
     selections = ({"plane": "rf_ip", "direction": 1}, {"plane": "ip_mr", "direction": 1})
-    upstream = crossing("rf_ip", 3, 0, 1)
-    assert ordered_arrivals(release(), [upstream, crossing("ip_mr", 4, 0, 1)], selections) == (1, 1)
-    assert ordered_arrivals(release(), [upstream, crossing("ip_mr", 4, 0.2, 1)], selections) == (1, 0)
-    assert ordered_arrivals(release(), [upstream, crossing("ip_mr", 4, 0, -1)], selections) == (1, 0)
+
+    def counts(clock, x=0, direction=1, complete=True):
+        events = [(11, 3, [0,0,0], [0,0,1], 0, 1, 1)]
+        if planes[1].in_aperture([x,0,0]):
+            events.append((11, clock, [x,0,0], [0,0,direction], 1, direction, 1))
+        obs = Observation(planes, (-1, 1), *zip(*events),
+                          (TrackEnd(11, StopReason.PLANE, complete=True),
+                           TrackEnd(23, StopReason.DOMAIN_EXIT, complete=complete)), method="fixture", source=release())
+        return ordered_arrivals(release(), obs, selections)
+
+    assert counts(4) == (1, 1)
+    assert counts(4, x=.2) == counts(4, direction=-1) == (1, 0)
     with pytest.raises(ValueError, match="反向"):
-        ordered_arrivals(release(), [upstream, crossing("ip_mr", 2, 0, 1)], selections)
+        counts(2)
     with pytest.raises(ValueError, match="完整"):
-        ordered_arrivals(release(), [crossing("rf_ip", 3, 0, 1, "data_missing")], selections[:1])
+        counts(3, complete=False)

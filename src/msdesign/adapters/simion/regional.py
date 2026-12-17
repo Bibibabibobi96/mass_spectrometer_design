@@ -1,9 +1,13 @@
 """各局部窗按输入优先级选取，最后一项须为父域。"""
 
+import struct
+
 import numpy as np
 
 from ...physics.quantities import array64
 from .inputs import _resource, _wire, _write
+
+_HEADER = struct.Struct("<iidiiiiddd")
 
 
 def response_settings_v(weights, *, settings_v=None):
@@ -19,24 +23,43 @@ def response_settings_v(weights, *, settings_v=None):
     return tuple(map(float, mapped))
 
 
+def _region_header(path, size_xyz, pitch_mm):
+    with path.open("rb") as stream:
+        raw = stream.read(_HEADER.size)
+    if len(raw) != _HEADER.size:
+        raise ValueError(f"区域 PA 头不完整 {path}")
+    mode, symmetry, maximum, nx, ny, nz, flags, *pitch = _HEADER.unpack(raw)
+    if (mode != -2 or min(nx, ny, nz) < 1 or not np.isfinite(pitch).all() or min(pitch) <= 0
+            or (size_xyz is not None and (nx, ny, nz) != tuple(size_xyz))
+            or (pitch_mm is not None and (len(pitch_mm) != 3 or not np.allclose(pitch, pitch_mm, rtol=0, atol=1e-12)))):
+        raise ValueError(f"区域 PA 网格与设定不符 {path}")
+    return (nz, ny, nx), np.asarray(pitch)*.001, symmetry, flags, maximum
+
+
+def potential_nodes(path, indices_zyx, *, size_xyz=None, pitch_mm=None):
+    """Read only the requested vacuum nodes of an x-symmetric electrostatic scalar PA."""
+    shape, pitch_m, symmetry, flags, maximum = _region_header(path, size_xyz, pitch_mm)
+    if symmetry != 1 or flags & 7 != 1 or not np.isfinite(maximum) or maximum <= 0:
+        raise ValueError("需要三维 x 对称标量 PA")
+    indices = tuple(map(np.asarray, indices_zyx))
+    for idx, n in zip(indices, shape, strict=True):
+        if idx.dtype.kind not in "iu" or not idx.size or np.any(idx < 0) or np.any(idx >= n):
+            raise ValueError("子域索引无效或越界")
+    values = np.memmap(path, mode="r", dtype="<f8", offset=_HEADER.size, shape=shape)[indices]
+    if not np.isfinite(values).all() or np.max(abs(values)) > maximum:
+        raise ValueError("子域含电极或缺失值")
+    return values, pitch_m
+
+
 def potential_block(path, center_zyx, radius):
     """只读 SIMION -2 三维 x 对称 PA，返回等距真空子域。"""
-    import struct
-
-    with path.open("rb") as stream:
-        mode, symmetry, maximum, nx, ny, nz, flags, dx, dy, dz = struct.unpack(
-            "<iidiiiiddd", stream.read(56))
-    if mode != -2 or symmetry != 1 or flags & 7 != 1 or not dx == dy == dz:
-        raise ValueError("需要三维 x 对称等距标量 PA")
-    values = np.memmap(path,mode="r",dtype="<f8",offset=56,shape=(nz,ny,nx))
     indices = [np.arange(c-radius,c+radius+1) for c in center_zyx]
     indices[2] = abs(indices[2])
-    if min(indices[0][0],indices[1][0])<0:
-        raise ValueError("子域越界")
-    block = values[np.ix_(*indices)]
-    if not np.isfinite(block).all() or np.max(abs(block)) > maximum:
-        raise ValueError("子域含电极或缺失值")
-    return block,dx*.001
+    block, pitch = potential_nodes(path, np.ix_(*indices))
+    if not pitch[0] == pitch[1] == pitch[2]:
+        raise ValueError("需要等距标量 PA")
+    return block, pitch[0]
+
 
 def stage_regions(work, regions):
     if not regions or "box" in regions[-1]:
@@ -48,25 +71,14 @@ def stage_regions(work, regions):
 
 def validate_region_grids(regions):
     """Check declared PA node counts and unscaled millimeter pitch before launching Fly."""
-    import math
-    import struct
-
-    header = struct.Struct("<iidiiiiddd")
     for region in regions:
         paths = [region["path"]]
         if "volts" in region:
             paths.append(region["boundary"])
             paths.extend(region["path"].with_suffix(f".pa{i}") for i in range(1,len(region["volts"])+1))
         for path in paths:
-            with path.open("rb") as stream:
-                raw = stream.read(header.size)
-            if len(raw) != header.size:
-                raise ValueError(f"区域 PA 头不完整 {path}")
-            mode, _, _, nx, ny, nz, _, dx, dy, dz = header.unpack(raw)
-            if (mode != -2 or (nx, ny, nz) != tuple(region["size"])
-                    or not all(math.isclose(actual, expected, rel_tol=0, abs_tol=1e-12)
-                               for actual, expected in zip((dx, dy, dz), region["pitch"], strict=True))):
-                raise ValueError(f"区域 PA 网格与设定不符 {path}")
+            _region_header(path, region["size"], region["pitch"])
+
 
 def region_files(directory, grid, *, boundary_dir=None, voltages=None):
     """Map numbered scalar PAs or an adjustable family, windows before background."""

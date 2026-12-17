@@ -30,6 +30,7 @@ def trace(source, *, run, tracer, planes, namespace=None, fresh=False, upstream=
 
 def extract(work, source, planes, *, tracer, tracks=None):
     """离线补提取。试次 ID 唯一定位不可改写的原始轨迹，面不影响 Fly。"""
+    planes = tuple(planes)
     method = tracer.EXTRACTION_METHOD
     spec = json.dumps([method, [asdict(p) for p in planes]], sort_keys=True, allow_nan=False)
     variant = sha256(spec.encode()).hexdigest()[:20]

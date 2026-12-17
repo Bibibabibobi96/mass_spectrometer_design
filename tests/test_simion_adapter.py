@@ -12,7 +12,8 @@ from msdesign.fields.drive import RFDrive
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
-from msdesign.tracing.terminal import TerminalReason
+from msdesign.tracing.motion import SampledTrack
+from msdesign.tracing.terminal import StopReason, TrackEnd
 
 
 def source():
@@ -48,11 +49,11 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     with pytest.raises(ValueError, match="母群"):
         simion.read_flight(tmp_path, other, (plane,), tracks=tracks)
     with pytest.raises(ValueError, match="母群"):
-        simion.read_flight(tmp_path, mother, (plane,), tracks=tracks[::-1])
+        replace(tracks, tracks=tracks.tracks[::-1])
     obs = simion.read_flight(tmp_path, mother, (plane,), tracks=tracks)
     report = obs.select(plane=plane, direction=1)
     assert transmission(mother, report) == .25
-    assert obs.terminal_reason == (TerminalReason.DURATION, TerminalReason.DURATION)
+    assert all(e.reason is StopReason.DURATION and e.loss is None for e in obs.ends)
     np.testing.assert_array_equal(report.particle_id, [17])
     np.testing.assert_allclose(report.time_s, [6.5e-6], rtol=0., atol=1e-16)
     assert obs.select(plane=plane, direction=-1).particle_id.size == 0
@@ -60,7 +61,7 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     with pytest.raises(ValueError, match="槽位"):
         simion.read_trajectories(tmp_path, mother)
     (tmp_path / "config.lua").write_text(birth_binding(other) + "\nreturn {}\n")
-    assert [t.particle_id for t in simion.read_trajectories(tmp_path, other)] == [2**53, 2**53 + 1]
+    assert [t.particle_id for t in simion.read_trajectories(tmp_path, other).tracks] == [2**53, 2**53 + 1]
 
 
 def test_oblique_rectangle_preserves_orientation_and_crossing_direction(tmp_path):
@@ -81,10 +82,10 @@ def test_oblique_rectangle_preserves_orientation_and_crossing_direction(tmp_path
     point = pose.position([.001, 0, 0])
     v = np.array([2., 0., -1.])
     beam = ParticleRelease(ion(100, 1), [17], [1.], [0.], [point-.001*v], [v])
-    track = simion.Trajectory(17, np.array([0., .002]), np.array([point-.001*v, point+.001*v]),
-                              np.array([v, v]), TerminalReason.DURATION, source=beam, work=tmp_path)
+    track = SampledTrack([0., .002], [point-.001*v, point+.001*v], [v, v],
+                         TrackEnd(17, StopReason.DURATION, complete=True, stop_s=.002))
     rotated = replace(plane, instance="other", width_axis=(0, 1, 0))
-    obs = simion.read_flight(tmp_path, beam, (plane, rotated), tracks=(track,))
+    obs = simion.read_flight(tmp_path, beam, (plane, rotated), tracks=simion.FlightTracks(tmp_path, beam, (track,)))
     assert obs.direction.tolist() == [1] and obs.plane_index.tolist() == [0]
     assert obs.time_s[0] == pytest.approx(.001)
     with pytest.raises(ValueError, match="唯一"):
@@ -101,8 +102,8 @@ def test_failed_contact_callback_does_not_replace_accepted_terminal_time(tmp_pat
         ("step", 1, 2.001, 2., 1, -1), ("terminal", 1, 2., 2., 1, -1),
         ("birth", 2, 0, 0, 0), ("duration", 2, 2, 0, 0),
     ])
-    track, _ = simion.read_trajectories(tmp_path, source())
-    assert track.terminal_reason == TerminalReason.COLLISION
+    track, _ = simion.read_trajectories(tmp_path, source()).tracks
+    assert track.end.reason is StopReason.CONTACT and track.end.loss is None
     np.testing.assert_array_equal(track.time_s, [2e-6, 4e-6])
 
 
@@ -112,10 +113,13 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
         ("step", 1, 2.001, 3., 1), ("duration", 1, 2., 2., 1),
         ("birth", 2, 0, 0, 0), ("duration", 2, 2, 0, 0),
     ])
-    track, _ = simion.read_trajectories(tmp_path, source())
-    assert track.terminal_reason == TerminalReason.DURATION
+    track, _ = simion.read_trajectories(tmp_path, source()).tracks
+    assert track.end.reason is StopReason.DURATION and track.end.stop_s is None
+    assert track.end.last.time_s == 4e-6
     np.testing.assert_array_equal(track.time_s, [2e-6, 4e-6])
     np.testing.assert_allclose(track.position_m[:, 0], [.001, .002])
+    edge = ObservationPlane("rollback", (.002, 0, 0), normal=(1, 0, 0))
+    assert not simion.read_flight(tmp_path, source(), [edge]).time_s.size
 
     # Replacing both Parquet tables with a valid pair for another plane must
     # only re-extract from the accepted steps, never relabel the other events.
@@ -128,6 +132,7 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     mother = source()
     requested = (ObservationPlane("x", (.0015, 0, 0), normal=(1, 0, 0)),)
     obs = extract(work, mother, requested, tracer=simion)
+    assert obs.ends[0].last == track.end.last and obs.ends[0].stop_s is None
     folder, = (tmp_path/"observations").iterdir()
     folder.rename(tmp_path/"original")
     wrong = simion.read_flight(work, mother, (ObservationPlane("x", (.005, 0, 0), normal=(1, 0, 0)),))
@@ -149,6 +154,14 @@ def test_native_rejects_conflicting_same_time_and_missing_completion(tmp_path):
         ("birth", 2, 0, 0, 0), ("duration", 2, 2, 0, 0),
     ])
     with pytest.raises(ValueError, match="同一时刻"):
+        simion.read_trajectories(tmp_path, source())
+    path = tmp_path / "trajectory.csv"
+    records = list(csv.reader(path.read_text().splitlines()))
+    records[3][3] = records[2][3]
+    with path.open("w", newline="") as stream:
+        csv.writer(stream).writerows([*row, rf] for row, rf in
+                                      zip(records, ["rf_voltage_v", 0, 1, 2, 0, 0], strict=True))
+    with pytest.raises(ValueError, match="RF"):
         simion.read_trajectories(tmp_path, source())
     (tmp_path / "fly_completed").unlink()
     with pytest.raises(FileNotFoundError):

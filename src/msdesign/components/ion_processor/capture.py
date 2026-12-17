@@ -6,6 +6,7 @@ import numpy as np
 
 from ...physics.quantities import array64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C
+from ...tracing.snapshots import SampleStatus
 
 
 def region(position_m, *, guide_end_m, hp_end_m, radius_m, query_min_m, query_max_m):
@@ -20,39 +21,32 @@ def region(position_m, *, guide_end_m, hp_end_m, radius_m, query_min_m, query_ma
     )
 
 
-def occupancy_trigger(source, position_m, time_s, *, particle_ids, window_s, in_capture_region):
-    """Pick earliest maximal positive weighted occupancy on a complete sample grid.
-
-    Rows are candidate times. Column IDs must cover the original release. NaN triplets
-    indicate a particle absent at that instant. The caller must establish
-    coverage, including distinguishing absence from missing observations.
-    """
-    time = array64(time_s)
-    position = array64(position_m, allow_missing=True)
-    rows = source.rows_for(particle_ids, coverage="complete")
-    if (time.ndim != 1 or np.any(np.diff(time) <= 0)
-            or position.shape != (len(time), len(rows), 3)):
-        raise ValueError("占据采样须按共同时间与原母群排列")
+def occupancy_trigger(snapshots, *, window_s, capture_mask):
+    """Pick earliest maximal positive weighted occupancy on a complete candidate grid."""
     start, stop = vector(window_s, 2)
-    if stop < start:
-        raise ValueError("占据选择窗口无效")
-    known = np.isfinite(position).all(axis=-1)
-    if np.any(~known & ~np.isnan(position).all(axis=-1)):
-        raise ValueError("缺位只能用完整 NaN 三元组表示")
-    if np.any(known & (time[:, None] < source.time_s[rows])):
-        raise ValueError("占据采样早于出生")
-    capture = np.asarray(in_capture_region(position))
-    if capture.shape != known.shape or capture.dtype != np.bool_:
+    time = snapshots.time_s
+    window = (time >= start) & (time <= stop)
+    if stop < start or not window.any():
+        raise ValueError("占据选择窗口无效或没有候选时刻")
+    status = snapshots.status
+    if np.any(status[window] == SampleStatus.MISSING):
+        raise ValueError("占据候选时刻有缺测，无法确定触发时间")
+    capture = np.asarray(capture_mask)
+    if capture.shape != status.shape or capture.dtype != np.bool_:
         raise ValueError("占据区域须为每个样本提供布尔判定")
-    inside = known & capture
+    inside = (status == SampleStatus.PRESENT) & capture
     counts = inside.sum(axis=1)
-    weights = source.weight[rows]
+    weights = snapshots.source.weight[snapshots.parent_rows]
     # A rounded dot product can break a tie when two sample columns swap.
     if len(weights) and np.all(weights == weights[0]):
         weighted = counts * weights[0]
     else:
         weighted = np.array([fsum(weights[mask]) for mask in inside])
-    candidates = np.flatnonzero((time >= start) & (time <= stop) & (weighted > 0))
+    if np.any(status == SampleStatus.MISSING):
+        missing = np.any(status == SampleStatus.MISSING, axis=1)
+        counts = np.where(missing, np.nan, counts)
+        weighted = np.where(missing, np.nan, weighted)
+    candidates = np.flatnonzero(window & (weighted > 0))
     trigger = None if not candidates.size else float(time[candidates[np.argmax(weighted[candidates])]])
     return trigger, counts, weighted
 

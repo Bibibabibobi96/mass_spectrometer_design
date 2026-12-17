@@ -13,7 +13,7 @@ from msdesign.fields.electric import FieldSample, FieldStatus, UniformField
 from msdesign.fields.response import GridDomain, ResponseBasis
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.tracing.terminal import TerminalReason
+from msdesign.tracing.terminal import Loss, StopReason
 
 
 def test_static_response_fixed_once_and_domains():
@@ -191,6 +191,20 @@ def test_rf_probe_translation_checks_coordinates_units_and_interpolation(tmp_pat
         _sampled_field(tmp_path, xy, z, drive)
 
 
+def test_missed_observation_aperture_is_not_a_physical_loss():
+    from msdesign.analysis.beam import final_transmission
+    from msdesign.particles import ParticleRelease
+
+    source = ParticleRelease(physics.ion(100, 1), [1], [1.], [0.], [[.002,0,.001]], [[0,0,1000.]])
+    field = IdealQuadrupole(.004, 0., .01).driven_by(RFDrive(0., 1e6))
+    plane = ObservationPlane.axial("monitor", .006, radius_m=.001)
+    obs = tracing.trace_rf_reference(source, field=field, plane=plane, duration_s=10e-6)
+    assert transmission(source, obs) == 0.
+    assert obs.ends[0].reason is StopReason.PLANE and obs.ends[0].loss is None
+    with pytest.raises(ValueError, match="结局未知"):
+        final_transmission(source, obs)
+
+
 def test_electric_drive_and_same_basis():
     zero = 0.09e-6
     drive = RFDrive(70.0, 1.1e6, time_zero_s=zero)
@@ -275,7 +289,8 @@ def test_ideal_rf_with_independent_rk45(amplitude, phase):
     assert obs.direction.tolist() == [1]
     assert obs.plane_index.tolist() == [0]
     assert transmission(release, obs) == pytest.approx(2 / 3)
-    assert obs.terminal_reason == (TerminalReason.OBSERVED, TerminalReason.LOST)
+    assert obs.ends[0].reason is StopReason.PLANE and obs.ends[0].loss is None
+    assert obs.ends[1].reason is StopReason.APERTURE and obs.ends[1].loss is Loss.APERTURE
     assert obs.time_s[0] == pytest.approx(outlet_time, abs=1e-12)
     assert obs.position_m[0] == pytest.approx([ref_x, ref_y, plane.z_m], abs=5e-10)
     assert obs.velocity_m_s[0] == pytest.approx([ref_vx, ref_vy, vz], abs=5e-4)

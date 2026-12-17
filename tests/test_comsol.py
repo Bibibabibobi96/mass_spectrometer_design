@@ -94,7 +94,34 @@ def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
     assert [row.solution_index for row in observations] == [1, 1, 2, 2, 3, 3]
     assert [row.particle_id for row in observations] == [2**53, 2**53 + 1] * 3
 
-    rows[5][7] = "NaN"
+    from msdesign.adapters.comsol import read_particle_ends
+    from msdesign.particles import ParticleRelease
+    from msdesign.physics import ion
+    from msdesign.tracing.terminal import StopReason
+
+    source = ParticleRelease(ion(100, 1), [37, 19], [1., 1.], [1e-6, 1e-6],
+                             [(0,0,.001)]*2, [(0,0,1000)]*2)
+    def ends():
+        return read_particle_ends(path, source, native_ids=[2**53+1, 2**53], epoch_s=0.)
+
+    assert all(e.complete and e.reason is StopReason.UNKNOWN and e.loss is None for e in ends())
+    rows[-1][7] = "NaN"
+    with path.open("w", newline="") as file:
+        csv.writer(file).writerows([header, *rows])
+    first, second = ends()
+    assert first.particle_id == 37 and first.last.time_s == 2e-6 and not first.complete
+    assert first.stop_s is first.loss is None and second.complete
+    assert second.last.time_s == 3e-6 and second.reason is StopReason.UNKNOWN
+
+    # A finite last frame cannot erase the missing middle frame.
+    rows[-1][7] = .003
+    rows[3][7] = rows[5][7] = "NaN"
+    with path.open("w", newline="") as file:
+        csv.writer(file).writerows([header, *rows])
+    first, second = ends()
+    assert first.last.time_s == 3e-6 and not first.complete and second.complete
+
+    rows[5][7] = .002
     with path.open("w", newline="") as file:
         csv.writer(file).writerows([header, *rows])
     with pytest.raises(ValueError, match="跨窗"):
