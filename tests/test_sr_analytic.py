@@ -238,6 +238,12 @@ def test_cutoff_and_clock():
     with pytest.raises(ValueError, match="追踪方法"):
         arrival_slope(instrument, source, tracer=trace_axial, stop_s=60e-6, base_trace=check, delta_z_m=1e-5)
     assert all(e.reason is StopReason.PLANE for e in long.observation.ends)
+    from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof.instrument import pulse_intervals
+    from msdesign.analysis.uncertainty import error_budget
+    segments = pulse_intervals(long.observation, pulse_start_s=instrument.drives["repeller"].start_s)
+    budget = error_budget(segments.duration_s, weights=segments.weights, coefficients=[1]*4)
+    assert budget.sigma == pytest.approx(12.79274e-9, abs=1e-14)
+    assert np.sqrt(sum(budget.variances)) > 30*budget.sigma
     short = instrument.trace(source, tracer=trace_axial, stop_s=11e-6)
     assert all(e.reason is StopReason.DURATION for e in short.observation.ends)
     arrivals = short.observation.select(plane="detector", direction=-1)
@@ -407,7 +413,7 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
     from msdesign.compute.replay import ReplayPass, ReplayBasis, replay
     from msdesign.fields.timing import Action, Control
     from msdesign.tracing.motion import PrefixCheck
-    from msdesign.tracing.snapshots import PositionSnapshots
+    from msdesign.tracing.snapshots import Snapshots
 
     instrument, source = demonstration()
     oa = instrument.accelerator
@@ -415,7 +421,7 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
     positions = np.zeros((2, 3, 3))
     positions[:, :, 2] = .0025
     positions[:, :, 0] = [[-.002, .002, .006], [-.001, .001, 1.]]
-    grid = PositionSnapshots(source, [2e-6, 3e-6], source.particle_id, positions)
+    grid = Snapshots(source, [2e-6, 3e-6], source.particle_id, positions)
     assert oa.extraction_trigger(grid, window_s=(2e-6, 3e-6)).observed_s == 3e-6
     positions[1, 2] = np.nan
     with pytest.raises(ValueError, match="缺测"):
@@ -440,7 +446,7 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
         points = None
         if not controls:
             p = [[state(pid, t).position_m for pid in births] for t in times]
-            points = PositionSnapshots(source, times, births, p)
+            points = Snapshots(source, times, births, p)
         return ReplayPass(source, basis, controls, [(pid, state(pid, t)) for pid, t in keys], points, result.observation)
 
     first = trace(source, controls=())

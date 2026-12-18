@@ -89,7 +89,7 @@ class Production:
 
 
 def validate_production(releases, events):
-    """Validate a closed collection in any order. Keep only direct links on disk."""
+    """Validate a closed collection and return product → direct production event."""
     groups = named_groups(releases)
     events = tuple(events)
     referenced = {}
@@ -103,7 +103,7 @@ def validate_production(releases, events):
         group = groups[name]
         group.require_population()
         rows[name] = dict(zip(numbers, group.rows_for(numbers, coverage="subset"), strict=True))
-    seen, created = set(), set()
+    seen, created = set(), {}
     simultaneous = TopologicalSorter()
     for e in events:
         if e.event in seen:
@@ -123,9 +123,31 @@ def validate_production(releases, events):
                 raise ValueError("次级出生须对应真实产生时空")
             if (name, pid) in created:
                 raise ValueError("同一产物不能重复产生")
-            created.add((name, pid))
+            created[name, pid] = e
             if same_time:
                 simultaneous.add((name, pid), *same_time)
     simultaneous.prepare()
     if len(created) != sum(len(g.particle_id) for g in groups.values() if g.state_kind == "secondary"):
         raise ValueError("次级粒子缺失产生依据")
+    return created
+
+
+def primary_keys(releases, events, *, products):
+    """Trace selected products through one-parent events. No implicit charge sharing."""
+    created = validate_production(releases, events)
+    keys = tuple(map(_key, products))
+    if len(set(keys)) != len(keys) or any(k not in created for k in keys):
+        raise ValueError("须指定唯一的实际产物")
+    roots = {}
+    for key in keys:
+        parent, path = key, []
+        while parent in created and parent not in roots:
+            path.append(parent)
+            parents = created[parent].parents
+            if len(parents) != 1:
+                raise ValueError("多个反应物不能自动归给同一个原始粒子")
+            parent, = parents
+        root = roots.get(parent, parent)
+        for k in path:
+            roots[k] = root
+    return tuple(roots[k] for k in keys)

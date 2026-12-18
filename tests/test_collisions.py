@@ -271,6 +271,13 @@ def test_exchange_retires_parent_and_ei_cascade_keeps_direct_links():
     births = [event for r in traces for event in r.collisions.production]
     assert len(births) == 6 and sum(e.parents[0][0] != "primary" for e in births) == 2
     assert sum(len(r.observation.source.particle_id) for r in traces) == 14
+    from msdesign.analysis.population import product_totals
+    groups = [r.observation.source for r in traces[1:]]
+    target = {g.cohort: g.particle_id for g in groups if g.species == positive}
+    totals = product_totals(src, groups, reversed(births), selected=target)
+    assert totals.population.count == 2 and totals.events.count == 6 and totals.event_yield == 3
+    with pytest.raises(ValueError, match="缺失|未知"):
+        product_totals(src, groups, births[:-1], selected=target)
 
 
 def test_homogeneous_damping_and_thermal_diffusion_without_discrete_events():

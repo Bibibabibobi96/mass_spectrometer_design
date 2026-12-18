@@ -7,6 +7,7 @@ from types import MappingProxyType
 
 import numpy as np
 
+from ...analysis.beam import segment_times
 from ...components.orthogonal_accelerator.acceleration import ThreeZone
 from ...components.single_reflection_tof.ion_mirror import Reflectron
 from ...fields.drive import PulseDrive, StaticDrive
@@ -16,6 +17,14 @@ from ...geometry.layout import Instance, Layout
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane, check_connection
 from ...physics.quantities import real64
+
+
+def pulse_intervals(observation, *, pulse_start_s):
+    """Four time contributions for the first complete single-reflection branch."""
+    path = (("oa", "exit_grid", 1), ("tof", "mirror_entrance", 1),
+            ("tof", "mirror_entrance", -1), ("tof", "detector", -1))
+    selections = (dict(plane=(instance, plane), direction=d, crossing=1) for instance, plane, d in path)
+    return segment_times(observation, selections, origin_s=real64(pulse_start_s))
 
 
 @dataclass(frozen=True)

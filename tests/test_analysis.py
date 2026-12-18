@@ -1,0 +1,167 @@
+"""Cross-cutting B5 examples. The measurement and sample definition precede the statistic."""
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from msdesign.analysis.acceptance import Outcomes, acceptance_map
+from msdesign.analysis.comparison import compare_members
+from msdesign.analysis.phase_space import circular_mean, transverse
+from msdesign.analysis.population import mean_current_a, moments, transported_charge_c
+from msdesign.geometry.placement import Placement
+from msdesign.particles.release import ParticleRelease
+from msdesign.physics.species import ion
+
+
+def beam():
+    return ParticleRelease(ion(40, -2), [2**53+1, 2**53, 7, 42], [1, 2, 0, 7], [0]*4,
+                           np.zeros((4, 3)), np.tile([0, 0, 1], (4, 1)))
+
+
+def test_same_count_different_members_and_calibrated_current():
+    src = beam()
+    a, b, c, d = src.particle_id
+    matched = compare_members(src, left_ids=[b, a], right_ids=[a, c])
+    assert matched.left == (2, 3.) and matched.right == (2, 1.)
+    assert matched.only_left_ids.tolist() == [b] and matched.only_right_ids.tolist() == [c]
+    assert matched.neither_ids.tolist() == [d] and matched.difference([3, 5], [7, 2]).tolist() == [2]
+    with pytest.raises(ValueError):
+        mean_current_a(src, particle_ids=[a], duration_s=1.)
+    count = replace(src, weight_kind="count", weight_basis="calibrated packet")
+    rate = replace(count, weight_kind="rate")
+    q = src.species.charge_c
+    assert transported_charge_c(count, particle_ids=[a, b]) == 3*q < 0
+    assert mean_current_a(count, particle_ids=[b], duration_s=2.) == q
+    assert mean_current_a(rate, particle_ids=[b]) == 2*q
+    with pytest.raises(ValueError):
+        mean_current_a(rate, particle_ids=[b], duration_s=2.)
+    with pytest.raises(ValueError):
+        transported_charge_c(count, particle_ids=[a, a])
+
+
+def test_geometric_emittance_drift_rotation_reversal_and_zero_area():
+    placement = Placement([[0, 0, 1], [1, 0, 0], [0, 1, 0]], [.1, 0, 0])
+    p = np.array([[-1, 0, 0], [1, 0, 0]]*2)*.001
+    v = np.array([[-1, 0, 1000]]*2 + [[1, 0, 1000]]*2, float)
+    options = dict(weights=np.ones(4), direction=1, min_axial_speed_m_s=1)
+    first = transverse(p, v, **options)
+    drift = placement.position(p+.002*v)
+    result = transverse(placement.local_position(drift), placement.local_vector(placement.vector(v)), **options)
+    assert first.x.emittance_m == pytest.approx(1e-6)
+    assert result.x.emittance_m == pytest.approx(first.x.emittance_m)
+    assert result.statistics.sigma[0] == pytest.approx(np.sqrt(5)*.001)
+    assert result.x.twiss == pytest.approx((-2., 5., 1.))
+    assert result.y.emittance_m == 0 and result.y.twiss is None
+    line = np.zeros((50000, 3))
+    line[:, 0] = np.linspace(-.001, .001, len(line))
+    focus = transverse(line, [0., 0., 1000.]-200*line, **dict(options, weights=np.ones(len(line))))
+    assert focus.x.emittance_m == 0 and focus.x.twiss is None
+    # A translated, very narrow beam and a zero-weight outlier still define one line.
+    close = [[.1, 0, 0], [.100000001, 0, 0], [1e306, 0, 0]]
+    pair = transverse(close, [[0, 0, 2], [.02, 0, 2], [1., 0, 2]], **dict(options, weights=[1, 2, 0]))
+    assert pair.x.emittance_m == 0 and pair.x.twiss is None
+    reverse = transverse(p, -v, **dict(options, direction=-1))
+    np.testing.assert_allclose(reverse.angles_rad, -first.angles_rad)
+    for speed in [0, -1, 1]:
+        v[0, 2] = speed
+        with pytest.raises(ValueError, match="横掠"):
+            transverse(p, v, **options)
+    assert moments([3, 5], weights=[1, 1]).rms[0] == pytest.approx(np.sqrt(17))
+    assert circular_mean([-.1, .1+2*np.pi], weights=[1, 1]).angle_rad == pytest.approx(0, abs=1e-14)
+    assert circular_mean([0., np.pi], weights=[1, 1]).angle_rad is None
+
+
+def test_conditional_acceptance_distinguishes_measure_beam_and_unresolved_outcomes():
+    src = beam()
+    a, b, c, d = src.particle_id
+    task = Outcomes(source=src, passed_ids=[d], failed_ids=[b], pending_ids=[a], missing_ids=[c])
+    totals = task.totals()
+    assert totals.bounds == (.7, .8) and totals.missing == (1, 0.)
+    with pytest.raises(ValueError):
+        replace(task, failed_ids=[d])
+    with pytest.raises(ValueError):
+        replace(task, missing_ids=[])
+    options = dict(particle_ids=[d, b, c, a], edges=[[0, 1, 3]], sample_weights=[1]*4)
+    grid = acceptance_map(task, [3, 1, 0, .5], **options)
+    assert grid.counts.tolist() == [2, 2] and grid.sample_cells.tolist() == [0, 1, 0, 1]
+    assert grid.lower.tolist() == [0., .5] and grid.upper.tolist() == [1., .5]
+    assert grid.integral(cell_measures=[1, 2]) == (1., 2.)
+    with pytest.raises(ValueError, match="覆盖"):
+        acceptance_map(task, [4, 1, 0, .5], **options)
+    sparse = acceptance_map(task, [[0, 0], [0, 0], [1, 2], [1, 2]],
+                            **dict(options, edges=[[0, 1, 2], [0, 1, 2]]))
+    assert len(sparse.cells) == 2
+    full = replace(task, passed_ids=[d, c, b, a], failed_ids=[], pending_ids=[], missing_ids=[])
+    certain = acceptance_map(full, [0]*4, particle_ids=[a, b, c, d], edges=[[-1, 1]],
+                             sample_weights=[1e16, 1, 1, 1])
+    assert certain.lower[0] == certain.upper[0] == 1.
+    with pytest.raises(ValueError, match="覆盖"):
+        sparse.integral(cell_measures=[1, 1])
+
+
+def test_ordered_clock_matching_and_compensating_segment_errors():
+    from msdesign.analysis.beam import segment_times
+    from msdesign.analysis.comparison import first_difference
+    from msdesign.analysis.uncertainty import error_budget
+    from msdesign.geometry.shapes import ObservationPlane
+    from msdesign.tracing.observations import Observation
+    from msdesign.tracing.terminal import StopReason, TrackEnd
+
+    src = beam()
+    planes = tuple(ObservationPlane.axial("exit", z, instance) for instance, z in (("a", 1.), ("b", 2.)))
+    path = [dict(plane=p.key, direction=1, crossing=1) for p in planes]
+
+    def observe(shift):
+        ends = tuple(TrackEnd(i, StopReason.PLANE, complete=True) for i in src.particle_id)
+        rows = [(pid, j+1., [0, 0, 1], [0, 0, 1], 0, 1, 1) for j, pid in enumerate(src.particle_id)]
+        rows.extend((pid, 5., [shift, 0, 2], [0, 0, 1], 1, 1, 1) for pid in src.particle_id[::-1])
+        return Observation.from_crossings(src, planes, rows, ends, method="test")
+    obs = observe(0.)
+    segments = segment_times(obs, path, origin_s="birth")
+    assert segments.duration_s.tolist() == [[1, 4], [2, 3], [3, 2], [4, 1]]
+    budget = error_budget(segments.duration_s, weights=segments.weights, coefficients=[1, 1])
+    assert budget.variances.sum() > 0 and budget.sigma == pytest.approx(0., abs=1e-14)
+    assert budget.covariance_terms.sum() == pytest.approx(-budget.variances.sum())
+    unequal = error_budget([[2, 1], [4, 3], [1e308, 1e308]], weights=[1, 3, 0], coefficients=[2, -1])
+    assert unequal.sigma == pytest.approx(np.sqrt(.75))
+    limits = dict(time_atol_s=0, position_atol_m=.01, velocity_atol_m_s=0)
+    assert first_difference(obs, observe(.005), path, **limits) is None
+    diff = first_difference(obs, observe(.03), path, **limits)
+    assert diff.endpoint == (("b", "exit"), 1, 1)
+    np.testing.assert_array_equal(diff.position_ids, src.particle_id)
+    assert not diff.time_ids.size and not diff.velocity_ids.size
+    with pytest.raises(ValueError):
+        segment_times(obs, path, origin_s=2.)
+
+
+def test_sampling_units_and_step_trend_are_separate():
+    from msdesign.analysis.uncertainty import cluster_mean_interval, refinement, repeatability, wilson_interval
+    assert wilson_interval(successes=0, independent_trials=10, confidence=.95) == pytest.approx((0, .2775328))
+    with pytest.raises(ValueError):
+        wilson_interval(successes=8, independent_trials=9.5, confidence=.95)
+    assert repeatability([3., 5.]) == pytest.approx((2, 4., np.sqrt(2), 1.))
+    options = dict(confidence=.95, resamples=200, seed=524)
+    a, b = 2**53, 2**53+1
+    # Repeated observations of each root stay together in each draw.
+    interval = cluster_mean_interval([0., 1., 1., 0.], weights=[1]*4, independent_ids=[a, a, b, b], **options)
+    assert interval == (.5, .5)
+    with pytest.raises(ValueError, match="独立组"):
+        cluster_mean_interval([0., 1.], weights=[1, 1], independent_ids=[a, a], **options)
+    assert refinement([4, 2], [1.2, 1.4]).observed_order is None
+    assert refinement([4, 2, 1], [1., 2., 1.5]).observed_order is None
+    assert refinement([4, 2, 1], [16., 4., 1.]).observed_order == pytest.approx(2)
+
+
+def test_hit_train_is_not_a_histogram_or_measured_resolution():
+    from msdesign.analysis.peaks import half_height, pulse_train, time_width_budget_s
+    t = np.arange(10.)
+    pulses = dict(hit_times_s=[2., 2., 6.], amplitudes=[1., 2., 2.], lag_s=[0, 1, 2], response=[0, 1, 0])
+    signal = pulse_train(t, **pulses)
+    assert signal.tolist() == [0, 0, 0, 3, 0, 0, 0, 2, 0, 0]
+    with pytest.raises(ValueError, match="多峰"):
+        half_height(t, signal, background=0)
+    assert half_height(t[:6], signal[:6], background=0).fwhm == 1.
+    assert time_width_budget_s(effective_time_s=20e-6, minimum_resolution=1e4) == pytest.approx(1e-9)
+    with pytest.raises(ValueError):
+        pulse_train(t, **dict(pulses, lag_s=[-1, 0, 1]))

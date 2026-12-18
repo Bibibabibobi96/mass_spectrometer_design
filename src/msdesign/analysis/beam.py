@@ -5,7 +5,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason
+from ..physics.quantities import immutable, real64
+from ..tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason, boundary_key
+from .acceptance import Outcomes
 from .population import EventTotals, Tally, event_totals, tally
 
 
@@ -45,17 +47,65 @@ def transmission(source, obs) -> float:
     return fraction
 
 
+def arrival_outcomes(obs) -> Outcomes:
+    """Eventual passage of a selected plane. Preserve gaps and known unfinished flights."""
+    obs.event_scope()
+    seen = np.zeros(len(obs.ends), dtype=bool)
+    seen[obs.parent_rows] = True
+    passed, failed, pending, missing = [], [], [], []
+    for hit, end in zip(seen, obs.ends, strict=True):
+        if not end.complete:
+            group = missing
+        elif hit:
+            group = passed
+        elif end.loss is not None:
+            group = failed
+        elif end.reason in (StopReason.DURATION, StopReason.PLANE):
+            group = pending
+        else:
+            group = missing
+        group.append(end.particle_id)
+    return Outcomes(source=obs.source, passed_ids=passed, failed_ids=failed,
+                    pending_ids=pending, missing_ids=missing)
+
+
+def contact_outcomes(obs, *, target):
+    """Was the terminating contact on this body? No inference of absorption or a detector signal."""
+    target = boundary_key(target)
+    passed, failed, pending, missing = [], [], [], []
+    for end in obs.ends:
+        event = end.boundary
+        if not end.complete:
+            group = missing
+        elif end.reason is StopReason.CONTACT and event is not None and event.target is not None:
+            group = passed if event.target == target else failed
+        elif end.reason in (StopReason.DURATION, StopReason.PLANE):
+            group = pending
+        elif end.loss is Loss.APERTURE:
+            group = failed
+        else:
+            group = missing
+        group.append(end.particle_id)
+    return Outcomes(source=obs.source, passed_ids=passed, failed_ids=failed,
+                    pending_ids=pending, missing_ids=missing)
+
+
 def final_transmission(source, obs) -> float:
-    """Weighted eventual arrival fraction when every positive-weight outcome is known."""
-    fraction = transmission(source, obs)
-    # A stop at another plane, domain exit or contact alone cannot rule out arrival.
-    unresolved = source.weight > 0
-    unresolved[obs.parent_rows] = False
-    for i in np.flatnonzero(unresolved):
-        if obs.ends[i].loss is None:
-            raise ValueError(f"最终传输率不可计算：仍有粒子结局未知，例如 ID {source.particle_id[i]} "
-                             f"未见目标事件，终止标记为 {obs.ends[i].reason.value}")
-    return fraction
+    """Weighted eventual passage only when every positive-weight outcome is known."""
+    obs.require_recorded_window()
+    obs.source.require_same_births(source)
+    result = arrival_outcomes(obs)
+    totals = result.totals()
+    if not totals.population.weight:
+        raise ValueError("传输率不可计算：母群为空或总权重为零")
+    for group in (result.pending_ids, result.missing_ids):
+        rows = source.rows_for(group, coverage="events")
+        unresolved = rows[source.weight[rows] > 0]
+        if len(unresolved):
+            end = obs.ends[unresolved[0]]
+            raise ValueError(f"最终传输率不可计算：仍有粒子结局未知，例如 ID {end.particle_id} "
+                             f"未见目标事件，终止标记为 {end.reason.value}")
+    return totals.passed.weight_ratio_to(totals.population)
 
 
 class Stage(NamedTuple):
@@ -65,6 +115,7 @@ class Stage(NamedTuple):
     population: Tally
     entered: Tally
     arrived: Tally
+    not_arrived_ids: tuple[int, ...]
 
     @property
     def cumulative_fraction(self):
@@ -75,14 +126,11 @@ class Stage(NamedTuple):
         return self.arrived.weight_ratio_to(self.entered)
 
 
-def ordered_arrivals(source, observation, selections) -> tuple[Stage, ...]:
-    """Successive, nested crossings of one continuous flight. No joining of independent runs."""
+def _path(source, observation, selections):
+    """Stream ordered rows. Reject downstream-only IDs even for same-time surfaces."""
     observation.require_recorded_window()
     observation.source.require_same_births(source)
-    source.require_population()
-    population = entered = tally(source.weight)
     last = source.time_s
-    stages = []
     seen = set()
     for selection in selections:
         selected = observation.select(**selection)
@@ -94,10 +142,48 @@ def ordered_arrivals(source, observation, selections) -> tuple[Stage, ...]:
         rows = selected.parent_rows
         if not np.all(selected.time_s >= last[rows]):
             raise ValueError("缺少上游事件或时序反向")
-        last = np.full_like(last, np.nan)
-        last[rows] = selected.time_s
-        arrived = tally(source.weight[rows])
-        stages.append(Stage(*key, population, entered, arrived))
+        current = np.full_like(last, np.nan)
+        current[rows] = selected.time_s
+        yield key, selected, last, current
+        last = current
+    if not seen:
+        raise ValueError("须指定至少一次穿面")
+
+
+def ordered_arrivals(source, observation, selections) -> tuple[Stage, ...]:
+    """First unobserved stage is not a physical cause of loss."""
+    source.require_population()
+    population = entered = tally(source.weight)
+    stages = []
+    for key, selected, last, current in _path(source, observation, selections):
+        arrived = tally(source.weight[selected.parent_rows])
+        missed = source.particle_id[np.isfinite(last) & np.isnan(current)]
+        stages.append(Stage(*key, population, entered, arrived, tuple(missed.tolist())))
         entered = arrived
     return tuple(stages)
+
+
+class SegmentTimes(NamedTuple):
+    particle_ids: np.ndarray
+    weights: np.ndarray
+    endpoints: tuple
+    duration_s: np.ndarray
+
+
+def segment_times(observation, selections, *, origin_s):
+    """Only final arrivals, one row per ID. Origin is an explicit common clock or 'birth'."""
+    source = observation.source
+    source.require_population()
+    origin = (source.time_s if isinstance(origin_s, str) and origin_s == "birth"
+              else np.full_like(source.time_s, real64(origin_s)))
+    endpoints, times = [], [origin]
+    for key, _, _, current in _path(source, observation, selections):
+        endpoints.append(key)
+        times.append(current)
+    rows = np.flatnonzero(np.isfinite(times[-1]))
+    intervals = np.diff(np.column_stack([t[rows] for t in times]), axis=1)
+    if np.any(intervals < 0):
+        raise ValueError("分段起点早于指定时钟零点")
+    return SegmentTimes(immutable(source.particle_id[rows]), immutable(source.weight[rows]),
+                        tuple(endpoints), immutable(intervals))
 

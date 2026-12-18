@@ -4,11 +4,11 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import immutable
+from ..physics.quantities import array64, immutable, vector
 from .population import Tally, tally
 
 
-class ArrivalPairs(NamedTuple):
+class Membership(NamedTuple):
     population: Tally
     left: Tally
     right: Tally
@@ -19,11 +19,41 @@ class ArrivalPairs(NamedTuple):
     weights: np.ndarray
     left_rows: np.ndarray
     right_rows: np.ndarray
+
+    def difference(self, left, right):
+        """Right minus left for common IDs. Values follow each selection's own order."""
+        a, b = array64(left), array64(right)
+        if (not a.ndim or not b.ndim or a.shape[1:] != b.shape[1:]
+                or len(a) != self.left.count or len(b) != self.right.count):
+            raise ValueError("差值须逐行对应左右两组的入选粒子")
+        return b[self.right_rows] - a[self.left_rows]
+
+
+def compare_members(source, *, left_ids, right_ids) -> Membership:
+    """Two verified subsets of one release. Keep all four disjoint sets, including zero weights."""
+    ids, w = source.particle_id, source.weight
+
+    def index(selected):
+        rows = source.rows_for(selected, coverage="subset")
+        result = np.full(len(ids), -1, dtype=np.intp)
+        result[rows] = np.arange(len(rows))
+        return result
+
+    a, b = index(left_ids), index(right_ids)
+    left, right = a >= 0, b >= 0
+    common = left & right
+    return Membership(tally(w), tally(w[left]), tally(w[right]),
+                      immutable(ids[left & ~right]), immutable(ids[right & ~left]),
+                      immutable(ids[~left & ~right]), immutable(ids[common]), immutable(w[common]),
+                      immutable(a[common]), immutable(b[common]))
+
+
+class ArrivalPairs(NamedTuple):
+    members: Membership
     delta_time_s: np.ndarray
 
     def require_all(self):
-        """For a reference check, even a missing zero-weight birth matters."""
-        if len(self.common_ids) != self.population.count or not self.population.count:
+        if not self.members.population.count or len(self.members.common_ids) != self.members.population.count:
             raise ValueError("逐粒子对照要求两组每个母粒子恰有一个事件")
         return self
 
@@ -35,30 +65,16 @@ def paired_arrivals(left, right) -> ArrivalPairs:
     if left.event_scope() != right.event_scope():
         raise ValueError("配对要求相同的有效面、方向和过面序号")
     source = left.source
-    ids, w = source.particle_id, source.weight
+    ids = source.particle_id
     if len(ids) != len(right.source.particle_id):
         raise ValueError("配对要求完整的同一母群")
     same_order = source is right.source or np.array_equal(ids, right.source.particle_id)
     source.require_same_births(right.source if same_order else right.source.batch(ids))
-
-    def indices(obs):
+    for obs in (left, right):
         if obs.selected_crossing is None and np.any(obs.crossing > 1):
             raise ValueError("存在重复穿面，须先选定同一过面序号")
-        rows = obs.parent_rows
-        if obs is right and not same_order:
-            rows = source.rows_for(obs.particle_id, coverage="subset")
-        index = np.full(len(ids), -1, dtype=np.intp)
-        index[rows] = np.arange(len(rows))
-        return index
-
-    a, b = indices(left), indices(right)
-    hit_a, hit_b = a >= 0, b >= 0
-    common = hit_a & hit_b
-    i, j = a[common], b[common]
-    return ArrivalPairs(tally(w), tally(w[hit_a]), tally(w[hit_b]),
-                        immutable(ids[hit_a & ~hit_b]), immutable(ids[hit_b & ~hit_a]),
-                        immutable(ids[~hit_a & ~hit_b]), immutable(ids[common]), immutable(w[common]),
-                        immutable(i), immutable(j), immutable(right.time_s[j] - left.time_s[i]))
+    members = compare_members(source, left_ids=left.particle_id, right_ids=right.particle_id)
+    return ArrivalPairs(members, immutable(members.difference(left.time_s, right.time_s)))
 
 
 def event_sequence(obs):
@@ -68,3 +84,32 @@ def event_sequence(obs):
             for pid, p, d, k in zip(obs.particle_id, obs.plane_index, obs.direction, obs.crossing, strict=True)]
     indices = sorted(range(len(keys)), key=lambda i: (obs.particle_id[i], obs.time_s[i], keys[i]))
     return indices, [keys[i] for i in indices]
+
+
+class Difference(NamedTuple):
+    endpoint: tuple
+    members: Membership
+    time_ids: np.ndarray
+    position_ids: np.ndarray
+    velocity_ids: np.ndarray
+
+
+def first_difference(left, right, selections, *, time_atol_s, position_atol_m, velocity_atol_m_s):
+    """First observed discrepancy on an ordered path. Never extrapolate between surfaces."""
+    from .beam import _path
+
+    limits = vector((time_atol_s, position_atol_m, velocity_atol_m_s), 3)
+    if min(limits) < 0:
+        raise ValueError("比较公差不得为负")
+    selections = tuple(selections)
+    a, b = (_path(obs.source, obs, selections) for obs in (left, right))
+    for (key, x, _, _), (_, y, _, _) in zip(a, b, strict=True):
+        pair = paired_arrivals(x, y)
+        m = pair.members
+        errors = (abs(pair.delta_time_s),
+                  np.max(abs(m.difference(x.position_m, y.position_m)), axis=1),
+                  np.max(abs(m.difference(x.velocity_m_s, y.velocity_m_s)), axis=1))
+        changed = tuple(immutable(m.common_ids[error > limit]) for error, limit in zip(errors, limits))
+        if m.only_left_ids.size or m.only_right_ids.size or any(g.size for g in changed):
+            return Difference(key, m, *changed)
+    return None

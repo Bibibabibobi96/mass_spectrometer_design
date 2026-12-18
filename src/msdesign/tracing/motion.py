@@ -84,6 +84,13 @@ class SampledTrack:
         points, = self._samples(times, (self.position_m,), "before", max_gap_s)
         return points
 
+    def states_at(self, time_s, *, side, max_gap_s=None):
+        """One lookup for positions and velocities, preserving instantaneous jumps."""
+        times = array64(time_s)
+        if times.ndim != 1 or side not in ("before", "after"):
+            raise ValueError("同刻状态须给一列实验时刻，选作用前或作用后")
+        return tuple(self._samples(times, (self.position_m, self.velocity_m_s), side, max_gap_s))
+
     def continuous_columns(self):
         """For methods that require one uninterrupted, strictly increasing history."""
         if not self.end.complete or len(self.time_s) < 2 or self.has_jumps:

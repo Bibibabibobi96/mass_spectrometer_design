@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..particles.release import named_groups
+from ..particles.release import ids, named_groups
 from ..physics.quantities import array64, immutable, real64
 
 
@@ -64,8 +64,6 @@ class EventTotals(NamedTuple):
 
 def event_totals(source, *, parent_rows):
     """Use birth rows already resolved by the observation or by source.rows_for."""
-    from ..particles.release import ids
-
     source.require_population()
     rows = ids(parent_rows)
     if np.any((rows < 0) | (rows >= len(source.weight))):
@@ -74,6 +72,98 @@ def event_totals(source, *, parent_rows):
     parents = tally(source.weight[unique])
     events = parents if len(unique) == len(rows) else tally(source.weight[rows])
     return EventTotals(tally(source.weight), parents, events)
+
+
+def product_totals(source, descendants, events, *, selected):
+    """Target products per original birth, for cascades with inherited weights."""
+    from ..particles.provenance import primary_keys
+
+    if source.state_kind == "secondary":
+        raise ValueError("产额须从原始入射群体计算")
+    groups = named_groups((source, *descendants))
+    keys, weights = [], []
+    for name, numbers in selected.items():
+        if name not in groups or groups[name].state_kind != "secondary":
+            raise ValueError("须按母群名选择实际产物")
+        group = groups[name]
+        if (group.weight_kind, group.weight_basis) != (source.weight_kind, source.weight_basis):
+            raise ValueError("产物与原始母群的权重依据不一致")
+        rows = group.rows_for(numbers, coverage="subset")
+        keys.extend((name, pid) for pid in group.particle_id[rows])
+        weights.extend(group.weight[rows])
+    roots = primary_keys(groups.values(), events, products=keys)
+    if any(name != source.cohort for name, _ in roots):
+        raise ValueError("所选产物并非均来自指定母群")
+    rows = source.rows_for((pid for _, pid in roots), coverage="events")
+    if not np.array_equal(weights, source.weight[rows]):
+        raise ValueError("产物未继承原始权重，须另行指定计量依据")
+    return event_totals(source, parent_rows=rows)
+
+
+def transported_charge_c(source, *, particle_ids):
+    """Signed charge of a unique selected subset with calibrated particle counts."""
+    source.require_population()
+    if source.weight_kind != "count":
+        raise ValueError("输运电荷量须有实际粒子代表数")
+    rows = source.rows_for(particle_ids, coverage="subset")
+    return real64(tally(source.weight[rows]).weight * source.species.charge_c)
+
+
+def mean_current_a(source, *, particle_ids, duration_s=None):
+    """Contribution in the selected transport direction. Do not divide rates twice."""
+    if source.weight_kind == "rate" and duration_s is None:
+        source.require_population()
+        rows = source.rows_for(particle_ids, coverage="subset")
+        return real64(tally(source.weight[rows]).weight * source.species.charge_c)
+    if source.weight_kind != "count" or duration_s is None or real64(duration_s) <= 0:
+        raise ValueError("电流须给产生率，或给真实代表数和正的统计时长")
+    return real64(transported_charge_c(source, particle_ids=particle_ids) / float(duration_s))
+
+
+class Occupancy(NamedTuple):
+    time_s: np.ndarray
+    particle_ids: np.ndarray
+    inside: np.ndarray
+    counts: np.ndarray
+    weights: np.ndarray
+
+    def ids_at(self, time_s):
+        t = real64(time_s)
+        i = np.searchsorted(self.time_s, t)
+        if i == len(self.time_s) or self.time_s[i] != t or np.isnan(self.counts[i]):
+            raise ValueError("占据时刻未记录或存在缺测")
+        return self.particle_ids[self.inside[i]]
+
+
+def occupancy(snapshots, *, mask):
+    """Count in a region defined by the caller. A missing sample invalidates that instant."""
+    from ..tracing.snapshots import SampleStatus
+
+    snapshots.source.require_population()
+    region = np.asarray(mask)
+    if region.shape != snapshots.status.shape or region.dtype != np.bool_:
+        raise ValueError("占据区域须为每个样本提供布尔判定")
+    inside = (snapshots.status == SampleStatus.PRESENT) & region
+    counts = inside.sum(axis=1)
+    w = snapshots.source.weight[snapshots.parent_rows]
+    # Keep ties invariant under a permutation of the columns.
+    weights = (counts*w[0] if len(w) and np.all(w == w[0])
+               else np.array([fsum(w[row]) for row in inside]))
+    missing = np.any(snapshots.status == SampleStatus.MISSING, axis=1)
+    if missing.any():
+        counts = np.where(missing, np.nan, counts)
+        weights[missing] = np.nan
+    return Occupancy(snapshots.time_s, snapshots.particle_ids, immutable(inside.view(np.uint8)).view(bool),
+                     immutable(counts), immutable(weights))
+
+
+def bin_indices(x, edges):
+    """Array inputs. Left closed except for the inclusive final right endpoint."""
+    if edges.ndim != 1 or len(edges) < 2 or np.any(edges[1:] <= edges[:-1]):
+        raise ValueError("须明确给出严格递增的分箱边界")
+    if x.min() < edges[0] or x.max() > edges[-1]:
+        raise ValueError("分箱未覆盖全部给定样本")
+    return np.searchsorted(edges[1:-1], x, side="right")
 
 
 class Moments(NamedTuple):
@@ -86,9 +176,19 @@ class Moments(NamedTuple):
     def sigma(self):
         return np.sqrt(self.covariance.diagonal())
 
+    @property
+    def rms(self):
+        """About the supplied origin, including the displacement of the mean."""
+        return np.hypot(self.mean, self.sigma)
+
 
 def moments(values, *, weights):
     """Population moments. Rows are samples, columns are observables, even for one column."""
+    return _centered_moments(values, weights)[0]
+
+
+def _centered_moments(values, weights):
+    """Retain the weighted deviations for rank/area before rounding the absolute mean."""
     x, w = array64(values), array64(weights)
     sample = tally(w)
     if x.ndim == 1:
@@ -107,7 +207,7 @@ def moments(values, *, weights):
         delta -= center
         delta *= np.sqrt(p)[:, None]
         covariance = delta.T @ delta
-        return Moments(sample, 1. / float(p @ p), immutable(offset + center), immutable(covariance))
+        return Moments(sample, 1. / float(p @ p), immutable(offset + center), immutable(covariance)), delta
 
 
 def weighted_quantiles(values, *, weights, probabilities):

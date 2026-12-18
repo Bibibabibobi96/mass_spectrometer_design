@@ -8,7 +8,7 @@ from ..particles.release import ParticleRelease
 from ..tracing.collisions import CollisionHistory
 from ..tracing.motion import PrefixCheck
 from ..tracing.observations import Observation
-from ..tracing.snapshots import PositionSnapshots
+from ..tracing.snapshots import Snapshots
 from ..tracing.terminal import State
 
 
@@ -39,7 +39,7 @@ class ReplayPass:
     basis: ReplayBasis
     controls: tuple[Control, ...]
     prefix: tuple[tuple[int, State], ...]
-    snapshots: PositionSnapshots | None = None
+    snapshots: Snapshots | None = None
     observation: Observation | None = None
     collisions: CollisionHistory | None = None
 

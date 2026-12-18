@@ -11,7 +11,7 @@ from msdesign.compute.replay import ReplayPass, ReplayBasis
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.physics.quantities import integer
-from msdesign.tracing.snapshots import PositionSnapshots
+from msdesign.tracing.snapshots import Snapshots
 from msdesign.tracing.terminal import State, StopReason, TrackEnd
 
 
@@ -29,6 +29,7 @@ def automatic(source, trace, *, basis, candidate_times_s, window_s, in_capture_r
     result = {"source_count": len(source.particle_id), "trigger_s": replay.trigger_s,
               "available_s": replay.control.trigger.available_s if replay.control else None,
               "candidate_times_s": replay.candidate_times_s.tolist(), "window_s": replay.window_s,
+              "selected_ids": replay.selected_ids.tolist(),
               "occupancy_count": replay.occupancy_count.tolist(),
               "occupancy_weight": replay.occupancy_weight.tolist(), "interfaces": None}
     if replay.trigger_s is not None and path:
@@ -37,7 +38,8 @@ def automatic(source, trace, *, basis, candidate_times_s, window_s, in_capture_r
         stages = ordered_arrivals(source, replay.observation, path)
         result["interfaces"] = [dict(plane=s.plane, direction=s.direction, crossing=s.crossing,
                                      population=s.population._asdict(), entered=s.entered._asdict(),
-                                     arrived=s.arrived._asdict(), cumulative_fraction=s.cumulative_fraction,
+                                     arrived=s.arrived._asdict(), not_arrived_ids=s.not_arrived_ids,
+                                     cumulative_fraction=s.cumulative_fraction,
                                      conditional_fraction=s.conditional_fraction) for s in stages]
     return result
 
@@ -72,7 +74,7 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
     def trace(release, *, controls):
         if release is not source:
             raise RuntimeError("正式追踪替换了原始释放")
-        grid = PositionSnapshots(release, times, release.particle_id, restored, ends)
+        grid = Snapshots(release, times, release.particle_id, restored, ends)
         return ReplayPass(release, basis, controls, prefix, snapshots=grid)
 
     result = automatic(source, trace, basis=basis, candidate_times_s=times, window_s=window_s,

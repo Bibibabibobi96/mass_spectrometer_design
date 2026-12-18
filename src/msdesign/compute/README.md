@@ -18,7 +18,7 @@
 2. `first = trace(source, controls=())` 返回 `ReplayPass`。记录实际使用的出生、条件、已落实控制、共同状态 `prefix`，按需交付 `snapshots`、`observation` 及逐粒子停止证据。读取已有结果时先核对这些事实。改变判据或缩小窗口且观测充足可以重选，缺时刻、改相位、换随机流或场覆盖不能直接重用。下游改动也要先确认共同运动条件。
 3. `second = replay(trace, first, control, basis=basis, check=check)` 从同一原始母群执行独立追踪。一次选择能推导的多个动作一次给全。B 依赖 A 之后的运动时，以第二次的观测选 B，再将 `second` 传给同一函数，第三次从原出生执行 A+B。两次生效之间也需有约定的共同运动采样。不得截取被选中的粒子、从中途状态续接或把不同飞行的观测拼起来。后一个控制会反过来影响前一个决定时改作联合求解。实时群体反馈未实现。
 
-[capture_replay](ion_processor.py) 是 IP 的组合入口。传入 `preflight` 可复用同条件、无控制的完整预飞。返回的 `CaptureReplay` 保留母群、候选时刻、窗口、逐时刻人数与权重、控制及正式观测。无触发时控制和正式观测均为空，不启动正式追踪。
+[capture_replay](ion_processor.py) 是 IP 的组合入口。传入 `preflight` 可复用同条件、无控制的完整预飞。返回的 `CaptureReplay` 保留母群、候选时刻、窗口、逐时刻人数与权重、入选 ID（`selected_ids`）、控制及正式观测。重放仍使用全部出生。无触发时入选 ID 为空，控制和正式观测均为空，不启动正式追踪。
 
 ## 从工作点继续
 

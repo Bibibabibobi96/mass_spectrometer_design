@@ -236,3 +236,31 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
     assert slope(-birth_axis) == pytest.approx(-.001)
     with pytest.raises(ValueError, match="出生轴"):
         slope([0, 0, 1])
+
+
+def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
+    from msdesign.analysis.beam import contact_outcomes
+    from msdesign.components.multi_reflection_tof.detector import detector_outcomes
+    from msdesign.particles.release import ParticleRelease
+    from msdesign.tracing.observations import Observation
+    from msdesign.tracing.terminal import BoundaryEvent
+
+    source = ParticleRelease(ion(100, 1), [1, 2, 3, 4], [1]*4, [0]*4, np.zeros((4, 3)), np.zeros((4, 3)))
+    plane = ObservationPlane.axial("entrance", 0., "mr", radius_m=.002)
+    target = ("mr", "sensor")
+
+    def contact(pid, body):
+        hit = None if body is None else BoundaryEvent(4., "electrode", "selection", body)
+        return TrackEnd.at_state(pid, StopReason.CONTACT, 4., [0, 0, -.001], [0, 0, -1], boundary=hit)
+
+    ends = [contact(1, target), contact(2, ("other", "sensor")), contact(3, None), contact(4, target)]
+    rows = [(pid, 1., plane.center_m, [0, 0, -1], 0, -1, 1) for pid in source.particle_id]
+    rows.extend([(4, 2., plane.center_m, [0, 0, 1], 0, 1, 1), (4, 3., plane.center_m, [0, 0, -1], 0, -1, 2)])
+    obs = Observation.from_crossings(source, (plane,), rows, ends, method="test")
+    assert contact_outcomes(obs, target=target).passed_ids.tolist() == [1, 4]
+    opts = dict(plane=plane, target=target, offset_m=.001, depth_atol_m=1e-8, gate_s=(3., 4.))
+    detected = detector_outcomes(obs, crossing=1, **opts)
+    assert detected.passed_ids.tolist() == [1] and detected.missing_ids.tolist() == [3]
+    assert set(detected.failed_ids) == {2, 4}
+    assert detector_outcomes(obs, crossing=2, **opts).passed_ids.tolist() == [4]
+    assert not detector_outcomes(obs, crossing=1, **dict(opts, gate_s=(0., 3.))).passed_ids.size

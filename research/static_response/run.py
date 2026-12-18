@@ -52,7 +52,7 @@ def _against_reference(source, observation, path, voltage, duration_s=DURATION_S
         obs = observation.select(plane=plane, direction=1)
         expected = reference.observation.select(plane=plane, direction=1)
         pairs = paired_arrivals(expected, obs).require_all()
-        delta_v = obs.velocity_m_s[pairs.right_rows] - expected.velocity_m_s[pairs.left_rows]
+        delta_v = pairs.members.difference(expected.velocity_m_s, obs.velocity_m_s)
         # 2 ns 步上恒加速线性内插的事件误差上限远低于 1 ns。
         np.testing.assert_allclose(pairs.delta_time_s, 0., atol=1e-9, rtol=0)
         np.testing.assert_allclose(delta_v, 0., atol=5., rtol=0)

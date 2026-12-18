@@ -72,7 +72,7 @@ counts = run.collisions.counts
 
 [State](terminal.py) 绑定实验时刻、位置与速度。解析段 `Segment.state(t)` 只接受段内时刻。转向取 `turn.state` 和所在段号 `turn.zone`。[SampledTrack](motion.py) 保存一个粒子的只读时间列、两组 N×3 状态列和 `end`。同一时刻只允许同位置、不同速度的一对作用前后状态。此时查询须指定 `side="before"` 或 `"after"`。一般查询默认只取实测点，只有明确给出正的 `max_gap_s` 且记录完整时才在线性区间内插值。越界、超间隔或无法插值返回 `None`。只查位置时用 `positions_at` 批量取值，瞬时作用两侧位置相同，无需指定先后。需要连续轨迹的算法用 `continuous_columns()` 拒绝跳变与缺测。
 
-[PositionSnapshots](snapshots.py) 的位置形状为「共同实验时刻 × 母粒子 × 3」。时刻严格递增，粒子列按 ID 完整对应，允许换序。已有位置可直接构造，已有同序采样轨迹用 `from_tracks` 按需查询。取不到位置填三个 NaN，按以下顺序解释 `status`。
+[Snapshots](snapshots.py) 的位置形状为「共同实验时刻 × 母粒子 × 3」。时刻严格递增，粒子列按 ID 完整对应，允许换序。已有位置可直接构造，已有同序采样轨迹用 `from_tracks` 按需查询。仅需位置时不取速度。需要速度时给 `from_tracks` 传 `velocity_side="before"` 或 `"after"`，位置和速度共用一次查询，不跨作用插值。直接提供 `velocity_m_s` 时要求与位置逐项对应，原生记录不区分作用两侧时标为 `"recorded"`，不能据此认定入射或出射状态。取不到位置填三个 NaN，按以下顺序解释 `status`。
 
 | 证据 | 状态 |
 |---|---|
@@ -89,13 +89,13 @@ from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.crossings import observe_tracks
 from msdesign.tracing.motion import SampledTrack
-from msdesign.tracing.snapshots import PositionSnapshots
+from msdesign.tracing.snapshots import Snapshots
 from msdesign.tracing.terminal import StopReason, TrackEnd
 
 beam = ParticleRelease(ion(100, 1), [17], [1], [0.], [[0, 0, 0]], [[0, 0, 1000]])
 end = TrackEnd(17, StopReason.DURATION, complete=True, stop_s=2e-6)
 track = SampledTrack([0., 2e-6], [[0, 0, 0], [0, 0, .002]], [[0, 0, 1000]] * 2, end)
-grid = PositionSnapshots.from_tracks(beam, [track], [1e-6], max_gap_s=2e-6)
+grid = Snapshots.from_tracks(beam, [track], [1e-6], max_gap_s=2e-6)
 plane = ObservationPlane.axial("probe", .001)
 obs = observe_tracks(beam, [track], [plane], method="linear")
 assert grid.position_m[0, 0, 2] == obs.position_m[0, 2] == .001

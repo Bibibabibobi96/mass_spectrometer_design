@@ -4,9 +4,11 @@ from math import isfinite
 
 import numpy as np
 
+from ...analysis.acceptance import Outcomes
+from ...analysis.beam import contact_outcomes
 from ...fields.timing import Action, Control, Timing, Trigger
 from ...geometry.placement import unit_vector
-from ...physics.quantities import real64
+from ...physics.quantities import integer, real64, vector
 from ...tracing.crossings import sampled_crossings
 from ...tracing.terminal import State, StopReason
 
@@ -37,6 +39,49 @@ class DetectorMeasurement:
     status: str
 
 
+def _on_face(end, plane, offset_m, tolerance_m):
+    return (end.last is not None and end.last.time_s == end.stop_s
+            and plane.in_aperture(end.last.position_m)
+            and abs(plane.signed_distance_m(end.last.position_m)+offset_m) <= tolerance_m)
+
+
+def detector_outcomes(observation, *, plane, crossing, target, offset_m, depth_atol_m, gate_s):
+    """An inward return followed by a resolved contact on the active face during a closed gate."""
+    if observation.selected_crossing is not None or set(observation.directions) != {-1, 1}:
+        raise ValueError("返回分支判定需要双向完整的原始观测")
+    observation.require_recorded_window()
+    inward = observation.select(plane=plane, direction=-1, crossing=integer(crossing))
+    face, _, _ = inward.event_scope()
+    offset, tolerance = real64(offset_m), real64(depth_atol_m)
+    start, stop = vector(gate_s, 2)
+    if (face.radius_m is None and face.half_widths_m is None or min(tolerance, offset) < 0
+            or stop < start):
+        raise ValueError("须指定有限入射孔径、有效深度、公差和检测时间窗")
+    contact = contact_outcomes(observation, target=target)
+    last = np.full(len(observation.ends), -np.inf)
+    on_plane = observation.plane_index == inward.selected_plane
+    np.maximum.at(last, observation.parent_rows[on_plane], observation.time_s[on_plane])
+    times = np.full_like(last, np.nan)
+    times[inward.parent_rows] = inward.time_s
+    passed, failed, missing = [], contact.failed_ids.tolist(), contact.missing_ids.tolist()
+    for i in observation.source.rows_for(contact.passed_ids, coverage="subset"):
+        end = observation.ends[i]
+        if times[i] != last[i] or not start <= end.stop_s <= stop:
+            group = failed
+        elif end.last is None or end.last.time_s != end.stop_s:
+            group = missing
+        else:
+            group = passed if _on_face(end, face, offset, tolerance) else failed
+        group.append(end.particle_id)
+    pending = []
+    for i in observation.source.rows_for(contact.pending_ids, coverage="subset"):
+        end = observation.ends[i]
+        group = failed if end.stop_s is not None and end.stop_s > stop else pending
+        group.append(end.particle_id)
+    return Outcomes(source=observation.source, passed_ids=passed, failed_ids=failed,
+                    missing_ids=missing, pending_ids=pending)
+
+
 def detector_focus(arrivals, *, offset_m, reference_ids,
                    birth_axis, maximum_abs_slope_s_m: float | None = None):
     """Fit TOF against birth coordinate for the declared symmetric triplet.
@@ -60,9 +105,7 @@ def detector_focus(arrivals, *, offset_m, reference_ids,
         event = found[0]
         end = arrivals.ends[row]
         if (direction != -1 or end.reason is not StopReason.CONTACT
-                or end.last is None or end.last.time_s != end.stop_s or end.last.time_s < arrivals.time_s[event]
-                or not plane.in_aperture(end.last.position_m)
-                or abs(plane.signed_distance_m(end.last.position_m)+offset_m) >= 1e-8):
+                or not _on_face(end, plane, offset_m, 1e-8) or end.last.time_s < arrivals.time_s[event]):
             raise ValueError("探测器入射与同一试次的实体接触终态不符")
         events.append(event)
     axis = unit_vector(birth_axis)

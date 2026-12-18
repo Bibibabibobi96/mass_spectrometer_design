@@ -6,6 +6,8 @@ import json
 import numpy as np
 from msdesign.analysis.beam import arrival_totals
 from msdesign.analysis.population import moments
+from msdesign.analysis.uncertainty import error_budget
+from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof.instrument import pulse_intervals
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import Instrument, arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import Reflectron
@@ -102,10 +104,11 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
               from_pulse_s=float(sigma[1]), world_xyz_m=sigma[2:].tolist()))
         print("sample ranges (s)", dict(from_birth=float(np.ptp(birth_tof)),
                                          from_pulse=float(np.ptp(pulse_tof))))
-    for event_plane, event_direction in ((("oa", "exit_grid"), 1), (("tof", "mirror_entrance"), 1),
-                                         (("tof", "mirror_entrance"), -1), (("tof", "detector"), -1)):
-        events = result.observation.select(plane=event_plane, direction=event_direction, crossing=1)
-        print(event_plane, event_direction, list(zip(events.particle_id.tolist(), events.time_s.tolist(), strict=True)))
+    if arrival.event_scope()[0].key == ("tof", "detector") and (direction, crossing) == (-1, 1):
+        intervals = pulse_intervals(result.observation, pulse_start_s=pulse.start_s)
+        if totals.parents.weight:
+            budget = error_budget(intervals.duration_s, weights=intervals.weights, coefficients=[1]*4)
+            print("pulse to detector, matched intervals", intervals.endpoints, budget)
     print("turning points (ID, time in s, z in m, zone)",
           [(turn.particle_id, turn.state.time_s, turn.state.position_m[2], turn.zone) for turn in result.turns])
     if delta_z_m is not None:

@@ -166,6 +166,10 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     assert a["work"] != b["work"]
     assert a["population"] == (2, 4.) and a["arrivals"] == (1, 1.)
     assert a["transmission"] == b["transmission"] == .25
+    first = a["observation"].select(plane=a["observation"].planes[0], direction=1, crossing=1)
+    beam, phase = rf.exit_statistics(first, placement=Placement(translation_m=(.015, .015, 0.)),
+                                     rf=RFDrive(70., 1.1e6), min_axial_speed_m_s=.1)
+    assert beam.statistics.sample == a["arrivals"] and phase.resultant == pytest.approx(1.)
 
     scan = dc.run_case(run, seed, executable=tmp_path/"offline.exe", voltages_v=iter((30., 60., 30.)), planes=iter(dc.PLANES), fresh_a=True)
     assert scan["observations"][0] is scan["observations"][2]

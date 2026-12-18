@@ -21,6 +21,7 @@ class CaptureReplay:
     control: Control | None
     occupancy_count: np.ndarray
     occupancy_weight: np.ndarray
+    selected_ids: np.ndarray
     observation: Observation | None
 
     @property
@@ -49,9 +50,11 @@ def capture_replay(source, trace, *, basis: ReplayBasis, instance, candidate_tim
     if preflight.snapshots is None:
         raise ValueError("缺少预飞采样")
     grid = preflight.snapshots.at_times(times)
-    control, count, weight = capture_control(
+    control, region = capture_control(
         grid, window_s=window, capture_mask=in_capture_region(grid.position_m), instance=instance)
     observation = None
+    selected = source.particle_id[:0]
     if control is not None:
+        selected = region.ids_at(control.trigger.observed_s)
         observation = replay(trace, preflight, control, basis=basis, check=check).observation
-    return CaptureReplay(source, times, window, control, immutable(count), immutable(weight), observation)
+    return CaptureReplay(source, times, window, control, region.counts, region.weights, immutable(selected), observation)

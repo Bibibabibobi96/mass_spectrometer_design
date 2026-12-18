@@ -1,4 +1,4 @@
-"""Positions at shared experiment times, including particles without a measured point."""
+"""Positions and optional velocities at shared experiment times, including particles without a measured point."""
 
 from dataclasses import dataclass, field
 from enum import IntEnum
@@ -19,7 +19,7 @@ class SampleStatus(IntEnum):
 
 
 @dataclass(frozen=True, eq=False)
-class PositionSnapshots:
+class Snapshots:
     """One position per candidate time and ID. Ends, when supplied, follow the source."""
 
     source: ParticleRelease
@@ -27,6 +27,8 @@ class PositionSnapshots:
     particle_ids: np.ndarray
     position_m: np.ndarray
     ends: tuple[TrackEnd, ...] | None = None
+    velocity_m_s: np.ndarray | None = field(default=None, kw_only=True)
+    velocity_side: str | None = field(default=None, kw_only=True)
     status: np.ndarray = field(init=False, repr=False)
     parent_rows: np.ndarray = field(init=False, repr=False)
 
@@ -41,6 +43,14 @@ class PositionSnapshots:
         present = np.isfinite(p).all(axis=2)
         if np.any(~present & ~np.isnan(p).all(axis=2)):
             raise ValueError("未取得位置时须保留完整 NaN 三元组")
+        if self.velocity_m_s is not None:
+            v = array64(self.velocity_m_s, allow_missing=True)
+            if (self.velocity_side not in ("before", "after", "recorded") or v.shape != p.shape
+                    or not np.array_equal(np.isnan(v), np.isnan(p))):
+                raise ValueError("同刻速度须注明取侧，并与位置逐粒子、逐时刻对应")
+            object.__setattr__(self, "velocity_m_s", immutable(v))
+        elif self.velocity_side is not None:
+            raise ValueError("未提供速度")
         status = np.full(present.shape, SampleStatus.MISSING, dtype=np.uint8)
         status[t[:, None] < self.source.time_s[rows]] = SampleStatus.NOT_BORN
         if self.ends is not None:
@@ -74,10 +84,12 @@ class PositionSnapshots:
         rows = np.searchsorted(self.time_s, times)
         if rows[-1] >= len(self.time_s) or not np.array_equal(self.time_s[rows], times):
             raise ValueError("预飞采样未覆盖指定的完整候选时刻")
-        return PositionSnapshots(self.source, times, self.particle_ids, self.position_m[rows], self.ends)
+        velocity = None if self.velocity_m_s is None else self.velocity_m_s[rows]
+        return Snapshots(self.source, times, self.particle_ids, self.position_m[rows], self.ends,
+                         velocity_m_s=velocity, velocity_side=self.velocity_side)
 
     @classmethod
-    def from_tracks(cls, source, tracks, time_s, *, max_gap_s=None):
+    def from_tracks(cls, source, tracks, time_s, *, max_gap_s=None, velocity_side=None):
         """Query only the requested instants. Never substitute a particle's last point."""
         tracks = checked_tracks(source, tracks)
         ends = tuple(track.end for track in tracks)
@@ -85,6 +97,12 @@ class PositionSnapshots:
         if times.ndim != 1:
             raise ValueError("快照须使用一列实验时刻")
         points = np.empty((len(times), len(tracks), 3))
+        velocity = None if velocity_side is None else np.empty_like(points)
         for column, track in enumerate(tracks):
-            points[:, column] = track.positions_at(times, max_gap_s=max_gap_s)
-        return cls(source, times, source.particle_id, points, ends)
+            if velocity is None:
+                points[:, column] = track.positions_at(times, max_gap_s=max_gap_s)
+            else:
+                points[:, column], velocity[:, column] = track.states_at(
+                    times, side=velocity_side, max_gap_s=max_gap_s)
+        return cls(source, times, source.particle_id, points, ends,
+                   velocity_m_s=velocity, velocity_side=velocity_side)

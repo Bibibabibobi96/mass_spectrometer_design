@@ -1,12 +1,11 @@
 """Optional Parquet snapshots. Ordinary generation and tracing never call this codec."""
 
 from dataclasses import asdict, fields
-import json
-from pathlib import Path
 
 from ...particles.provenance import Production, Resampling, validate_production
 from ...particles.release import ParticleRelease, named_groups
 from ...physics.species import Species
+from .tables import read_particle_table, write_particle_table
 
 
 def units(release):
@@ -23,24 +22,6 @@ def birth_columns(pa, source):
                 velocity_m_s=vector(source.velocity_m_s))
 
 
-def _write(path, table, kind, **metadata):
-    import pyarrow.parquet as pq
-
-    header = dict(kind=kind, version=1, clock="experiment", **metadata)
-    with Path(path).open("xb") as f:
-        pq.write_table(table.replace_schema_metadata({b"msdesign": json.dumps(header).encode()}), f)
-
-
-def _read(path, kind):
-    import pyarrow.parquet as pq
-
-    table = pq.ParquetFile(path).read()
-    m = json.loads((table.schema.metadata or {}).get(b"msdesign", "{}"))
-    if m.get("kind") != kind or m.get("version") != 1 or m.get("clock") != "experiment":
-        raise ValueError("粒子数据的角色、版本或时钟不符")
-    return table, m
-
-
 def write_births(path, source, *, frame, basis):
     """Write one release or the complete sample-to-original mapping for a resampling."""
     import pyarrow as pa
@@ -55,14 +36,14 @@ def write_births(path, source, *, frame, basis):
     cols = birth_columns(pa, source)
     if mapping is not None:
         cols["original_id"] = mapping.original_ids
-    _write(path, pa.table(cols), "births", species=asdict(source.species), release=source.description,
+    write_particle_table(path, pa.table(cols), "births", species=asdict(source.species), release=source.description,
            units=units(source.description), frame=frame, basis=basis, digest=source.birth_digest,
            original=mapping.original.birth_digest if mapping else None)
 
 
 def read_births(path, *, original=None):
     """Return (release or Resampling, frame, basis). Resolve statistical copies explicitly."""
-    table, m = _read(path, "births")
+    table, m = read_particle_table(path, "births")
     cols = {}
     for name in table.column_names:
         column = table[name]
@@ -96,12 +77,12 @@ def write_production(path, releases, events):
     types = (key, pa.string(), pa.float64(), pa.list_(pa.float64(), 3), pa.list_(key), pa.list_(key))
     table = pa.table({f.name: pa.array([getattr(e, f.name) for e in events], type=t)
                       for f, t in zip(fields(Production), types, strict=True)})
-    _write(path, table, "production", bindings=_bindings(releases), units={"time_s": "s", "position_m": "m"})
+    write_particle_table(path, table, "production", bindings=_bindings(releases), units={"time_s": "s", "position_m": "m"})
 
 
 def read_production(path, releases):
     releases = tuple(releases)
-    table, m = _read(path, "production")
+    table, m = read_particle_table(path, "production")
     if m["bindings"] != _bindings(releases) or m["units"] != {"time_s": "s", "position_m": "m"}:
         raise ValueError("产生记录与出生版本或单位不符")
 

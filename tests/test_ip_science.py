@@ -16,7 +16,7 @@ from msdesign.tracing.crossings import observe_tracks
 from msdesign.tracing.observations import Observation
 from msdesign.tracing.motion import PrefixCheck, SampledTrack
 from msdesign.tracing.terminal import Loss, State, StopReason, TrackEnd
-from msdesign.tracing.snapshots import PositionSnapshots, SampleStatus
+from msdesign.tracing.snapshots import Snapshots, SampleStatus
 
 
 def release():
@@ -108,7 +108,7 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
     p = np.full((2, 2, 3), np.nan)
     mask = lambda position: position[..., 0] > 0
     def trigger(order):
-        grid = PositionSnapshots(release(), [0., 1.], order, p)
+        grid = Snapshots(release(), [0., 1.], order, p)
         return occupancy_trigger(grid, window_s=(0, 1), capture_mask=mask(p))
 
     with pytest.raises(ValueError, match="缺测"):
@@ -121,7 +121,7 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
         trigger([11, 23])
     p[:, 0] = np.nan
     p[0, 1] = 0.
-    assert trigger([23, 11])[2].tolist() == [0, 2]
+    assert trigger([23, 11])[1].weights.tolist() == [0, 2]
     for wrong in ([11], [11, 11], [11, 99]):
         with pytest.raises(ValueError):
             trigger(wrong)
@@ -132,11 +132,13 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
     samples = np.zeros((2, 4, 3))
     samples[0, [0, 1, 2], 0] = samples[1, [0, 3], 0] = 1.
     def choose(order):
-        grid = PositionSnapshots(beam, [1., 2.], beam.particle_id[order], samples[:, order])
-        return occupancy_trigger(grid, window_s=(1, 2), capture_mask=mask(grid.position_m))
+        grid = Snapshots(beam, [1., 2.], beam.particle_id[order], samples[:, order])
+        selected, series = occupancy_trigger(grid, window_s=(1, 2), capture_mask=mask(grid.position_m))
+        assert set(series.ids_at(1.)) == {1, 2, 3} and set(series.ids_at(2.)) == {1, 4}
+        return selected, series.weights
 
-    first, _, weights = choose([0, 1, 2, 3])
-    second, _, permuted = choose([0, 1, 3, 2])
+    first, weights = choose([0, 1, 2, 3])
+    second, permuted = choose([0, 1, 3, 2])
     assert first == second == 1.
     np.testing.assert_array_equal(weights, [1e16 + 2, 1e16 + 2])
     np.testing.assert_array_equal(weights, permuted)
@@ -145,7 +147,7 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
         choose([0, 1, 2, 3])
 
 
-def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing():
+def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing(tmp_path):
     source = release()
     def samples(loss):
         first = SampledTrack([0, 1], [[0,0,0], [1,0,0]], [[0,0,0], [1,0,0]],
@@ -154,7 +156,7 @@ def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing():
                               TrackEnd(23, StopReason.DURATION, complete=True, stop_s=4.))
         with pytest.raises(ValueError, match="覆盖出生"):
             observe_tracks(source, (first, second), [ObservationPlane.axial("probe", 1.)], method="linear")
-        return PositionSnapshots.from_tracks(source, (first, second), [0., 1., 2., 2.5, 3., 4.], max_gap_s=1.)
+        return Snapshots.from_tracks(source, (first, second), [0., 1., 2., 2.5, 3., 4.], max_gap_s=1.)
 
     grid = samples(Loss.ABSORBED)
     assert grid.status[0, 1] == SampleStatus.NOT_BORN
@@ -162,8 +164,19 @@ def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing():
     assert grid.status[2, 0] == SampleStatus.LOST
     assert grid.status[-1, 1] == SampleStatus.MISSING
     assert grid.position_m[3, 1, 0] == 1.5
-    trigger, counts, _ = occupancy_trigger(grid, window_s=(2., 3.), capture_mask=grid.position_m[..., 0] > 0)
-    assert trigger == 2.5 and np.isnan(counts[-1])
+    from msdesign.store.codecs.snapshots import read_snapshots, write_snapshots
+    path = tmp_path / "preflight.parquet"
+    binding = dict(frame="ip", basis="preflight:1")
+    write_snapshots(path, grid, **binding)
+    restored = read_snapshots(path, source, ends=grid.ends, quantities="position", **binding)
+    np.testing.assert_array_equal(restored.status, grid.status)
+    np.testing.assert_equal(restored.at_times([2.5]).position_m[0], grid.position_m[3])
+    with pytest.raises(ValueError, match="缺少"):
+        read_snapshots(path, source, ends=grid.ends, quantities="state", **binding)
+    with pytest.raises(ValueError, match="来源"):
+        read_snapshots(path, source, ends=grid.ends, quantities="position", frame="ip", basis="other")
+    trigger, region = occupancy_trigger(grid, window_s=(2., 3.), capture_mask=grid.position_m[..., 0] > 0)
+    assert trigger == 2.5 and np.isnan(region.counts[-1])
     with pytest.raises(ValueError, match="缺测"):
         occupancy_trigger(samples(None), window_s=(2., 3.), capture_mask=grid.position_m[..., 0] > 0)
 
@@ -187,7 +200,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
         if quench_s is not None:
             position[0] += 1.e-6
             prefix[0] = (11, State(1., position, np.zeros(3)))
-        occupancy = PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3)))
+        occupancy = Snapshots(source, [2.], source.particle_id, np.ones((1, 2, 3)))
         return ReplayPass(source, basis, controls, prefix, snapshots=replace(occupancy, ends=stops))
 
     options = dict(basis=basis, candidate_times_s=[2.], window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
@@ -226,7 +239,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
 
     def replay(source, *, controls):
         if not controls:
-            grid = PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3)), stops)
+            grid = Snapshots(source, [2.], source.particle_id, np.ones((1, 2, 3)), stops)
             return ReplayPass(source, basis, controls, prefix, grid)
         plane = ObservationPlane.axial("out", 0.)
         ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True, stop_s=4.) for pid in source.particle_id)
@@ -235,6 +248,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
 
     result = automatic(release(), replay, **(options | {"selections": [dict(plane="out", direction=1)]}))
     stage, = result["interfaces"]
+    assert result["selected_ids"] == [11, 23] and stage["not_arrived_ids"] == (23,)
     assert stage["arrived"] == dict(count=1, weight=2.)
     assert stage["cumulative_fraction"] == stage["conditional_fraction"] == 2/7
     del options["selections"]
@@ -243,7 +257,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     assert empty.trigger_s is empty.observation is None and calls == [None]
     assert not empty.occupancy_count.flags.writeable and not empty.candidate_times_s.flags.writeable
     first = trace(release(), controls=())
-    grid = PositionSnapshots(first.source, [1., 2.], [11, 23],
+    grid = Snapshots(first.source, [1., 2.], [11, 23],
                              [[[0., 0., 0.], [np.nan]*3], [[1., 0., 0.]]*2], stops)
     first = replace(first, snapshots=grid)
     calls.clear()
@@ -336,11 +350,13 @@ def test_joint_directed_apertures_and_time_order():
 
     first, second = stages(4)
     assert first.population == first.entered == (2, 7.)
+    assert first.not_arrived_ids == (23,) and not second.not_arrived_ids
     assert first.arrived == second.entered == second.arrived == (1, 2.)
     assert first.cumulative_fraction == second.cumulative_fraction == 2/7
     assert first.conditional_fraction == 2/7 and second.conditional_fraction == 1.
     missed = stages(4, x=.2)
     assert missed == stages(4, direction=-1)
+    assert missed[1].not_arrived_ids == (11,)
     assert missed[1].conditional_fraction == missed[1].cumulative_fraction == 0.
     absent = stages(4, path=[dict(s, crossing=2) for s in selections])
     assert absent[1].conditional_fraction is None and absent[1].cumulative_fraction == 0.

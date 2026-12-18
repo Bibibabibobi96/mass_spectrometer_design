@@ -1,25 +1,24 @@
 """占据触发、捕获与引出判据。"""
 
-from math import fsum
 from typing import NamedTuple
 
 import numpy as np
 
-from ...analysis.population import Tally, tally
+from ...analysis.comparison import compare_members
+from ...analysis.population import Tally, occupancy, tally
 from ...fields.timing import Action, Control, Trigger
 from ...physics.quantities import array64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C
-from ...tracing.snapshots import SampleStatus
 
 
 def capture_control(snapshots, *, window_s, capture_mask, instance):
     """The retrospective optimum fixes the first quench. Relative actions follow from wiring."""
-    t, count, weight = occupancy_trigger(snapshots, window_s=window_s, capture_mask=capture_mask)
+    t, region = occupancy_trigger(snapshots, window_s=window_s, capture_mask=capture_mask)
     control = None
     if t is not None:
         last = snapshots.time_s[snapshots.time_s <= window_s[1]][-1]
         control = Control(Trigger("retrospective", t, last), (Action((instance, "lp_primary"), t, t),))
-    return control, count, weight
+    return control, region
 
 
 def occupancy_trigger(snapshots, *, window_s, capture_mask):
@@ -29,28 +28,13 @@ def occupancy_trigger(snapshots, *, window_s, capture_mask):
     window = (time >= start) & (time <= stop)
     if stop < start or not window.any():
         raise ValueError("占据选择窗口无效或没有候选时刻")
-    status = snapshots.status
-    if np.any(status[window] == SampleStatus.MISSING):
+    region = occupancy(snapshots, mask=capture_mask)
+    counts, weighted = region.counts, region.weights
+    if np.isnan(counts[window]).any():
         raise ValueError("占据候选时刻有缺测，无法确定触发时间")
-    capture = np.asarray(capture_mask)
-    if capture.shape != status.shape or capture.dtype != np.bool_:
-        raise ValueError("占据区域须为每个样本提供布尔判定")
-    inside = (status == SampleStatus.PRESENT) & capture
-    counts = inside.sum(axis=1)
-    snapshots.source.require_population()
-    weights = snapshots.source.weight[snapshots.parent_rows]
-    # A rounded dot product can break a tie when two sample columns swap.
-    if len(weights) and np.all(weights == weights[0]):
-        weighted = counts * weights[0]
-    else:
-        weighted = np.array([fsum(weights[mask]) for mask in inside])
-    if np.any(status == SampleStatus.MISSING):
-        missing = np.any(status == SampleStatus.MISSING, axis=1)
-        counts = np.where(missing, np.nan, counts)
-        weighted = np.where(missing, np.nan, weighted)
     candidates = np.flatnonzero(window & (weighted > 0))
     trigger = None if not candidates.size else float(time[candidates[np.argmax(weighted[candidates])]])
-    return trigger, counts, weighted
+    return trigger, region
 
 
 class CaptureOutcomes(NamedTuple):
@@ -79,19 +63,17 @@ def outcomes(source, *, captured_ids, extracted_ids, capture_axial_m=None, hp_in
     position inputs are omitted, captured_ids must already meet that condition.
     """
     source.require_population()
-    captured = source.rows_for(captured_ids, coverage="subset")
-    extracted = source.rows_for(extracted_ids, coverage="subset")
     if capture_axial_m is not None or hp_interval_m is not None:
+        captured = source.rows_for(captured_ids, coverage="subset")
         axial = array64(capture_axial_m)
         if axial.shape != captured.shape or hp_interval_m is None:
             raise ValueError("HP 捕获需要相应的有限轴坐标和边界")
         start, end = vector(hp_interval_m, 2)
         if start >= end:
             raise ValueError("HP 轴向边界无效")
-        captured = captured[(start <= axial) & (axial <= end)]
-    both = np.intersect1d(captured, extracted, assume_unique=True)
-    return CaptureOutcomes(tally(source.weight), tally(source.weight[captured]),
-                           tally(source.weight[extracted]), tally(source.weight[both]))
+        captured_ids = source.particle_id[captured[(start <= axial) & (axial <= end)]]
+    groups = compare_members(source, left_ids=captured_ids, right_ids=extracted_ids)
+    return CaptureOutcomes(groups.population, groups.left, groups.right, tally(groups.weights))
 
 
 def functional_checks(metrics, acceptance, *, hp_mean_energy_j, axial_sigma_m, extraction_energy_j,

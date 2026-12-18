@@ -6,7 +6,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..physics.quantities import array64, immutable, real64
-from .population import Tally, tally
+from .population import Tally, bin_indices, tally
 
 
 class Profile(NamedTuple):
@@ -25,12 +25,7 @@ def histogram(values, *, weights, edges) -> Profile:
     sample = tally(w)
     if x.shape != w.shape or not sample.weight:
         raise ValueError("分箱须逐行对应权重，且总权重须为正")
-    if edges.ndim != 1 or len(edges) < 2 or np.any(edges[1:] <= edges[:-1]):
-        raise ValueError("须明确给出严格递增的分箱边界")
-    if x.min() < edges[0] or x.max() > edges[-1]:
-        raise ValueError("分箱未覆盖全部给定样本")
-    # Bin independently so a small tail does not disappear in a cumulative subtraction.
-    bins = np.searchsorted(edges[1:-1], x, side="right")
+    bins = bin_indices(x, edges)
     total = np.bincount(bins, weights=w, minlength=len(edges)-1)
     with np.errstate(over="raise", invalid="raise"):
         density = total / np.diff(edges)
@@ -90,3 +85,26 @@ def square_law_resolution(*, effective_time_s, time_fwhm_s) -> float:
     if min(t, width) <= 0:
         raise ValueError("有效飞行时间和时间半高全宽须为正")
     return real64(.5 * t / width)
+
+
+def pulse_train(time_s, *, hit_times_s, amplitudes, lag_s, response):
+    """Linear superposition of a supplied causal impulse response. Zero outside its support."""
+    t, hits, a, lag, shape = map(array64, (time_s, hit_times_s, amplitudes, lag_s, response))
+    if (t.ndim != 1 or not t.size or np.any(np.diff(t) <= 0)
+            or hits.ndim != 1 or hits.shape != a.shape
+            or lag.ndim != 1 or len(lag) < 2 or lag[0] < 0 or np.any(np.diff(lag) <= 0)
+            or shape.shape != lag.shape):
+        raise ValueError("须逐命中给出幅值，递增采样时钟和非负递增延迟上的响应")
+    signal = np.zeros_like(t)
+    for hit, amplitude in zip(hits, a, strict=True):
+        window = slice(np.searchsorted(t, hit+lag[0]), np.searchsorted(t, hit+lag[-1], side="right"))
+        signal[window] += amplitude*np.interp(t[window]-hit, lag, shape)
+    return signal
+
+
+def time_width_budget_s(*, effective_time_s, minimum_resolution):
+    """Allowable FWHM under the same narrow, local square law as square_law_resolution."""
+    t, minimum = real64(effective_time_s), real64(minimum_resolution)
+    if min(t, minimum) <= 0:
+        raise ValueError("有效飞行时间和目标分辨率须为正")
+    return real64(.5*t/minimum)

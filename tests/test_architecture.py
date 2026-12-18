@@ -62,6 +62,9 @@ def _check(source, target, families, where):
     if other == "particles" and group in {"sampling", "distributions"}:
         # Storage, backends, analysis and solvers receive realized births.
         assert owner in DESIGN | {"particles", "compute"}, where
+    if owner == "analysis" and other == "tracing":
+        # Consume motion records only. Event extraction and propagation stay in tracing.
+        assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
     if other == "fields" and group == "timing":
         # Only scientific owners and orchestration see unresolved controls.
         assert owner in DESIGN | {"fields", "compute"}, where
@@ -89,7 +92,7 @@ def _check(source, target, families, where):
         assert other == "store" and group != "codecs", where
     if owner == "execution" and other == "store":
         assert group != "codecs", where
-    if other == "tracing" and (owner in {"analysis", "store"} or
+    if other == "tracing" and (owner == "store" or
                               owner == "tracing" and local and first != "solvers"):
         assert group and group != "solvers", where
 

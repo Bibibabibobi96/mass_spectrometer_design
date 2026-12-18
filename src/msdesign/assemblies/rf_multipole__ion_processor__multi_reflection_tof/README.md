@@ -2,13 +2,13 @@
 
 [联合研究](../../../../research/rf_ip_mr/run.py)的 `automatic` 选择接口和统计口径，调用 [capture_replay](../../compute/README.md#预飞和控制重放) 组织两次追踪。正式路径从相同出生重放，只在选定时刻改变控制。
 
-`automatic` 给出共同运动依据 `basis`，IP 安装名为 `ip`。两次追踪交付的 `ReplayPass.source` 须与原母群逐行一致。调用前指定共同实验时刻 `candidate_times_s`。预飞返回的 `snapshots` 是 IP 局部坐标的 `PositionSnapshots`，须与指定时刻逐项相符。粒子列可换序，不能漏掉尚未出生的粒子。选时按 [IP 预飞判据](../../components/ion_processor/theory.md)，窗内缺测时不启动重放。
+`automatic` 给出共同运动依据 `basis`，IP 安装名为 `ip`。两次追踪交付的 `ReplayPass.source` 须与原母群逐行一致。调用前指定共同实验时刻 `candidate_times_s`。预飞返回的 `snapshots` 是 IP 局部坐标的 `Snapshots`，须与指定时刻逐项相符。粒子列可换序，不能漏掉尚未出生的粒子。选时按 [IP 预飞判据](../../components/ion_processor/theory.md)，窗内缺测时不启动重放。
 
 ## 核对触发前的运动与过面顺序
 
 [检查接口](handoff.py)前先用几何模块的 `check_connection` 确认两个实验系接口的中心位移和有向法向。用 `IP_COMPATIBLE_FRAME.local_position` 把实验坐标换回 IP 局部系。各段频率可不同，但波形使用相同实验时间。共同采样与公差按[运动比较规则](../../tracing/README.md)核对，另查随机条件是否对应。
 
-`automatic` 按 `selections` 中每个接口的 `plane` 和 `direction` 固定选首次穿面，交给[沿程统计](../../analysis/theory.md#分母与到达)核对同一次正式飞行的上游身份和事件顺序。`interfaces` 逐段给出原母群、进入者、到达者的计数和权重，以及全程和本段的加权比例。禁止把不同飞行的局部结果拼起来。计数与占据权重含义不同。未选择接口或无触发时返回 `None`，已要求接口但记录缺测时报错。边界重新释放只检验给定入口的下游，不能代表上游和下游场耦合。
+`automatic` 按 `selections` 中每个接口的 `plane` 和 `direction` 固定选首次穿面，交给[沿程统计](../../analysis/theory.md#分母与到达)核对同一次正式飞行的上游身份和事件顺序。`interfaces` 逐段给出原母群、进入者、到达者的计数和权重、全程和本段的加权比例及该段首次未见到达的 `not_arrived_ids`。`selected_ids` 只描述预飞触发时的在区成员。禁止把不同飞行的局部结果拼起来。计数与占据权重含义不同。未选择接口或无触发时返回 `None`，已要求接口但记录缺测时报错。边界重新释放只检验给定入口的下游，不能代表上游和下游场耦合。
 
 ## 证据范围
 

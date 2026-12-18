@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from msdesign import particles, physics, tracing
-from msdesign.analysis.beam import arrival_totals, final_transmission, transmission
+from msdesign.analysis.beam import arrival_outcomes, arrival_totals, final_transmission, transmission
 from msdesign.analysis.comparison import event_sequence, paired_arrivals
 from msdesign.analysis.peaks import gaussian_fwhm, half_height, histogram, square_law_resolution
 from msdesign.analysis.population import event_totals, moments, tally, weighted_quantiles
@@ -126,6 +126,8 @@ def test_final_transmission_keeps_terminal_order():
                                         planes=(plane,), duration_s=1.5e-6).observation
     selected = obs.select(plane="exit", direction=1)
     assert transmission(release, selected) == .25
+    task = arrival_outcomes(selected)
+    assert task.pending_ids.tolist() == [83] and task.totals().bounds == (.25, 1.)
     with pytest.raises(ValueError, match="结局未知"):
         final_transmission(release, selected)
     swapped = replace(release, particle_id=[83, 17], weight=[3, 1],
@@ -173,7 +175,7 @@ def test_batch_rows_preserve_exact_ids_and_original_denominator():
     assert release.birth_digest != release.batch([low, 0, high]).birth_digest
 
 
-def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection():
+def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path):
     from msdesign.tracing.motion import SampledTrack
     from msdesign.tracing.crossings import sampled_crossings
     from msdesign.tracing.terminal import State
@@ -192,6 +194,20 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection():
     assert track.state_at(1.5, max_gap_s=1.) == State(1.5, (0,0,1), (0,0,-2))
     np.testing.assert_equal(track.positions_at([1., .5, -1., 1.5, 3.], max_gap_s=1.)[:, 2],
                             [2., 1., np.nan, 1., np.nan])
+    from msdesign.tracing.snapshots import Snapshots
+    group = particles.ParticleRelease(physics.ion(100, 1), [17], [1], [0], [[0]*3], [[0, 0, 2]])
+    for side, expected in (("before", 2.), ("after", -2.)):
+        grid = Snapshots.from_tracks(group, [track], [.5, 1., 1.5, 3.], velocity_side=side, max_gap_s=1.)
+        np.testing.assert_equal(grid.velocity_m_s[:, 0, 2], [2., expected, -2., np.nan])
+        from msdesign.store.codecs.snapshots import read_snapshots, write_snapshots
+        path = tmp_path / f"{side}.parquet"
+        binding = dict(frame="lab", basis=side)
+        write_snapshots(path, grid, **binding)
+        loaded = read_snapshots(path, group, quantities="state", ends=grid.ends, **binding)
+        assert loaded.velocity_side == side and loaded.at_times([1.]).velocity_m_s[0, 0, 2] == expected
+        assert read_snapshots(path, group, quantities="position", ends=grid.ends, **binding).velocity_m_s is None
+        with pytest.raises(ValueError, match="对应"):
+            replace(grid, velocity_m_s=np.zeros_like(grid.position_m))
     incomplete = replace(track, end=replace(track.end, complete=False))
     assert incomplete.state_at(.5, max_gap_s=2.) is None
     with pytest.raises(ValueError, match="缺测"):
@@ -216,6 +232,9 @@ def test_transmission_counting():
         obs.select(plane="exit", direction=1, crossing=1.)
     forward = obs.select(plane="exit", direction=1)
     totals = arrival_totals(release, forward)
+    task = arrival_outcomes(forward)
+    assert task.failed_ids.tolist() == [41] and task.missing_ids.tolist() == [23]
+    assert task.totals().bounds == (.25, .75)
     assert totals == ((3, 4.), (1, 1.), (2, 2.))
     assert totals.event_yield == .5 and totals.parent_fraction == transmission(release, forward) == .25
     with pytest.raises(ValueError, match="唯一"):
@@ -270,15 +289,15 @@ def test_paired_arrivals_preserve_missing_arms_and_birth_order():
     left = arrival(source, {23: 7, high: 6, high+1: 5})
     right = arrival(source.batch(source.particle_id[::-1]), {high+1: 8, 99: 9, high: 5})
     pairs = paired_arrivals(left, right)
-    assert (pairs.population, pairs.left, pairs.right) == ((5, 10.), (3, 6.), (3, 4.))
-    assert pairs.only_left_ids.tolist() == [23] and pairs.only_right_ids.tolist() == [99]
-    assert pairs.neither_ids.tolist() == [0] and pairs.common_ids.tolist() == [high+1, high]
-    assert pairs.left_rows.tolist() == [2, 1] and pairs.right_rows.tolist() == [0, 2]
-    assert pairs.weights.tolist() == [3., 1.] and pairs.delta_time_s == pytest.approx([3e-6, -1e-6])
+    assert (pairs.members.population, pairs.members.left, pairs.members.right) == ((5, 10.), (3, 6.), (3, 4.))
+    assert pairs.members.only_left_ids.tolist() == [23] and pairs.members.only_right_ids.tolist() == [99]
+    assert pairs.members.neither_ids.tolist() == [0] and pairs.members.common_ids.tolist() == [high+1, high]
+    assert pairs.members.left_rows.tolist() == [2, 1] and pairs.members.right_rows.tolist() == [0, 2]
+    assert pairs.members.weights.tolist() == [3., 1.] and pairs.delta_time_s == pytest.approx([3e-6, -1e-6])
     with pytest.raises(ValueError, match="恰有一个"):
         pairs.require_all()
     empty = arrival(source, {})
-    assert not paired_arrivals(left, empty).common_ids.size
+    assert not paired_arrivals(left, empty).members.common_ids.size
     for changed in (replace(empty, planes=(replace(plane, radius_m=.001),)),
                     replace(empty, selected_direction=-1), replace(empty, selected_crossing=2),
                     replace(empty, ends=(replace(empty.ends[0], complete=False), *empty.ends[1:])),
@@ -398,18 +417,18 @@ from msdesign.analysis.comparison import paired_arrivals
 del sys.modules['msdesign.store']
 from msdesign.store.codecs.observations import read_observations
 from msdesign.tracing.motion import SampledTrack
-from msdesign.tracing.snapshots import PositionSnapshots
+from msdesign.tracing.snapshots import Snapshots
 from msdesign.tracing.crossings import observe_tracks
 source, obs = read_observations(sys.argv[1])
 selected = obs.select(plane="exit", direction=1, crossing=1)
 pairs = paired_arrivals(selected, selected)
-assert pairs.common_ids.tolist() == [2**53+1]
-assert moments(pairs.delta_time_s, weights=pairs.weights).mean[0] == 0.
+assert pairs.members.common_ids.tolist() == [2**53+1]
+assert moments(pairs.delta_time_s, weights=pairs.members.weights).mean[0] == 0.
 first = source.batch([obs.ends[0].particle_id])
 end = obs.ends[0]
 track = SampledTrack([first.time_s[0], end.stop_s], [first.position_m[0], end.last.position_m],
                      [first.velocity_m_s[0], end.last.velocity_m_s], end)
-grid = PositionSnapshots.from_tracks(first, [track], [end.stop_s])
+grid = Snapshots.from_tracks(first, [track], [end.stop_s])
 assert grid.position_m[0, 0, 2] == .01
 assert not observe_tracks(first, [track], obs.planes, method="linear").time_s.size
 from msdesign.tracing import trace_axial

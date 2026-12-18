@@ -18,6 +18,7 @@ from msdesign.analysis.beam import arrival_totals, terminal_counts
 from msdesign.analysis.comparison import paired_arrivals
 from msdesign.analysis.population import moments
 from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
+from msdesign.components.rf_multipole.transport import exit_statistics
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.drive import RFDrive
 from msdesign.fields.response import GridDomain, ResponseBasis
@@ -110,7 +111,7 @@ def _check_case(work, source, selected, drive, *, tracks=None, geometry=RODS,
     pairs = paired_arrivals(ref_exit, selected).require_all()
     # The comparison includes interpolation of a finite field and discrete native steps.
     np.testing.assert_allclose(pairs.delta_time_s, 0., atol=3e-9, rtol=0.)
-    timing = moments(pairs.delta_time_s, weights=pairs.weights)
+    timing = moments(pairs.delta_time_s, weights=pairs.members.weights)
     position_errors, speed_errors, step_errors = [], [], []
     for track, fine, rough in zip(tracks.tracks, reference, coarse, strict=True):
         count = np.searchsorted(track.time_s, min(fine.end.stop_s, rough.end.stop_s))
@@ -129,7 +130,7 @@ def _check_case(work, source, selected, drive, *, tracks=None, geometry=RODS,
                 time_bias_s=float(timing.mean[0]), time_sigma_s=float(timing.sigma[0]),
                 velocity_error_m_s=float(max(speed_errors)), reference_step_error_m=float(max(step_errors)),
                 observed_max_step_s=max(steps), particle_max_step_s=steps,
-                exit_position_m=selected.position_m[pairs.right_rows].tolist(),
+                exit_position_m=selected.position_m[pairs.members.right_rows].tolist(),
                 terminal_counts=[row._asdict() for row in terminal_counts(selected)])
 
 
@@ -185,6 +186,9 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
         totals = arrival_totals(source, selected)
         result.update(population=totals.population, arrivals=totals.parents, transmission=totals.parent_fraction)
         if compare_reference:
+            first = selected.select(plane=exit_plane, direction=1, crossing=1)
+            beam, phase = exit_statistics(first, placement=pose, rf=rf, min_axial_speed_m_s=0.)
+            result.update(exit_covariance=beam.statistics.covariance.tolist(), carrier_phase=phase._asdict())
             result.update(_check_case(flight.work, source, selected, rf, tracks=flight.tracks,
                           geometry=geometry, center_m=center_m, pitch_m=pitch_m,
                           max_step_s=max_step_s, duration_s=duration_s))
