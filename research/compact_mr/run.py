@@ -3,7 +3,6 @@ from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
-import json
 import numpy as np
 
 from msdesign import physics, particles
@@ -20,11 +19,8 @@ from msdesign.analysis.beam import terminal_counts
 from msdesign.adapters import simion
 from msdesign.adapters.simion.regional import region_files, response_settings_v
 from msdesign.store.assets import input_reader
+from msdesign.store.codecs.parameters import read_parameters as load
 from msdesign.store.workpoints import digest
-
-
-def load(path):
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 DURATION_S = 1.6341655525637068e-3

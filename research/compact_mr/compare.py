@@ -6,6 +6,7 @@ from msdesign.adapters.simion.regional import potential_block, potential_nodes
 from msdesign.analysis.comparison import event_sequence
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store.codecs.observations import read_observations
+from msdesign.store.codecs.parameters import read_parameters
 from msdesign.particles import ids
 from msdesign.geometry.placement import scale_points
 from msdesign.components.orthogonal_accelerator import focus_distance_m
@@ -13,11 +14,9 @@ from msdesign.components.orthogonal_accelerator import focus_distance_m
 
 def oa_reference(base):
     """独立 OA 算例减去工作台偏移，再按装配姿态核对入口和出生时钟。"""
-    import json
     import pyarrow.parquet as pq
     from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import oa_placement
-    with (base/"run-0855/oa_focus.json").open() as stream:
-        oa = json.load(stream)
+    oa = read_parameters(base/"run-0855/oa_focus.json")
     placement = oa_placement(oa)
     births = pq.read_table(base/"0189/initial_states.parquet").to_pylist()
     def by_id(records):

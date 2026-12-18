@@ -2,11 +2,9 @@
 import argparse
 from collections import Counter
 from dataclasses import asdict, replace
-from hashlib import sha256
 import json
 from math import atan, degrees, radians
 from pathlib import Path
-import sqlite3
 
 import numpy as np
 
@@ -15,6 +13,7 @@ from msdesign.components.multi_reflection_tof.prism import (
 )
 
 from msdesign.components.multi_reflection_tof.stripe import measure_stripe_phase
+from msdesign.store.archive import open_archive
 
 
 CONTRACT = "8e1c001d46ddce16040ce72f212872ce"
@@ -22,16 +21,6 @@ VERIFY = "20261212_104810__sim__simion__regional-verify-19332ecf"
 BEFORE_FLY = "20261212_105622__sim__simion__mr-prism-8a9889f528d4"
 TRUNCATED = "20261212_110550__sim__simion__mr-prism-dc7a067369de"
 GENERATION = "9CD234CAF41E8F301DEA24AAD9C23DDE84CECE305696EBD38C7C242A95DB5A30"
-
-
-def read_bound(root, record):
-    path = Path(record["path"]).resolve()
-    if not path.is_relative_to(root):
-        raise ValueError(f"Outside the supplied old Store: {path}")
-    data = path.read_bytes()
-    if len(data) != record["bytes"] or sha256(data).hexdigest().upper() != record["sha256"].upper():
-        raise ValueError(f"Archived evidence changed: {path}")
-    return data
 
 
 def summarize_callbacks(raw, reference_id, *, cap):
@@ -103,31 +92,16 @@ def phase_from_native_callbacks(lines, *, particle_id, target_k):
 
 
 def replay(old_store, snapshot):
-    root, snapshot = Path(old_store).resolve(), Path(snapshot).resolve()
-    if snapshot.is_relative_to(root):
-        raise ValueError("Supply the confirmed consistent snapshot outside the old Store")
-    with sqlite3.connect(snapshot.as_uri() + "?immutable=1", uri=True) as db:
-        def path_for(id_, table="runs"):
-            path, records = db.execute(f"SELECT path, records FROM {table} WHERE id=?", (id_,)).fetchone()
-            return root / path, json.loads(records)
-
-        def receipt(id_, filename, table="runs"):
-            path, records = path_for(id_, table)
-            return json.loads(read_bound(root, {"path": str(path / filename), **records[filename]}))
-
-        def native_manifest(id_):
-            asset, = db.execute("SELECT asset_id FROM native_run_ids WHERE run_id=?", (id_,)).fetchone()
-            return receipt(asset, f"runs/{id_}/run_manifest.json", "assets")
-
-        frozen = receipt(CONTRACT, "operating_request.json")
+    with open_archive(old_store, snapshot) as archive:
+        frozen = archive.receipt(CONTRACT, "operating_request.json")
         identity = frozen["identity"]
         fit = identity["request"]["prism_fit"]
         p1 = identity["request"]["resume"]
-        first = receipt(p1, "summary.json")
-        p1_trace = receipt(p1, "first_prism.json")
-        p1_metadata = json.loads(read_bound(root, p1_trace["trajectory"]["manifest"]))["products"]["trajectory"]["metadata"]
-        drift = receipt(first["previous_run_id"], "drift_period.json")
-        model = receipt(identity["assets"]["conditions"]["asset_id"], "physical_model.json", "assets")
+        first = archive.receipt(p1, "summary.json")
+        p1_trace = archive.receipt(p1, "first_prism.json")
+        p1_metadata = json.loads(archive.read(p1_trace["trajectory"]["manifest"]))["products"]["trajectory"]["metadata"]
+        drift = archive.receipt(first["previous_run_id"], "drift_period.json")
+        model = archive.receipt(identity["assets"]["conditions"]["asset_id"], "physical_model.json", asset=True)
         profile = model["downstream_fixed_grid_workpoint_profile"]
         bounds = model["prism_transport"]["two_prism_injection_l0"]["voltage_polarity_contract"][
             "current_initial_search_window_v"]
@@ -144,7 +118,7 @@ def replay(old_store, snapshot):
         def extract(manifest, field_id):
             product = manifest["products"]["trajectory"]
             metadata = product["metadata"]
-            raw = read_bound(root, product["data"]["native_stdout"])
+            raw = archive.read(product["data"]["native_stdout"])
             calculated, counts, terminals = summarize_callbacks(raw, drift["reference_particle_id"], cap=64)
             if calculated is None or terminals != {1, 2, 3}:
                 raise ValueError(f"Incomplete successful trajectory {manifest['run_id']}")
@@ -157,26 +131,26 @@ def replay(old_store, snapshot):
 
         trials = []
         for entry in fit["historical_trials"]:
-            manifest = json.loads(read_bound(root, entry["manifest"]))
+            manifest = json.loads(archive.read(entry["manifest"]))
             trials.append(extract(manifest, "historical_previous_generation"))
         result_10 = choose_prism_trial(target, policy, trials, field_id=GENERATION)
-        verified = native_manifest(VERIFY)
+        verified = archive.native_manifest(VERIFY)
         if verified["status"] != "success":
             raise ValueError("Historical regional reopen did not succeed")
-        before = native_manifest(BEFORE_FLY)
+        before = archive.native_manifest(BEFORE_FLY)
         if any(Path(item["path"]).name.endswith(".process.json") for item in before["outputs"]):
             raise ValueError("Admission failure evidence unexpectedly includes native processes")
         trials.append(PrismTrial(policy.seed_v, GENERATION, "not_started"))
         result_no_fly = choose_prism_trial(target, policy, trials, field_id=GENERATION)
-        lost = native_manifest(TRUNCATED)
+        lost = archive.native_manifest(TRUNCATED)
         raw = next(item for item in lost["outputs"] if Path(item["path"]).name == "operation_0003.stdout.log")
-        raw_data = read_bound(root, raw)
+        raw_data = archive.read(raw)
         calculated, caps, terminals = summarize_callbacks(raw_data, drift["reference_particle_id"], cap=32)
         if (b"Begin Next Fly" not in raw_data or calculated is not None
                 or len(caps) != 5 or set(caps.values()) != {32}):
             raise ValueError("Historical truncation evidence differs from the frozen witness")
         spent = fit["spent_trials"][0]
-        if json.loads(read_bound(root, spent["manifest"])) != lost:
+        if json.loads(archive.read(spent["manifest"])) != lost:
             raise ValueError("Historical cap is not bound to the continuation")
         trials.append(PrismTrial(tuple(spent["voltages_v"]), GENERATION, "truncated"))
         result_11 = choose_prism_trial(target, policy, trials, field_id=GENERATION)
@@ -186,8 +160,8 @@ def replay(old_store, snapshot):
         stamp = frozen["stamp"]
         for ordinal in range(12, 21):
             run_id = f"{stamp}__sim__simion__p2-{CONTRACT}-{ordinal}"
-            manifest = native_manifest(run_id)
-            req = json.loads(read_bound(root, manifest["inputs"]["execution_request"]))["payload"]
+            manifest = archive.native_manifest(run_id)
+            req = json.loads(archive.read(manifest["inputs"]["execution_request"]))["payload"]
             if req["regional_voltage_family"]["generation_sha256"] != GENERATION:
                 raise ValueError("Historical P2 used a different field generation")
             observed = extract(manifest, GENERATION)
@@ -215,12 +189,12 @@ def replay(old_store, snapshot):
         if abs(last_angle) <= angle_limit or final.action == "qualified":
             raise ValueError("Historical stopping decision disagrees with the P2 qualification evidence")
         current_stripe_id = "2932af2c28504b38bba12f4df48c92b7"
-        current_stripe_record = receipt(current_stripe_id, "stripe_focus.json")
-        current_trace = json.loads(read_bound(root, current_stripe_record["trajectory"]["manifest"]))
+        current_stripe_record = archive.receipt(current_stripe_id, "stripe_focus.json")
+        current_trace = json.loads(archive.read(current_stripe_record["trajectory"]["manifest"]))
         stripe_product = current_trace["products"]["trajectory"]
-        stripe_drift = receipt("77d05908a30743bc89c35dc8c1b3718f", "drift_period.json")
+        stripe_drift = archive.receipt("77d05908a30743bc89c35dc8c1b3718f", "drift_period.json")
         stripe_phase = phase_from_native_callbacks(
-            read_bound(root, stripe_product["data"]["native_stdout"]).decode("utf-8-sig").splitlines(),
+            archive.read(stripe_product["data"]["native_stdout"]).decode("utf-8-sig").splitlines(),
             particle_id=stripe_drift["reference_particle_id"], target_k=stripe_drift["target_period_ratio"],
         )
         stripe_residuals = stripe_phase.residual_m(

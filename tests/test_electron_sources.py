@@ -9,14 +9,17 @@ import pytest
 from msdesign.components.apertured_tube_electron_impact_ion_source import AperturedTube, IonizationEvent
 from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import ElectronGun
 from msdesign.physics import ELEMENTARY_CHARGE_C, electron
+from msdesign.store.codecs.parameters import read_parameters, write_parameters
 
 
 def test_cold_reopen_stages_and_tube(tmp_path):
     models = tmp_path / "models"
     models.mkdir()
+    gun = ElectronGun(temperature_k=2400., anode_v=83.)
     for stage in ("geometry", "electrostatics", "emission"):
-        ElectronGun(temperature_k=2400., anode_v=83.).save(models / f"{stage}.json", stage)
-    AperturedTube().save(models / "tube.json")
+        write_parameters(models / f"{stage}.json", gun.snapshot(stage))
+    tube = AperturedTube()
+    write_parameters(models / "tube.json", tube.snapshot())
     cold_dir = tmp_path / "independent"
     cold_dir.mkdir()
     program = """
@@ -24,20 +27,21 @@ import sys
 from pathlib import Path
 from msdesign.components.apertured_tube_electron_impact_ion_source import AperturedTube
 from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import ElectronGun
+from msdesign.store.codecs.parameters import read_parameters
 models = Path(sys.argv[1])
 for stage in ('geometry', 'electrostatics', 'emission'):
-    name, model = ElectronGun.reopen(models / (stage + '.json'))
+    name, model = ElectronGun.from_snapshot(read_parameters(models / (stage + '.json')))
     assert name == stage and model.geometry.turns == 5
     assert model.geometry.anode_gap_m == 0.012
     assert model.anode_v == (None if stage == 'geometry' else 83.)
     assert model.temperature_k == (2400. if stage == 'emission' else None)
-tube = AperturedTube.reopen(models / 'tube.json')
+tube = AperturedTube.from_snapshot(read_parameters(models / 'tube.json'))
 assert tube.release_radius_m < tube.aperture_radius_m < tube.bore_radius_m
 """
     subprocess.run([sys.executable, "-I", "-c", program, str(models)], cwd=cold_dir, check=True)
-    _, bare = ElectronGun.reopen(models / "geometry.json")
-    _, biased = ElectronGun.reopen(models / "electrostatics.json")
-    _, complete = ElectronGun.reopen(models / "emission.json")
+    _, bare = ElectronGun.from_snapshot(read_parameters(models / "geometry.json"))
+    _, biased = ElectronGun.from_snapshot(read_parameters(models / "electrostatics.json"))
+    _, complete = ElectronGun.from_snapshot(read_parameters(models / "emission.json"))
     with pytest.raises(ValueError, match="电势"):
         bare.snapshot("electrostatics")
     with pytest.raises(ValueError, match="电势"):
@@ -47,13 +51,17 @@ assert tube.release_radius_m < tube.aperture_radius_m < tube.bore_radius_m
             incomplete.release([5], seed=2, sample_group="cold")
     assert replace(biased, temperature_k=2400.) == complete
     file = models / "emission.json"
-    data = json.loads(file.read_text())
+    data = read_parameters(file)
     assert data["materials"] == {"filament": "tungsten"}
     assert (data["emission"]["body"], data["emission"]["region"]) == ("filament", "lateral")
     data["emission"]["species"]["charge_c"] *= -1
-    file.write_text(json.dumps(data))
+    write_parameters(file, data)
     with pytest.raises(ValueError, match="contradicts"):
-        ElectronGun.reopen(file)
+        ElectronGun.from_snapshot(read_parameters(file))
+    altered = tube.snapshot()
+    altered["process"]["secondary_electron"] = True
+    with pytest.raises(ValueError, match="contradict"):
+        AperturedTube.from_snapshot(altered)
 
 
 def test_gun_release_and_ei_probability_and_counting():

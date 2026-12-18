@@ -167,6 +167,23 @@ def published_asset(root, ident, *, kind=None):
     return path, row["evidence"]
 
 
+def reconciled_inputs(evidence):
+    """Only structured reconciliation records can supply missing input bindings."""
+    if not evidence or not evidence.lstrip().startswith("{"):
+        raise ValueError("缺少该代原生输入绑定")
+    paths = json.loads(evidence).get("dependencies")
+    if not isinstance(paths, dict) or not paths:
+        raise ValueError("缺少该代原生输入绑定")
+    return paths
+
+
+def verify_inputs(expected, *, identify):
+    """An optional file recorded as absent must still be absent."""
+    for path, digest in expected.items():
+        if (identify(path) if Path(path).is_file() else None) != digest:
+            raise ValueError(f"前置输入已变更 {path}")
+
+
 def staging_directory(root, ident):
     return root / ("tmp-" + ident)
 

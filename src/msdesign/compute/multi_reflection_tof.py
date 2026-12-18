@@ -1,9 +1,7 @@
 """按封存输入推进 MR 工作点。阶段窗口不参与工况身份。"""
 from dataclasses import asdict, replace
-import json
-from pathlib import Path
 
-from ..store.assets import asset, published_asset
+from ..store.assets import asset, published_asset, reconciled_inputs, verify_inputs
 from ..store.index import Candidate, snapshot
 from ..store.workpoints import (
     candidate_attempts, digest, find_point, point_chain, record_analysis, record_point,
@@ -24,7 +22,7 @@ def read_point(root, ref):
     return _read_chain(root,ref)[0]
 
 
-def _check_prerequisite(root, chain, checked, *, identify, verify_inputs=True):
+def _check_prerequisite(root, chain, checked, *, identify, offline):
     """历史摘要仍可读。续算只接受对应代次、已发布且原始记录完好的前置。"""
     for current in chain:
         attempt = current.result.get("attempt")
@@ -32,20 +30,16 @@ def _check_prerequisite(root, chain, checked, *, identify, verify_inputs=True):
             continue
         try:
             work, proof = published_asset(root, attempt, kind="fly")
-            if not verify_inputs:
+            if offline:
                 checked[attempt] = work
                 continue
             paths = current.result.get("dependencies",{})
-            if current.result.get("mode")=="native" and not paths:
+            if current.result.get("mode") == "native":
                 # 旧工作点保持原引用，只承认经原生文件独立复核并补登的输入。
-                if not proof or not proof.startswith("{"):
-                    raise ValueError("缺少该代原生输入绑定")
-                paths = json.loads(proof).get("dependencies",{})
-                if not paths or current.result["field"] not in paths:
+                paths = paths or reconciled_inputs(proof)
+                if not paths.get(current.result.get("field")):
                     raise ValueError("缺少对应场的复核记录")
-            for path, digest in paths.items():
-                if (identify(path) if Path(path).is_file() else None)!=digest:
-                    raise ValueError(f"前置输入已变更 {path}")
+            verify_inputs(paths, identify=identify)
         except (OSError,ValueError) as error:
             raise ValueError(f"{current.stage} 不能续算，最后前置 {current.parent}。核对原件再补提取。{error}") from error
         checked[attempt] = work
@@ -80,7 +74,7 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
     identify = run.inputs.identify if identify is None else identify
     if parent and end>=start:
         _check_prerequisite(run.root,chain[-1:] if offline else chain,checked,identify=identify,
-                            verify_inputs=not offline)
+                            offline=offline)
     for stage in STAGES[start:end+1]:
         prev = parent.ref if parent else None
         if stage_inputs is not None:
@@ -92,7 +86,7 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
             if parent.parent != prev:
                 raise ValueError("工作点分叉")
             chain.append(parent)
-            _check_prerequisite(run.root,[parent],checked,identify=identify,verify_inputs=not offline)
+            _check_prerequisite(run.root,[parent],checked,identify=identify,offline=offline)
             continue
         if measure is None:
             raise ValueError(f"{stage} 尚无结果，须指定测量技术")

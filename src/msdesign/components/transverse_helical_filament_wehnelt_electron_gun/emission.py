@@ -2,8 +2,6 @@
 
 from dataclasses import asdict, dataclass
 from math import cos, pi
-import json
-from pathlib import Path
 
 import numpy as np
 
@@ -61,12 +59,8 @@ class ElectronGun:
             raise ValueError("Unknown gun construction stage.")
         return model
 
-    def save(self, path, stage):
-        Path(path).write_text(json.dumps(self.snapshot(stage), allow_nan=False, indent=2), encoding="utf-8")
-
     @classmethod
-    def reopen(cls, path):
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    def from_snapshot(cls, data):
         voltages = data.get("potentials_v", {})
         model = cls(GunGeometry(**data["geometry"]), data.get("emission", {}).get("temperature_k"),
                     voltages.get("filament"), voltages.get("wehnelt"), voltages.get("anode"))

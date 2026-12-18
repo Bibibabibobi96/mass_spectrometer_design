@@ -9,7 +9,7 @@ from msdesign.execution import Run
 from msdesign.execution.runner import _admit
 from msdesign.invocations.operation import Evidence, Files, Operation
 from msdesign.store.assets import asset
-from msdesign.store.index import attempt, read_index, reserve, transaction
+from msdesign.store.index import attempt, encode, read_index, reserve, transaction
 
 
 def test_old_index_stays_readable_without_resetting_candidate_history(tmp_path):
@@ -21,6 +21,33 @@ def test_old_index_stays_readable_without_resetting_candidate_history(tmp_path):
     with read_index(tmp_path) as db:
         assert db.execute("SELECT id FROM attempts").fetchone()[0] == "old"
         assert not db.execute("SELECT name FROM sqlite_master WHERE name='candidates'").fetchall()
+
+
+def test_archived_evidence_needs_an_external_snapshot_and_matching_content(tmp_path):
+    from contextlib import closing
+    from msdesign.store.archive import open_archive
+    from msdesign.store.assets import fingerprint
+    root = tmp_path / "originals"
+    root.mkdir()
+    snapshot = tmp_path / "catalog.sqlite"
+    with pytest.raises(FileNotFoundError), open_archive(root, snapshot):
+        pass
+    assert not snapshot.exists()
+    source = root / "summary.json"
+    source.write_bytes(b"[1]")
+    record = dict(bytes=3, sha256=fingerprint(source))
+    with closing(sqlite3.connect(snapshot)) as db, db:
+        db.execute("CREATE TABLE runs(id, path, records)")
+        db.execute("INSERT INTO runs VALUES ('r1', '.', ?)", (encode({source.name: record}),))
+    with pytest.raises(ValueError, match="outside"), open_archive(root, source):
+        pass
+    with open_archive(root, snapshot) as archive:
+        assert archive.receipt("r1", source.name) == [1]
+        with pytest.raises(ValueError, match="Outside"):
+            archive.read(dict(record, path=str(snapshot)))
+        source.write_bytes(b"[2]")
+        with pytest.raises(ValueError, match="changed"):
+            archive.receipt("r1", source.name)
 
 
 def test_window_and_rejection(tmp_path):
@@ -414,7 +441,7 @@ def test_only_registered_copies_are_visible_and_required_ones_stay_protected(tmp
         run.submit(replace(op, key="invalid", collect=lambda _: Files(("../left",))))
 
 
-@pytest.mark.parametrize("damage", ["empty","trajectory","status","field","replace"])
+@pytest.mark.parametrize("damage", ["empty","trajectory","status","field","replace","unbound","appeared"])
 def test_summary_survives_but_broken_attempt_never_resumes(tmp_path,damage):
     from msdesign.store.assets import fingerprint
     run = Run(tmp_path, limits={"fly": 1, "solve": 0})
@@ -422,10 +449,13 @@ def test_summary_survives_but_broken_attempt_never_resumes(tmp_path,damage):
     ident = path.name
     field = tmp_path/"basis.pa"
     field.write_bytes(b"one")
+    optional = tmp_path/"optional"
+    bindings = {str(field):fingerprint(field), str(optional):None}
     def measure(stage,*args):
         assert stage!="second_prism"
         return dict(valid=True,accepted=True,attempt=ident if stage=="first_prism" else None,
-                    dependencies={str(field):fingerprint(field)})
+                    mode="native", field=str(optional if damage=="unbound" else field),
+                    dependencies={} if damage=="appeared" else bindings)
     p1 = operating_point({"model":"fixture"},run=run,measure=measure,stop_after="first_prism")
     if damage=="empty":
         (path/"signal.dat").write_bytes(b"")
@@ -435,9 +465,15 @@ def test_summary_survives_but_broken_attempt_never_resumes(tmp_path,damage):
         (path/"signal.dat").write_bytes(b"modified")
     elif damage=="field":
         field.write_bytes(b"two")
-    else:
+    elif damage=="status":
         with transaction(tmp_path) as db:
             db.execute("UPDATE attempts SET status='failed'")
+    elif damage=="appeared":
+        with transaction(tmp_path) as db:
+            db.execute("UPDATE attempts SET evidence=?", (encode({"dependencies": bindings}),))
+        existing = operating_point({"model":"fixture"},run=run,measure=measure,stop_after="first_prism")
+        assert existing == p1
+        optional.write_bytes(b"new")
     assert read_point(tmp_path,p1.ref)==p1
     with pytest.raises(ValueError,match=p1.parent):
         operating_point(run=Run(tmp_path),resume=p1.ref,measure=measure,stop_after="second_prism")

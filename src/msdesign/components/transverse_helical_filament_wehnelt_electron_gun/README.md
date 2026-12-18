@@ -2,7 +2,7 @@
 
 [GunGeometry](geometry.py) 用螺旋圆截面扫掠定义灯丝，用截面旋转定义杯极和阳极。灯丝中心线与发射抽样共用轴向和位姿。钨材料只绑定灯丝，发射只取其侧面。用 `ElectrodeSet.local("gun", gun.electrodes)` 取得三件实体。
 
-[ElectronGun](emission.py) 分离几何、静电设置与发射快照。`save`、`reopen` 可跨进程核对参数。检查轴线、匝数、手性、线径、绕线半径、端点和电极间隙。静电设置快照本身没有求出场。
+[ElectronGun](emission.py) 分离几何、静电设置与发射快照。`snapshot(stage)` 给出对应阶段的条件，`ElectronGun.from_snapshot(values)` 核对后返回阶段与设计。[跨进程读写](../../store/README.md#仓外目录和文件选择)由存储层负责。检查轴线、匝数、手性、线径、绕线半径、端点和电极间隙。静电设置快照本身没有求出场。
 
 **重开时按返回的阶段使用。** `geometry` 只恢复几何，`electrostatics` 另有三组电势，`emission` 还保存发射温度。未保存的量为 `None`。缺少温度时不能发射，缺少电势时不能生成静电或发射快照。可从原始证据恢复缺项，或用 `dataclasses.replace` 明确给出新条件。电势须三组一起给出，单独抽样热发射只需几何与温度。
 

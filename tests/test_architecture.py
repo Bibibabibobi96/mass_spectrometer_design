@@ -42,10 +42,15 @@ def _check(source, target, families, where):
     owner, _, local = source.partition(".")
     first = local.split(".")[0]
     external, _, name = target.partition(".")
+    if owner == external == "research":
+        assert name.split(".")[0] == first, where
+        return
     assert external not in {"tests", "research", "msplatform", "src"} and target != "importlib", where
     if external in {"subprocess", "sqlite3"}:
         assert owner == {"subprocess": "execution", "sqlite3": "store"}[external], where
-    if external != "msdesign":
+    if owner in SCIENCE | DESIGN:
+        assert external not in {"pathlib", "pyarrow"}, where
+    if external != "msdesign" or owner == "research":
         return
 
     other, _, item = name.partition(".")
@@ -71,22 +76,25 @@ def _check(source, target, families, where):
 
 
 def test_module_dependencies():
-    root = Path(__file__).resolve().parents[1] / "src/msdesign"
+    project = Path(__file__).resolve().parents[1]
+    root = project / "src/msdesign"
     if not root.is_dir():
         root = Path(find_spec("msdesign").origin).parent
     files = {".".join(p.relative_to(root.parent).with_suffix("").parts).removesuffix(".__init__"): p
              for p in root.rglob("*.py")}
-    names = {prefix for name in files for prefix in (name, name.rpartition(".")[0])}
     modules = {name.split(".")[1] for name in files if "." in name}
     assert modules == ALLOWED.keys()
+    files.update({".".join(p.relative_to(project).with_suffix("").parts).removesuffix(".__init__"): p
+                  for p in (project / "research").rglob("*.py")})
+    names = {prefix for name in files for prefix in (name, name.rpartition(".")[0])}
     families = {owner: {p.name for p in (root / owner).iterdir() if p.is_dir() and p.name != "__pycache__"}
                 for owner in DESIGN | {"adapters"}}
     graph = TopologicalSorter()
     for name, path in files.items():
-        package = ".".join(path.parent.relative_to(root.parent).parts)
+        package = name if path.name == "__init__.py" else name.rpartition(".")[0]
         for line, target in _imports(path, package, names):
             _check(name.removeprefix("msdesign."), target, families, f"{name}:{line} → {target}")
-            if target.startswith("msdesign."):
+            if target.startswith(("msdesign.", "research.")):
                 graph.add(name, target)
     # Check both module policy and actual source cycles, including function-local imports.
     TopologicalSorter(ALLOWED).prepare()

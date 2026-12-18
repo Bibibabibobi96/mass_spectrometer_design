@@ -1,9 +1,7 @@
 """SI design and primary-electron collision accounting for the apertured tube."""
 
 from dataclasses import asdict, dataclass, fields
-import json
 from math import expm1
-from pathlib import Path
 
 import numpy as np
 
@@ -110,12 +108,8 @@ class AperturedTube:
                         "legacy_collision_method": "NullCollisionMethodColdGasApproximation"},
         }
 
-    def save(self, path):
-        Path(path).write_text(json.dumps(self.snapshot(), allow_nan=False, indent=2), encoding="utf-8")
-
     @classmethod
-    def reopen(cls, path):
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    def from_snapshot(cls, data):
         model = cls(**data["parameters"])
         if data != model.snapshot():
             raise ValueError("Stored tube settings contradict the primary-electron design.")

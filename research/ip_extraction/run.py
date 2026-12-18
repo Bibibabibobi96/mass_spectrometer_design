@@ -1,10 +1,8 @@
 """Replay the IP electrical and statistical contracts from a read-only legacy checkout."""
 
 import argparse
-from contextlib import closing
 import hashlib
 import json
-import sqlite3
 from pathlib import Path
 from statistics import NormalDist
 
@@ -15,6 +13,7 @@ from msdesign.components.ion_processor import electrode_drives, region
 from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
 from msdesign.physics.quantities import integer, real64
+from msdesign.store.archive import find_references
 
 
 REFERENCE = "20261016_121423__sim__simion__ion-processor-thermal-n100-auto"
@@ -73,15 +72,6 @@ def read_inputs(root):
         documents[path.stem] = json.loads(raw)
         digests[path.relative_to(root).as_posix()] = hashlib.sha256(raw).hexdigest()
     return documents, digests
-
-
-def locate_reference(catalog):
-    with closing(sqlite3.connect(catalog.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        return {
-            table: db.execute(f"SELECT id, path FROM {table} WHERE id LIKE ? OR path LIKE ?",
-                              (f"%{REFERENCE}%",) * 2).fetchall()
-            for table in ("runs", "assets", "run_execution")
-        }
 
 
 def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
@@ -181,7 +171,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
             "reported_arrival_sigma_s": 3.179094190e-9,
         }
     return {
-        "reference": REFERENCE, "catalog_matches": locate_reference(catalog), "input_sha256": digests,
+        "reference": REFERENCE, "catalog_matches": find_references(catalog, REFERENCE), "input_sha256": digests,
         "source_count": len(parent), "mass_kg": species.mass_kg, "charge_c": species.charge_c,
         "frequency_hz": electric["rf_frequency_hz"], "primary_s": primary_s, "pulse_s": pulse,
         "rf_voltage_v": {
