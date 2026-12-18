@@ -64,6 +64,56 @@ assert tube.release_radius_m < tube.aperture_radius_m < tube.bore_radius_m
         AperturedTube.from_snapshot(altered)
 
 
+def test_measured_sweep_bounds_in_native_domains():
+    from msdesign.adapters.comsol.drive import _inputs
+    from msdesign.adapters.comsol.geometry import projection
+    from msdesign.fields.drive import StaticDrive
+    from msdesign.fields.wiring import DriveTable
+    from msdesign.geometry.electrodes import ElectrodeSet, members
+
+    gun = ElectronGun()
+    geo = ElectrodeSet.local("beam", gun.electrodes)
+    keys = [("beam", e.group) for _, e in members(geo)]
+    drive = DriveTable({key: StaticDrive(0.) for key in keys})
+    box = np.array([[-.55,-.35,.55],[.55,.35,1.25]]) * 1e-3
+    shape, _ = projection(geo, measurements={keys[0]: (box, 7.443774456667404e-11)})
+    src = gun.release([7], seed=524, sample_group="mesh")
+    lo = np.array([-.009, -.009, -.001])
+    args = (geo, drive, src, (lo, [.009,.009,.017]), 4, [[0,0,.005]], [0,1e-9], 1e-10)
+    assert _inputs(*args, shape=shape)["wall0"] == "beam/filament"
+    with pytest.raises(ValueError, match="计算域"):
+        _inputs(*args, shape=dict(shape, **{"b0.bounds": "-.01 .01 -.01 .01 0 .002"}))
+
+
+def test_wire_pitch_and_installed_pa_bounds(tmp_path):
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import export_stl
+    from msdesign.adapters.simion import preparation_key
+    from msdesign.adapters.simion.geometry import stl_gem
+    from msdesign.geometry.electrodes import ElectrodeSet
+    from msdesign.store.assets import fingerprint
+
+    gun = ElectronGun()
+    gun = replace(gun, geometry=replace(gun.geometry, wehnelt_radius_m=.0018, anode_radius_m=.0018,
+                                        anode_gap_m=.0009))
+    geo = ElectrodeSet.local("beam", gun.electrodes)
+    precision = dict(deflection_m=1e-6, angle_rad=.12)
+    folder = export_stl(geo, tmp_path/"gun", **precision)
+    lo = np.array([-.009, -.009, -.001])
+    options = dict(identify=fingerprint, origin_m=lo, extent_m=(.018,)*3, surface="fractional",
+                   ideal_grids=(), **precision)
+    coarse = stl_gem(geo, folder, pitch_m=2*gun.geometry.wire_radius_m, **options)
+    with pytest.raises(ValueError, match="sweep diameter"):
+        preparation_key(None, coarse, {}, 1e-7, identify=fingerprint)
+    fine = stl_gem(geo, folder, pitch_m=25e-6, **options)
+    rows = json.loads((folder/"geometry.json").read_text())["members"]
+    # The mesher caches a larger box. It must not change the measured solid.
+    np.testing.assert_allclose(rows[1]["bounds_m"], gun.electrodes[1].body.bounds_m, atol=1e-9, rtol=0)
+    owners = json.loads(fine.gem.split("; msdesign owners ")[1])
+    assert owners[0][4:] == (np.array(rows[0]["bounds_m"])-lo).tolist()
+    assert fine.gem.startswith("pa_define")
+
+
 def test_gun_release_and_ei_probability_and_counting():
     gun = ElectronGun()
     assert replace(gun.geometry, turns=np.int32(5)) == gun.geometry
@@ -96,6 +146,15 @@ def test_gun_release_and_ei_probability_and_counting():
     assert np.mean(vn < 1.) == pytest.approx(1.-np.exp(-.5), abs=.009)
     assert np.mean(np.sum(v**2, axis=1)-vn**2) == pytest.approx(2., rel=.02)
     sample = gun.release(range(3), seed=998, sample_group="thermal")
+    lifted = gun.release(range(3), seed=998, sample_group="thermal", offset_m=2e-6)
+    np.testing.assert_allclose(lifted.position_m-sample.position_m, 2e-6*normal[:3], atol=1e-16)
+    np.testing.assert_array_equal(lifted.velocity_m_s, sample.velocity_m_s)
+    for offset in (-1e-6, g.pitch_m/2-g.wire_radius_m):
+        with pytest.raises(ValueError):
+            gun.release([0], seed=998, sample_group="thermal", offset_m=offset)
+    close = replace(gun, geometry=replace(g, center_z_m=.001149))
+    with pytest.raises(ValueError, match="杯极"):
+        close.release([0], seed=998, sample_group="thermal", offset_m=2e-6)
     sample = replace(sample, weight=np.array([2., 4., 1.]))
     collected = gun.utilization(sample, {0: "collected", 1: "timeout", 2: "collected"},
                                 {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C})
@@ -250,6 +309,9 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
     groups = source, ions, electrons, child
     records = (fragment, *links)
     validate_production(groups, records)
+    for only_child in (ions, electrons):
+        with pytest.raises(ValueError, match="未知母群"):
+            validate_production((source, only_child), links)
     for wrong in (links, (*records, fragment), (*records, replace(fragment, event=("other",6))),
                   (replace(fragment, parents=(("missing", 6),)), *links)):
         with pytest.raises(ValueError):

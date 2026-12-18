@@ -296,7 +296,7 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
         simion.flight_request(inputs, **dynamic, workbench_m=([.002]*3, [.004]*3))
     with pytest.raises(ValueError, match="预算"):
         simion.flight_request(inputs, **dynamic, max_steps_per_particle=0)
-    dynamic.update(workbench_m=([-.002]*3, [.003]*3), max_steps_per_particle=500)
+    dynamic.update(workbench_m=([-.002,-.002,-.00075], [.003,.003,.00425]), max_steps_per_particle=500)
     request = simion.flight_request(inputs, **dynamic)
     assert request.key != free.key
     assert request.key != simion.flight_request(inputs, **dict(dynamic, drive_record=False)).key
@@ -304,7 +304,9 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     driven.mkdir()
     request.prepare(driven)
     program = (driven/"run.lua").read_text()
-    assert '["yl"]=-2' in (driven/"config.lua").read_text()
+    limits = (driven/"config.lua").read_text()
+    assert '["zl"]=-0.75' in limits and '["zr"]=4.25' in limits
+    assert "Loaded bounds (mm)" in program and "simion.wb.bounds[key]-value" in program
     assert "adjustable max_steps_per_particle = 500" in program
     assert program.count("function segment.tstep_adjust()") == 1
     assert "sample_table(" in program and "adj_elect01 =" in program and "adj_elect02 =" not in program
@@ -446,6 +448,13 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path):
     ambiguous = read().with_absorbing_electrodes([("A","rod")]).end_for(17)
     assert ambiguous.boundary.basis is Attribution.AMBIGUOUS
     assert ambiguous.boundary.target is ambiguous.loss is None
+    # A successful Fly can still have a missing, reused or unexpected secondary slot.
+    original = data["ends"]
+    for rows in (original[:1], [original[0]]*2, [*original, [3,2,1,None,2,100,1]]):
+        data["ends"] = rows
+        with pytest.raises(ValueError, match="槽位"):
+            read()
+    data["ends"] = original
     data["ends"][0][4] = 4
     with pytest.raises(ValueError, match="出生时钟"):
         read()

@@ -7,8 +7,13 @@ from ...physics.quantities import real64, vector
 
 
 def bounds_m(shape):
-    box = shape.BoundingBox()
-    return np.array([[box.xmin, box.ymin, box.zmin], [box.xmax, box.ymax, box.zmax]])*1e-3
+    """Measure the solid independently of any triangulation cached by STL export."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
+    box = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape.wrapped, box, False, False)
+    return np.array(box.Get()).reshape(2, 3)*1e-3
 
 
 def measure_solid(shape):

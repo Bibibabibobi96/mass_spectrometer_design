@@ -40,18 +40,19 @@ class GunGeometry:
             if value <= 0:
                 raise ValueError("Geometry dimensions must be finite and positive.")
             object.__setattr__(self, dimension.name, value)
-        if self.pitch_m <= 2 * self.wire_radius_m:
-            raise ValueError("The filament must have whole, separated turns.")
-        if self.center_z_m + self.coil_radius_m + self.wire_radius_m >= (
-            self.cavity_reference_m + self.cavity_gap_m
-        ):
-            raise ValueError("The filament intersects the Wehnelt ceiling.")
+        if self.launch_clearance_m <= 0:
+            raise ValueError("The filament must clear adjacent turns and the Wehnelt cavity.")
         if not (self.wehnelt_aperture_m < self.cavity_radius_m < self.wehnelt_radius_m
                 < self.vacuum_radius_m and self.anode_aperture_m < self.anode_radius_m
                 < self.vacuum_radius_m):
             raise ValueError("Electrode and vacuum radii are inconsistent.")
-        if np.hypot(self.pitch_m * self.turns / 2, self.coil_radius_m) + self.wire_radius_m >= self.cavity_radius_m:
-            raise ValueError("The filament intersects the Wehnelt cavity.")
+
+    @property
+    def launch_clearance_m(self):
+        """Limit on a normal launch offset from axial pitch and the cavity envelope."""
+        ceiling = self.axial_faces_m[1] - self.center_z_m - self.coil_radius_m
+        side = self.cavity_radius_m - np.hypot(self.pitch_m*self.turns/2, self.coil_radius_m)
+        return min(self.pitch_m/2, ceiling, side) - self.wire_radius_m
 
     @property
     def axial_faces_m(self):

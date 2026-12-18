@@ -105,7 +105,7 @@ def _run_drive(scope, bin_dir, version, settings, model, operation, check):
                       space_bytes=256 << 20, source_name="DriveRun")
 
 
-def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s):
+def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *, shape=None):
     bodies = members(geometry)
     groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
@@ -116,10 +116,22 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
         raise ValueError("须指定真空域的两角、网格级别和三维场探针")
     lo, hi = bounds
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s)
-    for points in (probes, source.position_m, *(e.body.bounds_m for _, e in bodies)):
+    definition = definition_signature((geometry, ()))
+    if shape is not None and (shape["definition"] != definition or int(shape["grids"])):
+        raise ValueError("已构建的实体与本次电极定义不符")
+    # Use the verified build reference for non-analytic solids, never the kernel's display box.
+    boxes = []
+    for i, (_, e) in enumerate(bodies):
+        measured = shape.get(f"b{i}.bounds") if shape is not None else None
+        box = (e.body.bounds_m if measured is None else
+               array64([float(x) for x in measured.split()]).reshape(3, 2).T)
+        if np.any(box[0] >= box[1]):
+            raise ValueError("已构建实体的包络无效")
+        boxes.append(box)
+    for points in (probes, source.position_m, *boxes):
         if not (np.all(lo < points) and np.all(points < hi)):
             raise ValueError("电极、出生和探针须在计算域内")
-    settings.update(definition=definition_signature((geometry, ())), mesh=level, bodies=len(bodies),
+    settings.update(definition=definition, mesh=level, bodies=len(bodies),
                     probes=";".join(",".join(map(str, row)) for row in probes.tolist()),
                     origin=",".join(map(str, lo.tolist())), size=",".join(map(str, (hi-lo).tolist())))
     for i, (inst, e) in enumerate(bodies):
@@ -132,10 +144,8 @@ def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, s
                      bounds_m, mesh_level, probes_m, times_s, max_step_s):
     """Use one verified geometry, one single-species release and one experiment-clock DriveTable."""
     work = Path(geometry_work)
-    cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s)
-    shape = _settings(work, "geometry-build")
-    if shape["definition"] != cfg["definition"] or int(shape["grids"]):
-        raise ValueError("已构建的实体与本次电极定义不符")
+    cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
+                  shape=_settings(work, "geometry-build"))
     return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "electrode-solve",
                       lambda w: _result(w, cfg, source))
 
@@ -188,11 +198,15 @@ def _result(work, cfg, source):
     for slot, i in enumerate(order):
         pid = source.particle_id[i]
         start = first[slot]
+        if not np.isnan(rows[1:7, slot, :start]).all():
+            raise ValueError(f"COMSOL 粒子 {pid} 出生前已有位置或速度")
         row = rows[:, slot, start:]
         if not np.all(row[0] == slot+1) or not np.allclose(row[13], offsets[slot], rtol=2e-14, atol=0):
             raise ValueError("原生 pidx 或实际释放时刻与出生顺序不符")
         if not np.isfinite(row).all():
             raise ValueError("出生后的粒子记录缺失")
+        if np.any(row[9:11] != row[9:11, :1]):
+            raise ValueError(f"COMSOL 独立粒子 {pid} 出生后质量或电荷改变")
         # cpt.fs is the final status even on earlier frames. Trim the frozen tail at cpt.st.
         if row[7, -1] not in (1, 2):
             raise ValueError("实体追踪应当在飞或冻结")

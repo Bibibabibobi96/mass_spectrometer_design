@@ -68,13 +68,16 @@ class ElectronGun:
             raise ValueError("Stored gun stage contradicts its construction parameters.")
         return data["stage"], model
 
-    def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None):
-        """Uniform swept lateral area and flux-weighted Maxwellian velocities."""
+    def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None, offset_m=0.):
+        """Sample the physical surface first. An explicit offset changes only the launch point."""
         if self.temperature_k is None:
             raise ValueError("缺少发射温度")
         particle_ids, time_s = ids(particle_ids), real64(time_s)
         count = len(particle_ids)
         g = self.geometry
+        offset = real64(offset_m)
+        if not 0 <= offset < g.launch_clearance_m:
+            raise ValueError("发射偏移须非负，并为相邻线匝和杯极保留间隙")
         path, pose = g.filament_path(), g.filament_placement
         correction = g.wire_radius_m * path.curvature_m_inv
         theta, azimuth, energy, first, second = np.empty((5, count))
@@ -95,7 +98,7 @@ class ElectronGun:
         velocity = thermal_speed * (normal * np.sqrt(2 * energy[:, None]) + tangent * first[:, None]
                                     + np.cross(normal, tangent) * second[:, None])
         return ParticleRelease(species, particle_ids, np.ones(count), np.full(count, time_s),
-                               pose.position(points), pose.vector(velocity), cohort=cohort)
+                               pose.position(points + offset*normal), pose.vector(velocity), cohort=cohort)
 
     def utilization(self, release, outcomes, collected_energy_j, *,
                     usable_energy_window_j=(60 * ELEMENTARY_CHARGE_C, 75 * ELEMENTARY_CHARGE_C)):

@@ -47,13 +47,21 @@ local function record(kind, splat, instance)
       ion_vx_mm,ion_vy_mm,ion_vz_mm,instance,splat,rf_voltage(clock)))
 end
 function segment.load()
+  -- View 8.2 can display rounded millimetres and commit them on focus loss.
+  if cfg.bounds then
+    local b = simion.wb.bounds
+    print(string.format('Loaded bounds (mm): X %.17g to %.17g, Y %.17g to %.17g, Z %.17g to %.17g',
+                        b.xl,b.xr,b.yl,b.yr,b.zl,b.zr))
+  end
   -- Inside View, 8.2 can deny even reads of the Particles controls. Allow inspection
   -- only for completed workbenches. Every Fly still checks the effective settings.
   local readable, err = pcall(function() return sim_trajectory_quality end)
   if not readable then
     local done = assert(io.open(here..'fly_completed','rb'), err)
     done:close()
-    simion.status('Reopen from the main menu to apply Particles settings.')
+    local warning = 'Particles settings unavailable in View. Open the IOB in a new SIMION process.'
+    print(warning)
+    simion.status(warning)
     return
   end
   sim_trajectory_quality = trajectory_quality
@@ -66,12 +74,13 @@ local gradient, steps
 function segment.initialize_run()
   assert(sim_trajectory_quality == trajectory_quality and sim_trajectory_image_control == 1
     and sim_repulsion == 'none' and sim_grouped == 0 and sim_relativity == 0,
-    'Particles controls differ: reopen from the main menu and check T.Qual, View and Retain')
+    'Particles controls differ: open a new SIMION process and check T.Qual, View and Retain')
   sim_segment_global = 1
   active, stopped, last_splat, last_instance = {}, {}, {}, {}
   previous, steps = {}, {}
   for key, value in pairs(cfg.bounds or {}) do
-    assert(math.abs(simion.wb.bounds[key]-value) <= 1e-9, 'Saved workbench bound differs: '..key)
+    assert(math.abs(simion.wb.bounds[key]-value) <= 1e-9,
+           'Workbench bound changed: '..key..'. Reopen without editing Bounds. Check Log for loaded mm.')
   end
   if reset_edges then
     drive_edges = reset_edges()

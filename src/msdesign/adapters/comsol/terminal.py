@@ -173,8 +173,11 @@ def _check_birth(born, source):
     if not np.allclose(np.array([r[9:11] for r in born], dtype=float), species, rtol=2e-14, atol=0):
         raise ValueError("COMSOL 出生质量或电荷与母群不符，请核对原生粒子属性与单位")
     for lo, hi, values, tol in ((1, 4, source.position_m, 1e-12), (4, 7, source.velocity_m_s, 1e-8)):
-        if not np.allclose(np.array([r[lo:hi] for r in born], dtype=float), values, atol=tol, rtol=0):
-            raise ValueError("COMSOL 出生状态与母群不符")
+        observed = np.array([r[lo:hi] for r in born], dtype=float)
+        mismatch = ~np.isclose(observed, values, atol=tol, rtol=0).all(axis=1)
+        if mismatch.any():
+            i = int(np.flatnonzero(mismatch)[0])
+            raise ValueError(f"COMSOL 出生状态与母群不符，首个异常 ID {source.particle_id[i]}")
 
 
 def read_terminal(path, source, *, native_ids, epoch_s, walls):

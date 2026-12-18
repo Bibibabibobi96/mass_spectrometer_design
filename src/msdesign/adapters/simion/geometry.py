@@ -15,7 +15,7 @@ from ...geometry.electrodes import definition_signature, grid_members, members
 from ...geometry.placement import Placement
 from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Extrude,
-    Frustum, Moved, Revolve, bore, half_widths,
+    Frustum, Moved, Revolve, Sweep, bore, half_widths,
 )
 from ...physics.quantities import integer, real64, vector
 from ..desktop import file_stamp
@@ -194,10 +194,15 @@ def _native_member(instance, electrode, label, frame, extent, deflection_m, surf
         yield f"e({label}) {{ fill {{ {include} {{ {positive} }}{holes} }} }}"
 
 
-def owner_map(bodies, groups, origin, grids=()):
+def owner_map(bodies, groups, origin, grids=(), *, pa_bounds=None):
     """PA-local bounds constrain ownership of a labelled node, never prove contact."""
-    rows = [[groups[instance, e.group], instance, e.body.name, "electrode",
-             *(np.asarray(e.body.bounds_m)-origin).tolist()] for instance, e, *_ in bodies]
+    rows = []
+    for instance, e, *_ in bodies:
+        key = instance, e.body.name
+        box = pa_bounds.get(key) if pa_bounds else None
+        if box is None:
+            box = np.asarray(e.body.bounds_m)-origin
+        rows.append([groups[instance, e.group], *key, "electrode", *box.tolist()])
     rows.extend([groups[g.plane.instance, g.group], *g.plane.key, "wall",
                  *(np.asarray(g.bounds_m)-origin).tolist()] for g in grids)
     return "; msdesign owners " + json.dumps(rows, allow_nan=False, separators=(",", ":")) + "\n"
@@ -228,6 +233,8 @@ class StlProjection:
     files: tuple
 
     def require_field_support(self):
+        if self.gem.startswith(_GEOMETRY_ONLY_PREFIX):
+            raise ValueError(self.gem.splitlines()[0])
         for path, state in self.files:
             if file_stamp(path) != state:
                 raise ValueError(f"STL changed after projection: {path}")
@@ -250,7 +257,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
     frame = Placement(translation_m=-np.array(vector(origin_m, 3)))
     extent = vector(extent_m, 3)
     lines = [_grid(extent, pitch_m, surface)]
-    files = []
+    files, pa_bounds = [], {}
     # An explicit subset allows a complex part to share a PA with analytical electrodes.
     keys = geometry.groups.keys() if mesh_keys is None else set(mesh_keys)
     if not keys or keys - geometry.groups.keys() or len(keys) != len(index["members"]):
@@ -270,12 +277,22 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
         if identify(path) != row["sha256"] or file_stamp(path) != state:
             raise ValueError(f"STL content mismatch: {path}")
         files.append((path, state))
-        low, high = frame.position(row["bounds_m"])
+        shape = e.body.shape
+        while isinstance(shape, Moved):
+            shape = shape.shape
+        # A wire at most one cell across can disappear between adjacent PA nodes.
+        if isinstance(shape, Sweep) and np.max(pitch_m) >= 2*shape.radius_m:
+            reason = f"{instance}/{e.body.name}: PA pitch must be smaller than the sweep diameter"
+            lines.insert(0, _GEOMETRY_ONLY_PREFIX+reason)
+        box = frame.position(row["bounds_m"])
+        pa_bounds[instance, e.body.name] = box
+        low, high = box
         if np.any(low < -1e-14) or np.any(high > np.array(extent)+1e-14) or np.any(low >= high):
             raise ValueError(f"STL {instance}/{e.body.name} 超出计算区域")
         part = _placed(f'stl("{path.as_posix()}")', frame)
         lines.append(f'e({groups[instance, e.group]}) {{ {part} }} ; {row["sha256"]}')
-    return StlProjection("\n".join(lines)+"\n"+owner_map(bodies, groups, origin_m), groups, tuple(files))
+    owners = owner_map(bodies, groups, origin_m, pa_bounds=pa_bounds)
+    return StlProjection("\n".join(lines)+"\n"+owners, groups, tuple(files))
 
 
 def plate_gem(*, pitch_m, width_m, gap_m, backing_m, groups=(("plates", "lower"), ("plates", "upper"))):

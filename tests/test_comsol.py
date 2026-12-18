@@ -692,6 +692,17 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     late, early = read().tracks
     assert (late.particle_id, early.particle_id) == (2**53+1, 2**53)
     assert (late.time_s[0], early.time_s[0], late.time_s[-1]) == (5.5, 5., 6.)
+    # Native pre-release pidx and final status may already be visible. Motion may not.
+    rows[0,1,t<.5] = 2.
+    rows[7,1,t<.5] = 1.
+    read()
+    for col, frame, value, reason in ((1, 0, 0., "出生前"), (10, -1, -1., "质量或电荷"),
+                                      (1, np.searchsorted(t, .5), np.nan, str(2**53+1))):
+        old = rows[col,1,frame]
+        rows[col,1,frame] = value
+        with pytest.raises(ValueError, match=reason):
+            read()
+        rows[col,1,frame] = old
     rows[13,1] = .25
     with pytest.raises(ValueError, match="释放时刻"):
         read()

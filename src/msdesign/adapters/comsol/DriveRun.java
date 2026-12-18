@@ -86,6 +86,7 @@ public class DriveRun {
     private static void walls(ModelNode c, int[][] faces, boolean build) {
         var pt = c.physics("cpt");
         if (build) {
+            pt.prop("StoreParticleReleaseStatistics").set("StoreParticleReleaseStatistics",true);
             pt.prop("StoreParticleStatusData").set("StoreParticleStatusData",true);
             pt.prop("ReuseParticleDegreesOfFreedom").set("ReuseParticleDegreesOfFreedom","NoneParticle");
             for (String name : new String[]{"mswall","msclock"}) {
@@ -96,7 +97,8 @@ public class DriveRun {
                 aux.set("StudyStep","std1/time");
             }
         }
-        if (!pt.prop("StoreParticleStatusData").getBoolean("StoreParticleStatusData")
+        if (!pt.prop("StoreParticleReleaseStatistics").getBoolean("StoreParticleReleaseStatistics")
+                || !pt.prop("StoreParticleStatusData").getBoolean("StoreParticleStatusData")
                 || !"NoneParticle".equals(pt.prop("ReuseParticleDegreesOfFreedom").getString("ReuseParticleDegreesOfFreedom")))
             throw new IllegalStateException("Missing particle status or reused slots");
         for (String name : new String[]{"mswall","msclock"}) {
@@ -138,6 +140,9 @@ public class DriveRun {
                 Path file = Path.of(tag+".txt");
                 Files.writeString(file,groups[i].replace(";","\n").replace(",","\t")+"\n");
                 var rel = pt.create(tag,"ReleaseFromDataFile",-1);
+                rel.set("ReleasedParticleProperties","pp1");
+                rel.set("TimeDistributionFunction","ListOfValues");
+                rel.set("FileDiscard",false);
                 rel.set("Filename",file.toString());
                 rel.set("icolp","0");
                 rel.set("VelocitySpecification","SpecifyVelocity");
@@ -148,7 +153,9 @@ public class DriveRun {
                 rel.importData();
             }
             var rel = pt.feature(tag);
-            if (!rel.isActive() || !"0".equals(rel.getString("icolp"))
+            if (!rel.isActive() || !"pp1".equals(rel.getString("ReleasedParticleProperties"))
+                    || !"ListOfValues".equals(rel.getString("TimeDistributionFunction"))
+                    || rel.getBoolean("FileDiscard") || !"0".equals(rel.getString("icolp"))
                     || !"3".equals(rel.getString("icolv")) || !"FromFile".equals(rel.getString("InitialVelocity"))
                     || !"SpecifyVelocity".equals(rel.getString("VelocitySpecification"))
                     || Double.parseDouble(times[i]) != Double.parseDouble(rel.getString("rt"))
@@ -196,6 +203,9 @@ public class DriveRun {
         c.mesh("mesh1").run();
         c.physics().create("cpt","ChargedParticleTracing","geom1");
         var pt = c.physics("cpt");
+        pt.prop("Formulation").set("Formulation","Newtonian");
+        pt.prop("RelativisticCorrection").set("RelativisticCorrection",false);
+        pt.feature("pp1").set("ParticleSpecies","UserDefined");
         pt.feature("pp1").set("mp",get("mass")+"[kg]");
         pt.feature("pp1").set("Z",get("charge"));
         var force = pt.create("ef1","ElectricForce",3);
@@ -289,7 +299,11 @@ public class DriveRun {
         }
         var pt = c.physics("cpt");
         releases(c,false);
-        if (!pt.feature("pp1").isActive() || !Arrays.equals(pt.feature("ef1").selection().entities(),
+        if (!"Newtonian".equals(pt.prop("Formulation").getString("Formulation"))
+                || pt.prop("RelativisticCorrection").getBoolean("RelativisticCorrection")
+                || !"std1/time".equals(pt.feature("pp1").getString("StudyStep"))
+                || !pt.feature("pp1").isActive() || !"UserDefined".equals(pt.feature("pp1").getString("ParticleSpecies"))
+                || !Arrays.equals(pt.feature("ef1").selection().entities(),
                 c.physics("es").selection().entities()) || !pt.feature("ef1").isActive())
             throw new IllegalStateException("Particle species or force differs");
         var field = m.sol("sol1").feature("t1");
@@ -331,6 +345,18 @@ public class DriveRun {
         }
         String result;
         if (n>0) {
+            ev.set("expr","cpt.releaseindex");
+            double[][] index = ev.getReal();
+            int slot=0, release=0;
+            for (String group : get("birth").split("[|]")) {
+                release++;
+                for (String row : group.split(";")) {
+                    if (slot >= index.length) throw new IllegalStateException("Missing particle slots");
+                    double[] at = index[slot++];
+                    if (at[at.length-1] != release) throw new IllegalStateException("Release node differs: "+slot);
+                }
+            }
+            if (index.length != slot) throw new IllegalStateException("Unexpected particle slots");
             result=Arrays.deepToString(tracks).replace("NaN","null"); // Undefined before release.
         } else {
             double[][] track = new double[6][];
