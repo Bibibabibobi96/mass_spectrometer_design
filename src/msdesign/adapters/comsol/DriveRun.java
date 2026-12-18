@@ -9,6 +9,7 @@ import java.util.Properties;
 /** Driven vacuum domains. Sample solved V and E independently of the imposed functions. */
 public class DriveRun {
     private static final Properties p = new Properties();
+    private static final double RTOL = 1e-8;
     private static String get(String key) { return p.getProperty(key); }
     private static double number(String key) { return Double.parseDouble(get(key)); }
 
@@ -113,6 +114,7 @@ public class DriveRun {
                 var wall = pt.create(tag,"Wall",2);
                 wall.selection().set(faces[i]);
                 wall.label(label);
+                wall.set("StudyStep","std1/time");
                 wall.set("WallCondition","Freeze");
                 wall.set("caux_mswall","1");
                 wall.set("daux_mswall",Integer.toString(i+1));
@@ -120,7 +122,8 @@ public class DriveRun {
                 wall.set("daux_msclock","t/1[s]");
             }
             var wall = pt.feature(tag);
-            if (!wall.isActive() || !label.equals(wall.label()) || !"Freeze".equals(wall.getString("WallCondition"))
+            if (!wall.isActive() || !"std1/time".equals(wall.getString("StudyStep"))
+                    || !label.equals(wall.label()) || !"Freeze".equals(wall.getString("WallCondition"))
                     || !Arrays.equals(faces[i],wall.selection().entities())
                     || !"1".equals(wall.getString("caux_mswall")) || !"1".equals(wall.getString("caux_msclock"))
                     || !Integer.toString(i+1).equals(wall.getString("daux_mswall"))
@@ -140,6 +143,11 @@ public class DriveRun {
             }
         }
         if (get("density")==null) return;
+        boolean custom = get("par.ms_collision_i") != null;
+        String property = "RandomNumberArgs", mode = custom ? "UserDefined" : "GenerateUnique";
+        if (build) pt.prop(property).set(property,mode);
+        if (!mode.equals(pt.prop(property).getString(property)))
+            throw new IllegalStateException("Random number mode differs");
         String[][] parent = {
             {"ParticlesToAffect","SingleSpecies"},{"AffectedParticleProperties","pp1"},
             {"CollisionDetection","AtTimeStepsTakenBySolver"},{"StudyStep","std1/time"},
@@ -162,9 +170,12 @@ public class DriveRun {
             el.label(get("gas_model"));
             for (var pair : child) el.set(pair[0],pair[1]);
             el.set("CountCollisions",true);
+            if (custom) col.set("i","ms_collision_i");
         }
         var col = pt.feature("coll1");
         var el = col.feature("ela1");
+        if (custom && !"ms_collision_i".equals(col.getString("i")))
+            throw new IllegalStateException("Collision random arguments differ");
         if (!col.isActive() || !el.isActive() || !"Collisions".equals(col.getType())
                 || !get("gas_name").equals(col.label()) || !get("gas_model").equals(el.label())
                 || !"Elastic".equals(el.getType()) || col.feature().tags().length!=1
@@ -265,11 +276,16 @@ public class DriveRun {
         study.create("field","Transient");
         study.feature("field").label("Electrode fields");
         study.feature("field").activate("cpt",false);
-        study.feature("field").set("tlist",get("times"));
         study.create("time","Transient");
         study.feature("time").label("Trace in stored fields");
         study.feature("time").activate("es",false);
-        study.feature("time").set("tlist",get("times"));
+        for (String step : new String[]{"field","time"}) {
+            var feature = study.feature(step);
+            feature.set("tlist",get("times"));
+            feature.set("rtolactive",true);
+            feature.set("rtol",RTOL);
+        }
+        force.set("StudyStep","std1/time");
         pt.feature("pp1").set("StudyStep","std1/time");
         releases(c,true);
         bath(c,true);
@@ -286,7 +302,7 @@ public class DriveRun {
         time.set("tout","tsteps");
         time.set("bdforder","1");
         time.set("storeudot",false);
-        time.set("rtol",1e-8);
+        time.set("rtol",RTOL);
         time.create("msfc","FullyCoupled");
         time.feature("msfc").set("linsolver","dDef");
         var trace = m.sol("sol1").feature("t2");
@@ -296,7 +312,7 @@ public class DriveRun {
         trace.set("tstepsdopri5","strict");
         trace.set("maxstepconstraintdopri5","const");
         trace.set("maxstepdopri5",get("step"));
-        trace.set("rtol",1e-8);
+        trace.set("rtol",RTOL);
         m.result().dataset().create("fdata","Solution");
         m.result().dataset("fdata").label("Electrostatic solution used by Electric Force");
         m.result().dataset("fdata").set("solution","sol2");
@@ -357,14 +373,21 @@ public class DriveRun {
                 || !Arrays.equals(pt.feature("ef1").selection().entities(),
                 c.physics("es").selection().entities()) || !pt.feature("ef1").isActive())
             throw new IllegalStateException("Particle species or force differs");
+        for (String step : new String[]{"field","time"}) {
+            var feature = m.study("std1").feature(step);
+            if (!feature.getBoolean("rtolactive") || feature.getDouble("rtol") != RTOL
+                    || !get("times").equals(feature.getString("tlist")))
+                throw new IllegalStateException("Study output times or tolerance differ: "+step);
+        }
         var field = m.sol("sol1").feature("t1");
-        if (!"implicit".equals(field.getString("odesolvertype")) || !"bdf".equals(field.getString("timemethod"))
+        if (field.getDouble("rtol") != RTOL || !"implicit".equals(field.getString("odesolvertype")) || !"bdf".equals(field.getString("timemethod"))
                 || !"manual".equals(field.getString("tstepsbdf"))
                 || !"1".equals(field.getString("bdforder")) || !"tsteps".equals(field.getString("tout"))
                 || field.getBoolean("storeudot") || field.getDouble("bwinitstepfrac") != 1e-14)
             throw new IllegalStateException("Field integration or storage differs");
         var trace = m.sol("sol1").feature("t2");
-        if (!(get("mass")+"[kg]").equals(pt.feature("pp1").getString("mp"))
+        if (trace.getDouble("rtol") != RTOL || !"std1/time".equals(pt.feature("ef1").getString("StudyStep"))
+                || !(get("mass")+"[kg]").equals(pt.feature("pp1").getString("mp"))
                 || !get("charge").equals(pt.feature("pp1").getString("Z"))
                 || !Arrays.equals(forceField(),pt.feature("ef1").getStringArray("E"))
                 || !"sol2".equals(m.result().dataset("fdata").getString("solution"))

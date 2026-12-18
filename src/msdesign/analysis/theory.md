@@ -33,6 +33,8 @@
 | 每段少了谁 | `ordered_arrivals` 的 `not_arrived_ids` 只列进入该段而未见下一站的 ID。查真实终态和上游观测后再研究机制 |
 | 专业任务 | 由部件或装配直接给四组 ID。明确有效方向、返回分支、孔径、门窗和端点。通过一次、保持到截止、最终被检测分别评价 |
 
+例如无场孔板后放置收集板。研究“本次停止时是否触及收集板”，用具名终止接触作为任务，触及孔板可排除该次成功。研究“最终会否穿过出口”，孔板接触若没有吸收等依据，仍可能缺少结论。分别报告。直线对照可用入口、出口两端最大半径核对圆柱孔，圆柱内部为凸集。掠边按事先声明的实体边界约定处理。
+
 **接受度。** 先固定入口参考系、物种、条件、要求及覆盖。实际束流的比例用原权重。入口状态下的条件成功概率由指定的格内采样估计。面积或体积还依赖积分坐标和测度。更换入射分布、只改抽样密度或改变物理条件分别处理。
 
 `acceptance_map(task, coordinates, particle_ids=..., edges=..., sample_weights=...)` 接收逐粒子的入口坐标、完整 ID、每个轴的分箱边界和该抽样方案下的权重。支持单变量或多维联合图。边界规则同直方图。只为实际采样的格分配行，`cells` 为格索引，`sample_cells` 按原出生行指向格，`counts` 与 `weight` 描述样本，`lower/upper` 给逐格界限。空格未测，零权重格不可估计。禁止连通彼此分离的通过区域或把最大已测通过点称为连续边界。
@@ -99,6 +101,6 @@ if totals.parents.weight:
 |---|---|
 | 哪几段相互抵消 | [segment_times](beam.py) 对同一次飞行的有序事件取完成全部选定段的粒子，`origin_s` 明确给共同起点或 `"birth"`。返回逐 ID、逐段时长，另用沿程统计保留损失。传给 `error_budget(values, weights=..., coefficients=...)`，每列一个系数。分段求和用全 1。各项方差和上三角交叉项之和为总方差，直接由配对和求总标准差。非线性误差传播使用局部系数时还须核对线性近似。[NIST 协方差传播](https://www.nist.gov/pml/nist-technical-note-1297/nist-tn-1297-appendix-law-propagation-uncertainty) |
 | 比例的抽样波动 | `wilson_interval(successes=..., independent_trials=..., confidence=...)` 仅限等权独立且成功概率相同的二元试验。须先解决未决和缺测。[Wilson 区间](https://itl.nist.gov/div898/handbook/prc/section2/prc241.htm) |
-| 独立重复差异 | `repeatability(independent_values)` 每次独立重复贡献一个值，给组间样本标准差和均值标准误。配对研究先在每对内取差 |
+| 独立重复差异 | `repeatability(independent_values)` 每次独立重复贡献一个值，给组间样本标准差和均值标准误。配对研究先在每对内取差。重开、复用和相同随机历程的重算只计一次。更改随机参数时先检查实际逐粒子历程，不能仅凭参数名、运行编号或相同总数决定独立性 |
 | 同一来源的多次事件 | `cluster_mean_interval(values, weights=..., independent_ids=..., confidence=..., resamples=..., seed=...)` 把同祖先、同脉冲或同批的相关样本赋同一整数编号。按独立组等概率有放回重抽，用加权均值的百分位区间。组数少、组间不独立或未含零事件的组时不能据此推断原总体 |
 | 数值细化变化 | `refinement(step_sizes, values)` 按步长从大到小给出相邻变化。仅在末三档等比细化、变化同号并缩小时估算观察阶。是否进入渐近范围须独立验证。随机波动、积分步长、记录间隔、候选时刻间隔和网格分别检查 |

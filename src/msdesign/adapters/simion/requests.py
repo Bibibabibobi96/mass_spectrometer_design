@@ -24,7 +24,8 @@ from .evidence import observe, pa_files
 from .geometry import numbered_voltages
 from .gas import HS1
 from .voltages import VoltageSettings, voltage_settings
-from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write, birth_binding
+from .inputs import (_BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
+                     _wire, _write, birth_binding, pa_header)
 
 
 def _command(executable, work, program, config):
@@ -203,6 +204,23 @@ def _flight_limits(source, workbench_m, max_steps_per_particle):
     return bounds
 
 
+def _fit_pa(bounds, domain):
+    """Snap inward round-off only, in the native mm frame of a 3-D planar PA."""
+    with Path(domain["pa"]).open("rb") as stream:
+        sym, _, nx, ny, nz, flags, pitch = pa_header(stream)
+    if sym != 1 or flags & 7 or min(nx, ny, nz) < 2:
+        return  # SIMION checks the extents of mirrored and lower-dimensional arrays.
+    for axis, lo, count, step in zip("xyz", domain["origin"], (nx, ny, nz), pitch):
+        span = (count - 1)*step*domain["scale"]
+        hi = lo + span
+        tolerance = 8*np.spacing(max(abs(lo), abs(hi), span))
+        left, right = axis+"l", axis+"r"
+        if bounds[left]-lo > tolerance or hi-bounds[right] > tolerance:
+            raise ValueError(f"工作台 {axis} 范围无法覆盖载体 PA")
+        bounds[left] = min(bounds[left], lo)
+        bounds[right] = max(bounds[right], hi)
+
+
 def _probes(points):
     xyz = array64(points)
     if xyz.shape != (0,) and (xyz.ndim != 2 or xyz.shape[1] != 3):
@@ -308,6 +326,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
     bounds = _flight_limits(source, workbench_m, max_steps_per_particle)
     if bounds is not None:
+        _fit_pa(bounds, domain)
         cfg["bounds"] = bounds
     if max_steps_per_particle is not None:
         values["max_steps_per_particle"] = max_steps_per_particle
@@ -372,13 +391,15 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     _flight_limits(source, options.get("workbench_m"), options.get("max_steps_per_particle"))
     carrier = Path(options["carrier_pa"])
     if drives is not None:
-        if carrier.suffix != ".pa0" or len(options.get("probes_m", ())):
-            raise ValueError("时变电压须用可调 PA0，静态场探针不能替代动态场读回")
+        if carrier.suffix != ".pa0":
+            raise ValueError("具名驱动须用可调 PA0")
         keys = json.loads(carrier.with_suffix(".json").read_text(encoding="ascii"))["groups"]
         groups = {tuple(key): i for i, key in enumerate(keys, 1)}
         first = float(min(source.time_s))
         window = first, float(max(source.time_s))+options["duration_s"]
         plan = voltage_settings(drives, groups, display_s=first, window_s=window, record=drive_record)
+        if plan.program and len(options.get("probes_m", ())):
+            raise ValueError("静态场探针不能替代动态场读回")
         if drive_record and not plan.program:
             raise ValueError("纯直流电压使用静态场探针")
         options.update(program=plan, drive_record=drive_record)

@@ -55,8 +55,10 @@ function segment.load()
   -- View 8.2 can display rounded millimetres and commit them on focus loss.
   if cfg.bounds then
     local b = simion.wb.bounds
-    print(string.format('Loaded bounds (mm): X %.17g to %.17g, Y %.17g to %.17g, Z %.17g to %.17g',
-                        b.xl,b.xr,b.yl,b.yr,b.zl,b.zr))
+    print('Loaded bounds (mm)')
+    for _,axis in ipairs({'x','y','z'}) do
+      print(string.format('%s %.17g to %.17g', axis:upper(), b[axis..'l'], b[axis..'r']))
+    end
   end
   -- Inside View, 8.2 can deny even reads of the Particles controls. Allow inspection
   -- only for completed workbenches. Every Fly still checks the effective settings.

@@ -9,9 +9,10 @@ import numpy as np
 
 from ...geometry.electrodes import definition_signature, members
 from ...particles.release import ParticleRelease
-from ...physics.quantities import array64, immutable, integer, real64
+from ...physics.quantities import array64, boolean, immutable, integer, real64
 from ...physics.species import AVOGADRO_MOL_INV, ELEMENTARY_CHARGE_C
 from ...tracing.motion import SampledTrack
+from ...tracing.snapshots import Snapshots
 from ...tracing.terminal import TrackEnd
 from ..gas import ElasticBath
 from .batch import _batch, _run_model, _settings
@@ -31,6 +32,7 @@ class CollisionSamples:
 
 @dataclass(frozen=True)
 class ElectrodeResult:
+    source: ParticleRelease
     time_s: np.ndarray
     probes_m: np.ndarray
     potential_v: np.ndarray
@@ -38,6 +40,23 @@ class ElectrodeResult:
     walls: tuple[WallBinding, ...]
     tracks: tuple[SampledTrack, ...] | None
     collisions: tuple[CollisionSamples, ...] | None = None
+
+    def recorded_snapshots(self, time_s, *, velocity=False):
+        """Use only saved frames. Neither cross a hidden collision nor extend a frozen tail."""
+        times = array64(time_s)
+        if times.ndim != 1 or not np.isin(times, self.time_s).all():
+            raise ValueError("须指定已记录的实验时刻，禁止跨帧插值")
+        samples = self.collisions if self.tracks is None else self.tracks
+        position = np.full((len(times), len(samples), 3), np.nan)
+        speed = np.full_like(position, np.nan) if boolean(velocity) else None
+        for column, sample in enumerate(samples):
+            rows = np.searchsorted(sample.time_s, times).clip(max=len(sample.time_s)-1)
+            exact = sample.time_s[rows] == times
+            position[exact, column] = sample.position_m[rows[exact]]
+            if speed is not None:
+                speed[exact, column] = sample.velocity_m_s[rows[exact]]
+        return Snapshots(self.source, times, self.source.particle_id, position, tuple(s.end for s in samples),
+                         velocity_m_s=speed, velocity_side="recorded" if velocity else None)
 
 
 def _time_grid(times, events, epoch, step):
@@ -146,7 +165,7 @@ def _gas_profile(settings, profile):
 
 
 def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
-            shape=None, elastic: ElasticBath | None = None):
+            shape=None, elastic: ElasticBath | None = None, collision_argument=None):
     bodies = members(geometry)
     groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
@@ -157,6 +176,10 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
         raise ValueError("须指定真空域的两角、网格级别和三维场探针")
     lo, hi = bounds
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s)
+    if collision_argument is not None:
+        if elastic is None or not 0 <= integer(collision_argument) < 2**31:
+            raise ValueError("碰撞随机参数须配合弹性气浴，取非负 32 位有符号整数")
+        settings["par.ms_collision_i"] = int(collision_argument)
     if elastic is not None:
         if type(elastic) is not ElasticBath:
             raise ValueError("须指定原生弹性气浴")
@@ -194,11 +217,12 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
 
 
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
-                     bounds_m, mesh_level, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None):
+                     bounds_m, mesh_level, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None,
+                     collision_argument: int | None = None):
     """Use one verified geometry, one single-species release and one experiment-clock DriveTable."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
-                  shape=_settings(work, "geometry-build"), elastic=elastic)
+                  shape=_settings(work, "geometry-build"), elastic=elastic, collision_argument=collision_argument)
     return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "electrode-solve",
                       lambda w: _result(w, cfg, source))
 
@@ -281,5 +305,5 @@ def _result(work, cfg, source):
                                          immutable(np.r_[counts[keep], counts[-1]].astype(np.int64)), end)
         else:
             tracks[i] = SampledTrack(stamps, states[:, :3], states[:, 3:], end)
-    return ElectrodeResult(t+epoch, probes, field[0], np.moveaxis(field[1:], 0, -1), walls,
+    return ElectrodeResult(source, immutable(t+epoch), probes, field[0], np.moveaxis(field[1:], 0, -1), walls,
                            None if gas else tuple(tracks), tuple(tracks) if gas else None)

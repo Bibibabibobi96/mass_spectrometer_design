@@ -2,7 +2,7 @@
 
 ## 多路驱动与读回
 
-用 `flight_request(run.inputs, source, ..., drives=table, drive_record=True)` 核对单实例可调 PA0。传入已解析的 `DriveTable`。按载体的组编号绑定，和 `voltages_v`、单频空间响应 `rf`、分区回调、静态探针互斥。只需运动时省略 `drive_record`。纯直流用 Fast Adjust 与静态探针。不要给同一个工作台再追加一套调压或切步回调。
+用 `flight_request(run.inputs, source, ..., drives=table, drive_record=True)` 核对单实例可调 PA0。传入已解析的 `DriveTable`。按载体的组编号绑定，和 `voltages_v`、单频空间响应 `rf`、分区回调互斥。只需运动时省略 `drive_record`。全直流的 `DriveTable` 也可直接配 `probes_m`，用 Fast Adjust 与静态探针核实。含时变项时禁止用静态探针代替回调记录。不要给同一个工作台再追加一套调压或切步回调。
 
 - 所有运行可调量以下划线开头，确保在 Variables 关闭 Show All 时仍可见。核对 `config.lua` 的输入名和电极组、PA 实例、Fast Adjust 首次出生时的电压与 Variables 中的幅值、频率、相位、时钟、切换时刻和步长。静态组保留面板值。[动态程序](voltages.py)每次按实验时钟求各输入，再按接线写入电极。同一时刻联动的开关、斜坡、扫频与切步共用 `_ms_switchN_us`。原始采样表与接线在 `run.lua` 中可查。改变研究条件须重建请求。
 - 采样保留原始非均匀节点，按绝对 µs 二分定位，不跨粒子缓存游标。按输入选择线性或保持前值。拒绝外推时，在准备前核对从最早出生到最迟停止的有效段。换回 SI 时以原边沿和对应的原生 µs 判定左右，直接乘回秒可能把开关瞬间读成前值。
@@ -17,7 +17,9 @@
 
 原生 Particles 页显示实际 T.Qual，Grouped 和 Rerun 关闭，Repulsion 为 None，Use program 和 View 开启，Retain 关闭。用新进程直接打开工作台，由 [segment.load](https://simion.com/info/workbench_program_extensions.html) 设置原生控件，禁止在 Fly 命令行单独覆盖。在 8.2.0.11 的 View 内换文件可能无权读写控件，并恢复 T.Qual 3、Retain 开。此时程序提示重新启动，已完成的工作台只供检查。同进程退回主菜单重开仍可能保留错误状态。运行开始时核对质量选项、分组、排斥、相对论和[轨迹显示与保留](https://simion.com/info/trajectory_programming.html)设置，不符即停止。Record data 关闭，逐步表另由同目录程序记录原生回调、共同时间、RF 和终止信息。
 
-指定 `workbench_m` 时，核对原生 Log 的 `Loaded bounds (mm)`、飞行时的 `terminal.json` 和 Workbench 页。8.2.0.11 的 Bounds 框可能向外取整。实测 z 为 −0.75 至 4.25 mm 时，界面显示 −1 至 5，未触碰时 `simion.wb.bounds` 仍保留小数。点进输入框再移开焦点可能把取整值写回。不要在原件编辑或保存。发现差异先从未改过的副本重开，启动飞行时逐轴核实，实际值改变即停止。
+指定 `workbench_m` 时，无镜像三维平面 PA 以原点、格距、点数和比例计算实际跨度。仅当请求向内舍入且差距不超过该轴原点、终点、跨度最大绝对值的 8 个浮点间隔时，贴齐到 PA 外沿。实测 24 mm 传成 23.999999999999996 mm 即会在保存前失败。真正截短 PA 的请求拒收，未要求贴边的余量原样保留。镜像和低维阵列仍由软件检查。
+
+核对原生 Log 的 `Loaded bounds (mm)` 下方三行（实际加载值，每轴一行）、飞行时的 `terminal.json` 和 Workbench 页。8.2.0.11 的 Bounds 框可能向外取整。实测 z 为 −0.75 至 4.25 mm 时，界面显示 −1 至 5，未触碰时 `simion.wb.bounds` 仍保留小数。点进输入框再移开焦点可能把取整值写回。不要在原件编辑或保存。发现差异先从未改过的副本重开，启动飞行时逐轴核实，实际值改变即停止。
 
 [原生时间](https://simion.com/info/time.html)在积分期间已含 TOB。8.2 实测，Initialize 回调的积分时钟仍为零。出生记录直接使用 TOB，后续 RF 直接使用积分时钟。逐步记录的飞行用时为两者之差，读取时只加一次母粒子出生时间。`duration_s` 是每个粒子从出生算起的时长。与统一截时的求解比较时只取共同覆盖的实验时刻。保存过的工作台再次交互飞行不得覆盖本次原始证据。
 

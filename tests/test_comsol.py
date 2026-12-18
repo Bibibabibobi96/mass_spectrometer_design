@@ -669,7 +669,12 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         (tmp_path/"drive.json").write_text(json.dumps(data))
         return electrode_result(tmp_path, src)
 
-    hit, live = read().tracks
+    from msdesign.tracing.snapshots import SampleStatus
+    result = read()
+    hit, live = result.tracks
+    positions = result.recorded_snapshots([5.5, 6.])
+    assert positions.velocity_m_s is None
+    assert positions.status[:, 0].tolist() == [SampleStatus.PRESENT, SampleStatus.MISSING]
     assert (hit.particle_id, hit.end.boundary.target) == (83, ("pair", "right"))
     assert hit.end.complete and hit.time_s[-1] == 5.5 and live.end.stop_s == 6.
     rows[11,0] = rows[12,0] = 0
@@ -718,6 +723,11 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     bath = ElasticBath(Gas.ideal(n, 1, 300, (0, 2, 0)), Channel("test", src.species, n, "elastic", 2e-18))
     gas = _inputs(geo, drives, src, **args, elastic=bath)
     assert (gas["gas_name"], gas["gas_model"]) == ("N2", "test")
+    replicate = _inputs(geo, drives, src, **args, elastic=bath, collision_argument=524)
+    assert replicate == {**gas, "par.ms_collision_i": 524}
+    for model, value in ((None, 1), (bath, -1), (bath, 2**31), (bath, True), (bath, 1.0)):
+        with pytest.raises(ValueError, match="随机参数|整数"):
+            _inputs(geo, drives, src, **args, elastic=model, collision_argument=value)
     assert gas["molar"] == pytest.approx(.028) and gas["density"] == bath.gas.density_m3
     assert gas["flow"] == "0.0[m/s],2.0[m/s],0.0[m/s]" and gas["area"] == 2e-18
     from msdesign.fields.gas import AxialGas
@@ -741,6 +751,12 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     rows[-1, 0, -2:] = 2
     measured = read()
     assert measured.tracks is None and [r.counts[-1] for r in measured.collisions] == [0, 2]
+    snapshots = measured.recorded_snapshots([5., 5.5, 6.], velocity=True)
+    assert snapshots.particle_ids.tolist() == [2**53+1, 2**53]
+    assert snapshots.status[0, 0] == SampleStatus.NOT_BORN and snapshots.velocity_side == "recorded"
+    np.testing.assert_array_equal(snapshots.velocity_m_s[-1], [[1., 0, 0], [0, 0, 0]])
+    with pytest.raises(ValueError, match="跨帧"):
+        measured.recorded_snapshots([np.nextafter(5.5, 6.)])
     rows[-1, 0, -1] = 1
     with pytest.raises(ValueError, match="碰撞"):
         read()

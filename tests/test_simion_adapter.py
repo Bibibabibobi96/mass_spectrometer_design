@@ -338,7 +338,10 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     from msdesign.fields.drive import SampledDrive, StaticDrive
     from msdesign.fields.wiring import DriveTable
 
+    import struct
+
     settings, inputs = flight_settings(tmp_path), Inputs()
+    settings["carrier_pa"].write_bytes(struct.pack("<iidiiiiddd", -2, 1, 1e5, 5, 5, 193, 1600, .25, .25, .25))
     signal = SampledDrive([0, .3e-6, 5e-6], [1, 0, .25], 2e-6, 4, 8, "hold", "reject", 2)
     drives = DriveTable({("A","g"): signal, ("B","g"): StaticDrive(0)})
     dynamic = dict(settings, executable=sys.executable, namespace="test", drives=drives, drive_record=True)
@@ -348,11 +351,18 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     with pytest.raises(ValueError, match="采样"):
         simion.flight_request(inputs, **dict(dynamic, duration_s=10e-6))
     free = simion.flight_request(inputs, **dynamic)
+    probe = dict(dynamic, probes_m=[(0., 0., 0.)], drive_record=False)
+    with pytest.raises(ValueError, match="静态场探针"):
+        simion.flight_request(inputs, **probe)
+    probe["drives"] = DriveTable({key: StaticDrive(0.) for key in drives.channels})
+    assert simion.flight_request(inputs, **probe).kind == "fly"
     with pytest.raises(ValueError, match="工作台"):
         simion.flight_request(inputs, **dynamic, workbench_m=([.002]*3, [.004]*3))
     with pytest.raises(ValueError, match="预算"):
         simion.flight_request(inputs, **dynamic, max_steps_per_particle=0)
-    dynamic.update(workbench_m=([-.002,-.002,-.00075], [.003,.003,.00425]), max_steps_per_particle=500)
+    # Conversion to mm rounds the requested upper z inward by one binary digit.
+    dynamic.update(workbench_m=([-.00075, -.002, -.024], [.00425, .003, np.nextafter(.024, 0.)]),
+                   origin_m=(0., 0., -.024), max_steps_per_particle=500)
     request = simion.flight_request(inputs, **dynamic)
     assert request.key != free.key
     assert request.key != simion.flight_request(inputs, **dict(dynamic, drive_record=False)).key
@@ -361,8 +371,15 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     request.prepare(driven)
     program = (driven/"run.lua").read_text()
     limits = (driven/"config.lua").read_text()
-    assert '["zl"]=-0.75' in limits and '["zr"]=4.25' in limits
-    assert "Loaded bounds (mm)" in program and "simion.wb.bounds[key]-value" in program
+    assert '["zl"]=-24' in limits and '["zr"]=24' in limits and '["xr"]=4.25' in limits
+    assert '["xl"]=-0.75' in limits
+    undersized = tmp_path/"undersized"
+    undersized.mkdir()
+    with pytest.raises(ValueError, match="工作台 z"):
+        smaller = dict(dynamic, workbench_m=([-.002, -.002, -.024], [.003, .003, .023999]))
+        simion.flight_request(inputs, **smaller).prepare(undersized)
+    assert "Loaded bounds (mm)" in program and "b[axis..'l'], b[axis..'r']" in program
+    assert "simion.wb.bounds[key]-value" in program
     assert "adjustable _max_steps_per_particle = 500" in program
     assert all(row.startswith("adjustable _") for row in program.splitlines() if row.startswith("adjustable "))
     assert program.count("function segment.tstep_adjust()") == 1
