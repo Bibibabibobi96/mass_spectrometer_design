@@ -23,7 +23,9 @@
 
 槽位 `i+1` 对应本次有序出生的第 `i` 行，须保留原始母群或其确定版本。生成请求时将 `source.birth_digest` 写进 `config.lua` 首行注释，覆盖母群名、来源、用途、权重口径、物种和全部有序出生列。重读先比对摘要，再核对逐槽出生位置和速度。仅相空间相同无法区分两个 ID。旧配置没有绑定依据时，保留原证据，禁止补写摘要冒充当次记录或自动复飞。核对真实 TOB、质量和电荷数，再判定接触或时限。
 
-[运行中新增粒子](https://simion.com/info/secondary_particles.html)仅在独立验证程序中试过。用 `simion.experimental.add_particles` 在指定事件产生一个离子和一个电子，核对同一时空的出生回调、新槽、物性和终态。漏加一个产物仍会完成 Fly。常规独立入口拒收新增、缺失或复用槽位。只有已知出生且物理独立的次级粒子才可携原时钟和直接来源另行追踪。
+[运行中新增粒子](https://simion.com/info/secondary_particles.html)仅在独立验证程序中试过。用 `simion.experimental.add_particles` 在指定事件产生一个离子和一个电子，核对同一时空的出生回调、新槽、物性和终态。漏加一个产物仍会完成 Fly。由实际气体碰撞决定产生时刻、母电子散射和产物初态的联动仍待验。常规独立入口拒收新增、缺失或复用槽位。只有已知出生且物理独立的次级粒子才可携原时钟和直接来源另行追踪。
+
+[旧仓 HS1 零步探针](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/ion_processor/docs/SIMION.md#hs1参数绑定与原生内部值审计)中，外层普通赋值后，模型内部仍为 4 u、273 K。显式绑定可调量后才读到 28 u、300 K。核查气体设置时还须从实际碰撞程序读取初始化后的生效值。该探针不证明旧试次使用了哪种气体。
 
 旧仓曾在初始化回调中局部声明 RF 对象，后续调压回调看不到它。重启与连续两条路径均得到 52/5000，仍然全部失去真实 RF 传输的证明力。先核电极实际电压在零点与波峰的值，再看瞬时场与轨迹。重叠 PA 还需确认实际选中的实例。[失效对照](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/docs/history/integrations/20260911__single-flight-documentation-and-invalidated-comparisons.md#L338)
 
