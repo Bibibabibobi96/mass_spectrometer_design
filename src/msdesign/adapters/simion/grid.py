@@ -10,12 +10,12 @@ import numpy as np
 from ...fields.wiring import Channel, DriveTable
 from ...geometry.electrodes import grid_members, members
 from ...geometry.solids import bore, inside, local_xyz
-from ...invocations.operation import Files, Operation
+from ...invocations.operation import Operation
 from ...physics.quantities import immutable, real64, vector
 from ..desktop import EXCLUSIVE_PROCESSES
-from .evidence import observe
+from .evidence import observe, pa_files
 from .geometry import StlProjection, group_numbers, owner_map
-from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
+from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
 @dataclass(frozen=True)
@@ -250,12 +250,11 @@ def geometry_request(inputs, projection, *, executable):
             projection.require_field_support()
         path = work/"geometry.gem"
         _write(path,gem)
-        return [binary,"--nogui","--noprompt","gem2pa",path,work/"geometry.pa#"]
+        return [binary, *_BATCH_ARGS, "gem2pa", path, work/"geometry.pa#"]
 
     def collect(work):
         verify_geometry(work/"geometry.pa#", projection)
-        names = ("geometry.gem", "geometry.pa#")
-        return Files(names + (("geometry.pa-surf",) if "surface=fractional" in gem else ()))
+        return pa_files(work, "geometry", ("geometry.gem", "geometry.pa#"))
 
     return Operation(method="simion.gem2pa.v1", kind="prepare", key=key, prepare=prepare,
                      observe=lambda work, code: observe(work, code, action="gem2pa"),

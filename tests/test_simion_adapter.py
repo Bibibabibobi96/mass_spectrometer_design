@@ -234,6 +234,7 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     assert not (tmp_path / "carrier").exists()
     settings["rf"] = replace(rf, polarity=-1)
     cmd = simion.flight_command(sys.executable, tmp_path, inputs=Inputs(), **settings)
+    assert cmd[1:5] == ["--quiet", "--nogui", "--noprompt", "lua"]
     assert cmd[-2:] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
     fly = (tmp_path / "run.fly2").read_text()
     assert "tob=2," in fly and "tob=3," in fly and "velocity=vector(1,0,0)" in fly
@@ -284,12 +285,21 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     del dynamic["voltages_v"]
     with pytest.raises(ValueError, match="采样"):
         simion.flight_request(inputs, **dict(dynamic, duration_s=10e-6))
+    free = simion.flight_request(inputs, **dynamic)
+    with pytest.raises(ValueError, match="工作台"):
+        simion.flight_request(inputs, **dynamic, workbench_m=([.002]*3, [.004]*3))
+    with pytest.raises(ValueError, match="预算"):
+        simion.flight_request(inputs, **dynamic, max_steps_per_particle=0)
+    dynamic.update(workbench_m=([-.002]*3, [.003]*3), max_steps_per_particle=500)
     request = simion.flight_request(inputs, **dynamic)
+    assert request.key != free.key
     assert request.key != simion.flight_request(inputs, **dict(dynamic, drive_record=False)).key
     driven = tmp_path/"driven"
     driven.mkdir()
     request.prepare(driven)
     program = (driven/"run.lua").read_text()
+    assert '["yl"]=-2' in (driven/"config.lua").read_text()
+    assert "adjustable max_steps_per_particle = 500" in program
     assert program.count("function segment.tstep_adjust()") == 1
     assert "sample_table(" in program and "adj_elect01 =" in program and "adj_elect02 =" not in program
     assert "drive_edges = reset_edges()" in program and "drive_row('v',adj_elect[1],adj_elect[2])" in program

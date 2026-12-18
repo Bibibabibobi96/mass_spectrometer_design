@@ -60,10 +60,10 @@ def batch_key(bin_dir, bytecode, version, operation, parameters, *, identify, in
     return hashlib.sha256(json.dumps(parts, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-def _settings(work, operation):
+def _settings(work, operation, *alternatives):
     lines = (work/"input.properties").read_text(encoding="ascii").splitlines()
     settings = dict(line.split("=", 1) for line in lines)
-    if len(settings) != len(lines) or settings.get("operation") != operation:
+    if len(settings) != len(lines) or settings.get("operation") not in (operation, *alternatives):
         raise ValueError("COMSOL 操作与请求不符")
     return settings
 
@@ -79,7 +79,7 @@ def _observe(work, code, *, operation, terminal=False):
     solve = operation.endswith("-solve")
     complete = [line for line in lines if line in (start, end)] == ([start, end] if solve else [end])
     loads = sum(line.startswith(b"MSDESIGN_COMSOL_LOAD_NS=") for line in lines)
-    complete &= loads == int(operation.endswith("-read") and not terminal)
+    complete &= loads == int((operation.endswith("-read") and not terminal) or operation == "electrode-solve")
     if count or solve:
         return Evidence(complete, "solve", count or None)
     return Evidence(complete)
@@ -88,6 +88,8 @@ def _observe(work, code, *, operation, terminal=False):
 # One source of truth for the Java entry, metered action and required result files.
 # The first file is Batch.result. TerminalRun and ParticleRun give different particle reads.
 _RESULTS = {
+    ("DriveRun", "electrode-solve"): ("solve", ("drive.json", "drive.mph")),
+    ("DriveRun", "electrode-read"): ("read", ("drive.json",)),
     ("DriveRun", "drive-solve"): ("solve", ("drive.json", "drive.mph")),
     ("DriveRun", "drive-read"): ("read", ("drive.json",)),
     ("PlateRun", "plate-solve"): ("solve", ("plate.csv", "plate-info.csv", "plate.mph")),

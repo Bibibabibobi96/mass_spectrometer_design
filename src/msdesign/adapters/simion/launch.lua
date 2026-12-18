@@ -42,6 +42,16 @@ for slot, domain in ipairs(cfg.domains) do
   end
   print('MSDESIGN_WORKBENCH_DOMAIN '..slot..' '..domain.pa)
 end
+if cfg.bounds then
+  local b = wb.bounds
+  for _, axis in ipairs({'x','y','z'}) do
+    local lo, hi = axis..'l', axis..'r'
+    -- Expand before moving an interval beyond the seed's original bounds.
+    if cfg.bounds[hi] > b[hi] then b[hi] = cfg.bounds[hi] end
+    b[lo] = cfg.bounds[lo]
+    b[hi] = cfg.bounds[hi]
+  end
+end
 local program, particles = bytes(cfg.program), bytes(cfg.particles)
 wb:load_particles(cfg.particles)
 wb:save(cfg.iob)

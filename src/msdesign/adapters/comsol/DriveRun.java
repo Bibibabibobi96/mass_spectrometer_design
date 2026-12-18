@@ -6,13 +6,13 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Properties;
 
-/** Transient vacuum gaps. Sample solved V and E independently of the imposed functions. */
+/** Driven vacuum domains. Sample solved V and E independently of the imposed functions. */
 public class DriveRun {
     private static final Properties p = new Properties();
     private static String get(String key) { return p.getProperty(key); }
     private static double number(String key) { return Double.parseDouble(get(key)); }
 
-    private static void build(Model m, int count) throws Exception {
+    private static void gaps(Model m, int count) throws Exception {
         m.component().create("comp1", true);
         ModelNode c = m.component("comp1");
         c.geom().create("geom1", 3);
@@ -25,6 +25,113 @@ public class DriveRun {
             b.set("pos", new double[]{0,0,(i-1)*gap});
         }
         g.run();
+        for (int i=0; i<count; i++) {
+            String tag = "plate"+i;
+            var face = c.selection().create(tag,"Box");
+            face.geom("geom1",2);
+            face.set("entitydim",2);
+            face.set("condition","inside");
+            face.set("zmin",(i-1e-5)*gap);
+            face.set("zmax",(i+1e-5)*gap);
+            if (face.entities(2).length != 1) throw new IllegalStateException(tag);
+        }
+    }
+
+    private static double[] numbers(String s) {
+        return Arrays.stream(s.split(",")).mapToDouble(Double::parseDouble).toArray();
+    }
+
+    private static void vacuum(ModelNode c, int n) {
+        var g = c.geom("geom1");
+        if (!get("definition").equals(g.comments()) || g.getNDomains()!=n || !"m".equals(g.lengthUnit()))
+            throw new IllegalStateException("Prepared electrode geometry differs");
+        var box = g.create("space","Block");
+        box.set("pos",numbers(get("origin")));
+        box.set("size",numbers(get("size")));
+        var diff = g.create("vacuum","Difference");
+        diff.selection("input").set("space");
+        String[] bodies = new String[n];
+        for (int i=0; i<n; i++) bodies[i] = "body"+i;
+        diff.selection("input2").set(bodies);
+        g.feature("fin").set("action","union");
+        g.run();
+    }
+
+    private static int[][] surfaces(ModelNode c, int n) {
+        var g = c.geom("geom1");
+        if (!get("definition").equals(g.comments()) || g.getNDomains()!=1)
+            throw new IllegalStateException("Expected one connected vacuum");
+        if (!Arrays.equals(numbers(get("origin")),g.feature("space").getDoubleArray("pos"))
+                || !Arrays.equals(numbers(get("size")),g.feature("space").getDoubleArray("size")))
+            throw new IllegalStateException("Vacuum bounds differ");
+        int[][] faces = new int[n+1][];
+        var outer = new java.util.TreeSet<Integer>();
+        for (int j=1; j<=g.getNBoundaries(); j++) outer.add(j);
+        for (int i=0; i<n; i++) {
+            faces[i] = c.selection("geom1_body"+i+"_bnd").entities(2);
+            if (faces[i].length==0) throw new IllegalStateException("Missing body "+i);
+            for (int j : faces[i]) if (!outer.remove(j))
+                throw new IllegalStateException("Shared electrode face "+j);
+        }
+        faces[n] = outer.stream().mapToInt(Integer::intValue).toArray();
+        if (faces[n].length!=6) throw new IllegalStateException("Unexpected outer faces "+outer);
+        return faces;
+    }
+
+    private static int[] groupFaces(int[][] faces, String tag) {
+        return java.util.stream.IntStream.range(0,faces.length-1)
+            .filter(i->tag.equals(get("body"+i))).flatMap(i->Arrays.stream(faces[i])).sorted().toArray();
+    }
+
+    private static void walls(ModelNode c, int[][] faces, boolean build) {
+        var pt = c.physics("cpt");
+        if (build) {
+            pt.prop("StoreParticleStatusData").set("StoreParticleStatusData",true);
+            for (String name : new String[]{"mswall","msclock"}) {
+                var aux = pt.create(name,"AuxiliaryField",-1);
+                aux.set("fieldVariableName",name);
+                aux.set("R","0");
+                aux.set("Integrate","WithRespectToTime");
+                aux.set("StudyStep","std1/time");
+            }
+        }
+        if (!pt.prop("StoreParticleStatusData").getBoolean("StoreParticleStatusData")
+                || !"NoneParticle".equals(pt.prop("ReuseParticleDegreesOfFreedom").getString("ReuseParticleDegreesOfFreedom")))
+            throw new IllegalStateException("Missing particle status or reused slots");
+        for (String name : new String[]{"mswall","msclock"}) {
+            var aux = pt.feature(name);
+            if (!aux.isActive() || !name.equals(aux.getString("fieldVariableName"))
+                    || !"0".equals(aux.getString("R")) || !"std1/time".equals(aux.getString("StudyStep")))
+                throw new IllegalStateException("Wall recorder differs: "+name);
+        }
+        for (int i=0;i<faces.length;i++) {
+            String tag = "impact"+i, label = i==faces.length-1 ? "Outer boundary" : get("wall"+i);
+            if (build) {
+                var wall = pt.create(tag,"Wall",2);
+                wall.selection().set(faces[i]);
+                wall.label(label);
+                wall.set("WallCondition","Freeze");
+                wall.set("caux_mswall","1");
+                wall.set("daux_mswall",Integer.toString(i+1));
+                wall.set("caux_msclock","1");
+                wall.set("daux_msclock","t/1[s]");
+            }
+            var wall = pt.feature(tag);
+            if (!wall.isActive() || !label.equals(wall.label()) || !"Freeze".equals(wall.getString("WallCondition"))
+                    || !Arrays.equals(faces[i],wall.selection().entities())
+                    || !"1".equals(wall.getString("caux_mswall")) || !"1".equals(wall.getString("caux_msclock"))
+                    || !Integer.toString(i+1).equals(wall.getString("daux_mswall"))
+                    || !"t/1[s]".equals(wall.getString("daux_msclock")))
+                throw new IllegalStateException("Wall differs: "+label);
+        }
+    }
+
+    private static void build(Model m, int count) throws Exception {
+        int n = Integer.parseInt(p.getProperty("bodies","0"));
+        if (n==0) gaps(m,count);
+        ModelNode c = m.component("comp1");
+        if (n>0) vacuum(c,n);
+        int[][] faces = n>0 ? surfaces(c,n) : null;
         c.variable().create("drive");
         for (String key : p.stringPropertyNames()) {
             String name = key.substring(key.indexOf('.')+1);
@@ -41,21 +148,20 @@ public class DriveRun {
         }
         c.physics().create("es","Electrostatics","geom1");
         for (int i=0; i<count; i++) {
-            String tag = "plate"+i;
-            var face = c.selection().create(tag,"Box");
-            face.geom("geom1",2);
-            face.set("entitydim",2);
-            face.set("condition","inside");
-            face.set("zmin",(i-1e-5)*gap);
-            face.set("zmax",(i+1e-5)*gap);
-            if (face.entities(2).length != 1) throw new IllegalStateException(tag);
+            String tag = (n>0 ? "group" : "plate")+i;
+            if (n>0) {
+                var face = c.selection().create(tag,"Explicit");
+                face.label(get("label."+tag));
+                face.geom("geom1",2);
+                face.set(groupFaces(faces,tag));
+            }
             var bc = c.physics("es").create(tag,"ElectricPotential",2);
             bc.label(get("label."+tag));
             bc.selection().named(tag);
             bc.set("V0",get(tag));
         }
         c.mesh().create("mesh1");
-        c.mesh("mesh1").autoMeshSize(8);
+        c.mesh("mesh1").autoMeshSize(Integer.parseInt(p.getProperty("mesh","8")));
         c.mesh("mesh1").run();
         c.physics().create("cpt","ChargedParticleTracing","geom1");
         var pt = c.physics("cpt");
@@ -65,7 +171,7 @@ public class DriveRun {
         force.selection().all();
         force.set("E",forceField());
         Path file = Path.of("births.txt");
-        Files.writeString(file,get("birth").replace(",","\t")+"\n");
+        Files.writeString(file,get("birth").replace(";","\n").replace(",","\t")+"\n");
         var rel = pt.create("rel1","ReleaseFromDataFile",-1);
         rel.set("Filename",file.toString());
         rel.set("icolp","0");
@@ -86,6 +192,7 @@ public class DriveRun {
         study.feature("time").set("tlist",get("times"));
         pt.feature("pp1").set("StudyStep","std1/time");
         rel.set("StudyStep","std1/time");
+        if (n>0) walls(c,faces,true);
         study.createAutoSequences("sol");
         var time = m.sol("sol1").feature("t1");
         time.set("odesolvertype","implicit");
@@ -146,17 +253,24 @@ public class DriveRun {
                 }
             }
         }
+        int n = Integer.parseInt(p.getProperty("bodies","0"));
+        int[][] faces = n>0 ? surfaces(c,n) : null;
+        if (c.mesh("mesh1").autoMeshSize() != Double.parseDouble(p.getProperty("mesh","8")))
+            throw new IllegalStateException("Mesh level differs");
+        if (n>0) walls(c,faces,false);
         for (int i=0; i<count; i++) {
-            String tag = "plate"+i;
+            String tag = (n>0 ? "group" : "plate")+i;
             var bc = c.physics("es").feature(tag);
             if (!bc.isActive() || !get("label."+tag).equals(bc.label()) || !get(tag).equals(bc.getString("V0"))
-                    || bc.selection().entities().length != 1
+                    || (n>0 ? !Arrays.equals(groupFaces(faces,tag),bc.selection().entities()) : bc.selection().entities().length!=1)
                     || !Arrays.equals(bc.selection().entities(),c.selection(tag).entities(2)))
                 throw new IllegalStateException("Electrode differs: "+tag);
         }
         var pt = c.physics("cpt");
         var rel = pt.feature("rel1");
-        if (!rel.isActive() || !pt.feature("ef1").isActive() || !"0".equals(rel.getString("icolp"))
+        if (!pt.feature("pp1").isActive() || !Arrays.equals(pt.feature("ef1").selection().entities(),
+                c.physics("es").selection().entities()) || !rel.isActive() || !pt.feature("ef1").isActive()
+                || !"0".equals(rel.getString("icolp"))
                 || !"3".equals(rel.getString("icolv")) || !"FromFile".equals(rel.getString("InitialVelocity"))
                 || !"0".equals(rel.getString("rt")) || !"std1/time".equals(rel.getString("StudyStep")))
             throw new IllegalStateException("Particle release or force is not configured as requested");
@@ -178,10 +292,11 @@ public class DriveRun {
                 || !"const".equals(trace.getString("maxstepconstraintdopri5"))
                 || number("step") != Double.parseDouble(trace.getString("maxstepdopri5")))
             throw new IllegalStateException("Particle force, solver or dataset differs");
-        double[][] points = new double[3][2*count-1];
+        String[] probes = n>0 ? get("probes").split(";") : null;
+        double[][] points = new double[3][n>0 ? probes.length : 2*count-1];
         for (int i=0; i<points[0].length; i++) {
-            points[0][i] = points[1][i] = number("width")/2;
-            points[2][i] = i*number("gap")/2;
+            double[] v = n>0 ? numbers(probes[i]) : new double[]{number("width")/2,number("width")/2,i*number("gap")/2};
+            for (int k=0;k<3;k++) points[k][i]=v[k];
         }
         var interp = m.result().numerical().create("fields","Interp");
         interp.set("data","fdata");
@@ -189,17 +304,28 @@ public class DriveRun {
         interp.set("expr",new String[]{"V/1[V]","es.Ex/1[V/m]","es.Ey/1[V/m]","es.Ez/1[V/m]"});
         var ev = m.result().numerical().create("track","Particle");
         ev.set("data","pdata");
-        String[] expr = {"qx/1[m]","qy/1[m]","qz/1[m]","cpt.vx/1[m/s]","cpt.vy/1[m/s]","cpt.vz/1[m/s]"};
-        double[][] track = new double[expr.length][];
-        for (int i=0; i<expr.length; i++) {
+        String[] expr = {"cpt.pidx","qx/1[m]","qy/1[m]","qz/1[m]","cpt.vx/1[m/s]","cpt.vy/1[m/s]","cpt.vz/1[m/s]",
+                         "cpt.fs","cpt.st/1[s]","cpt.mp/1[kg]","cpt.Z","mswall","msclock"};
+        double[][][] tracks = new double[expr.length][][];
+        for (int i=n>0?0:1; i<(n>0?expr.length:7); i++) {
             ev.set("expr",expr[i]);
-            double[][] rows = ev.getReal();
-            if (rows.length != 1) throw new IllegalStateException("Expected one reference ion");
-            track[i] = rows[0];
+            tracks[i] = ev.getReal();
+        }
+        String result;
+        if (n>0) {
+            result=Arrays.deepToString(tracks);
+        } else {
+            double[][] track = new double[6][];
+            for (int i=0;i<6;i++) {
+                if (tracks[i+1].length!=1) throw new IllegalStateException("Expected one reference ion");
+                track[i]=tracks[i+1][0];
+            }
+            result=Arrays.deepToString(track);
         }
         Files.writeString(Path.of("drive.json"),"{\"time_s\":"+Arrays.toString(m.sol("sol1").getPVals())
             +",\"field_time_s\":"+Arrays.toString(m.sol("sol2").getPVals())
-            +",\"field\":"+Arrays.deepToString(interp.getData())+",\"track\":"+Arrays.deepToString(track)+"}");
+            +",\"field\":"+Arrays.deepToString(interp.getData())+",\"faces\":"+Arrays.deepToString(faces)
+            +",\"track\":"+result+"}");
     }
 
     public static void main(String[] args) throws Exception {
@@ -213,6 +339,7 @@ public class DriveRun {
             long start = System.nanoTime();
             m = ModelUtil.loadCopy("Drive",Path.of("input.mph").toString());
             System.out.println("MSDESIGN_COMSOL_LOAD_NS="+(System.nanoTime()-start));
+            if ("electrode-solve".equals(get("operation"))) build(m,count);
         }
         read(m,count);
         ModelUtil.remove("Drive");

@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 _GEOMETRY_ONLY_PREFIX = "; MSDesign geometry only: "
+_BATCH_ARGS = ("--quiet", "--nogui", "--noprompt")
 
 
 def birth_binding(source):

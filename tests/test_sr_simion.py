@@ -125,7 +125,7 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
     import sys
     from msdesign.adapters.simion.grid import geometry_request, verify_geometry
     from msdesign.store.assets import Inputs
-    header = "pa_define(3,3,3,planar,none,electrostatic,,0.5,0.5,0.25,surface=none)"
+    header = "pa_define(3,3,3,planar,none,electrostatic,,0.5,0.5,0.25,surface=fractional)"
     groups = {("a","first"):1, ("b","first"):2}
     path = tmp_path/"geometry.pa#"
     data = np.zeros((3,3,3), dtype="<f8")
@@ -135,9 +135,15 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
         path.write_bytes(struct.pack("<iidiiiiddd", -2,1,100000,3,3,3,1600,.5,.5,.25)+data.tobytes())
     request = geometry_request(Inputs(), (header, groups), executable=sys.executable)
     assert request.kind == "prepare"
-    assert request.prepare(tmp_path)[3] == "gem2pa"
+    assert request.prepare(tmp_path)[1:5] == ["--quiet", "--nogui", "--noprompt", "gem2pa"]
     write(2)
-    assert "geometry.pa#" in request.collect(tmp_path).products
+    assert request.collect(tmp_path).products == ("geometry.gem", "geometry.pa#")
+    surface = tmp_path/"geometry.pa-surf"
+    surface.touch()
+    with pytest.raises(ValueError, match="分数表面"):
+        request.collect(tmp_path)
+    surface.write_bytes(b"fixture")
+    assert surface.name in request.collect(tmp_path).products
     assert verify_geometry(path, (header,groups)) == dict.fromkeys(groups,1)
     write(1)
     with pytest.raises(ValueError, match="消失"):

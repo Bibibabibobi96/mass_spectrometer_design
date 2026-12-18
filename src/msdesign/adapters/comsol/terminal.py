@@ -131,7 +131,7 @@ _STATUS = {1: ParticleStatus.ACTIVE, 2: ParticleStatus.FROZEN, 3: ParticleStatus
 _ACTION = {"Freeze": 2, "Stick": 3, "Disappear": 4}
 
 
-def _end(pid, row, walls, epoch, first, final, disappeared_at):
+def _end(pid, row, walls, epoch, first, final, disappeared_at, *, complete=False):
     fs, st = row[7:9]
     if fs not in _STATUS:
         raise ValueError("COMSOL 终态编号缺失或母粒子尚未释放")
@@ -164,8 +164,17 @@ def _end(pid, row, walls, epoch, first, final, disappeared_at):
                     loss = Loss.ABSORBED
         elif (index, hit) not in ((0, 0), (None, None)):
             raise ValueError("壁面事件编号与时刻不成对")
-    return TrackEnd(pid, reason, complete=False, status=status, stop_s=epoch+stop,
+    return TrackEnd(pid, reason, complete=complete, status=status, stop_s=epoch+stop,
                     last=last, boundary=boundary, loss=loss)
+
+
+def _check_birth(born, source):
+    species = source.species.mass_kg, source.species.charge_c/ELEMENTARY_CHARGE_C
+    if not np.allclose(np.array([r[9:11] for r in born], dtype=float), species, rtol=2e-14, atol=0):
+        raise ValueError("COMSOL 出生质量或电荷与母群不符，请核对原生粒子属性与单位")
+    for lo, hi, values, tol in ((1, 4, source.position_m, 1e-12), (4, 7, source.velocity_m_s, 1e-8)):
+        if not np.allclose(np.array([r[lo:hi] for r in born], dtype=float), values, atol=tol, rtol=0):
+            raise ValueError("COMSOL 出生状态与母群不符")
 
 
 def read_terminal(path, source, *, native_ids, epoch_s, walls):
@@ -186,12 +195,7 @@ def read_terminal(path, source, *, native_ids, epoch_s, walls):
         return [by_id[i] for i in numbers]
 
     born, end = map(ordered, data["frames"])
-    species = source.species.mass_kg, source.species.charge_c/ELEMENTARY_CHARGE_C
-    if not np.allclose(np.array([r[9:11] for r in born], dtype=float), species, rtol=2e-14, atol=0):
-        raise ValueError("COMSOL 出生质量或电荷与母群不符，请核对原生粒子属性与单位")
-    for lo, hi, values, tol in ((1, 4, source.position_m, 1e-12), (4, 7, source.velocity_m_s, 1e-8)):
-        if not np.allclose(np.array([r[lo:hi] for r in born], dtype=float), values, atol=tol, rtol=0):
-            raise ValueError("COMSOL 出生状态与母群不符")
+    _check_birth(born, source)
     hits = _disappearances(data.get("disappear", ()), numbers, walls)
     ends = tuple(_end(pid, row, walls, epoch, first, final, hits.get(row[0]))
                  for pid, row in zip(source.particle_id, end, strict=True))

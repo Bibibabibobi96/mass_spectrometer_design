@@ -62,14 +62,17 @@ function segment.load()
   sim_grouped = 0
   sim_relativity = 0
 end
-local gradient
+local gradient, steps
 function segment.initialize_run()
   assert(sim_trajectory_quality == trajectory_quality and sim_trajectory_image_control == 1
     and sim_repulsion == 'none' and sim_grouped == 0 and sim_relativity == 0,
     'Particles controls differ: reopen from the main menu and check T.Qual, View and Retain')
   sim_segment_global = 1
   active, stopped, last_splat, last_instance = {}, {}, {}, {}
-  previous = {}
+  previous, steps = {}, {}
+  for key, value in pairs(cfg.bounds or {}) do
+    assert(math.abs(simion.wb.bounds[key]-value) <= 1e-9, 'Saved workbench bound differs: '..key)
+  end
   if reset_edges then
     drive_edges = reset_edges()
     for i=2,#drive_edges do
@@ -173,6 +176,10 @@ function segment.other_actions()
   if stopped[ion_number] then
     ion_splat = 1
     return
+  end
+  if max_steps_per_particle then
+    steps[ion_number] = (steps[ion_number] or 0)+1
+    assert(steps[ion_number] <= max_steps_per_particle, 'Exceeded step budget for ion '..ion_number)
   end
   if drive_edges then
     local start = previous[ion_number]

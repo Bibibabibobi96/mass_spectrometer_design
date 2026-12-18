@@ -602,7 +602,8 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
 
 def test_drive_grid_resolves_steps_and_does_not_merge_physical_events():
     import numpy as np
-    from msdesign.adapters.comsol.drive_cell import _solve_inputs, _time_grid
+    from msdesign.adapters.comsol.drive import _time_grid
+    from msdesign.adapters.comsol.drive_cell import _solve_inputs
     from msdesign.fields.drive import PulseDrive, StaticDrive
     from msdesign.fields.wiring import DriveTable
     from msdesign.particles import ParticleRelease
@@ -620,3 +621,54 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events():
     for edge in (5.3-5., 5.7-5.):
         i = grid.tolist().index(edge)
         assert grid[i+1]-grid[i-1] < .001
+
+
+def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
+    import json
+    import numpy as np
+    from msdesign.adapters.comsol.drive import _inputs, electrode_result, solve_electrodes
+    from msdesign.fields.drive import StaticDrive
+    from msdesign.fields.wiring import DriveTable
+    from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
+    from msdesign.geometry.placement import Placement
+    from msdesign.geometry.solids import Box
+    from msdesign.particles import ParticleRelease
+    from msdesign.physics import ion
+
+    geo = ElectrodeSet.local("pair", [
+        Electrode(Body(name, Box(.1, .2, .4), Placement(translation_m=[x,0,0])), "u")
+        for name, x in [("left", -.55), ("right", .55)]])
+    drives = DriveTable({("pair", "u"): StaticDrive(10)})
+    src = ParticleRelease(ion(100, 1), [83,17], [1.,1.], [5.,5.], [[0,0,.2]]*2, [[1,0,0],[0,0,0]])
+    args = dict(bounds_m=[[-1]*3, [1]*3], mesh_level=5, probes_m=[[0,0,0]], times_s=[0,1], max_step_s=.25)
+    cfg = _inputs(geo, drives, src, **args)
+    assert cfg["body0"] == cfg["body1"] and cfg["count"] == 1
+    settings = tmp_path/"input.properties"
+    settings.write_text("operation=geometry-build\ndefinition=stale\n")
+    with pytest.raises(ValueError, match="实体"):
+        solve_electrodes(None, None, None, tmp_path, geo, drives, src, **args)
+    with pytest.raises(ValueError, match="计算域"):
+        _inputs(geo, drives, src, **dict(args, bounds_m=[[-.5]*3, [.5]*3]))
+
+    cfg.update(operation="electrode-read")
+    settings.write_text("".join(f"{key}={value}\n" for key, value in cfg.items()))
+    t = np.fromstring(cfg["times"], sep=" ")
+    rows = np.zeros((13, 2, len(t)))
+    rows[0], rows[3], rows[4,0] = [[1],[2]], .2, 1.
+    rows[1,0], rows[7], rows[9], rows[10] = np.minimum(t, .5), [[2],[1]], src.species.mass_kg, 1.
+    rows[8,0], rows[11,0], rows[12,0] = .5, 2, .5
+    def read():
+        data = dict(time_s=t.tolist(), field_time_s=t.tolist(), faces=[[7],[8],[1,2,3,4,5,6]],
+                    field=np.zeros((4,len(t),1)).tolist(), track=rows.tolist())
+        (tmp_path/"drive.json").write_text(json.dumps(data))
+        return electrode_result(tmp_path, src)
+
+    hit, live = read().tracks
+    assert (hit.particle_id, hit.end.boundary.target) == (83, ("pair", "right"))
+    assert hit.end.complete and hit.time_s[-1] == 5.5 and live.end.stop_s == 6.
+    rows[11,0] = rows[12,0] = 0
+    with pytest.raises(ValueError, match="壁面"):
+        read()
+    rows[0,0] = 2
+    with pytest.raises(ValueError, match="pidx"):
+        read()

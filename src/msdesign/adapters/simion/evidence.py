@@ -1,8 +1,18 @@
-"""Read the native command stream once. A callback file confirms the same Fly."""
-from ...invocations.operation import Evidence
+"""SIMION command evidence and native array products."""
+from ...invocations.operation import Evidence, Files
 
 _FLY = [b"MSDESIGN_FLY_REQUESTED", b"MSDESIGN_FLY_STARTED",
         b"MSDESIGN_FLY_COMPLETED", b"MSDESIGN_COMMAND_COMPLETED"]
+
+
+def pa_files(work, stem, names):
+    """Even a fractional GEM can yield only grid-aligned nodes and no sidecar."""
+    surface = work / (stem + ".pa-surf")
+    if surface.exists():
+        if not surface.is_file() or not surface.stat().st_size:
+            raise ValueError("原生分数表面文件无效")
+        names += (surface.name,)
+    return Files(names)
 
 
 def observe(work, code, *, action):

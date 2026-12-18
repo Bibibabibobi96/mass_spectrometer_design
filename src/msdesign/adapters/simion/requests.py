@@ -19,14 +19,14 @@ from ...invocations.operation import Files, InputFiles, Operation
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ..desktop import EXCLUSIVE_PROCESSES, file_stamp
-from .evidence import observe
+from .evidence import observe, pa_files
 from .geometry import numbered_voltages
 from .voltages import VoltageSettings, voltage_settings
-from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write, birth_binding
+from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write, birth_binding
 
 
 def _command(executable, work, program, config):
-    return [str(_absolute(executable)), "--nogui", "--noprompt", "lua",
+    return [str(_absolute(executable)), *_BATCH_ARGS, "lua",
             (work / program).as_posix(), (work / config).as_posix()]
 
 
@@ -172,6 +172,19 @@ def _placement(origin_m, scale):
     return vector(origin_m, 3), scale
 
 
+def _flight_limits(source, workbench_m, max_steps_per_particle):
+    bounds = None
+    if workbench_m is not None:
+        box = array64(workbench_m)
+        if (box.shape != (2, 3) or np.any(box[0] >= box[1])
+                or np.any(source.position_m < box[0]) or np.any(source.position_m > box[1])):
+            raise ValueError("工作台须明确给出包含全部出生点的两角")
+        bounds = dict(zip(("xl", "yl", "zl", "xr", "yr", "zr"), box.ravel()*1e3))
+    if max_steps_per_particle is not None and integer(max_steps_per_particle) <= 0:
+        raise ValueError("每粒子的步数预算须为正")
+    return bounds
+
+
 def _probes(points):
     xyz = array64(points)
     if xyz.shape != (0,) and (xyz.ndim != 2 or xyz.shape[1] != 3):
@@ -200,7 +213,8 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
 def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa, source, duration_s,
                    dependencies=None,
                    voltages_v=None, rf=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
-                   max_step_s, probes_m=(), regional=False, regions=(), quality=8):
+                   max_step_s, probes_m=(), regional=False, regions=(), quality=8,
+                   workbench_m=None, max_steps_per_particle=None):
     """准备一次原生 Fly，保留原始逐步回调和请求/完成标记。"""
     work = _absolute(work)
     seed = _absolute(seed_iob)
@@ -268,6 +282,11 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     cfg = dict(paths, seed=seed.as_posix(), domains=[domain], rf=rf is not None,
                probes=probes, regional=regional, drive_record=drive_record)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
+    bounds = _flight_limits(source, workbench_m, max_steps_per_particle)
+    if bounds is not None:
+        cfg["bounds"] = bounds
+    if max_steps_per_particle is not None:
+        values["max_steps_per_particle"] = max_steps_per_particle
     if rf is not None:
         values.update(rf_amplitude_v=rf.polarity*rf.amplitude_v, rf_frequency_hz=rf.frequency_hz,
                       rf_epoch_us=rf.time_zero_s*1e6, rf_phase_rad=rf.phase_rad, rf_cosine=int(rf.waveform=="cosine"))
@@ -301,11 +320,9 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
     dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
     size = (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)
     names = ("process.log", "geometry.gem", "field.json", "field.pa#", *(f"field.pa{i}" for i in range(len(voltages)+1)))
-    if "surface=fractional" in text:
-        names += ("field.pa-surf",)
     return Operation(method="simion.refine.v2", kind="prepare", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="refine"),
-                     collect=lambda _: Files(names), peak_bytes=size,
+                     collect=lambda w: pa_files(w, "field", names), peak_bytes=size,
                      exclusive=EXCLUSIVE_PROCESSES), "field.pa0"
 
 
@@ -329,6 +346,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     _placement(options.get("origin_m", (0., 0., 0.)), options.get("scale", 1.))
     integer(options.get("quality", 8))
     _probes(options.get("probes_m", ()))
+    _flight_limits(source, options.get("workbench_m"), options.get("max_steps_per_particle"))
     carrier = Path(options["carrier_pa"])
     if drives is not None:
         if carrier.suffix != ".pa0" or len(options.get("probes_m", ())):

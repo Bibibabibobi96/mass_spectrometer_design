@@ -1,11 +1,12 @@
 # COMSOL Java Batch
 
-按任务从 `batch`、`geometry`、`plate`、`drive_cell`、`particle_tracing` 或 `terminal` 导入对应入口。只读已保存的几何 JSON 或历史表格无需商业程序。打开 MPH 即使没有求解也可能启动 COMSOL，先核对授权与动作。
+按任务从 `batch`、`geometry`、`plate`、`drive`、`drive_cell`、`particle_tracing` 或 `terminal` 导入对应入口。只读已保存的几何 JSON 或历史表格无需商业程序。打开 MPH 即使没有求解也可能启动 COMSOL，先核对授权与动作。
 
 | 要做的事 | 进入 |
 |---|---|
 | 查路径、Java 字节码、版本或编译缓存 | [编译与批处理](batch.py)中的 `compiled_class` |
 | 调整几何、选择、网格、求场、保存或重开模型 | [建模和解](modeling.md) |
+| 求解已安装实体的驱动、场和运动，逐体核对接触 | [已安装实体的瞬态驱动](#已安装实体的瞬态驱动) |
 | 绑定电极、采样、求解或重开瞬态参考间隙 | [多路电压和瞬态参考间隙](#多路电压和瞬态参考间隙) |
 | 设置粒子终态记录、提取已有解、核对身份与壁面、定位停滞 | [粒子与结果](particle_tracing.md) |
 
@@ -14,6 +15,23 @@ Python 负责组织与读取，Java 负责模型 API。`compiled_class(scope, bi
 [批处理入口](batch.py)按 Java 类和动作确定试次类型与完整产物，启动前核对实际写入的 `operation`。`PlateRun` 只负责静态平板，`GeometryRun` 只负责建域和几何读回。同为 `particle-read`，`ParticleRun` 提取样本和摘要，`TerminalRun` 提取终态。只按主进程日志计求解启动次数，核对完成次序和该入口支持的重开标记。批处理日志用于独立核查，转发的同一启动不能重复计数。
 
 路径、编译、许可证、模型求解和提取错误分别处理。日志里定位第一处失败的 feature、选择和实际解，不要靠更换工作目录、重复启动或增加网格密度掩盖问题。
+
+## 已安装实体的瞬态驱动
+
+从 [drive](drive.py) 调用。输入只取已建的原生几何、同一份安装后 `ElectrodeSet`、`DriveTable` 和原出生母群。不传部件或装配对象，不按仪器名称分支。平行参考间隙与实体共用电压、时间步、场力耦合和求解器设置。
+
+```python
+work, result = solve_electrodes(
+    run.scope("solve", compile_first=True), bin_dir, version, geometry_work,
+    electrodes, drives, source, bounds_m=(lower, upper), mesh_level=level,
+    probes_m=points, times_s=output_times, max_step_s=step,
+)
+```
+
+- `geometry_work` 取 `run_geometry` 建模试次。核对定义及实体顺序。在副本上用真空盒减实体。只支持一个连通真空域、不共享边界面的具名电极、六个绝缘外表面，不接理想透明网。边界与网格级别 1 到 9 显式指定。探针给域内三维坐标，测电势可放在电极面上。
+- 原生面编号随布尔操作变化。取差集后的每个实体选择，按安装实例和电势组合并到 Electric Potential，按安装实例和实体分别建 Freeze 壁。外壁另列。实体没有边界面、重复认领同一面、选择错误或状态证据缺失均拒绝。冻结只说明接触或出域，吸收另需科学依据。
+- 同一物种、同刻出生、非零整数电荷态。Release from Data File 内嵌逐行位置速度，模型时间零对应出生实验时刻。`times_s` 给从零递增的相对秒。返回 `time_s` 为含边沿短步的实验秒，`potential_v`、`field_v_m` 按时刻和探针排列，矢量末轴为 xyz。`tracks` 保持原 ID 和出生顺序，可直接做公共穿面分析。用 `cpt.st` 和壁面记录截断冻结尾段，`cpt.fs` 在早期输出帧也可能是最终状态。
+- `electrode_result(work, source)` 离线读数。`read_electrodes(run.scope("read", compile_first=True), bin_dir, version, work, source)` 另开已求解 MPH 副本，复查设置与结果，不重算。求解和重开都返回工作目录和 `ElectrodeResult`。
 
 ## 多路电压和瞬态参考间隙
 
