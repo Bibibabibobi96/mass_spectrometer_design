@@ -4,6 +4,34 @@ simion.workbench_program()
 local here = assert(debug.getinfo(1,'S').source:sub(2):match('^(.*[/\\])'))
 local cfg = dofile(here..'config.lua')
 local out, terminal, separator, stopped, active, last_splat, last_instance
+local drive_file, drive_edges, reset_edges, previous
+local function index_at(x,t)
+  if #x == 0 or t < x[1] then return 0 end
+  local a,b = 1,#x+1
+  while b-a > 1 do
+    local mid = math.floor((a+b)/2)
+    if x[mid] <= t then a = mid else b = mid end
+  end
+  return a
+end
+local function sample_table(x,y,linear)
+  return function(t)
+    local i = index_at(x,t)
+    if i == 0 then return y[1] end
+    if i == #x then return y[#y] end
+    local j = (i-1)%(#y-1)+1
+    if not linear then return y[j] end
+    local u = (t-x[i])/(x[i+1]-x[i])
+    return (1-u)*y[j]+u*y[j+1]
+  end
+end
+local function drive_row(kind,...)
+  if not drive_file or ion_instance ~= 1 then return end
+  drive_file:write(string.format('["%s",%d,%.17g',kind,ion_number,ion_time_of_flight))
+  for i=1,select('#',...) do drive_file:write(string.format(',%.17g',select(i,...))) end
+  drive_file:write(']\n')
+end
+-- voltage program
 local function rf_voltage(time_us)
   if not cfg.rf then return 0 end
   local angle = 2*math.pi*rf_frequency_hz*1e-6*((time_us or ion_time_of_flight)-rf_epoch_us) + rf_phase_rad
@@ -19,8 +47,17 @@ local function record(kind, splat, instance)
       ion_vx_mm,ion_vy_mm,ion_vz_mm,instance,splat,rf_voltage(clock)))
 end
 function segment.load()
+  -- Inside View, 8.2 can deny even reads of the Particles controls. Allow inspection
+  -- only for completed workbenches. Every Fly still checks the effective settings.
+  local readable, err = pcall(function() return sim_trajectory_quality end)
+  if not readable then
+    local done = assert(io.open(here..'fly_completed','rb'), err)
+    done:close()
+    simion.status('Reopen from the main menu to apply Particles settings.')
+    return
+  end
   sim_trajectory_quality = trajectory_quality
-  sim_trajectory_image_control = 1  -- View on, Retain off in the workbench itself.
+  sim_trajectory_image_control = 1
   sim_repulsion = 'none'
   sim_grouped = 0
   sim_relativity = 0
@@ -29,9 +66,16 @@ local gradient
 function segment.initialize_run()
   assert(sim_trajectory_quality == trajectory_quality and sim_trajectory_image_control == 1
     and sim_repulsion == 'none' and sim_grouped == 0 and sim_relativity == 0,
-    'workbench trajectory settings differ from the requested flight')
+    'Particles controls differ: reopen from the main menu and check T.Qual, View and Retain')
   sim_segment_global = 1
   active, stopped, last_splat, last_instance = {}, {}, {}, {}
+  previous = {}
+  if reset_edges then
+    drive_edges = reset_edges()
+    for i=2,#drive_edges do
+      assert(drive_edges[i-1] < drive_edges[i], 'drive edges must remain ordered')
+    end
+  end
   -- A reopened workbench may fly interactively without overwriting published evidence.
   local done = io.open(here..'fly_completed','rb')
   if cfg.regional then
@@ -44,6 +88,7 @@ function segment.initialize_run()
   assert(opened:write('started\n')); assert(opened:close())
   print('MSDESIGN_FLY_STARTED')
   io.stdout:flush()
+  if cfg.drive_record then drive_file = assert(io.open(here..'drive.jsonl','wb')) end
   local samples = assert(io.open(cfg.probe_csv,'w'))
   samples:write('x_mm,y_mm,z_mm,potential_v,ex_v_mm,ey_v_mm,ez_v_mm\n')
   for _, point in ipairs(cfg.probes) do
@@ -78,10 +123,24 @@ end
 function segment.initialize()
   assert(not active[ion_number], 'duplicate source row in a Fly')
   active[ion_number] = true
+  previous[ion_number] = ion_time_of_birth
   record('birth', 0, ion_instance)
 end
 function segment.tstep_adjust()
-  local remaining = duration_us - (ion_time_of_flight-ion_time_of_birth)
+  if not (ion_time_step > 0) then ion_time_step = max_step_us end
+  if drive_edges then
+    -- RK stages can evaluate either side of a jump, including an isolated final sample.
+    local t = ion_time_of_flight
+    local i = index_at(drive_edges,t)
+    local guard = math.max(max_step_us*1e-4,math.abs(t)*1e-15)
+    if drive_edges[i] == t then ion_time_step = math.min(ion_time_step,guard) end
+    local edge = drive_edges[i+1]
+    if edge then
+      local dt = edge-t
+      ion_time_step = math.min(ion_time_step, dt > 2*guard and dt-guard or dt)
+    end
+  end
+  local remaining = (ion_time_of_birth + duration_us) - ion_time_of_flight
   if stopped[ion_number] then
     ion_time_step = math.min(ion_time_step, max_step_us)
   elseif remaining > 0 then ion_time_step = math.min(ion_time_step, max_step_us, remaining) end
@@ -91,6 +150,14 @@ if cfg.regional then
     if ion_instance == 0 then return end
     ion_dvoltsx_gu,ion_dvoltsy_gu,ion_dvoltsz_gu =
       gradient(assert(simion.wb.instances[ion_instance]),ion_px_mm,ion_py_mm,ion_pz_mm)
+  end
+elseif cfg.drive_record then
+  function segment.efield_adjust()
+    if ion_instance ~= 1 then return end
+    local instance = simion.wb.instances[1]
+    local pa,scale = instance.pa,instance.scale
+    drive_row("e",ion_px_mm,ion_py_mm,ion_pz_mm,ion_volts,
+      -ion_dvoltsx_gu/(pa.dx_mm*scale),-ion_dvoltsy_gu/(pa.dy_mm*scale),-ion_dvoltsz_gu/(pa.dz_mm*scale))
   end
 elseif cfg.rf then
   function segment.efield_adjust()
@@ -107,10 +174,19 @@ function segment.other_actions()
     ion_splat = 1
     return
   end
+  if drive_edges then
+    local start = previous[ion_number]
+    local edge = drive_edges[index_at(drive_edges,start)+1]
+    local eps = math.max(math.abs(start),duration_us)*1e-15
+    assert(ion_time_of_flight <= start + max_step_us + eps and
+           (not edge or ion_time_of_flight <= edge + eps),
+           'SIMION skipped a drive step or edge; check stationary release')
+    previous[ion_number] = ion_time_of_flight
+  end
   local splat, instance = ion_splat, ion_instance
   last_splat[ion_number], last_instance[ion_number] = splat, instance
   record('step', splat, instance)
-  if ion_splat == 0 and ion_time_of_flight-ion_time_of_birth >= duration_us*(1-1e-12) then
+  if ion_splat == 0 and ion_time_of_flight >= ion_time_of_birth+duration_us then
     stopped[ion_number] = true
   end
 end
@@ -128,6 +204,7 @@ function segment.terminate()
 end
 function segment.terminate_run()
   if not terminal then return end
+  if drive_file then assert(drive_file:close()); drive_file=nil end
   assert(out:close())
   assert(terminal:write(']}'))
   assert(terminal:close())

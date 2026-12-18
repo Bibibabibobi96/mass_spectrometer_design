@@ -148,6 +148,8 @@ class SampledDrive:
 
     @cached_property
     def _volts(self):
+        if self.reference_v == 0 and self.scale_v is None:
+            return self.samples
         return immutable(self.reference_v + (self.samples if self.scale_v is None else self.scale_v*self.samples))
 
     @cached_property

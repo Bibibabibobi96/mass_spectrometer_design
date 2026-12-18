@@ -565,7 +565,7 @@ def test_simultaneous_disappearances_share_a_face_without_sharing_ids():
 
 def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothing():
     from msdesign.adapters.comsol.voltages import voltage_settings
-    from msdesign.fields.drive import PulseDrive, RFDrive, Ramp, Sweep, SampledDrive
+    from msdesign.fields.drive import PulseDrive, RFDrive, Ramp, Sweep, SampledDrive, Segments, StaticDrive
     from msdesign.fields.wiring import DriveTable
 
     a, b = ("first", "x"), ("second", "x")
@@ -583,3 +583,40 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
     sampled = SampledDrive([0, 1], [1, 0], 0, 0, None, "hold", "reject", 1)
     with pytest.raises(ValueError, match="采样"):
         voltage_settings(table.updated({b: sampled}), {a: "pot1", b: "pot2"}, epoch_s=0.)
+
+    short = Segments((1.,), (sampled, StaticDrive(0)))
+    settings = voltage_settings(table.updated({b: short}), {a: "pot1", b: "pot2"},
+                                epoch_s=0., window_s=(0., 4.))
+    assert settings.tables["ms_u2_0_samples"] == ((0., 1.), (1., 0.))
+    assert "if(t/1[s]<(1.0)" in settings.variables["ms_u2"]
+    # A measured RF envelope is only required up to the quench, also inside a segment.
+    gated = Segments((2.,), (RFDrive(sampled, 1e6, stop_s=1.), StaticDrive(0)))
+    settings = voltage_settings(table.updated({b: gated}), {a: "pot1", b: "pot2"},
+                                epoch_s=0., window_s=(0., 4.))
+    assert "ms_u2_0_env_samples" in settings.tables
+    repeated = SampledDrive([0, .1, 1], [1, 2, 0], 5, 1, 4, "linear", "zero", 2)
+    settings = voltage_settings(table.updated({b: repeated}), {a: "pot1", b: "pot2"}, epoch_s=5.)
+    assert settings.variables["ms_u2"].count("ms_u2_samples(") == 2
+    assert "t/1[s]<=(2.0)" in settings.variables["ms_u2"]
+
+
+def test_drive_grid_resolves_steps_and_does_not_merge_physical_events():
+    import numpy as np
+    from msdesign.adapters.comsol.drive_cell import _solve_inputs, _time_grid
+    from msdesign.fields.drive import PulseDrive, StaticDrive
+    from msdesign.fields.wiring import DriveTable
+    from msdesign.particles import ParticleRelease
+    from msdesign.physics import ion
+
+    with pytest.raises(ValueError, match="时钟"):
+        _time_grid(np.array([0., 1.]), (.3, .1+.2), 5., .1)
+    a, b = ("first", "x"), ("second", "x")
+    source = ParticleRelease(ion(100, 1), [17], [1.], [5.], [[.002,.002,.004]], [[0.,0.,100.]])
+    table = DriveTable({a: StaticDrive(0), b: PulseDrive(100., 5.3, 5.7)})
+    settings = _solve_inputs((b,a), table, source, .004, .01, [0., .3, 1.], .1)
+    assert settings["label.plate0"] == "second/x" and settings["birth_digest"] == source.birth_digest
+    grid = np.fromstring(settings["times"], sep=" ")
+    assert np.diff(grid).max() <= .1+1e-14 and min(np.diff(grid)) > 1e-7
+    for edge in (5.3-5., 5.7-5.):
+        i = grid.tolist().index(edge)
+        assert grid[i+1]-grid[i-1] < .001

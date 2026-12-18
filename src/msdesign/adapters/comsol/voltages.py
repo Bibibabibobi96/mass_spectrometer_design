@@ -13,10 +13,11 @@ class VoltageSettings:
     parameters: dict[str, float]
     variables: dict[str, str]
     potentials: dict[str, str]
+    tables: dict[str, tuple[tuple[float, float], ...]]
     events_s: tuple[float, ...]
 
 
-def voltage_settings(table, nodes, *, epoch_s):
+def voltage_settings(table, nodes, *, epoch_s, window_s=None):
     """Map named groups to distinct potential nodes. Model time zero is epoch_s."""
     epoch = real64(epoch_s)
     table.require_channels(nodes)
@@ -24,13 +25,33 @@ def voltage_settings(table, nodes, *, epoch_s):
             or len(set(nodes.values())) != len(nodes)):
         raise ValueError("电势组须逐一对应模型边界节点")
 
-    def choose(edge, before, after):
-        return f"if(t/1[s]<({real64(edge-epoch)}),{before},{after})"
+    def choose(edge, before, after, *, inclusive=False, fixed=False):
+        op = "<=" if inclusive else "<"
+        return f"if(t/1[s]{op}({real64(edge-epoch)}),{before},{after})"
 
-    names, parameters, inputs, outputs = expressions(table, math_prefix="", choose=choose)
+    tables = {}
+
+    def sampled(d, name):
+        x = d.breaks_s
+        n = len(d.samples)-1
+        tables[name] = tuple((real64(t-epoch), float(y)) for t, y in zip(x, d.samples))
+
+        def part(i, j):
+            if j-i == 1:
+                if d.interpolation == "hold" or i == len(x)-1:
+                    k = n if i == len(x)-1 else i % n
+                    return f"{name}({x[k]-epoch})"
+                return f"{name}(t/1[s]-({x[i*n]-x[0]}))"
+            mid = (i+j)//2
+            edge = x[mid if d.interpolation == "hold" else mid*n]
+            return choose(edge, part(i, mid), part(mid, j))
+
+        return part(0, len(x) if d.interpolation == "hold" else d.periods)
+
+    names, parameters, inputs, outputs = expressions(table, math_prefix="", choose=choose, sampled=sampled, window_s=window_s)
     variables = {"ms_t": f"t/1[s]+({epoch})", **inputs}
     potentials = {nodes[k]: f"({value})*1[V]" for k, value in outputs.items()}
     events = tuple(real64(t-epoch) for t in table.breaks_s)
     if len(set(events)) != len(events):
         raise ValueError("模型时钟无法区分切换边沿")
-    return VoltageSettings(names, parameters, variables, potentials, events)
+    return VoltageSettings(names, parameters, variables, potentials, tables, events)

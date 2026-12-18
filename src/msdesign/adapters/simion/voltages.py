@@ -1,25 +1,34 @@
-"""Offline Fast Adjust settings and dynamic workbench fragments for one mapped PA."""
+"""Fast Adjust settings and dynamic workbench callbacks for one mapped PA."""
 
+from bisect import bisect_right
 from dataclasses import dataclass
+import json
+from typing import NamedTuple
+
+import numpy as np
 
 from ...fields.drive import StaticDrive
 from ...fields.wiring import Channel
 from ...physics.quantities import real64
 from ..voltages import expressions
 from .geometry import numbered_voltages
-from .inputs import _number, _wire
+from .inputs import _number, _wire, birth_binding
 
 
 @dataclass(frozen=True)
 class VoltageSettings:
     fast_adjust_v: dict[int, float]
     inputs: dict[Channel, str]
-    breaks_us: tuple[float, ...]
+    breaks_s: tuple[float, ...]
     program: str
 
+    @property
+    def breaks_us(self):
+        return tuple(real64(x*1e6) for x in self.breaks_s)
 
-def voltage_settings(table, groups, *, display_s):
-    """Prepare a preview, not a Fly request. Static groups remain entirely in Fast Adjust."""
+
+def voltage_settings(table, groups, *, display_s, window_s=None, record=False):
+    """Static groups remain in Fast Adjust. Time is the absolute workbench clock."""
     panel = numbered_voltages(groups, table.voltages_v(display_s))
     dynamic = {key for key, d in table.channels.items() if type(d) is not StaticDrive}
     if not dynamic:
@@ -27,22 +36,94 @@ def voltage_settings(table, groups, *, display_s):
     if table.wiring is not None:
         dynamic = {k for k, row in table.wiring.items() if dynamic.intersection(row.gains)}
 
-    def choose(edge, before, after):
-        return f"((ion_time_of_flight<{_number(edge*1e6)}) and ({before}) or ({after}))"
+    lookups, switches = [], {}
+    breaks = table.breaks_s
+    indices = {t: i for i, t in enumerate(breaks, 1)}
 
-    names, parameters, inputs, outputs = expressions(table, math_prefix="math.", choose=choose, groups=dynamic)
-    edges = tuple(real64(x*1e6) for x in table.breaks_s)
+    def clock(edge):
+        if edge in indices:
+            return switches.setdefault(edge, f"ms_switch{indices[edge]}_us")
+        return _number(edge*1e6)
+
+    def interval(d):
+        start, stop = (f"({clock(t)}/1e6)" for t in (d.start_s, d.stop_s))
+        return start, stop, f"({stop}-{start})"
+
+    def choose(edge, before, after, *, inclusive=False, fixed=False):
+        op = "<=" if inclusive else "<"
+        at = _number(edge*1e6) if fixed else clock(edge)
+        return f"((ion_time_of_flight{op}{at}) and ({before}) or ({after}))"
+
+    def sampled(d, name):
+        lookups.append(f"local {name} = sample_table({_wire([t*1e6 for t in d.breaks_s])},"
+                       f"{_wire(d.samples)}, {_wire(d.interpolation == 'linear')})")
+        return name+"(ion_time_of_flight)"
+
+    names, parameters, inputs, outputs = expressions(
+        table, math_prefix="math.", choose=choose, interval=interval, sampled=sampled,
+        window_s=window_s, groups=dynamic)
+    edges = tuple(real64(x*1e6) for x in breaks)
     if len(set(edges)) != len(edges):
         raise ValueError("微秒时钟无法区分切换边沿")
+    parameters.update({name: t*1e6 for t, name in sorted(switches.items())})
     lines = [f"adjustable {k} = {_number(v)}" for k, v in parameters.items()]
+    lines.extend(lookups)
     lines += ["function segment.fast_adjust()", "  local ms_t = ion_time_of_flight*1e-6"]
     lines.extend(f"  local {key} = {value}" for key, value in inputs.items())
     lines.extend(f"  adj_elect{groups[k]:02d} = {outputs[k]}" for k in sorted(dynamic))
+    if record:
+        values = ",".join(f"adj_elect[{i}]" for i in sorted(groups.values()))
+        lines.append(f"  drive_row('v',{values})")
     lines.append("end")
-    if edges:
-        lines += [f"local edges = {_wire(edges)}", "function segment.tstep_adjust()",
-                  "  for _, edge in ipairs(edges) do",
-                  "    if edge > ion_time_of_flight then",
-                  "      ion_time_step = math.min(ion_time_step, edge-ion_time_of_flight)",
-                  "      break", "    end", "  end", "end"]
-    return VoltageSettings(panel, names, edges, "\n".join(lines))
+    times = ",".join(switches.get(t, _number(t*1e6)) for t in breaks)
+    lines.append("reset_edges = function() return {"+times+"} end")
+    return VoltageSettings(panel, names, breaks, "\n".join(lines))
+
+
+class DriveSample(NamedTuple):
+    particle_id: int
+    time_s: float
+    voltages_v: dict[Channel, float]
+    position_m: np.ndarray
+    potential_v: float
+    field_v_m: np.ndarray
+
+
+def _clock_s(us, edges_us, edges_s):
+    # A multiply followed by the inverse conversion can change the side of a jump.
+    i = bisect_right(edges_us, us)
+    if i and edges_us[i-1] == us:
+        return edges_s[i-1]
+    t = us/1e6
+    if i and t < edges_s[i-1]:
+        return edges_s[i-1]
+    if i < len(edges_s) and t >= edges_s[i]:
+        return np.nextafter(edges_s[i], -np.inf)
+    return t
+
+
+def drive_samples(flight):
+    """Stream native field evaluations, including repeated RK stages, never the stop guard."""
+    with (flight.work/"config.lua").open(encoding="ascii") as config:
+        if config.readline().strip() != birth_binding(flight.source):
+            raise ValueError("驱动记录与出生母群不符")
+        meta = json.loads(config.readline().removeprefix("-- msdesign terminal "))
+    keys = tuple(map(tuple, meta["drive_groups"]))
+    edges_s = meta["breaks_s"]
+    edges_us = [x*1e6 for x in edges_s]
+    with (flight.work/"drive.jsonl").open(encoding="ascii") as rows:
+        found = False
+        for line in rows:
+            v = json.loads(line)
+            e = json.loads(next(rows, "null"))
+            if (not e or len(v) != 3+len(keys) or len(e) != 10 or v[0] != "v" or e[0] != "e"
+                    or v[1:3] != e[1:3] or type(v[1]) is not int or not 1 <= v[1] <= len(flight.tracks)
+                    or not np.isfinite(v[2:]+e[3:]).all()):
+                raise ValueError("电压与场回调不成对或数值无效")
+            track = flight.tracks[v[1]-1]
+            if track.time_s[0]*1e6 <= v[2] <= np.nextafter(track.time_s[-1]*1e6, np.inf):
+                found = True
+                yield DriveSample(int(flight.source.particle_id[v[1]-1]), _clock_s(v[2], edges_us, edges_s),
+                                  dict(zip(keys, v[3:])), np.array(e[3:6])*1e-3, e[6], np.array(e[7:])*1e3)
+        if not found:
+            raise ValueError("轨迹时段内没有成对的驱动回调")

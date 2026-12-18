@@ -63,7 +63,7 @@ def read_trajectories(work, source):
         header = next(reader, ())
         if tuple(header) not in (expected_columns, (*expected_columns, "rf_voltage_v")):
             raise ValueError("SIMION trajectory CSV header differs")
-        has_rf = header[11:12] == ["rf_voltage_v"]
+        has_rf = header[11:12] == ["rf_voltage_v"] and not (evidence and "drive_groups" in evidence.config)
         for record in reader:
             if len(record) != len(header):
                 raise ValueError("SIMION 轨迹记录列数不符")

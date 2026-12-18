@@ -260,13 +260,56 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     assert carrier.read_bytes() == b"ordinary PA"
 
 
-def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_path):
+def flight_settings(tmp_path):
     pa = tmp_path/"field.pa0"
     (tmp_path/"field.json").write_text(json.dumps({"groups": [["A","g"],["B","g"]], "owners": []}))
     for ext in (".pa#", ".pa0", ".pa1", ".pa2", ".pa-surf", ".iob"):
         pa.with_suffix(ext).write_bytes(b"fixture")
     settings = dict(seed_iob=pa.with_suffix(".iob"), carrier_pa=pa, source=source(),
                     max_step_s=1e-8, duration_s=8e-6, voltages_v={("B","g"): 0., ("A","g"): 40.})
+    return settings
+
+
+def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
+    from msdesign.adapters.simion.voltages import drive_samples
+    from msdesign.fields.drive import SampledDrive, StaticDrive
+    from msdesign.fields.wiring import DriveTable
+
+    settings, inputs = flight_settings(tmp_path), Inputs()
+    signal = SampledDrive([0, .3e-6, 5e-6], [1, 0, .25], 2e-6, 4, 8, "hold", "reject", 2)
+    drives = DriveTable({("A","g"): signal, ("B","g"): StaticDrive(0)})
+    dynamic = dict(settings, executable=sys.executable, namespace="test", drives=drives, drive_record=True)
+    with pytest.raises(ValueError):
+        simion.flight_request(inputs, **dynamic)
+    del dynamic["voltages_v"]
+    with pytest.raises(ValueError, match="采样"):
+        simion.flight_request(inputs, **dict(dynamic, duration_s=10e-6))
+    request = simion.flight_request(inputs, **dynamic)
+    assert request.key != simion.flight_request(inputs, **dict(dynamic, drive_record=False)).key
+    driven = tmp_path/"driven"
+    driven.mkdir()
+    request.prepare(driven)
+    program = (driven/"run.lua").read_text()
+    assert program.count("function segment.tstep_adjust()") == 1
+    assert "sample_table(" in program and "adj_elect01 =" in program and "adj_elect02 =" not in program
+    assert "drive_edges = reset_edges()" in program and "drive_row('v',adj_elect[1],adj_elect[2])" in program
+    assert "skipped a drive step" in program and "pcall(function() return sim_trajectory_quality" in program
+    fake = SimpleNamespace(work=driven, source=settings["source"],
+                           tracks=[SimpleNamespace(time_s=[t, t+8e-6]) for t in source().time_s])
+    record = driven/"drive.jsonl"
+    record.write_text('["v",2,3,4,0]\n["e",2,3,0,1,2,3,0,0,0.4]\n')
+    row, = drive_samples(fake)
+    assert row.particle_id == 83 and row.voltages_v == {("A","g"): 4, ("B","g"): 0}
+    assert row.field_v_m.tolist() == [0,0,400]
+    for invalid in ("", '["v",2,3,4,0]\n["e",2,4,0,1,2,3,0,0,0.4]\n'):
+        record.write_text(invalid)
+        with pytest.raises(ValueError, match="回调"):
+            list(drive_samples(fake))
+
+
+def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_path):
+    settings = flight_settings(tmp_path)
+    pa = settings["carrier_pa"]
     work = tmp_path/"work"
     work.mkdir()
     with pytest.raises(ValueError, match="电势组"):
@@ -419,13 +462,16 @@ def test_native_callbacks_report_one_start_and_require_ordered_completion(tmp_pa
 
 
 def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
-    from msdesign.adapters.simion.voltages import voltage_settings
-    from msdesign.fields.drive import PulseDrive, StaticDrive
+    from msdesign.adapters.simion.geometry import plate_gem
+    from msdesign.adapters.simion.voltages import _clock_s, voltage_settings
+    from msdesign.fields.drive import PulseDrive, Ramp, StaticDrive, Sweep
     from msdesign.fields.wiring import Connection, DriveTable
 
     mode, gate = ("A", "mode"), ("B", "gate")
     x, y, z = ("A", "x"), ("A", "y"), ("B", "shield")
-    groups = {z: 2, y: 1, x: 3}
+    gem, groups = plate_gem(pitch_m=.00025, width_m=.004, gap_m=.01, backing_m=.001, groups=(y,z,x))
+    assert groups == {z: 2, y: 1, x: 3}
+    assert "box3d(0,0,10,4,4,10)" in gem and "box3d(0,0,20,4,4,21)" in gem
     table = DriveTable({mode: RFDrive(70., 1e6, stop_s=2e-6), gate: PulseDrive(3., 1e-6, 2e-6)},
                        {x: Connection(4, {gate: 1, mode: 1}), y: Connection(4, {mode: -1}), z: Connection(-5, {})})
     plan = voltage_settings(table, groups, display_s=.25e-6)
@@ -433,10 +479,21 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     assert plan.breaks_us == (1., 2.)
     assert "adj_elect02" not in plan.program and "adj_elect03" in plan.program and "adj_elect01" in plan.program
     assert "local ms_t = ion_time_of_flight*1e-6" in plan.program
-    assert "ion_time_step = math.min" in plan.program
+    assert "return {ms_switch1_us,ms_switch2_us}" in plan.program
     assert f"adjustable {plan.inputs[mode]}_peak_v = 70" in plan.program
-    assert "ion_time_of_flight<2" in plan.program and "math.sin" in plan.program
+    edge = 0.2e-6
+    us = edge*1e6
+    assert _clock_s(us, [us], [edge]) == edge
+    assert _clock_s(np.nextafter(us, 0), [us], [edge]) < edge
+    assert "ion_time_of_flight<ms_switch2_us" in plan.program and "math.sin" in plan.program
     with pytest.raises(ValueError):
         voltage_settings(table, {y: 1, x: 2}, display_s=0.)
+    continuous = voltage_settings(DriveTable({z: RFDrive(70., 1e6)}), {z: 1}, display_s=0.)
+    assert continuous.program and not continuous.breaks_s
+    swept = RFDrive(Ramp(1e-6, 2e-6, 1, 2, "linear"), Sweep(1e-6, 2e-6, 1e6, 2e6))
+    program = voltage_settings(table.updated({mode: swept}), groups, display_s=0.).program
+    assert program.count("adjustable ms_switch") == 2
+    assert "ms_switch1_us/1e6" in program and "ms_switch2_us/1e6" in program
+    assert "return {ms_switch1_us,ms_switch2_us}" in program
     dc = DriveTable({z: StaticDrive(0)})
     assert voltage_settings(dc, {z: 1}, display_s=0.).program == ""

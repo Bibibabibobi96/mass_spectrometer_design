@@ -1,16 +1,19 @@
 # Fly 的时钟、碰撞和记录
 
-## 多路驱动的离线核对
+## 多路驱动与读回
 
-[voltage_settings](voltages.py) 给出单张 PA 的 Fast Adjust 显示电压、输入名对照、µs 边沿和动态程序片段。传入实际电势组编号、已解析的驱动表和明确的显示时刻。纯直流组只进面板。动态组的初始显示值不能代表运行中的电压。程序按实验时钟求值，独立输入在同次回调中只计算一次，切步只看下一处有效边沿，不保存跨粒子的回调游标。
+用 `flight_request(run.inputs, source, ..., drives=table, drive_record=True)` 核对单实例可调 PA0。传入已解析的 `DriveTable`。按载体的组编号绑定，和 `voltages_v`、单频空间响应 `rf`、分区回调、静态探针互斥。只需运动时省略 `drive_record`。纯直流用 Fast Adjust 与静态探针。不要给同一个工作台再追加一套调压或切步回调。
 
-可离线翻译解析脉冲、斜坡、RF 与接线。实测表缺少已验证的原生插值时拒绝转换。片段未接入 Fly，不能直接叠加或覆盖已有工作台回调。接入时须合并内部步长限制、显示参数、实际电压读回和多 PA 实例选择，再分别实测。现有单频回调在读取载体之前拒绝调幅、扫频、截止和多模式混用。
+- 核对 `config.lua` 的输入名和电极组、PA 实例、Fast Adjust 首次出生时的电压与 Variables 中的幅值、频率、相位、时钟、切换时刻和步长。静态组保留面板值。[动态程序](voltages.py)每次按实验时钟求各输入，再按接线写入电极。同一时刻联动的开关、斜坡、扫频与切步共用 `ms_switchN_us`。原始采样表与接线在 `run.lua` 中可查。改变研究条件须重建请求。
+- 采样保留原始非均匀节点，按绝对 µs 二分定位，不跨粒子缓存游标。按输入选择线性或保持前值。拒绝外推时，在准备前核对从最早出生到最迟停止的有效段。换回 SI 时以原边沿和对应的原生 µs 判定左右，直接乘回秒可能把开关瞬间读成前值。
+- [切步](https://simion.com/info/time_dependent_field.html)同时限制到最大步长、下一个边沿和时限，在边沿两侧加短步，减小跨跳变积分误差。另查每个实际步。8.2.0.11 中零速、初场为零的释放可能首步跳过短脉冲，此时中止，不能用人为初速度替代原条件。
+- `drive_samples(read_trajectories(work, source))` 按原生求值顺序读取。按粒子槽和时刻配对 [Fast Adjust 与场回调](https://simion.com/info/user_programming.html)，返回母群 ID、实验秒、各组 V、位置 m、局部电势 V 和电场 V/m。梯度按网格节距与实例缩放换算并取负。保留积分试探和重复求值，排除截止后的停止步。漏配、无有效配对或母群不符则拒读。运动只看已接受的轨迹，多路电压不能从单频列推断。
 
 ## 出生与 RF
 
 打开本次 `run.iob`。在粒子定义中核对关联的 `run.fly2`，每行按真实出生时刻 TOB（µs）、质量（u）、电荷数、位置（mm）和三分量速度（mm/µs）生成。禁止用初始化回调暗中重写。统计权重仍取原母群，`cwf` 不承担这项含义。时间上限、最大步长、轨迹质量和启用的射频波形参数由 `run.lua` 的原生可调变量驱动。单频场按带符号幅值、频率 Hz、参考时刻 µs、相位 rad 和正弦/余弦开关作用于空间响应。
 
-原生 Particles 页显示实际 T.Qual，Grouped 和 Rerun 关闭，Repulsion 为 None，Use program 和 View 开启，Retain 关闭。`segment.load` 在载入时设置原生控件，禁止在 Fly 命令行单独覆盖。运行开始时核对质量选项、分组、排斥、相对论和[轨迹显示与保留](https://simion.com/info/trajectory_programming.html)设置。Record data 关闭，逐步表另由同目录程序记录原生回调、共同时间、RF 和终止信息。桌面已逐行核对两组直流和六组射频粒子的出生设置。
+原生 Particles 页显示实际 T.Qual，Grouped 和 Rerun 关闭，Repulsion 为 None，Use program 和 View 开启，Retain 关闭。从主菜单打开工作台，由 `segment.load` 设置原生控件，禁止在 Fly 命令行单独覆盖。在 8.2.0.11 的 View 内换文件可能无权读写控件，并恢复 T.Qual 3、Retain 开。此时已完成的工作台只供检查，返回主菜单重新打开。运行开始时核对质量选项、分组、排斥、相对论和[轨迹显示与保留](https://simion.com/info/trajectory_programming.html)设置，不符即停止。Record data 关闭，逐步表另由同目录程序记录原生回调、共同时间、RF 和终止信息。桌面已逐行核对两组直流和六组射频粒子的出生设置。
 
 [原生时间](https://simion.com/info/time.html)在积分期间已含 TOB。8.2 实测，Initialize 回调的积分时钟仍为零。出生记录直接使用 TOB，后续 RF 直接使用积分时钟。逐步记录的飞行用时为两者之差，读取时只加一次母粒子出生时间。保存过的工作台再次交互飞行不得覆盖本次原始证据。
 

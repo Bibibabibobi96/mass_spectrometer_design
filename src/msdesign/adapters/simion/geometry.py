@@ -278,17 +278,20 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
     return StlProjection("\n".join(lines)+"\n"+owner_map(bodies, groups, origin_m), groups, tuple(files))
 
 
-def plate_gem(*, pitch_m, width_m, gap_m, backing_m):
-    """Plate fixture with a zero-thickness lower boundary and a solid upper backing."""
+def plate_gem(*, pitch_m, width_m, gap_m, backing_m, groups=(("plates", "lower"), ("plates", "upper"))):
+    """Ordered parallel electrodes along z with solid backing only at the last plane."""
     width, gap, backing = vector((width_m, gap_m, backing_m), 3)
-    if min(width, gap, backing) <= 0:
-        raise ValueError("平板尺寸须为正")
-    header = _grid((width, width, gap + backing), pitch_m)
-    w, z, end = width * 1000, gap * 1000, (gap+backing)*1000
-    gem = (header + "\n"
-            f"e(1) {{ fill {{ within {{ box3d(0,0,0,{w:.12g},{w:.12g},0) }} }} }}\n"
-            f"e(2) {{ fill {{ within {{ box3d(0,0,{z:.12g},{w:.12g},{w:.12g},{end:.12g}) }} }} }}\n")
-    owners = [[1, "plates", "lower", "electrode", [0,0,0], [width,width,0]],
-              [2, "plates", "upper", "electrode", [0,0,gap], [width,width,gap+backing]]]
-    gem += "; msdesign owners " + json.dumps(owners) + "\n"
-    return gem, MappingProxyType({("plates", "lower"): 1, ("plates", "upper"): 2})
+    keys = tuple(map(channel_key, groups))
+    if min(width, gap, backing) <= 0 or not 2 <= len(keys) <= 127 or len(set(keys)) != len(keys):
+        raise ValueError("平板尺寸须为正，须依次给出 2 至 127 个独立电势组")
+    end = (len(keys)-1)*gap+backing
+    lines = [_grid((width, width, end), pitch_m)]
+    owners = []
+    for i, key in enumerate(keys, 1):
+        a = (i-1)*gap
+        b = end if i == len(keys) else a
+        box = _mm((0, 0, a, width, width, b))
+        lines.append(f"e({i}) {{ fill {{ within {{ box3d({box}) }} }} }}")
+        owners.append([i, *key, "electrode", [0,0,a], [width,width,b]])
+    lines.append("; msdesign owners " + json.dumps(owners))
+    return "\n".join(lines)+"\n", MappingProxyType({key: i for i, key in enumerate(keys, 1)})

@@ -21,6 +21,7 @@ from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ..desktop import EXCLUSIVE_PROCESSES, file_stamp
 from .evidence import observe
 from .geometry import numbered_voltages
+from .voltages import VoltageSettings, voltage_settings
 from .inputs import _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write, birth_binding
 
 
@@ -82,6 +83,8 @@ def _encode(value):
         return {"dtype": value.dtype.str, "shape": value.shape, "values": value.tolist()}
     if isinstance(value, np.generic):
         return value.item()
+    if isinstance(value, VoltageSettings):
+        return (value.fast_adjust_v, sorted(value.inputs.items()), value.breaks_s, value.program)
     if is_dataclass(value):
         return asdict(value)
     raise TypeError(type(value))
@@ -104,7 +107,8 @@ def flight_key(executable, *, seed_iob, carrier_pa, source, dependencies=None,
     if "planes" in conditions:
         raise ValueError("离线观测面只交给提取操作")
     binary = _absolute(executable)
-    _validate_modes(conditions.get("voltages_v"), conditions.get("rf"), conditions.get("regional", False))
+    _validate_modes(conditions.get("voltages_v"), conditions.get("rf"),
+                    conditions.get("regional", False), conditions.get("program") is not None)
     if conditions.get("voltages_v") is not None:
         conditions["voltages_v"] = sorted((k, real64(v)) for k, v in conditions["voltages_v"].items())
     if dependencies is None:
@@ -140,7 +144,7 @@ def require_continuous_rf(rf):
         raise ValueError("此 SIMION 飞行回调只支持单个连续射频模式")
 
 
-def _validate_modes(voltages, rf, regional):
+def _validate_modes(voltages, rf, regional, driven=False):
     boolean(regional)
     if voltages is not None:
         if not isinstance(voltages, Mapping) or not voltages:
@@ -150,8 +154,8 @@ def _validate_modes(voltages, rf, regional):
             real64(value)
     if rf is not None:
         require_continuous_rf(rf)
-    if sum((bool(regional), rf is not None, voltages is not None)) > 1:
-        raise ValueError("分区、射频、稳态调压须独立使用")
+    if sum((bool(regional), rf is not None, voltages is not None, driven)) > 1:
+        raise ValueError("分区、单频场、稳态调压和具名驱动须独立使用")
 
 
 def flight_interval(duration_s, max_step_s):
@@ -195,13 +199,13 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
 
 def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa, source, duration_s,
                    dependencies=None,
-                   voltages_v=None, rf=None, origin_m=(0., 0., 0.), scale=1.,
+                   voltages_v=None, rf=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
                    max_step_s, probes_m=(), regional=False, regions=(), quality=8):
     """准备一次原生 Fly，保留原始逐步回调和请求/完成标记。"""
     work = _absolute(work)
     seed = _absolute(seed_iob)
     carrier = _absolute(carrier_pa)
-    _validate_modes(voltages_v, rf, regional)
+    _validate_modes(voltages_v, rf, regional, program is not None)
     if not seed.is_file() or not carrier.is_file():
         raise ValueError("需要可读的一实例 IOB 和载体 PA")
     duration_s, max_step_s = flight_interval(duration_s, max_step_s)
@@ -227,7 +231,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
                      f" cwf=1, position=vector({pos}), velocity=vector({vel}) }},")
     lines.append("}")
     adjustable = carrier.suffix == ".pa0"
-    if voltages_v is not None and not adjustable:
+    if (voltages_v is not None or program is not None) and not adjustable:
         raise ValueError("稳态调压须映射到原生 PA0 电极")
     evidence = dict(guard=True, native_births=True, origin_m=list(map(float, origin_m)),
                     scale=float(scale), duration_s=float(duration_s))
@@ -241,6 +245,13 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
             raise ValueError("原生调压响应与电极编号不一一对应")
         if voltages_v is not None:
             domain["voltages"] = numbered_voltages(groups, voltages_v)
+        if program is not None:
+            if set(program.fast_adjust_v) != set(groups.values()):
+                raise ValueError("驱动表与 PA 编号不符")
+            domain["voltages"] = program.fast_adjust_v
+            if program.program:
+                evidence.update(drive_groups=meta["groups"], inputs=sorted(program.inputs.items()),
+                                breaks_s=program.breaks_s)
         if meta["owners"] and not regional:
             labels = carrier.with_suffix(".pa#")
             evidence.update(owners=meta["owners"], labels=labels.as_posix(), stamp=file_stamp(labels))
@@ -255,12 +266,14 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
                 raise ValueError(f"缺少本次请求绑定的载体文件 {part.name}")
         inputs.stage_copy(part, working_pa.with_suffix(part.suffix), expected=expected)
     cfg = dict(paths, seed=seed.as_posix(), domains=[domain], rf=rf is not None,
-               probes=probes, regional=regional)
+               probes=probes, regional=regional, drive_record=drive_record)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
     if rf is not None:
         values.update(rf_amplitude_v=rf.polarity*rf.amplitude_v, rf_frequency_hz=rf.frequency_hz,
                       rf_epoch_us=rf.time_zero_s*1e6, rf_phase_rad=rf.phase_rad, rf_cosine=int(rf.waveform=="cosine"))
+    dynamic = program.program if program is not None else ""
     program = files(__package__).joinpath("flight.lua").read_text(encoding="ascii")
+    program = program.replace("-- voltage program", dynamic)
     if regional:
         from .regional import stage_regions
 
@@ -297,9 +310,13 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
 
 
 def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None,
-                   executable_identity=None, program_ids=None, **options):
+                   executable_identity=None, program_ids=None, drives=None, drive_record=False, **options):
     """Freeze mutable wire values once for both the key and the command."""
-    _validate_modes(options.get("voltages_v"), options.get("rf"), options.get("regional", False))
+    _validate_modes(options.get("voltages_v"), options.get("rf"), options.get("regional", False), drives is not None)
+    if boolean(drive_record) and drives is None:
+        raise ValueError("电压读回需要具名动态驱动")
+    if "program" in options:
+        raise ValueError("须由具名科学驱动生成工作台程序")
     executable = _absolute(executable)
     regions, options = deepcopy((regions, options))
     if not len(source.particle_id):
@@ -313,6 +330,17 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     integer(options.get("quality", 8))
     _probes(options.get("probes_m", ()))
     carrier = Path(options["carrier_pa"])
+    if drives is not None:
+        if carrier.suffix != ".pa0" or len(options.get("probes_m", ())):
+            raise ValueError("时变电压须用可调 PA0，静态场探针不能替代动态场读回")
+        keys = json.loads(carrier.with_suffix(".json").read_text(encoding="ascii"))["groups"]
+        groups = {tuple(key): i for i, key in enumerate(keys, 1)}
+        first = float(min(source.time_s))
+        window = first, float(max(source.time_s))+options["duration_s"]
+        plan = voltage_settings(drives, groups, display_s=first, window_s=window, record=drive_record)
+        if drive_record and not plan.program:
+            raise ValueError("纯直流电压使用静态场探针")
+        options.update(program=plan, drive_record=drive_record)
     if dependencies is None:
         dependencies = native_inputs(options["seed_iob"], carrier, regions=regions, identify=inputs.identify)
     else:
@@ -332,6 +360,9 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     samples = len(source.particle_id) * (2 + ceil(options["duration_s"]/options["max_step_s"]))
     peak = copies + 256*(samples + len(options.get("probes_m", ())))
 
+    if drive_record:
+        peak += int(samples)*(len(groups)+10)*32*10
+
     def materialize(work):
         if any(file_stamp(p) != stamp for p, stamp in sizes.items()):
             raise ValueError("Fly 载体在准备期间已变更")
@@ -344,10 +375,12 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         # A regional response is saved only when a particle actually enters its window.
         adjusted = tuple(f"region{i}.pa0" for i, r in enumerate(regions, 1)
                          if "volts" in r and (work/f"region{i}.pa0").is_file())
+        if drive_record:
+            names += ("drive.jsonl",)
         if regions:
             names += ("regions.lua", "regional.lua")
         return Files(names + copied + adjusted, copied + adjusted)
 
-    return Operation(method="simion.fly.v2", kind="fly", key=f"{namespace}/{key}",
+    return Operation(method="simion.driven.v2" if drives is not None else "simion.fly.v2", kind="fly", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="fly"), collect=collect,
                      peak_bytes=peak, exclusive=EXCLUSIVE_PROCESSES)

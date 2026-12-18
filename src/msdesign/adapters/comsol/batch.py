@@ -88,6 +88,8 @@ def _observe(work, code, *, operation, terminal=False):
 # One source of truth for the Java entry, metered action and required result files.
 # The first file is Batch.result. TerminalRun and ParticleRun give different particle reads.
 _RESULTS = {
+    ("DriveRun", "drive-solve"): ("solve", ("drive.json", "drive.mph")),
+    ("DriveRun", "drive-read"): ("read", ("drive.json",)),
     ("PlateRun", "plate-solve"): ("solve", ("plate.csv", "plate-info.csv", "plate.mph")),
     ("PlateRun", "plate-read"): ("read", ("plate.csv", "plate-info.csv")),
     ("ParticleRun", "particle-read"): ("read", ("particles.csv", "particles-info.csv")),
@@ -100,7 +102,7 @@ _RESULTS = {
 
 def _result_files(source, operation, input_model):
     spec = _RESULTS.get((source, operation))
-    if spec is None or (input_model is None) != (operation in ("geometry-build", "plate-solve")):
+    if spec is None or (input_model is None) != (operation in ("geometry-build", "plate-solve", "drive-solve")):
         raise ValueError("COMSOL 入口、动作与输入模型不符")
     return spec
 
