@@ -1,11 +1,12 @@
 """SI design and primary-electron collision accounting for the apertured tube."""
 
 from dataclasses import asdict, dataclass, fields
-from math import expm1
 
 import numpy as np
 
 from ...analysis.population import event_totals
+from ...fields.gas import GasField
+from ...geometry.shapes import ObservationPlane, cylinder_faces
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder, bored
@@ -13,6 +14,8 @@ from ...particles.release import ParticleRelease, id64, ids, named_groups
 from ...particles.distributions import cylinder
 from ...particles.provenance import Production
 from ...particles.sampling import uniforms
+from ...physics.collisions.scattering import ion_pair
+from ...physics.gas import Gas, first_event_probability
 from ...physics.kinematics import velocity_m_s
 from ...physics.quantities import boolean, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
@@ -81,9 +84,13 @@ class AperturedTube:
     def first_event_probability(self, length_m=None):
         """Ideal straight path with constant gas and continually eligible energy."""
         length = self.length_m if length_m is None else real64(length_m)
-        if length < 0:
-            raise ValueError("Path length must be finite and nonnegative.")
-        return -expm1(-self.neutral_density_m3 * self.cross_section_m2 * length)
+        return first_event_probability(self.neutral_density_m3, self.cross_section_m2, length)
+
+    def gas_field(self, target, *, temperature_k, placement=Placement(), instance="tube"):
+        """Only the prescribed bore. Exterior conditions belong to the caller."""
+        base = ObservationPlane.axial("bore", 0., radius_m=self.bore_radius_m).placed(placement, instance=instance)
+        gas = Gas(target, self.neutral_density_m3, temperature_k)
+        return GasField.uniform((gas,), faces=cylinder_faces(base, self.length_m), zone=instance)
 
     def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None):
         particle_ids, time_s = ids(particle_ids), real64(time_s)
@@ -105,8 +112,7 @@ class AperturedTube:
             "selections": {"electrodes": [e.body.name for e in self.electrodes], "release": "axial_cylinder",
                            "collision_region": "bore", "collector": "axial_capture_plane"},
             "process": {"primary": True, "secondary_electron": False, "ionized_particle": False,
-                        "count_collisions": True, "count_ionizations": True,
-                        "legacy_collision_method": "NullCollisionMethodColdGasApproximation"},
+                        "count_collisions": True, "count_ionizations": True},
         }
 
     @classmethod
@@ -158,20 +164,16 @@ class AperturedTube:
             raise ValueError("需要具名电离事件、单正离子和正电离阈值")
         e0 = np.array([e.energy_before_j for e in events])
         e1 = np.array([e.energy_after_j for e in events])
-        me, mi = release.species.mass_kg, ion_species.mass_kg
+        me = release.species.mass_kg
         before = velocity_m_s(release.species, e0, incoming_direction)
         after = velocity_m_s(release.species, e1, outgoing_direction)
-        drift = me/(me+mi) * (before-after)
-        remaining = e0-e1-threshold - .5*(me+mi)*np.sum(drift**2, axis=1)
-        if np.any(remaining < 0):
-            raise ValueError("电离能损不足以满足阈值和反冲")
-        ve = velocity_m_s(release.species, remaining*(mi/(me+mi)), electron_cm_direction)
+        vi, ve = ion_pair(ion_species, me*(before-after), e0-e1-threshold, electron_cm_direction)
         numbers = ids(e.event_id for e in events)
         common = dict(state_kind="secondary", particle_id=numbers, weight=release.weight[parent_rows],
                       time_s=[e.time_s for e in events], position_m=[e.position_m for e in events],
                       weight_kind=release.weight_kind, weight_basis=release.weight_basis)
-        ions = ParticleRelease(ion_species, velocity_m_s=drift-(me/mi)*ve, cohort=scope+"/ion", **common)
-        electrons = ParticleRelease(release.species, velocity_m_s=drift+ve, cohort=scope+"/electron", **common)
+        ions = ParticleRelease(ion_species, velocity_m_s=vi, cohort=scope+"/ion", **common)
+        electrons = ParticleRelease(release.species, velocity_m_s=ve, cohort=scope+"/electron", **common)
         model = f"stationary-target-ionization-v1/{threshold!r}J"
         links = tuple(Production((scope, e.event_id), model, e.time_s,
                                  e.position_m, ((release.cohort, e.parent_id),),

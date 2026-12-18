@@ -6,7 +6,7 @@ import pytest
 from msdesign.analysis.beam import ordered_arrivals
 from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import (
-    electrode_drives, functional_checks, occupancy_trigger, outcomes, region,
+    electrode_drives, functional_checks, occupancy_trigger, outcomes, dual_pressure,
 )
 from msdesign.geometry.shapes import ObservationPlane, check_connection
 from msdesign.particles import ParticleRelease
@@ -256,9 +256,15 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
 
 def test_bath_masks_and_random_restart():
     points = [[0.03, 0, 0], [0.13, 0, 0], [0.13, 0, 0.002], [1, 0, 0]]
-    labels = region(points, guide_end_m=0.03, hp_end_m=0.13, radius_m=0.002,
-                    query_min_m=[0, -0.01, -0.01], query_max_m=[0.2, 0.01, 0.01])
-    assert labels.tolist() == ["hp", "lp", "vacuum", "unavailable"]
+    from msdesign.physics import ATOMIC_MASS_KG, Species
+    from msdesign.physics.gas import Gas
+
+    n = Species("N2", 28*ATOMIC_MASS_KG, 0)
+    hp, lp = (Gas.ideal(n, p, 300) for p in (1, .2))
+    bath = dual_pressure(high=(hp,), low=(lp,), guide_end_m=.03, hp_end_m=.13, radius_m=.002,
+                         query_min_m=[0, -.01, -.01], query_max_m=[.2, .01, .01])
+    a, b, edge, outside = (bath.sample(p, 0) for p in points)
+    assert a.gases == (hp,) and b.gases == (lp,) and edge.vacuum and outside.status == "outside"
     random = particle_rng(100, 23, "collision", sample_group="A")
     assert random.random() == 0.6594797819220152
     random.random(5)

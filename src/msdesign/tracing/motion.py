@@ -112,10 +112,11 @@ class PrefixCheck:
     required_keys: tuple[tuple[int, float], ...]
     position_atol_m: float
     velocity_atol_m_s: float
+    time_atol_s: float = 0.
 
     def __post_init__(self):
         source = self.source
-        for name in ("position_atol_m", "velocity_atol_m_s"):
+        for name in ("position_atol_m", "velocity_atol_m_s", "time_atol_s"):
             value = real64(getattr(self, name))
             if value < 0:
                 raise ValueError("运动比较公差须非负")

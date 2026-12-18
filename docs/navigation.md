@@ -53,7 +53,7 @@
 | 涉及什么 | 只选需要的部分 |
 |---|---|
 | 粒子与统计 | [物种、能量和碰撞](../src/msdesign/physics/README.md) · [出生、ID 和权重](../src/msdesign/particles/README.md) · [束流统计与分辨率分析](../src/msdesign/analysis/theory.md) |
-| 建模与传播 | [几何、位姿与电极](../src/msdesign/geometry/README.md) · [场响应与驱动](../src/msdesign/fields/theory.md) · [追踪、事件与终态](../src/msdesign/tracing/README.md) |
+| 建模与传播 | [几何、位姿与电极](../src/msdesign/geometry/README.md) · [场响应与驱动](../src/msdesign/fields/theory.md) · [气体分布](../src/msdesign/fields/theory.md#给定气体分布) · [追踪、事件与终态](../src/msdesign/tracing/README.md) · [逐次碰撞和级联](../src/msdesign/tracing/README.md#逐次碰撞和级联) |
 | 结果与运行 | [计算与恢复](../src/msdesign/compute/README.md) · [存储与复用](../src/msdesign/store/README.md) · [单次调用约定](../src/msdesign/invocations/operation.py) · [执行、资源与试次](../src/msdesign/execution/README.md) |
 | 电子发射与电离 | [Wehnelt 电子枪](../src/msdesign/components/transverse_helical_filament_wehnelt_electron_gun/README.md) · [电子轰击离子源 EI](../src/msdesign/components/apertured_tube_electron_impact_ion_source/README.md) |
 | 传输、捕获与加速 | [RF 多极杆](../src/msdesign/components/rf_multipole/README.md) · [离子处理器 IP](../src/msdesign/components/ion_processor/README.md) · [正交加速器 OA](../src/msdesign/components/orthogonal_accelerator/README.md) |

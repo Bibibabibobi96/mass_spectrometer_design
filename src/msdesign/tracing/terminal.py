@@ -22,6 +22,7 @@ class State:
 class StopReason(StrEnum):
     PLANE = "plane"
     CONTACT = "contact"
+    REACTION = "reaction"
     APERTURE = "aperture"
     DOMAIN_EXIT = "domain_exit"
     DURATION = "duration"

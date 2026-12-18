@@ -1,4 +1,4 @@
-"""Drive installed electrodes in a bounded vacuum. Read stored fields and native particle states."""
+"""Drive installed electrodes in a bounded domain. Read stored fields and native particle states."""
 
 from dataclasses import dataclass
 from functools import partial
@@ -9,12 +9,24 @@ import numpy as np
 
 from ...geometry.electrodes import definition_signature, members
 from ...particles.release import ParticleRelease
-from ...physics.quantities import array64, integer, real64
-from ...physics.species import ELEMENTARY_CHARGE_C
+from ...physics.quantities import array64, immutable, integer, real64
+from ...physics.species import AVOGADRO_MOL_INV, ELEMENTARY_CHARGE_C
 from ...tracing.motion import SampledTrack
+from ...tracing.terminal import TrackEnd
+from ..gas import ElasticBath
 from .batch import _batch, _run_model, _settings
 from .voltages import voltage_settings
 from .terminal import WallBinding, _check_birth, _end
+
+
+@dataclass(frozen=True)
+class CollisionSamples:
+    """Frames and cumulative counts. Times of jumps between frames are unknown."""
+    time_s: np.ndarray
+    position_m: np.ndarray
+    velocity_m_s: np.ndarray
+    counts: np.ndarray
+    end: TrackEnd
 
 
 @dataclass(frozen=True)
@@ -24,7 +36,8 @@ class ElectrodeResult:
     potential_v: np.ndarray
     field_v_m: np.ndarray
     walls: tuple[WallBinding, ...]
-    tracks: tuple[SampledTrack, ...]
+    tracks: tuple[SampledTrack, ...] | None
+    collisions: tuple[CollisionSamples, ...] | None = None
 
 
 def _time_grid(times, events, epoch, step):
@@ -105,7 +118,8 @@ def _run_drive(scope, bin_dir, version, settings, model, operation, check):
                       space_bytes=256 << 20, source_name="DriveRun")
 
 
-def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *, shape=None):
+def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
+            shape=None, elastic: ElasticBath | None = None):
     bodies = members(geometry)
     groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
@@ -116,6 +130,16 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
         raise ValueError("须指定真空域的两角、网格级别和三维场探针")
     lo, hi = bounds
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s)
+    if elastic is not None:
+        if type(elastic) is not ElasticBath:
+            raise ValueError("须指定原生均匀弹性气浴")
+        elastic.require_projectile(source)
+        gas = elastic.gas
+        settings.update(gas_name=json.dumps(gas.species.kind)[1:-1],
+                        gas_model=json.dumps(elastic.channel.model)[1:-1],
+                        density=gas.density_m3, molar=gas.species.mass_kg*AVOGADRO_MOL_INV,
+                        temperature=gas.temperature_k, area=elastic.channel.area_m2,
+                        flow=",".join(f"{v}[m/s]" for v in gas.velocity_m_s))
     definition = definition_signature((geometry, ()))
     if shape is not None and (shape["definition"] != definition or int(shape["grids"])):
         raise ValueError("已构建的实体与本次电极定义不符")
@@ -141,11 +165,11 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
 
 
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
-                     bounds_m, mesh_level, probes_m, times_s, max_step_s):
+                     bounds_m, mesh_level, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None):
     """Use one verified geometry, one single-species release and one experiment-clock DriveTable."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
-                  shape=_settings(work, "geometry-build"))
+                  shape=_settings(work, "geometry-build"), elastic=elastic)
     return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "electrode-solve",
                       lambda w: _result(w, cfg, source))
 
@@ -180,9 +204,10 @@ def _result(work, cfg, source):
                               "electrode" if i < count else "outer",
                               tuple(cfg[f"wall{i}"].split("/")) if i < count else ("vacuum", "outer"))
                   for i, faces in enumerate(data["faces"]))
+    gas = "density" in cfg
     faces = [f for wall in walls for f in wall.faces]
     if (len(walls) != count+1 or len(walls[-1].faces) != 6 or len(faces) != len(set(faces))
-            or rows.shape != (14, len(source.particle_id), len(t))):
+            or rows.shape != (15 if gas else 14, len(source.particle_id), len(t))):
         raise ValueError("实体壁面、粒子或原生时刻数不对应")
     epoch, order, offsets = _release_order(source)
     # Bind native slots using both the table order and the actual cpt.rti, never a row guess.
@@ -217,5 +242,15 @@ def _result(work, cfg, source):
         times[0] = source.time_s[i]
         keep = times < end.stop_s
         states = np.c_[row[1:7, keep], row[1:7, -1]].T
-        tracks[i] = SampledTrack(np.r_[times[keep], end.stop_s], states[:, :3], states[:, 3:], end)
-    return ElectrodeResult(t+epoch, probes, field[0], np.moveaxis(field[1:], 0, -1), walls, tuple(tracks))
+        stamps = np.r_[times[keep], end.stop_s]
+        if gas:
+            counts = row[14]
+            if (counts[0] != 0 or np.any(np.diff(counts) < 0) or np.any(counts != np.floor(counts))
+                    or counts[-1] > 2**53 or np.any(counts[times >= end.stop_s] != counts[-1])):
+                raise ValueError("COMSOL 碰撞累计次数无效")
+            tracks[i] = CollisionSamples(immutable(stamps), immutable(states[:, :3]), immutable(states[:, 3:]),
+                                         immutable(np.r_[counts[keep], counts[-1]].astype(np.int64)), end)
+        else:
+            tracks[i] = SampledTrack(stamps, states[:, :3], states[:, 3:], end)
+    return ElectrodeResult(t+epoch, probes, field[0], np.moveaxis(field[1:], 0, -1), walls,
+                           None if gas else tuple(tracks), tuple(tracks) if gas else None)

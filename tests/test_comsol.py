@@ -703,6 +703,30 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         with pytest.raises(ValueError, match=reason):
             read()
         rows[col,1,frame] = old
+    from msdesign.adapters.gas import ElasticBath
+    from msdesign.physics import Species, ATOMIC_MASS_KG
+    from msdesign.physics.collisions.rates import Channel
+    from msdesign.physics.gas import Gas
+
+    n = Species("N2", 28*ATOMIC_MASS_KG, 0)
+    bath = ElasticBath(Gas.ideal(n, 1, 300, (0, 2, 0)), Channel("test", src.species, n, "elastic", 2e-18))
+    gas = _inputs(geo, drives, src, **args, elastic=bath)
+    assert (gas["gas_name"], gas["gas_model"]) == ("N2", "test")
+    assert gas["molar"] == pytest.approx(.028) and gas["density"] == bath.gas.density_m3
+    assert gas["flow"] == "0.0[m/s],2.0[m/s],0.0[m/s]" and gas["area"] == 2e-18
+    with pytest.raises(ValueError, match="入射"):
+        _inputs(geo, drives, replace(src, species=ion(40, 1)), **args, elastic=bath)
+    saved = settings.read_bytes()
+    settings.write_text("operation=electrode-read\n"+"".join(f"{k}={v}\n" for k,v in gas.items()))
+    rows = np.vstack((rows, np.zeros_like(rows[:1])))
+    rows[-1, 0, -2:] = 2
+    measured = read()
+    assert measured.tracks is None and [r.counts[-1] for r in measured.collisions] == [0, 2]
+    rows[-1, 0, -1] = 1
+    with pytest.raises(ValueError, match="碰撞"):
+        read()
+    rows = rows[:14]
+    settings.write_bytes(saved)
     rows[13,1] = .25
     with pytest.raises(ValueError, match="释放时刻"):
         read()

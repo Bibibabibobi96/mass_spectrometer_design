@@ -25,6 +25,12 @@
 
 [运行中新增粒子](https://simion.com/info/secondary_particles.html)仅在独立验证程序中试过。用 `simion.experimental.add_particles` 在指定事件产生一个离子和一个电子，核对同一时空的出生回调、新槽、物性和终态。漏加一个产物仍会完成 Fly。由实际气体碰撞决定产生时刻、母电子散射和产物初态的联动仍待验。常规独立入口拒收新增、缺失或复用槽位。只有已知出生且物理独立的次级粒子才可携原时钟和直接来源另行追踪。
 
+## 均匀气体与 HS1
+
+`flight_request` 的 `hs1` 接收 [HS1](gas.py)，须指定 [ElasticBath](../gas.py)、本机官方程序路径、种子及每平均自由程细分数。仅支持已核对版本的单组分均匀热气浴、各向同性定截面弹性散射。按[官方 HS1](https://simion.com/info/collision_model_hs1.html) 的输入使用 u、Pa、K、mm/µs、m²。由数密度和温度换绝对压强，关闭固定自由程，按该版本将实际种子加一写入可调量。
+
+在本次工作区副本内绑定可调量，原安装文件不变。开新进程，在 Variables 逐项核对，实际程序初始化后从内部读回，与终止记录及请求比较。碰撞前记录 `incident`，只接受同一步同位置有速度改变的配对，普通同刻冲突仍拒绝。标准 Lua 离线检查过内部值和种子。实际 Variables、飞行中回调顺序、碰撞率与热化仍待验。原生随机序列依赖执行次序，不能保证调序、拆批后逐事件重放。分区或流场不得降成一个平均压力。
+
 [旧仓 HS1 零步探针](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/ion_processor/docs/SIMION.md#hs1参数绑定与原生内部值审计)中，外层普通赋值后，模型内部仍为 4 u、273 K。显式绑定可调量后才读到 28 u、300 K。核查气体设置时还须从实际碰撞程序读取初始化后的生效值。该探针不证明旧试次使用了哪种气体。
 
 旧仓曾在初始化回调中局部声明 RF 对象，后续调压回调看不到它。重启与连续两条路径均得到 52/5000，仍然全部失去真实 RF 传输的证明力。先核电极实际电压在零点与波峰的值，再看瞬时场与轨迹。重叠 PA 还需确认实际选中的实例。[失效对照](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/docs/history/integrations/20260911__single-flight-documentation-and-invalidated-comparisons.md#L338)

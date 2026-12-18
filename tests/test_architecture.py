@@ -70,6 +70,17 @@ def _check(source, target, families, where):
             assert group == first and group in families[other], where
         if other == "compute" and any(group in families[d] for d in DESIGN):
             assert first == group, where
+    if owner == "fields":
+        if other == "physics":
+            assert group != "collisions", where
+        if other == "fields":
+            if first in {"gas", "grid", "query"}:
+                assert first == "gas" and group in {"grid", "query"}, where
+            if first in {"drive", "wiring", "timing"}:
+                assert group in {"drive", "wiring"}, where
+            assert group != "gas", where
+    if owner == other == "physics" and group == "collisions":
+        assert first == "collisions", where
     if owner == "geometry" and other == "physics":
         assert group == "quantities", where
     if owner == "tracing" and other == "fields":

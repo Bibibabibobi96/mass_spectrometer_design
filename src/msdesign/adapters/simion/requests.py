@@ -22,6 +22,7 @@ from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ..desktop import EXCLUSIVE_PROCESSES, file_stamp
 from .evidence import observe, pa_files
 from .geometry import numbered_voltages
+from .gas import HS1
 from .voltages import VoltageSettings, voltage_settings
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource, _wire, _write, birth_binding
 
@@ -103,8 +104,16 @@ def preparation_key(executable, gem_text, voltages, convergence, *, identify):
                     files(__package__).joinpath("prepare.lua").read_text(encoding="ascii")))
 
 
+def _hs1_program(hs1, source):
+    if type(hs1) is not HS1:
+        raise ValueError("须指定官方 HS1 的程序和气浴设置")
+    return hs1.bind(source)
+
+
 def flight_key(executable, *, seed_iob, carrier_pa, source, dependencies=None,
                identify, executable_identity=None, program_ids=None, **conditions):
+    if conditions.get("hs1") is not None:
+        conditions["hs1_program"] = _digest(_hs1_program(conditions["hs1"], source))
     if "planes" in conditions:
         raise ValueError("离线观测面只交给提取操作")
     binary = _absolute(executable)
@@ -223,7 +232,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
                    dependencies=None,
                    voltages_v=None, rf=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
                    max_step_s, probes_m=(), regional=False, regions=(), quality=8,
-                   workbench_m=None, max_steps_per_particle=None):
+                   workbench_m=None, max_steps_per_particle=None, hs1: HS1 | None = None):
     """准备一次原生 Fly，保留原始逐步回调和请求/完成标记。"""
     work = _absolute(work)
     seed = _absolute(seed_iob)
@@ -243,6 +252,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     probes = [[*point, 1] for point in 1000. * _probes(probes_m)]
 
     _check_release(source)
+    module = _hs1_program(hs1, source) if hs1 is not None else None
     charge = _number(source.species.charge_c / ELEMENTARY_CHARGE_C)
     mass = _number(source.species.mass_kg / ATOMIC_MASS_KG)
     lines = ["particles {", " coordinates = 0,"]
@@ -290,6 +300,10 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     cfg = dict(paths, seed=seed.as_posix(), domains=[domain], rf=rf is not None,
                particle_count=len(source.particle_id),
                probes=probes, regional=regional, drive_record=drive_record)
+    if module is not None:
+        _write(work/"collision_hs1.lua", module)
+        cfg["hs1"] = evidence["hs1"] = hs1.settings(source)
+        evidence.update(gas=hs1.bath.gas.species.kind, model=hs1.bath.channel.model)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
     bounds = _flight_limits(source, workbench_m, max_steps_per_particle)
     if bounds is not None:
@@ -386,6 +400,8 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     samples = len(source.particle_id) * (2 + ceil(options["duration_s"]/options["max_step_s"]))
     peak = copies + 256*(samples + len(options.get("probes_m", ())))
 
+    if options.get("hs1") is not None:
+        peak += 65536 + 256*samples
     if drive_record:
         peak += int(samples)*(len(groups)+10)*32*10
 
@@ -401,6 +417,8 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         # A regional response is saved only when a particle actually enters its window.
         adjusted = tuple(f"region{i}.pa0" for i, r in enumerate(regions, 1)
                          if "volts" in r and (work/f"region{i}.pa0").is_file())
+        if options.get("hs1") is not None:
+            names += ("collision_hs1.lua",)
         if drive_record:
             names += ("drive.jsonl",)
         if regions:

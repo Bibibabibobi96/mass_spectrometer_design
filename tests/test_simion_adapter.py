@@ -211,6 +211,44 @@ def test_native_rejects_conflicting_same_time_and_missing_completion(tmp_path):
         simion.read_trajectories(tmp_path, source())
 
 
+def test_hs1_scope_readback_and_witnessed_jump(tmp_path):
+    from msdesign.adapters.gas import ElasticBath
+    from msdesign.adapters.simion.gas import HS1
+    from msdesign.physics import ATOMIC_MASS_KG, Species
+    from msdesign.physics.collisions.rates import Channel
+    from msdesign.physics.gas import Gas
+
+    n = Species("N2", 28*ATOMIC_MASS_KG, 0)
+    bath = ElasticBath(Gas.ideal(n, 1, 300, (100, 0, 0)),
+                       Channel("example", source().species, n, "elastic", 2.27e-18))
+    with pytest.raises(ValueError, match="定截面"):
+        replace(bath, channel=replace(bath.channel, area_m2=lambda e: 1e-18))
+    path = tmp_path/"hs1.lua"
+    path.write_text("return {}")
+    hs1 = HS1(bath, path, seed=5, steps_per_mfp=20)
+    with pytest.raises(ValueError, match="版本"):
+        hs1.bind(source())
+    cfg = hs1.settings(source())
+    assert (cfg["_gas_mass_amu"], cfg["_temperature_k"], cfg["_vx_bar_gas_mmusec"],
+            cfg["_random_seed"]) == (28, 300, .1, 6)
+    write_raw(tmp_path, [
+        ("birth", 1, 0, 1, 1), ("incident", 1, 1, 2, 1), ("step", 1, 1, 2, -1),
+        ("step", 1, 2, 1, -1), ("duration", 1, 2, 1, -1),
+        ("birth", 2, 0, 0, 0), ("step", 2, 2, 0, 0), ("duration", 2, 2, 0, 0)])
+    meta = dict(hs1=cfg, scale=1, origin_m=[0]*3, duration_s=2e-6, guard=True)
+    (tmp_path/"config.lua").write_text(birth_binding(source())+"\n-- msdesign terminal "+json.dumps(meta))
+    data = dict(hs1=cfg, ends=[[1,2,1,0],[2,2,1,0]], pitch_mm=[1]*3, shape=[5]*3)
+    path = tmp_path/"terminal.json"
+    path.write_text(json.dumps(data))
+    first, other = simion.read_trajectories(tmp_path, source()).tracks
+    assert first.has_jumps and not other.has_jumps
+    assert first.velocity_m_s[:, 0].tolist() == [1000, 1000, -1000, -1000]
+    cfg["_gas_mass_amu"] = 4
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="HS1"):
+        simion.read_trajectories(tmp_path, source())
+
+
 def test_native_particle_settings_and_effective_adjustables(tmp_path):
     seed = tmp_path / "seed.iob"
     seed.write_bytes(b"seed")

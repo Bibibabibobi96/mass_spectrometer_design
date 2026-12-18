@@ -46,6 +46,11 @@ local function record(kind, splat, instance)
       kind,ion_number,clock-ion_time_of_birth,ion_px_mm,ion_py_mm,ion_pz_mm,
       ion_vx_mm,ion_vy_mm,ion_vz_mm,instance,splat,rf_voltage(clock)))
 end
+local hs1, checked
+if cfg.hs1 then
+  hs1 = simion.import(here..'collision_hs1.lua')
+  hs1.incident = function() record('incident', 0, ion_instance) end
+end
 function segment.load()
   -- View 8.2 can display rounded millimetres and commit them on focus loss.
   if cfg.bounds then
@@ -75,6 +80,7 @@ function segment.initialize_run()
   assert(sim_trajectory_quality == trajectory_quality and sim_trajectory_image_control == 1
     and sim_repulsion == 'none' and sim_grouped == 0 and sim_relativity == 0,
     'Particles controls differ: open a new SIMION process and check T.Qual, View and Retain')
+  assert(not checked, 'HS1 requires a fresh Fly process for initialization')
   sim_segment_global = 1
   active, stopped, last_splat, last_instance = {}, {}, {}, {}
   previous, steps = {}, {}
@@ -139,9 +145,21 @@ function segment.initialize()
   active[ion_number] = true
   previous[ion_number] = ion_time_of_birth
   record('birth', 0, ion_instance)
+  if hs1 then
+    hs1.segment.initialize()
+    if not checked then
+      local actual = hs1.bound()
+      for k, expected in pairs(cfg.hs1) do
+        assert(expected == actual[k], 'HS1 adjustable differs: '..k)
+        print(string.format('MSDESIGN_HS1 %s %.17g', k, actual[k]))
+      end
+      checked = actual
+    end
+  end
 end
 function segment.tstep_adjust()
   if not (ion_time_step > 0) then ion_time_step = max_step_us end
+  if hs1 then hs1.segment.tstep_adjust() end
   if drive_edges then
     -- RK stages can evaluate either side of a jump, including an isolated final sample.
     local t = ion_time_of_flight
@@ -203,6 +221,7 @@ function segment.other_actions()
   end
   local splat, instance = ion_splat, ion_instance
   last_splat[ion_number], last_instance[ion_number] = splat, instance
+  if hs1 and splat == 0 then hs1.segment.other_actions() end
   record('step', splat, instance)
   if ion_splat == 0 and ion_time_of_flight >= ion_time_of_birth+duration_us then
     stopped[ion_number] = true
@@ -214,6 +233,7 @@ function segment.terminate()
   record(stopped[ion_number] and 'duration' or 'terminal', splat, instance)
   local ok, code = pcall(function() return ion_splat end)
   active[ion_number] = false
+  if hs1 then hs1.segment.terminate() end
   if not terminal then return end
   terminal:write(string.format('%s[%d,%.17g,%d,%s,%.17g,%.17g,%.17g]', separator,ion_number,
     ion_time_of_flight-ion_time_of_birth,ion_instance,ok and tonumber(code) and tostring(code) or 'null',
@@ -224,7 +244,15 @@ function segment.terminate_run()
   if not terminal then return end
   if drive_file then assert(drive_file:close()); drive_file=nil end
   assert(out:close())
-  assert(terminal:write(']}'))
+  assert(terminal:write(']'))
+  if hs1 then
+    local items = {}
+    for k,v in pairs(assert(checked)) do
+      items[#items+1] = string.format('"%s":%.17g',k,v)
+    end
+    assert(terminal:write(',"hs1":{'..table.concat(items,',')..'}'))
+  end
+  assert(terminal:write('}'))
   assert(terminal:close())
   local finished = assert(io.open(cfg.finished, 'wb'))
   assert(finished:write('completed\n')); assert(finished:close())

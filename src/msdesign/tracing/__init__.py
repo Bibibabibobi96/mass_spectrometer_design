@@ -1,6 +1,6 @@
 """离线读观测时不加载参考积分器。"""
 
-__all__ = ["trace_axial", "trace_axial_reference", "trace_field"]
+__all__ = ["trace_axial", "trace_axial_reference", "trace_field", "trace_cascade"]
 
 
 def __getattr__(name):
@@ -12,5 +12,8 @@ def __getattr__(name):
     if name == "trace_axial_reference":
         from .solvers.reference import trace_axial_reference
         return trace_axial_reference
+    if name == "trace_cascade":
+        from .solvers.cascade import trace_cascade
+        return trace_cascade
     from .solvers.field import trace_field
     return trace_field

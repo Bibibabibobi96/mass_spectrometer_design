@@ -1,7 +1,8 @@
 from .electrodes import electrode_drives
-from .capture import region, occupancy_trigger, outcomes, functional_checks
+from .gas import dual_pressure
+from .capture import occupancy_trigger, outcomes, functional_checks
 
 __all__ = [
-    "electrode_drives", "region",
+    "electrode_drives", "dual_pressure",
     "occupancy_trigger", "outcomes", "functional_checks",
 ]

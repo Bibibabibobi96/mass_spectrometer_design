@@ -54,6 +54,7 @@ def read_trajectories(work, source):
         raise ValueError("SIMION 终态缺少工作台配置")
     tracks = [array("d") for _ in source.particle_id]
     endpoints = [None] * len(tracks)
+    incidents = [set() for _ in tracks]
     last_step = [None] * len(tracks)
     voltages = [array("d") for _ in tracks]
     with (work / "trajectory.csv").open(newline="", encoding="ascii") as handle:
@@ -76,7 +77,14 @@ def read_trajectories(work, source):
             instance, splat = map(int, record[9:11])
             if endpoints[i] is not None or (not track and kind != "birth"):
                 raise ValueError("SIMION particle callback order differs")
-            if kind in ("duration", "terminal"):
+            if len(track)//7-1 in incidents[i] and (kind != "step" or splat or list(track[-7:-3]) != state[:4]):
+                raise ValueError("碰撞前后须为同一步同位置的入射与出射")
+            if kind == "incident":
+                if not evidence or "hs1" not in evidence.config or splat or state[0] <= track[-7]:
+                    raise ValueError("缺少 HS1 依据或碰撞时刻无效")
+                incidents[i].add(len(track)//7)
+                track.extend(state)
+            elif kind in ("duration", "terminal"):
                 if evidence and (last_step[i] is None or last_step[i][:2] != (instance, splat) or
                         (kind == "duration" and evidence.config.get("guard") and list(track[-7:]) != state)):
                     raise ValueError("终止缺少相符的原生步点")
@@ -115,11 +123,16 @@ def read_trajectories(work, source):
         if not np.all(np.isfinite(native)) or elapsed[0] != 0 or np.any(np.diff(elapsed) < 0):
             raise ValueError("原生轨迹须有限且按粒子飞行时刻单调")
         same_time = np.flatnonzero(np.diff(elapsed) == 0)
-        if np.any(native[same_time + 1] != native[same_time]):
+        regular = np.setdiff1d(same_time, list(incidents[i])) if incidents[i] else same_time
+        if np.any(native[regular + 1] != native[regular]):
             raise ValueError("原生同一时刻有冲突位置或速度")
         keep = np.r_[True, np.diff(elapsed) > 0]
+        for j in incidents[i]:
+            if np.array_equal(native[j], native[j+1]):
+                raise ValueError("碰撞事件缺失实际速度变化")
+            keep[j+1] = True
         time = source.time_s[i]+elapsed[keep]
-        if np.any(np.diff(time) <= 0):
+        if np.any((np.diff(time) <= 0) & (np.diff(elapsed[keep]) > 0)):
             raise ValueError("实验时钟无法分辨相邻原生步点")
         points = position[keep]
         end = terminal(evidence, i, source.particle_id[i], endpoints[i], time, points, native[-1, 0], velocity[-1])
@@ -132,7 +145,7 @@ def read_trajectories(work, source):
     return FlightTracks(work, source, tuple(result), tuple(rf) if has_rf else None)
 
 
-EXTRACTION_METHOD = "simion_accepted_step_linear_v6"
+EXTRACTION_METHOD = "simion_accepted_step_linear_v7"
 
 
 def require_tracks(work, source, tracks):

@@ -1,4 +1,4 @@
-"""气浴区域、占据触发、捕获与引出判据。"""
+"""占据触发、捕获与引出判据。"""
 
 from math import fsum
 from typing import NamedTuple
@@ -10,18 +10,6 @@ from ...fields.timing import Action, Control, Trigger
 from ...physics.quantities import array64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C
 from ...tracing.snapshots import SampleStatus
-
-
-def region(position_m, *, guide_end_m, hp_end_m, radius_m, query_min_m, query_max_m):
-    position = np.asarray(position_m, dtype=np.float64)
-    bounds = (position >= query_min_m) & (position <= query_max_m)
-    valid = np.all(bounds, axis=-1)
-    transverse = np.all(np.abs(position[..., 1:]) < radius_m, axis=-1)
-    x = position[..., 0]
-    return np.select(
-        [~valid, transverse & (x >= hp_end_m), transverse & (x >= guide_end_m)],
-        ["unavailable", "lp", "hp"], default="vacuum",
-    )
 
 
 def capture_control(snapshots, *, window_s, capture_mask, instance):

@@ -30,7 +30,7 @@ class CaptureReplay:
 
 def capture_replay(source, trace, *, basis: ReplayBasis, instance, candidate_times_s, window_s,
                    in_capture_region, position_atol_m, velocity_atol_m_s, required_prefix_keys,
-                   preflight: ReplayPass | None = None):
+                   preflight: ReplayPass | None = None, time_atol_s=0.):
     """Select from complete observations, then replay once with a fixed decision."""
     if type(basis) is not ReplayBasis:
         raise ValueError("须在预飞前明确共同运动依据")
@@ -42,7 +42,7 @@ def capture_replay(source, trace, *, basis: ReplayBasis, instance, candidate_tim
     window = vector(window_s, 2)
     if not np.any((window[0] <= times) & (times <= window[1])):
         raise ValueError("占据选择窗口内没有候选时刻")
-    check = PrefixCheck(source, required_prefix_keys, position_atol_m, velocity_atol_m_s)
+    check = PrefixCheck(source, required_prefix_keys, position_atol_m, velocity_atol_m_s, time_atol_s)
     if preflight is None:
         preflight = trace(source, controls=())
     preflight.require(source, basis)

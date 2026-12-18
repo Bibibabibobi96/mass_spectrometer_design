@@ -3,7 +3,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property, partial
-from itertools import product
 from math import fsum
 from types import MappingProxyType
 
@@ -14,6 +13,7 @@ from ..geometry.placement import Placement
 from ..geometry.shapes import ObservationPlane, box_faces
 from ..physics.quantities import array64, immutable, real64
 from .drive import StaticDrive
+from .grid import missing_cuts, nodes_at
 from .wiring import Channel, Connection, DriveTable, channel_key
 from .query import FieldSample, FieldStatus, Region, sample_regions
 
@@ -33,14 +33,6 @@ def endpoint_weights(baseline, endpoints, voltages_v):
     weights = [real64((real64(voltages_v[k])-real64(baseline[k]))/step)
                for k, step in _steps(baseline, endpoints)]
     return (real64(fsum([1., *(-w for w in weights)])), *weights)
-
-
-def _stencil(axis, x):
-    hi = np.searchsorted(axis, x)
-    if x == axis[hi]:
-        return ((hi, 1.),)
-    f = (x-axis[hi-1]) / (axis[hi]-axis[hi-1])
-    return ((hi-1, 1-f), (hi, f))
 
 
 @dataclass(frozen=True, eq=False)
@@ -93,9 +85,7 @@ class GridDomain:
             # A thin invalid stencil can fit entirely between two RK stages.
             if np.isnan(values).any():
                 missing = np.isnan(values).any(axis=-1)
-                for i, axis in enumerate(axes):
-                    change = np.diff(np.moveaxis(missing, i, 0), axis=0).any(axis=(1, 2))
-                    cuts.update((i, j+1) for j in np.flatnonzero(change[:-1] | change[1:]))
+                cuts.update(missing_cuts(missing))
             return immutable(values)
 
         if not isinstance(self.per_volt, Mapping):
@@ -119,20 +109,10 @@ class GridDomain:
 
     def _sample(self, position_m, time_s, *, drives):
         point = self.placement.local_position(position_m)
-        for i, (axis, x) in enumerate(zip(self.axes_m, point, strict=True)):
-            if axis[0] <= x <= axis[-1]:
-                continue
-            # A projected face can round to the other side on inverse rotation.
-            # Only evaluate the actual end node, never an extrapolated stencil.
-            bound = axis[0] if x < axis[0] else axis[-1]
-            scale = np.linalg.norm(position_m) + np.linalg.norm(self.placement.translation_m)
-            if abs(x-bound) > 8*np.finfo(float).eps*scale:
-                return FieldSample(FieldStatus.OUTSIDE)
-            point[i] = bound
-        if any(body.contains(point) for body in self.solids):
-            return FieldSample(FieldStatus.SOLID)
-        nodes = tuple(((i, j, k), x*y*z) for (i,x), (j,y), (k,z) in product(
-            *(_stencil(a, p) for a, p in zip(self.axes_m, point, strict=True))))
+        scale = np.linalg.norm(position_m) + np.linalg.norm(self.placement.translation_m)
+        nodes = nodes_at(self.axes_m, point, scale)
+        if not nodes:
+            return FieldSample(FieldStatus.OUTSIDE)
 
         def interpolate(data):
             return sum(weight * data[index] for index, weight in nodes)

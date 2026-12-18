@@ -9,9 +9,9 @@ from typing import Protocol
 import numpy as np
 
 from ..geometry.electrodes import Body
-from ..geometry.shapes import Surface, inside_faces
+from ..geometry.shapes import Surface, inside_faces, normal_at
 from ..physics.quantities import immutable, real64, vector
-from .drive import breaks_s
+from ..physics.gas import Gas
 
 
 class FieldStatus(StrEnum):
@@ -39,6 +39,28 @@ class FieldSample:
                 object.__setattr__(self, name, immutable(np.asarray(vector(value, 3))))
 
 
+@dataclass(frozen=True)
+class GasSample:
+    """Only a known empty composition or explicit zero densities denote vacuum."""
+
+    status: FieldStatus
+    gases: tuple[Gas, ...] = ()
+    zone: str | None = None
+
+    def __post_init__(self):
+        if self.zone is not None and (type(self.zone) is not str or not self.zone.strip()):
+            raise ValueError("气区名称须非空")
+        gases = tuple(self.gases)
+        if (type(self.status) is not FieldStatus or gases and self.status is not FieldStatus.VALID
+                or any(type(g) is not Gas for g in gases) or len({g.species for g in gases}) != len(gases)):
+            raise ValueError("气体状态无效或组分重复")
+        object.__setattr__(self, "gases", gases)
+
+    @property
+    def vacuum(self):
+        return self.status is FieldStatus.VALID and not any(g.density_m3 for g in self.gases)
+
+
 class Field(Protocol):
     """Known time discontinuities and a point query suffice for a continuous region."""
 
@@ -48,21 +70,33 @@ class Field(Protocol):
     def sample(self, position_m, time_s) -> FieldSample: ...
 
 
+class GasProvider(Protocol):
+    @property
+    def breaks_s(self) -> tuple[float, ...]: ...
+
+    def sample(self, position_m, time_s) -> GasSample: ...
+
+
 @dataclass(frozen=True)
 class Region:
     """Intersection of inward half-spaces. A trial query stays on this branch."""
 
     faces: tuple[Surface, ...]
-    sample: Callable[..., FieldSample]
+    sample: Callable[..., FieldSample | GasSample]
     solids: tuple[Body, ...] = ()
-    cuts: tuple[Surface, ...] = ()
+    cuts: tuple[Surface, ...] | Callable[..., tuple[Surface, ...]] = ()
+    open_faces: tuple[Surface, ...] = ()
 
     def __post_init__(self):
         object.__setattr__(self, "faces", tuple(self.faces))
         object.__setattr__(self, "solids", tuple(self.solids))
-        object.__setattr__(self, "cuts", tuple(self.cuts))
-        if (not callable(self.sample) or any(type(body) is not Body for body in self.solids)
-                or any(not isinstance(f, Surface) for f in self.faces+self.cuts)):
+        if not callable(self.cuts):
+            object.__setattr__(self, "cuts", tuple(self.cuts))
+        object.__setattr__(self, "open_faces", tuple(self.open_faces))
+        if (not set(self.open_faces).issubset(self.faces) or not callable(self.sample)
+                or any(type(body) is not Body for body in self.solids)
+                or any(not isinstance(f, Surface) for f in self.faces)
+                or not callable(self.cuts) and any(not isinstance(f, Surface) for f in self.cuts)):
             raise ValueError("场区需要外法向面和本区取场方法")
 
     @cached_property
@@ -70,10 +104,13 @@ class Region:
         return tuple(s.faces for s in self.solids)
 
     def covers(self, point, towards=None):
-        return inside_faces(self.faces, point, towards)
+        if not inside_faces(self.faces, point, towards):
+            return False
+        return not any(f.signed_distance_m(point) == 0 and
+                       (towards is None or np.dot(towards, normal_at(f, point)) == 0) for f in self.open_faces)
 
 
-def regions_of(field: Field):
+def regions_of(field: Field | GasProvider):
     """The first covering region owns the point even if its measurement is missing."""
     regions = getattr(field, "regions", None)
     if regions is None:
@@ -84,12 +121,14 @@ def regions_of(field: Field):
     return regions
 
 
-def sample_regions(regions, position_m, time_s):
+def sample_regions(regions, position_m, time_s, result=FieldSample):
     p, t = vector(position_m, 3), real64(time_s)
     for region in regions:
         if region.covers(p):
+            if any(s.contains(p) for s in region.solids):
+                return result(FieldStatus.SOLID)
             return region.sample(p, t)
-    return FieldSample(FieldStatus.OUTSIDE)
+    return result(FieldStatus.OUTSIDE)
 
 
 def local_branch(regions, point, towards):
@@ -102,7 +141,8 @@ def local_branch(regions, point, towards):
                 if inside_faces(faces, point, towards):
                     return FieldStatus.SOLID
                 interfaces.extend(faces)
-            return region.sample, interfaces, region.cuts
+            cuts = region.cuts(point) if callable(region.cuts) else region.cuts
+            return region.sample, interfaces, cuts
     return FieldStatus.OUTSIDE
 
 
@@ -122,7 +162,7 @@ class RegionalField:
 
     @property
     def breaks_s(self):
-        return breaks_s(self.fields)
+        return tuple(sorted({t for field in self.fields for t in field.breaks_s}))
 
     def sample(self, position_m, time_s):
         return sample_regions(self.regions, position_m, time_s)

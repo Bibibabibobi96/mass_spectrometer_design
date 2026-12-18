@@ -8,11 +8,14 @@ from pathlib import Path
 import numpy as np
 
 from msdesign.analysis.population import moments
-from msdesign.components.ion_processor import electrode_drives, region
+from msdesign.components.ion_processor import dual_pressure, electrode_drives
 from msdesign.components.ion_processor.source import thermal_cloud
 from msdesign.particles import ParticleRelease
 from msdesign.particles.sampling import particle_rng, sequence, uniforms
-from msdesign.physics.kinematics import BOLTZMANN_J_K, speed_m_s
+from msdesign.physics.kinematics import speed_m_s
+from msdesign.physics.gas import Gas
+from msdesign.physics.collisions.rates import Channel, collision_rate
+from msdesign.physics import Species
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
 from msdesign.physics.quantities import integer, real64
 from msdesign.store.archive import find_references
@@ -128,10 +131,6 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     query_max = [xmax, native["domain_max_y_mm"] / 1000, z_extent]
     test_points = [[guide_end - 1e-6, 0, 0], [guide_end, 0, 0], [hp_end, 0, 0],
                    [hp_end, 0, radius], [xmax + 1e-6, 0, 0]]
-    masks = region(test_points, guide_end_m=guide_end, hp_end_m=hp_end, radius_m=radius,
-                   query_min_m=query_min, query_max_m=query_max).tolist()
-    if masks != ["vacuum", "hp", "lp", "vacuum", "unavailable"]:
-        raise RuntimeError("HP/LP 边界离线反例失败")
     cross_section = float(inputs["hs1_example_assumption"]["cross_section_m2"])
     pressure = {row["region_id"]: row["pressure_pa"] for row in gas["regions"]}
     temperature = gas["temperature_k"]
@@ -139,8 +138,17 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     # relative-speed and free-flight units using the reference source speed.
     # This conditional calculation does not integrate a thermal HS1 trajectory.
     relative_speed = float(np.linalg.norm(source.velocity_m_s[0]))
-    rate = {label: p / (BOLTZMANN_J_K * temperature) * cross_section * relative_speed
-            for label, p in pressure.items()}
+    nitrogen = Species("N2", 28*ATOMIC_MASS_KG, 0.)
+    bath = {label: Gas.ideal(nitrogen, p, temperature) for label, p in pressure.items()}
+    environment = dual_pressure(high=(bath["hp"],), low=(bath["lp"],), guide_end_m=guide_end,
+                                hp_end_m=hp_end, radius_m=radius, query_min_m=query_min, query_max_m=query_max)
+    masks = [s.zone.split(".")[-1] if s.zone else "vacuum" if s.vacuum else "unavailable"
+             for s in (environment.sample(p, 0) for p in test_points)]
+    if masks != ["vacuum", "hp", "lp", "vacuum", "unavailable"]:
+        raise RuntimeError("HP/LP 边界离线反例失败")
+    model = Channel("uncalibrated-hs1-example", species, nitrogen, "elastic", cross_section)
+    rate = {label: collision_rate(model, Gas(nitrogen, g.density_m3, 0), source.velocity_m_s[0])
+            for label, g in bath.items()}
     uniform = particle_rng(rng_seed, 1, "fixed_relative_speed_free_flight",
                            sample_group=sample_group).random(10000)
     unit_depth = -np.log1p(-uniform)
@@ -175,7 +183,8 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
         },
         "prescribed_bath": {
             "temperature_k": temperature, "pressure_pa": pressure,
-            "gas_mass_kg": 28 * ATOMIC_MASS_KG,
+            "gas_mass_kg": nitrogen.mass_kg,
+            "stationary_ion_rate_per_s": {k: collision_rate(model, g, (0, 0, 0)) for k, g in bath.items()},
             "uncalibrated_cross_section_m2": cross_section,
         },
         "rng_record_count": len(recovered), "rng_recovered_count": len(missing),

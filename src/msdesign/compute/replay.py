@@ -3,7 +3,9 @@
 from dataclasses import dataclass
 
 from ..fields.timing import Control
+from ..particles.events import EVENT_STREAM
 from ..particles.release import ParticleRelease
+from ..tracing.collisions import CollisionHistory
 from ..tracing.motion import PrefixCheck
 from ..tracing.observations import Observation
 from ..tracing.snapshots import PositionSnapshots
@@ -39,13 +41,21 @@ class ReplayPass:
     prefix: tuple[tuple[int, State], ...]
     snapshots: PositionSnapshots | None = None
     observation: Observation | None = None
+    collisions: CollisionHistory | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "controls", tuple(self.controls))
         object.__setattr__(self, "prefix", tuple((pid, state) for pid, state in self.prefix))
         if type(self.basis) is not ReplayBasis or any(type(c) is not Control for c in self.controls):
             raise ValueError("须明确共同运动条件和已固定的控制")
-        for data in (self.snapshots, self.observation):
+        if self.basis.random_stream and self.basis.random_stream[0] == EVENT_STREAM and self.collisions is None:
+            raise ValueError("共同气体随机过程缺少实际碰撞记录")
+        if self.collisions is not None:
+            history = self.collisions
+            if (history.conditions.random_stream != self.basis.random_stream or history.conditions.record is not True
+                    or history.events is None or sum(history.counts.values()) != len(history.events)):
+                raise ValueError("逐事件重放须有对应的随机依据与完整碰撞记录")
+        for data in (self.snapshots, self.observation, self.collisions):
             if data is not None:
                 self.source.require_same_births(data.source)
         if self.observation is not None and self.snapshots is not None:
@@ -84,4 +94,8 @@ def replay(trace, previous: ReplayPass, control: Control, *, basis: ReplayBasis,
     controls = (*previous.controls, control)
     result = trace(check.source, controls=controls).require(check.source, basis, controls)
     compare(result.prefix, ends=result.ends)
+    if (previous.collisions is None) != (result.collisions is None):
+        raise ValueError("重放两侧碰撞证据覆盖不同")
+    if previous.collisions is not None:
+        previous.collisions.require_prefix(result.collisions, before, check)
     return result

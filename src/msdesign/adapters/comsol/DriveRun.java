@@ -129,6 +129,55 @@ public class DriveRun {
         }
     }
 
+    private static void bath(ModelNode c, boolean build) {
+        var pt = c.physics("cpt");
+        if (!build) {
+            for (String tag : pt.feature().tags()) {
+                var node = pt.feature(tag);
+                if (node.isActive() && "Collisions".equals(node.getType())
+                        && (get("density")==null || !tag.equals("coll1")))
+                    throw new IllegalStateException("Unexpected collision feature: "+tag);
+            }
+        }
+        if (get("density")==null) return;
+        String[][] parent = {
+            {"ParticlesToAffect","SingleSpecies"},{"AffectedParticleProperties","pp1"},
+            {"CollisionDetection","AtTimeStepsTakenBySolver"},{"StudyStep","std1/time"},
+            {"Nd",get("density")+"[1/m^3]"},{"mg",get("molar")+"[kg/mol]"},
+            {"u_src","userdef"},{"T_src","userdef"},{"T",get("temperature")+"[K]"}
+        };
+        String[][] child = {
+            {"Specify","CrossSection"},{"xsec",get("area")+"[m^2]"},{"StudyStep","std1/time"},
+            {"NumberDensitySpecification","FromParent"},{"MolarMassSpecification","FromParent"}
+        };
+        String[] flow = get("flow").split(",");
+        if (build) {
+            var col = pt.create("coll1","Collisions",3);
+            col.label(get("gas_name"));
+            col.selection().all();
+            for (var pair : parent) col.set(pair[0],pair[1]);
+            col.set("u",flow);
+            col.set("CountAllCollisions",true);
+            var el = col.create("ela1","Elastic");
+            el.label(get("gas_model"));
+            for (var pair : child) el.set(pair[0],pair[1]);
+            el.set("CountCollisions",true);
+        }
+        var col = pt.feature("coll1");
+        var el = col.feature("ela1");
+        if (!col.isActive() || !el.isActive() || !"Collisions".equals(col.getType())
+                || !get("gas_name").equals(col.label()) || !get("gas_model").equals(el.label())
+                || !"Elastic".equals(el.getType()) || col.feature().tags().length!=1
+                || !Arrays.equals(col.selection().entities(),pt.feature("ef1").selection().entities())
+                || !Arrays.equals(flow,col.getStringArray("u"))
+                || !col.getBoolean("CountAllCollisions") || !el.getBoolean("CountCollisions"))
+            throw new IllegalStateException("Collision domain, flow or counting differs");
+        for (var pair : parent) if (!pair[1].equals(col.getString(pair[0])))
+            throw new IllegalStateException("Background gas differs: "+pair[0]);
+        for (var pair : child) if (!pair[1].equals(el.getString(pair[0])))
+            throw new IllegalStateException("Elastic model differs: "+pair[0]);
+    }
+
     private static void releases(ModelNode c, boolean build) throws Exception {
         var pt = c.physics("cpt");
         String[] times = get("release_times").split(",");
@@ -223,6 +272,7 @@ public class DriveRun {
         study.feature("time").set("tlist",get("times"));
         pt.feature("pp1").set("StudyStep","std1/time");
         releases(c,true);
+        bath(c,true);
         if (n>0) walls(c,faces,true);
         study.createAutoSequences("sol");
         var time = m.sol("sol1").feature("t1");
@@ -299,6 +349,7 @@ public class DriveRun {
         }
         var pt = c.physics("cpt");
         releases(c,false);
+        bath(c,false);
         if (!"Newtonian".equals(pt.prop("Formulation").getString("Formulation"))
                 || pt.prop("RelativisticCorrection").getBoolean("RelativisticCorrection")
                 || !"std1/time".equals(pt.feature("pp1").getString("StudyStep"))
@@ -338,6 +389,10 @@ public class DriveRun {
         ev.set("data","pdata");
         String[] expr = {"cpt.pidx","qx/1[m]","qy/1[m]","qz/1[m]","cpt.vx/1[m/s]","cpt.vy/1[m/s]","cpt.vz/1[m/s]",
                          "cpt.fs","cpt.st/1[s]","cpt.mp/1[kg]","cpt.Z","mswall","msclock","cpt.rti/1[s]"};
+        if (get("density")!=null) {
+            expr = Arrays.copyOf(expr,expr.length+1);
+            expr[expr.length-1] = "cpt.coll1.Nc";
+        }
         double[][][] tracks = new double[expr.length][][];
         for (int i=n>0?0:1; i<(n>0?expr.length:7); i++) {
             ev.set("expr",expr[i]);

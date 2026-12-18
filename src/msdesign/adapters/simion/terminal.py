@@ -16,6 +16,8 @@ class TerminalEvidence:
     def __init__(self, path, header, source):
         self.config = json.loads(header.removeprefix("-- msdesign terminal "))
         data = json.loads(path.read_text(encoding="ascii"))
+        if self.config.get("hs1") != data.get("hs1"):
+            raise ValueError("实际 HS1 参数与本次请求不符")
         count = len(source.particle_id)
         self.ends = {row[0]: row[1:4] for row in data["ends"]}
         if (len(data["ends"]) != count or any(type(i) is not int for i in self.ends)
