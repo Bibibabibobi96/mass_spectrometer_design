@@ -1,6 +1,6 @@
 """由 OA 有效过面事件建立 MR 入口，保留原始出生和实验时钟。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -30,8 +30,8 @@ def injection_from_oa(source, obs, placement: Placement) -> MRLaunch:
     events = np.flatnonzero(obs.crossing == 1)
     events = events[np.argsort(obs.parent_rows[events])]
     parents = obs.parent_rows[events]
-    entrance = ParticleRelease(
-        species=source.species, cohort=source.cohort,
+    entrance = replace(
+        source, state_kind="crossing",
         particle_id=obs.particle_id[events], weight=source.weight[parents],
         time_s=obs.time_s[events], position_m=placement.position(obs.position_m[events]),
         velocity_m_s=placement.vector(obs.velocity_m_s[events]),

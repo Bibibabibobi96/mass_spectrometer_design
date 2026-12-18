@@ -16,6 +16,7 @@ import numpy as np
 from ...fields.drive import RFDrive
 from ...fields.wiring import channel_key
 from ...invocations.operation import Files, InputFiles, Operation
+from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ..desktop import EXCLUSIVE_PROCESSES, file_stamp
@@ -172,6 +173,14 @@ def _placement(origin_m, scale):
     return vector(origin_m, 3), scale
 
 
+def _check_release(source):
+    if type(source) is not ParticleRelease or not len(source.particle_id):
+        raise ValueError("原生 Fly 须有至少一个母粒子，单次只支持独立的单物种母群")
+    times = np.unique(source.time_s)*1e6
+    if not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
+        raise ValueError("SIMION 微秒时钟不能分辨出生时刻")
+
+
 def _flight_limits(source, workbench_m, max_steps_per_particle):
     bounds = None
     if workbench_m is not None:
@@ -233,8 +242,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
               ("probe_csv", "field_samples.csv"), ("raw_csv", "trajectory.csv"))}
     probes = [[*point, 1] for point in 1000. * _probes(probes_m)]
 
-    if not len(source.particle_id):
-        raise ValueError("原生 Fly 须有至少一个母粒子")
+    _check_release(source)
     charge = _number(source.species.charge_c / ELEMENTARY_CHARGE_C)
     mass = _number(source.species.mass_kg / ATOMIC_MASS_KG)
     lines = ["particles {", " coordinates = 0,"]
@@ -280,6 +288,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
                 raise ValueError(f"缺少本次请求绑定的载体文件 {part.name}")
         inputs.stage_copy(part, working_pa.with_suffix(part.suffix), expected=expected)
     cfg = dict(paths, seed=seed.as_posix(), domains=[domain], rf=rf is not None,
+               particle_count=len(source.particle_id),
                probes=probes, regional=regional, drive_record=drive_record)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
     bounds = _flight_limits(source, workbench_m, max_steps_per_particle)
@@ -336,8 +345,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         raise ValueError("须由具名科学驱动生成工作台程序")
     executable = _absolute(executable)
     regions, options = deepcopy((regions, options))
-    if not len(source.particle_id):
-        raise ValueError("原生 Fly 须有至少一个母粒子")
+    _check_release(source)
     for path in ("seed_iob", "carrier_pa"):
         options[path] = _absolute(options[path])
     if bool(regions) != options.get("regional", False):

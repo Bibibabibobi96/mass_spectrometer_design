@@ -79,6 +79,7 @@ def ordered_arrivals(source, observation, selections) -> tuple[Stage, ...]:
     """Successive, nested crossings of one continuous flight. No joining of independent runs."""
     observation.require_recorded_window()
     observation.source.require_same_births(source)
+    source.require_population()
     population = entered = tally(source.weight)
     last = source.time_s
     stages = []

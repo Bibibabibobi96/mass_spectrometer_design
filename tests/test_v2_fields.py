@@ -722,3 +722,38 @@ def test_independent_inputs_generate_joint_settings_and_one_background():
         with pytest.raises(ValueError):
             replace(table, wiring=wrong)
 
+
+def test_fixed_rf_flux_prefix_cone_and_charge_state_scan():
+    from msdesign.analysis.population import mixture_weights
+    from msdesign.components.rf_multipole.source import disk_beam
+    from msdesign.particles.distributions import uniform
+    from msdesign.particles.sampling import sequence
+
+    def beam(n):
+        u = sequence(range(n), 5, method="halton", scramble_seed=23)
+        return disk_beam(physics.ion(100, 1), range(1, n+1), u[:, :4], radius_m=.0005, z_m=-.0015,
+                         half_angle_rad=pi/36, energy_j=2*physics.ELEMENTARY_CHARGE_C,
+                         time_s=uniform(u[:, 4], 0., 1/1.1e6), cohort="A")
+
+    full = beam(5000)
+    for n in (100, 1000):
+        full.batch(range(1, n+1)).require_same_births(beam(n))
+    radius = np.hypot(*full.position_m[:, :2].T)
+    assert np.mean(radius < .00025) == pytest.approx(.25, abs=.001)
+    assert full.state_kind == "flux" and np.all((full.time_s >= 0) & (full.time_s < 1/1.1e6))
+    v = np.linalg.norm(full.velocity_m_s, axis=1)
+    np.testing.assert_allclose(.5*full.species.mass_kg*v**2, 2*physics.ELEMENTARY_CHARGE_C, rtol=1e-14)
+    assert np.mean(full.velocity_m_s[:, 2]/v) == pytest.approx((1+np.cos(pi/36))/2, abs=1e-5)
+    b = physics.ion(200, 2)
+    fixed = full.with_species(b, keep="energy")
+    assert np.shares_memory(fixed.position_m, full.position_m)
+    np.testing.assert_allclose(fixed.velocity_m_s, full.velocity_m_s/np.sqrt(2))
+    other = replace(full.with_species(b, keep="energy_per_charge"), cohort="B")
+    np.testing.assert_array_equal(other.velocity_m_s, full.velocity_m_s)
+    weights = mixture_weights([full, other], fractions={"A": .99, "B": .01})
+    assert [w.sum() for w in weights.values()] == pytest.approx([.99, .01])
+    for invalid in (full, replace(other, role="reference"), replace(other, state_kind="crossing"),
+                    replace(other, weight_kind="count", weight_basis="calibration")):
+        with pytest.raises(ValueError):
+            mixture_weights([full, invalid], fractions={"A": .99, "B": .01})
+

@@ -85,7 +85,7 @@ def compare(original, compact, *, scale=.6):
     a,x = read_observations(original)
     b,y = read_observations(compact)
     rows = a.rows_for(b.particle_id, coverage="complete")
-    if (a.cohort != b.cohort or a.species != b.species
+    if (a.description != b.description or a.species != b.species
             or any(x.ends[i].outcome != end.outcome
                    for i, end in zip(rows, y.ends, strict=True))):
         raise ValueError("母群、物种或逐粒子终止原因、状态或边界归属不符")

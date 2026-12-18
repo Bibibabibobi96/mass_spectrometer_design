@@ -103,12 +103,9 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
     original_ids = set(source.particle_id.tolist())
     common_ids = original_ids.copy()
     method = None
+    reference = replace(source, role="reference")
     for step in (0., -delta, delta, -delta/2, delta/2):
-        births = source
-        if step:
-            column = getattr(source, column_name).copy()
-            column[:, 2] += step
-            births = replace(source, **{column_name: column})
+        births = reference.shifted(**{column_name: (0., 0., step)}) if step else source
         if step == 0. and base_trace is not None:
             trace = base_trace
         else:

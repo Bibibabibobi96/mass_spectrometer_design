@@ -87,6 +87,7 @@ public class DriveRun {
         var pt = c.physics("cpt");
         if (build) {
             pt.prop("StoreParticleStatusData").set("StoreParticleStatusData",true);
+            pt.prop("ReuseParticleDegreesOfFreedom").set("ReuseParticleDegreesOfFreedom","NoneParticle");
             for (String name : new String[]{"mswall","msclock"}) {
                 var aux = pt.create(name,"AuxiliaryField",-1);
                 aux.set("fieldVariableName",name);
@@ -123,6 +124,36 @@ public class DriveRun {
                     || !Integer.toString(i+1).equals(wall.getString("daux_mswall"))
                     || !"t/1[s]".equals(wall.getString("daux_msclock")))
                 throw new IllegalStateException("Wall differs: "+label);
+        }
+    }
+
+    private static void releases(ModelNode c, boolean build) throws Exception {
+        var pt = c.physics("cpt");
+        String[] times = get("release_times").split(",");
+        String[] groups = get("birth").split("[|]");
+        if (times.length != groups.length) throw new IllegalStateException("Release times and tables differ");
+        for (int i=0; i<times.length; i++) {
+            String tag = "rel"+(i+1);
+            if (build) {
+                Path file = Path.of(tag+".txt");
+                Files.writeString(file,groups[i].replace(";","\n").replace(",","\t")+"\n");
+                var rel = pt.create(tag,"ReleaseFromDataFile",-1);
+                rel.set("Filename",file.toString());
+                rel.set("icolp","0");
+                rel.set("VelocitySpecification","SpecifyVelocity");
+                rel.set("InitialVelocity","FromFile");
+                rel.set("icolv","3");
+                rel.set("rt",times[i]);
+                rel.set("StudyStep","std1/time");
+                rel.importData();
+            }
+            var rel = pt.feature(tag);
+            if (!rel.isActive() || !"0".equals(rel.getString("icolp"))
+                    || !"3".equals(rel.getString("icolv")) || !"FromFile".equals(rel.getString("InitialVelocity"))
+                    || !"SpecifyVelocity".equals(rel.getString("VelocitySpecification"))
+                    || Double.parseDouble(times[i]) != Double.parseDouble(rel.getString("rt"))
+                    || !"std1/time".equals(rel.getString("StudyStep")))
+                throw new IllegalStateException("Particle release differs: "+tag);
         }
     }
 
@@ -170,16 +201,6 @@ public class DriveRun {
         var force = pt.create("ef1","ElectricForce",3);
         force.selection().all();
         force.set("E",forceField());
-        Path file = Path.of("births.txt");
-        Files.writeString(file,get("birth").replace(";","\n").replace(",","\t")+"\n");
-        var rel = pt.create("rel1","ReleaseFromDataFile",-1);
-        rel.set("Filename",file.toString());
-        rel.set("icolp","0");
-        rel.set("VelocitySpecification","SpecifyVelocity");
-        rel.set("InitialVelocity","FromFile");
-        rel.set("icolv","3");
-        rel.set("rt","0");
-        rel.importData();
         m.study().create("std1");
         var study = m.study("std1");
         study.create("field","Transient");
@@ -191,7 +212,7 @@ public class DriveRun {
         study.feature("time").activate("es",false);
         study.feature("time").set("tlist",get("times"));
         pt.feature("pp1").set("StudyStep","std1/time");
-        rel.set("StudyStep","std1/time");
+        releases(c,true);
         if (n>0) walls(c,faces,true);
         study.createAutoSequences("sol");
         var time = m.sol("sol1").feature("t1");
@@ -267,13 +288,10 @@ public class DriveRun {
                 throw new IllegalStateException("Electrode differs: "+tag);
         }
         var pt = c.physics("cpt");
-        var rel = pt.feature("rel1");
+        releases(c,false);
         if (!pt.feature("pp1").isActive() || !Arrays.equals(pt.feature("ef1").selection().entities(),
-                c.physics("es").selection().entities()) || !rel.isActive() || !pt.feature("ef1").isActive()
-                || !"0".equals(rel.getString("icolp"))
-                || !"3".equals(rel.getString("icolv")) || !"FromFile".equals(rel.getString("InitialVelocity"))
-                || !"0".equals(rel.getString("rt")) || !"std1/time".equals(rel.getString("StudyStep")))
-            throw new IllegalStateException("Particle release or force is not configured as requested");
+                c.physics("es").selection().entities()) || !pt.feature("ef1").isActive())
+            throw new IllegalStateException("Particle species or force differs");
         var field = m.sol("sol1").feature("t1");
         if (!"implicit".equals(field.getString("odesolvertype")) || !"bdf".equals(field.getString("timemethod"))
                 || !"manual".equals(field.getString("tstepsbdf"))
@@ -305,7 +323,7 @@ public class DriveRun {
         var ev = m.result().numerical().create("track","Particle");
         ev.set("data","pdata");
         String[] expr = {"cpt.pidx","qx/1[m]","qy/1[m]","qz/1[m]","cpt.vx/1[m/s]","cpt.vy/1[m/s]","cpt.vz/1[m/s]",
-                         "cpt.fs","cpt.st/1[s]","cpt.mp/1[kg]","cpt.Z","mswall","msclock"};
+                         "cpt.fs","cpt.st/1[s]","cpt.mp/1[kg]","cpt.Z","mswall","msclock","cpt.rti/1[s]"};
         double[][][] tracks = new double[expr.length][][];
         for (int i=n>0?0:1; i<(n>0?expr.length:7); i++) {
             ev.set("expr",expr[i]);
@@ -313,7 +331,7 @@ public class DriveRun {
         }
         String result;
         if (n>0) {
-            result=Arrays.deepToString(tracks);
+            result=Arrays.deepToString(tracks).replace("NaN","null"); // Undefined before release.
         } else {
             double[][] track = new double[6][];
             for (int i=0;i<6;i++) {

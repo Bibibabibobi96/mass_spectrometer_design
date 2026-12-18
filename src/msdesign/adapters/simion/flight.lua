@@ -124,6 +124,8 @@ function segment.initialize_run()
   out:write('kind,ion,tof_us,x_mm,y_mm,z_mm,vx_mm_us,vy_mm_us,vz_mm_us,instance,splat,rf_voltage_v\n')
 end
 function segment.initialize()
+  assert(ion_number >= 1 and ion_number <= cfg.particle_count, 'unexpected native particle')
+  assert(ion_cwf == 1, 'independent particles require unit CWF')
   assert(not active[ion_number], 'duplicate source row in a Fly')
   active[ion_number] = true
   previous[ion_number] = ion_time_of_birth

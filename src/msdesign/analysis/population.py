@@ -5,7 +5,26 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable
+from ..particles.release import named_groups
+from ..physics.quantities import array64, immutable, real64
+
+
+def mixture_weights(releases, *, fractions):
+    """Relative contributions for the specified input population, before any losses."""
+    groups = named_groups(releases)
+    if not groups or set(groups) != set(fractions) or len({g.state_kind for g in groups.values()}) != 1:
+        raise ValueError("须给出同一来源口径下所有母群的丰度")
+    shares = {name: real64(value) for name, value in fractions.items()}
+    if min(shares.values()) < 0 or abs(fsum(shares.values()) - 1) > 1e-12:
+        raise ValueError("丰度须非负且总和为 1")
+    result = {}
+    for name, group in groups.items():
+        group.require_population()
+        total = tally(group.weight).weight
+        if group.weight_kind not in ("relative", "importance") or not total:
+            raise ValueError("混合丰度要求各群相对权重或修正权重总和为正")
+        result[name] = immutable(group.weight/total * shares[name])
+    return result
 
 
 class Tally(NamedTuple):
@@ -47,6 +66,7 @@ def event_totals(source, *, parent_rows):
     """Use birth rows already resolved by the observation or by source.rows_for."""
     from ..particles.release import ids
 
+    source.require_population()
     rows = ids(parent_rows)
     if np.any((rows < 0) | (rows >= len(source.weight))):
         raise ValueError("事件的母群行号越界")

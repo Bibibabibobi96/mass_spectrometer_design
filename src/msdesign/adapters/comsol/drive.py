@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from ...geometry.electrodes import definition_signature, members
+from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, integer, real64
 from ...physics.species import ELEMENTARY_CHARGE_C
 from ...tracing.motion import SampledTrack
@@ -29,11 +30,10 @@ class ElectrodeResult:
 def _time_grid(times, events, epoch, step):
     # Integration resolves both sides of each switch. Never merge distinct waveform edges.
     end = times[-1]
-    edges = np.asarray([t for t in events if 0 <= t <= end])
+    grid = np.unique([0., *(t for t in events if 0 <= t <= end), end])
     eps = 4*np.spacing(max(abs(epoch), end))
-    if (len(edges) > 1 and np.any(np.diff(edges) <= eps)) or step <= eps:
-        raise ValueError("实验时钟精度不足以分辨驱动边沿或积分步长")
-    grid = np.unique(np.r_[0., edges, end])
+    if np.any(np.diff(grid) <= eps) or step <= eps:
+        raise ValueError("实验时钟精度不足以分辨驱动边沿、释放时刻或积分步长")
     guard = max(step*1e-4, 2*eps)
     extra = []
     for left, right in zip(grid, grid[1:]):
@@ -46,23 +46,37 @@ def _time_grid(times, events, epoch, step):
     return np.unique(np.r_[nodes, times[keep]])
 
 
+def _release_order(source):
+    """One native release per distinct time, stable file order within each release."""
+    if type(source) is not ParticleRelease or not len(source.time_s):
+        raise ValueError("COMSOL 独立粒子追踪须指定一个非空单物种母群")
+    epoch = float(source.time_s.min())
+    order = np.argsort(source.time_s, kind="stable")
+    return epoch, order, source.time_s[order]-epoch
+
+
 def _drive_inputs(nodes, drives, source, times_s, max_step_s):
     times = array64(times_s)
     step = real64(max_step_s)
     if (step <= 0 or times.ndim != 1 or times.size < 2 or times[0] != 0
-            or not (np.diff(times) > 0).all() or not len(source.time_s)
-            or not np.all(source.time_s == source.time_s[0])):
-        raise ValueError("须指定同刻出生的非空母群、正步长及从零递增的相对输出时刻")
-    epoch = float(source.time_s[0])
+            or not (np.diff(times) > 0).all()):
+        raise ValueError("须指定正步长及从最早出生起由零递增的相对输出时刻")
+    epoch, order, offsets = _release_order(source)
+    if offsets[-1] >= times[-1] or not np.array_equal(epoch+offsets, source.time_s[order]):
+        raise ValueError("出生时刻须可由模型时钟还原，并早于观察终点")
+    starts, indices = np.unique(offsets, return_index=True)
     plan = voltage_settings(drives, nodes, epoch_s=epoch, window_s=(epoch, epoch+times[-1]))
-    times = _time_grid(times, plan.events_s, epoch, step)
+    times = _time_grid(times, np.union1d(plan.events_s, starts), epoch, step)
     charge = source.species.charge_c/ELEMENTARY_CHARGE_C
     if charge == 0 or abs(charge-round(charge)) > 1e-12:
         raise ValueError("参考离子须有非零整数电荷态")
-    birth = np.c_[source.position_m, source.velocity_m_s]
+    birth = np.c_[source.position_m, source.velocity_m_s][order]
+    tables = [";".join(",".join(map(str, row)) for row in block.tolist())
+              for block in np.split(birth, indices[1:])]
     settings = dict(count=len(nodes), step=step, times=" ".join(map(str, times.tolist())),
                     charge=round(charge), mass=source.species.mass_kg, birth_digest=source.birth_digest,
-                    birth=";".join(",".join(map(str, row)) for row in birth.tolist()), **plan.potentials)
+                    release_times=",".join(map(str, starts.tolist())), birth="|".join(tables),
+                    **plan.potentials)
     settings.update({"label."+tag: json.dumps("/".join(key))[1:-1]
                      for key, tag in nodes.items()})
     settings.update({"var."+name: v for name, v in plan.variables.items()})
@@ -78,7 +92,7 @@ def _read_arrays(data, cfg, npoints):
     ft = np.array(data["field_time_s"])
     if (ft.shape != times.shape or not np.allclose(ft, times, rtol=1e-12, atol=0)
             or field.shape != (4, len(times), npoints)
-            or not np.isfinite(field).all() or not np.isfinite(track).all()
+            or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())
             or t.shape != times.shape or not np.allclose(t, times, rtol=1e-12, atol=0)):
         raise ValueError("瞬态电场、粒子或求解时钟不对应")
     return t, field, track
@@ -101,10 +115,10 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
             or probes.ndim != 2 or not len(probes) or probes.shape[1] != 3):
         raise ValueError("须指定真空域的两角、网格级别和三维场探针")
     lo, hi = bounds
+    settings = _drive_inputs(nodes, drives, source, times_s, max_step_s)
     for points in (probes, source.position_m, *(e.body.bounds_m for _, e in bodies)):
         if not (np.all(lo < points) and np.all(points < hi)):
             raise ValueError("电极、出生和探针须在计算域内")
-    settings = _drive_inputs(nodes, drives, source, times_s, max_step_s)
     settings.update(definition=definition_signature((geometry, ())), mesh=level, bodies=len(bodies),
                     probes=";".join(",".join(map(str, row)) for row in probes.tolist()),
                     origin=",".join(map(str, lo.tolist())), size=",".join(map(str, (hi-lo).tolist())))
@@ -116,7 +130,7 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
 
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
                      bounds_m, mesh_level, probes_m, times_s, max_step_s):
-    """Use one verified geometry, a simultaneous release and one experiment-clock DriveTable."""
+    """Use one verified geometry, one single-species release and one experiment-clock DriveTable."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s)
     shape = _settings(work, "geometry-build")
@@ -158,21 +172,36 @@ def _result(work, cfg, source):
                   for i, faces in enumerate(data["faces"]))
     faces = [f for wall in walls for f in wall.faces]
     if (len(walls) != count+1 or len(walls[-1].faces) != 6 or len(faces) != len(set(faces))
-            or rows.shape != (13, len(source.particle_id), len(t))):
+            or rows.shape != (14, len(source.particle_id), len(t))):
         raise ValueError("实体壁面、粒子或原生时刻数不对应")
-    if not np.all(rows[0] == np.arange(1, len(source.particle_id)+1)[:, None]):
-        raise ValueError("原生 pidx 与出生顺序不符")
-    _check_birth(rows[:, :, 0].T, source)
-    epoch = float(source.time_s[0])
-    tracks = []
-    for pid, row in zip(source.particle_id, rows.transpose(1, 0, 2), strict=True):
+    epoch, order, offsets = _release_order(source)
+    # Bind native slots using both the table order and the actual cpt.rti, never a row guess.
+    grid = np.fromstring(cfg["times"], sep=" ")
+    first = np.searchsorted(grid, offsets)
+    if (np.any(first >= len(grid)) or not np.array_equal(grid[first], offsets)
+            or not np.allclose(t[first], offsets, rtol=2e-14, atol=0)):
+        raise ValueError("COMSOL 实际释放时刻与母群不符")
+    slots = np.arange(len(order))
+    born = rows[:, slots, first].T
+    _check_birth(born[np.argsort(order)], source)
+    tracks = [None]*len(order)
+    for slot, i in enumerate(order):
+        pid = source.particle_id[i]
+        start = first[slot]
+        row = rows[:, slot, start:]
+        if not np.all(row[0] == slot+1) or not np.allclose(row[13], offsets[slot], rtol=2e-14, atol=0):
+            raise ValueError("原生 pidx 或实际释放时刻与出生顺序不符")
+        if not np.isfinite(row).all():
+            raise ValueError("出生后的粒子记录缺失")
         # cpt.fs is the final status even on earlier frames. Trim the frozen tail at cpt.st.
         if row[7, -1] not in (1, 2):
             raise ValueError("实体追踪应当在飞或冻结")
-        end = _end(pid, row[:, -1].tolist(), walls, epoch, 0., t[-1], None, complete=True)
+        end = _end(pid, row[:13, -1].tolist(), walls, epoch, offsets[slot], t[-1], None, complete=True)
         if row[7, -1] == 2 and not end.boundary:
             raise ValueError("冻结粒子缺失壁面证据")
-        keep = t+epoch < end.stop_s
+        times = t[start:] + epoch
+        times[0] = source.time_s[i]
+        keep = times < end.stop_s
         states = np.c_[row[1:7, keep], row[1:7, -1]].T
-        tracks.append(SampledTrack(np.r_[t[keep]+epoch, end.stop_s], states[:, :3], states[:, 3:], end))
+        tracks[i] = SampledTrack(np.r_[times[keep], end.stop_s], states[:, :3], states[:, 3:], end)
     return ElectrodeResult(t+epoch, probes, field[0], np.moveaxis(field[1:], 0, -1), walls, tuple(tracks))

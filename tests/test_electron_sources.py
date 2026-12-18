@@ -77,6 +77,24 @@ def test_gun_release_and_ei_probability_and_counting():
     assert np.all(release.time_s == 3e-7)
     energy_j = 0.5 * electron().mass_kg * np.sum(release.velocity_m_s ** 2, axis=1)
     assert energy_j.mean() == pytest.approx(2 * 1.380649e-23 * gun.temperature_k, rel=0.02)
+    # Reconstruct the nearest point of the helix from positions alone.
+    g = gun.geometry
+    x, y, z = release.position_m.T
+    z = z - g.center_z_m
+    slope = g.pitch_m/(2*np.pi)
+    theta = np.arctan2(z, y)
+    theta += 2*np.pi*np.rint((x/slope-theta)/(2*np.pi))
+    for _ in range(4):
+        residual = slope*(x-slope*theta)+g.coil_radius_m*(z*np.cos(theta)-y*np.sin(theta))
+        theta += residual/(slope**2+g.coil_radius_m*(y*np.cos(theta)+z*np.sin(theta)))
+    axis = g.filament_center_m(theta/(2*np.pi)+g.turns/2)
+    normal = (release.position_m-axis)/g.wire_radius_m
+    np.testing.assert_allclose(np.linalg.norm(normal, axis=1), 1., atol=1e-10)
+    v = release.velocity_m_s/np.sqrt(1.380649e-23*gun.temperature_k/electron().mass_kg)
+    vn = np.sum(normal*v, axis=1)
+    assert np.all(vn > 0) and np.mean(vn**2) == pytest.approx(2., rel=.02)
+    assert np.mean(vn < 1.) == pytest.approx(1.-np.exp(-.5), abs=.009)
+    assert np.mean(np.sum(v**2, axis=1)-vn**2) == pytest.approx(2., rel=.02)
     sample = gun.release(range(3), seed=998, sample_group="thermal")
     sample = replace(sample, weight=np.array([2., 4., 1.]))
     collected = gun.utilization(sample, {0: "collected", 1: "timeout", 2: "collected"},
@@ -199,3 +217,55 @@ for part, z in ((a, -.5), (b, 100.5)):
     bad = export_step(ElectrodeSet.local("ei", (blocked, anode)), tmp_path / "blocked.step")
     with pytest.raises(ValueError, match="STEP"):
         cold_read(bad, ei)
+
+
+def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
+    from msdesign.particles.provenance import Production, validate_production
+    from msdesign.physics import ion
+    from msdesign.store.codecs.births import read_births, read_production, write_births, write_production
+
+    ev, tube, pid = ELEMENTARY_CHARGE_C, AperturedTube(), 2**53+1
+    source = tube.release([pid, 9], seed=2, sample_group="run", cohort="primary")
+    source = replace(source, weight=[4., 1.])
+    event = IonizationEvent(pid, 1e-7, (0,0,.03), 40*ev, 25*ev, True, event_id=pid)
+    later = replace(event, event_id=6, time_s=2e-7, position_m=(0,0,.06),
+                    energy_before_j=25*ev, energy_after_j=10*ev)
+    model = dict(scope="gas", ion_species=ion(28,1), threshold_j=13*ev,
+                 incoming_direction=[0,0,1], outgoing_direction=[0,0,1], electron_cm_direction=[1,0,0])
+    ions, electrons, links = tube.cold_products(source, [event, later], **model)
+    assert links[0].parents == (("primary", pid),) and links[0].products[0] == ("gas/ion", pid)
+    assert ions.weight.tolist() == electrons.weight.tolist() == [4.,4.]
+    mi, me = ions.species.mass_kg, electrons.species.mass_kg
+    vi, ve = ions.velocity_m_s, electrons.velocity_m_s
+    kinetic = .5*(mi*np.sum(vi**2, axis=1)+me*np.sum(ve**2, axis=1))
+    np.testing.assert_allclose(kinetic/ev, 2., rtol=1e-13)
+    momentum = mi*vi + me*ve
+    np.testing.assert_allclose(momentum[:, :2], 0., atol=1e-38)
+    np.testing.assert_allclose(momentum[:,2], np.sqrt(2*me*ev)*(np.sqrt([40,25])-np.sqrt([25,10])))
+    with pytest.raises(ValueError, match="反冲"):
+        tube.cold_products(source, [event], **dict(model, threshold_j=15*ev))
+    child = replace(ions.batch([6]), cohort="fragment", time_s=[3e-7])
+    fragment = Production(("dissociation", 6), "example-v1", 3e-7, (0,0,.06),
+                          (("gas/ion", 6),), (("fragment", 6),))
+    groups = source, ions, electrons, child
+    records = (fragment, *links)
+    validate_production(groups, records)
+    for wrong in (links, (*records, fragment), (*records, replace(fragment, event=("other",6))),
+                  (replace(fragment, parents=(("missing", 6),)), *links)):
+        with pytest.raises(ValueError):
+            validate_production(groups, wrong)
+    a = replace(fragment, time_s=2e-7)
+    b = replace(links[1], parents=(("fragment", 6),))
+    with pytest.raises(ValueError, match="cycle"):
+        validate_production((*groups[:3], replace(child, time_s=[2e-7])), [links[0], b, a])
+    file = tmp_path/"ions.parquet"
+    write_births(file, ions, frame="tube", basis="stationary target example")
+    restored, _, _ = read_births(file)
+    restored.require_same_births(ions)
+    with pytest.raises(FileExistsError):
+        write_births(file, ions, frame="tube", basis="example")
+    table = tmp_path/"events.parquet"
+    write_production(table, groups, records)
+    assert read_production(table, [child, restored, electrons, source]) == records
+    with pytest.raises(ValueError, match="出生版本"):
+        read_production(table, [source, ions, electrons.shifted(time_s=.01), child])

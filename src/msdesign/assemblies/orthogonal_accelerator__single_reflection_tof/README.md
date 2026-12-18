@@ -4,7 +4,7 @@
 
 ## 几何与投影
 
-只取共轴示例仪器时，调用 [coaxial_example](coaxial.py)。只取观测面用 `instrument.planes`，无需生成电极。`instrument.layout` 交付与部件分离的安装几何。用 `geometry = instrument.layout.electrode_geometry` 取得 STEP、COMSOL 和 SIMION 共用的实体。需要带驱动和通孔检查的离散投影时用 `project_grid(geometry, drives=instrument.group_drives(), ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores)`。共轴解析计算要求两件只平移，OA 出口中心与 TOF 漂移入口中心的三维偏差不超过 10⁻¹² m。单独移动一件后不能仅凭轴向间隔为零认定共轴。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个参考粒子。
+只取共轴示例仪器时，调用 [coaxial_example](coaxial.py)。只取观测面用 `instrument.planes`，无需生成电极。`instrument.layout` 交付与部件分离的安装几何。用 `geometry = instrument.layout.electrode_geometry` 取得 STEP、COMSOL 和 SIMION 共用的实体。需要带驱动和通孔检查的离散投影时用 `project_grid(geometry, drives=instrument.group_drives(), ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores)`。共轴解析计算要求两件只平移，OA 出口中心与 TOF 漂移入口中心的三维偏差不超过 10⁻¹² m。单独移动一件后不能仅凭轴向间隔为零认定共轴。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个示例粒子，权重为 1、2、1。它们组成示例的完整统计母群，额外的灵敏度扰动分别追踪。
 
 **改压时保留基准。** `Instrument` 固定两个实例和各自位姿，按 OA 已定义的组名保存只读驱动表。显式驱动给出该组实际电压，未绑定的组使用部件静态电势。只改部件静态值不会改写已绑定的脉冲。共轴示例要联动两者时重新传入 `potentials_v` 构造。仅扫描一路脉冲时用 `dataclasses.replace`，其余驱动、实例与原出生均可复用。
 

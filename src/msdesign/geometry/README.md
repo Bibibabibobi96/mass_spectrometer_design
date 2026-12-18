@@ -27,7 +27,7 @@
 
 [BSplineCurve](curves.py) 直接接收 `degree`（次数）、`knots`（重复值表示重数）和 `control_points_m`（有序的二维或三维局部控制点）。`parameter_range` 是有效参数区间，`position_m(t)` 可求一个或多个位置，不外推。`scaled(factor)` 关于局部原点等比缩放控制点，保留参数区间。改设计用 `dataclasses.replace` 生成独立候选。现支持端点夹持、内部连续的非有理 B 样条，不支持权重或周期样条。遇到 NURBS 时保留有理权重与精确来源，须按真实需求扩展才可编辑，不能丢弃权重当成普通样条。由使用者说明局部轴对应，不从二维坐标猜测三维平面。
 
-[路径](curves.py) 由相接且同维的曲线依次组成，`Path.polygon(*vertices)` 自动闭合直边。每段按自身的 `parameter_range` 取值。直线 `Line` 和平面圆弧 `Arc` 用 0 到 1 表示起止，圆弧用带符号的弧度表示扫角。螺旋 `Helix` 从局部正 x 开始，沿正 z 前进，参数为圈数。多项式 `Polynomial` 的自变量用 m，系数从常数项起按幂次递增。`scaled` 同时变换定义域与系数，`as_bspline()` 直接换基，不拟合采样点。
+[路径](curves.py) 由相接且同维的曲线依次组成，`Path.polygon(*vertices)` 自动闭合直边。每段按自身的 `parameter_range` 取值。直线 `Line` 和平面圆弧 `Arc` 用 0 到 1 表示起止，圆弧用带符号的弧度表示扫角。螺旋 `Helix` 从局部正 x 开始，沿正 z 前进，参数为圈数。`Helix.tube_surface` 给出圆截面扫掠侧面的局部位置、外法向和中心线单位切向，截面角从径向外侧绕切向量转动。线径与曲率的局部检查不保证整条路径无自交。多项式 `Polynomial` 的自变量用 m，系数从常数项起按幂次递增。`scaled` 同时变换定义域与系数，`as_bspline()` 直接换基，不拟合采样点。
 
 | [局部形体](solids.py) | 定义与适用范围 |
 |---|---|

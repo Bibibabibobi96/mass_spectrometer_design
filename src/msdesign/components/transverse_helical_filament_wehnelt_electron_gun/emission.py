@@ -8,12 +8,12 @@ import numpy as np
 from ...analysis.population import tally
 from ...particles.release import ParticleRelease, ids
 from ...particles.sampling import particle_rngs
+from ...physics.kinematics import thermal_sigma_m_s
 from ...physics.quantities import array64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 
 from .geometry import GunGeometry
 
-BOLTZMANN_J_K = 1.380649e-23
 LEGACY_ELECTRON_MASS_KG = 9.1093837139e-31
 
 
@@ -75,8 +75,8 @@ class ElectronGun:
         particle_ids, time_s = ids(particle_ids), real64(time_s)
         count = len(particle_ids)
         g = self.geometry
-        slope = g.pitch_m / (2 * pi)
-        correction = g.wire_radius_m * g.coil_radius_m / (slope**2 + g.coil_radius_m**2)
+        path, pose = g.filament_path(), g.filament_placement
+        correction = g.wire_radius_m * path.curvature_m_inv
         theta, azimuth, energy, first, second = np.empty((5, count))
         streams = particle_rngs(seed, particle_ids, "filament_emission", sample_group=sample_group)
         for i, rng in enumerate(streams):
@@ -89,19 +89,13 @@ class ElectronGun:
                 if rng.random() * (1 + correction) <= 1 + correction * cos(angle):
                     azimuth[i] = angle
                     break
-        tangent = np.column_stack((np.full(count, slope), -g.coil_radius_m * np.sin(theta),
-                                   g.coil_radius_m * np.cos(theta)))
-        tangent /= np.linalg.norm(tangent, axis=1)[:, None]
-        radial = np.column_stack((np.zeros(count), np.cos(theta), np.sin(theta)))
-        binormal = np.cross(tangent, radial)
-        normal = radial * np.cos(azimuth[:, None]) + binormal * np.sin(azimuth[:, None])
-        center = g.filament_center_m(theta / (2*pi) + g.turns / 2)
+        points, normal, tangent = path.tube_surface(theta / (2*pi) + g.turns / 2, azimuth, g.wire_radius_m)
         species = electron()
-        thermal_speed = np.sqrt(BOLTZMANN_J_K * self.temperature_k / species.mass_kg)
+        thermal_speed = thermal_sigma_m_s(species, self.temperature_k)
         velocity = thermal_speed * (normal * np.sqrt(2 * energy[:, None]) + tangent * first[:, None]
                                     + np.cross(normal, tangent) * second[:, None])
         return ParticleRelease(species, particle_ids, np.ones(count), np.full(count, time_s),
-                               center + g.wire_radius_m * normal, velocity, cohort=cohort)
+                               pose.position(points), pose.vector(velocity), cohort=cohort)
 
     def utilization(self, release, outcomes, collected_energy_j, *,
                     usable_energy_window_j=(60 * ELEMENTARY_CHARGE_C, 75 * ELEMENTARY_CHARGE_C)):
@@ -122,6 +116,7 @@ class ElectronGun:
         low, high = vector(usable_energy_window_j, 2)
         if not 0 <= low <= high:
             raise ValueError("Usable energy window must be finite, ordered and nonnegative.")
+        release.require_population()
         population = tally(release.weight)
         weights = release.weight[rows]
         usable = (low <= energies) & (energies <= high)

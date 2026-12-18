@@ -9,8 +9,11 @@ from ...analysis.population import event_totals
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder, bored
-from ...particles.release import ParticleRelease, id64, ids
-from ...particles.sampling import particle_rngs
+from ...particles.release import ParticleRelease, id64, ids, named_groups
+from ...particles.distributions import cylinder
+from ...particles.provenance import Production
+from ...particles.sampling import uniforms
+from ...physics.kinematics import velocity_m_s
 from ...physics.quantities import boolean, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 
@@ -23,8 +26,11 @@ class IonizationEvent:
     energy_before_j: float
     energy_after_j: float
     ionized: bool
+    event_id: int | None = None
 
     def __post_init__(self):
+        if self.event_id is not None:
+            object.__setattr__(self, "event_id", id64(self.event_id))
         object.__setattr__(self, "parent_id", id64(self.parent_id))
         object.__setattr__(self, "position_m", vector(self.position_m, 3))
         for name in ("time_s", "energy_before_j", "energy_after_j"):
@@ -82,14 +88,9 @@ class AperturedTube:
     def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None):
         particle_ids, time_s = ids(particle_ids), real64(time_s)
         count = len(particle_ids)
-        draws = np.empty((count, 3))
-        streams = particle_rngs(seed, particle_ids, "tube_release", sample_group=sample_group)
-        for row, rng in enumerate(streams):
-            draws[row] = rng.random(3)
-        radius = self.release_radius_m * np.sqrt(draws[:, 0])
-        angle = 2 * np.pi * draws[:, 1]
-        position = np.column_stack((radius * np.cos(angle), radius * np.sin(angle),
-                                    self.release_start_m + self.release_length_m * draws[:, 2]))
+        draws = uniforms(particle_ids, 3, seed=seed, sample_group=sample_group, process="tube_release")
+        position = cylinder(draws, self.release_radius_m, self.release_length_m)
+        position[:, 2] += self.release_start_m + self.release_length_m/2
         velocity = np.zeros((count, 3))
         velocity[:, 2] = self.release_speed_m_s
         return ParticleRelease(electron(), particle_ids, np.ones(count),
@@ -115,17 +116,10 @@ class AperturedTube:
             raise ValueError("Stored tube settings contradict the primary-electron design.")
         return model
 
-    def summarize(self, release, events, terminal):
-        """Check events in the prescribed bore and count over original admitted electrons.
-
-        The model tracks primary energy loss and supplies no extracted-ion trajectories.
-        """
+    def _checked_events(self, release, events):
+        release.require_population()
         if release.species != electron():
             raise ValueError("The admission population must contain electrons.")
-        release.rows_for(terminal, coverage="complete")
-        if any(outcome not in {"collected", "wall", "backscatter", "timeout", "unknown"}
-               for outcome in terminal.values()):
-            raise ValueError("Invalid terminal outcome.")
         last_time = {}
         ionizing_rows = []
         all_events = tuple(events)
@@ -148,6 +142,50 @@ class AperturedTube:
                 ionizing_rows.append(row)
             elif after > before:
                 raise ValueError("A cold-gas collision cannot increase the primary kinetic energy.")
+        return all_events, ionizing_rows
+
+    def cold_products(self, release, events, *, scope, ion_species, threshold_j,
+                      incoming_direction, outgoing_direction, electron_cm_direction):
+        """One ion and electron per specified ionization, stationary target, no excitation.
+        The model takes measured or prescribed directions, never infers them from a count.
+        """
+        events, parent_rows = self._checked_events(release, events)
+        threshold = real64(threshold_j)
+        if not release.cohort or not isinstance(scope, str) or not scope.strip():
+            raise ValueError("次级出生须明确母群与事件范围")
+        if (len(events) != len(parent_rows) or not events or any(e.event_id is None for e in events)
+                or ion_species.kind != "ion" or ion_species.charge_c != ELEMENTARY_CHARGE_C or threshold <= 0):
+            raise ValueError("需要具名电离事件、单正离子和正电离阈值")
+        e0 = np.array([e.energy_before_j for e in events])
+        e1 = np.array([e.energy_after_j for e in events])
+        me, mi = release.species.mass_kg, ion_species.mass_kg
+        before = velocity_m_s(release.species, e0, incoming_direction)
+        after = velocity_m_s(release.species, e1, outgoing_direction)
+        drift = me/(me+mi) * (before-after)
+        remaining = e0-e1-threshold - .5*(me+mi)*np.sum(drift**2, axis=1)
+        if np.any(remaining < 0):
+            raise ValueError("电离能损不足以满足阈值和反冲")
+        ve = velocity_m_s(release.species, remaining*(mi/(me+mi)), electron_cm_direction)
+        numbers = ids(e.event_id for e in events)
+        common = dict(state_kind="secondary", particle_id=numbers, weight=release.weight[parent_rows],
+                      time_s=[e.time_s for e in events], position_m=[e.position_m for e in events],
+                      weight_kind=release.weight_kind, weight_basis=release.weight_basis)
+        ions = ParticleRelease(ion_species, velocity_m_s=drift-(me/mi)*ve, cohort=scope+"/ion", **common)
+        electrons = ParticleRelease(release.species, velocity_m_s=drift+ve, cohort=scope+"/electron", **common)
+        model = f"stationary-target-ionization-v1/{threshold!r}J"
+        links = tuple(Production((scope, e.event_id), model, e.time_s,
+                                 e.position_m, ((release.cohort, e.parent_id),),
+                                 ((ions.cohort, e.event_id), (electrons.cohort, e.event_id))) for e in events)
+        named_groups((release, ions, electrons))
+        return ions, electrons, links
+
+    def summarize(self, release, events, terminal):
+        """Count primary energy losses. Ion transport still requires actual products and a trace."""
+        all_events, ionizing_rows = self._checked_events(release, events)
+        release.rows_for(terminal, coverage="complete")
+        if any(outcome not in {"collected", "wall", "backscatter", "timeout", "unknown"}
+               for outcome in terminal.values()):
+            raise ValueError("Invalid terminal outcome.")
         totals = event_totals(release, parent_rows=ionizing_rows)
         return {
             "collisions": len(all_events),

@@ -288,6 +288,7 @@ def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
     assert not calls
     result = slope(baseline)
     assert len(calls) == 4
+    assert source.role == "population" and all(arm.role == "reference" for arm in calls)
     assert result["unobserved_ids_per_run"] == [[1], [1], [], [1], []]
     assert result["stable_ids"] == [2, 3]
     assert result == slope(None)

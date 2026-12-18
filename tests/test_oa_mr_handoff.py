@@ -17,6 +17,7 @@ from msdesign.tracing.terminal import StopReason, TrackEnd
 def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     source = particles.ParticleRelease(
         species=physics.ion(100, 1), time_s=[2e-6], particle_id=[17], weight=[2.5],
+        role="reference", weight_kind="importance", weight_basis="paired perturbation",
         position_m=[[.0001, .0002, .001]], velocity_m_s=[[3, 5, 0]],
     )
     field = two_zone_field(gaps_m=(.004, .006), potentials_v=(100, 50, 0), drift_m=.002)
@@ -30,6 +31,7 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     x, y, z = oa_obs.position_m[0]
     vx, vy, vz = oa_obs.velocity_m_s[0]
     assert launch.source is source and launch.oa_observation is oa_obs
+    assert launch.entrance.description == {**source.description, "state_kind": "crossing"}
     assert launch.entrance.time_s == pytest.approx(oa_obs.time_s)
     assert launch.entrance.position_m[0] == pytest.approx([.1 + x, -.02 + z, .03 - y])
     assert launch.entrance.velocity_m_s[0] == pytest.approx([vx, vz, -vy])

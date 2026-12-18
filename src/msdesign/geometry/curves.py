@@ -135,6 +135,23 @@ class Helix:
         angle = self.handedness * 2 * np.pi * t
         return np.stack((self.radius_m*np.cos(angle), self.radius_m*np.sin(angle), self.pitch_m*t), axis=-1)
 
+    @property
+    def curvature_m_inv(self):
+        return self.radius_m / (self.radius_m**2 + (self.pitch_m/(2*np.pi))**2)
+
+    def tube_surface(self, turns, azimuth_rad, radius_m):
+        """Circular normal section. Angle zero points radially away from the helix axis."""
+        center, phi, r = self.position_m(turns), array64(azimuth_rad), real64(radius_m)
+        if phi.shape != center.shape[:-1] or r <= 0 or r*self.curvature_m_inv >= 1:
+            raise ValueError("须按圈数逐点给角度，扫掠半径须为正且小于曲率半径")
+        x, y, _ = np.moveaxis(center, -1, 0)
+        radial = np.stack((x, y, np.zeros_like(x)), axis=-1)/self.radius_m
+        tangent = np.stack((-self.handedness*y, self.handedness*x,
+                            np.full_like(x, self.pitch_m/(2*np.pi))), axis=-1)
+        tangent /= np.hypot(self.radius_m, self.pitch_m/(2*np.pi))
+        normal = radial*np.cos(phi)[..., None] + np.cross(tangent, radial)*np.sin(phi)[..., None]
+        return center + r*normal, normal, tangent
+
 
 @dataclass(frozen=True)
 class Polynomial:

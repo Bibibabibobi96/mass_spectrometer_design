@@ -8,7 +8,7 @@ import pytest
 from msdesign.adapters.comsol.geometry import projection
 from msdesign.adapters.simion.grid import project_grid
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
-from msdesign.geometry.curves import Arc, BSplineCurve, Line, Path, Polynomial, bezier_spans, polyline_m
+from msdesign.geometry.curves import Arc, BSplineCurve, Helix, Line, Path, Polynomial, bezier_spans, polyline_m
 from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
 from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
@@ -439,3 +439,16 @@ def test_convex_half_spaces_and_nested_boolean_gem():
     from msdesign.adapters.cadquery import placed_solids
     item = ElectrodeSet.local("field", [Electrode(part, "g")])
     assert placed_solids(item)["field","tip"].Volume() == pytest.approx(36.)
+
+
+@pytest.mark.parametrize("hand", [-1, 1])
+def test_helical_tube_surface_uses_the_same_curve_and_hand(hand):
+    h = Helix(.003, .002, 2, hand)
+    turns = np.array([.1, .3, 1.99])
+    p, normal, tangent = h.tube_surface(turns, [0., pi/4, -pi/2], .0002)
+    np.testing.assert_allclose(p-h.position_m(turns), .0002*normal, atol=1e-18)
+    numerical = (h.position_m(turns+1e-6)-h.position_m(turns-1e-6))/(2e-6)
+    np.testing.assert_allclose(numerical/np.linalg.norm(numerical, axis=1)[:,None], tangent, atol=1e-9)
+    np.testing.assert_allclose(np.sum(normal*tangent, axis=1), 0., atol=1e-14)
+    with pytest.raises(ValueError):
+        h.tube_surface(1., 0., .004)

@@ -49,6 +49,7 @@ def occupancy_trigger(snapshots, *, window_s, capture_mask):
         raise ValueError("占据区域须为每个样本提供布尔判定")
     inside = (status == SampleStatus.PRESENT) & capture
     counts = inside.sum(axis=1)
+    snapshots.source.require_population()
     weights = snapshots.source.weight[snapshots.parent_rows]
     # A rounded dot product can break a tie when two sample columns swap.
     if len(weights) and np.all(weights == weights[0]):
@@ -89,6 +90,7 @@ def outcomes(source, *, captured_ids, extracted_ids, capture_axial_m=None, hp_in
     With positions, keep capture events in the closed HP interval. When both
     position inputs are omitted, captured_ids must already meet that condition.
     """
+    source.require_population()
     captured = source.rows_for(captured_ids, coverage="subset")
     extracted = source.rows_for(extracted_ids, coverage="subset")
     if capture_axial_m is not None or hp_interval_m is not None:

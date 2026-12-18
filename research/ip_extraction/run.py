@@ -4,13 +4,15 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from statistics import NormalDist
 
 import numpy as np
 
 from msdesign.analysis.population import moments
 from msdesign.components.ion_processor import electrode_drives, region
-from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
+from msdesign.components.ion_processor.source import thermal_cloud
+from msdesign.particles import ParticleRelease
+from msdesign.particles.sampling import particle_rng, sequence, uniforms
+from msdesign.physics.kinematics import BOLTZMANN_J_K, speed_m_s
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
 from msdesign.physics.quantities import integer, real64
 from msdesign.store.archive import find_references
@@ -18,17 +20,7 @@ from msdesign.store.archive import find_references
 
 REFERENCE = "20261016_121423__sim__simion__ion-processor-thermal-n100-auto"
 REFERENCE_SUMMARY_SHA256 = "64ae5fa03a1865c761392c6455190bf22ff05282827e49c62c60df2731839049"
-BOLTZMANN_J_K = 1.380649e-23
 SAMPLE_GROUP = "ip-extraction"
-
-
-def radical_inverse(index, base):
-    value, factor = 0.0, 1.0 / base
-    while index:
-        index, digit = divmod(index, base)
-        value += digit * factor
-        factor /= base
-    return value
 
 
 def historical_source(source_config):
@@ -38,26 +30,22 @@ def historical_source(source_config):
             "cylinder", "x", "center_first_halton_cylinder_thermal_transverse_v1", "positive_truncated_gaussian"):
         raise ValueError("该研究仅复算旧 IP 的 x 轴热圆柱母群")
     species = ion(source_config["species"]["mass_amu"], source_config["species"]["charge_state"])
-    count = source_config["mother_particle_count"]
+    count = integer(source_config["mother_particle_count"])
+    if count < 1:
+        raise ValueError("历史母群含一个指定中心粒子")
     center = np.asarray(geometry["center_mm"], dtype=np.float64) / 1000
-    pos = np.broadcast_to(center, (count, 3)).copy()
-    vel = np.zeros_like(pos)
-    normal = NormalDist()
-    mean_j, sigma_j = (energy[key] * ELEMENTARY_CHARGE_C for key in ("mean_ev", "sigma_ev"))
-    lower = normal.cdf(-mean_j / sigma_j)
-    thermal = np.sqrt(BOLTZMANN_J_K * sampling["transverse_temperature_k"] / species.mass_kg)
-    vel[0, 0] = np.sqrt(2 * mean_j / species.mass_kg)
-    for i in range(1, count):
-        radius = geometry["radius_mm"] / 1000 * np.sqrt(radical_inverse(i, 2))
-        angle = 2 * np.pi * radical_inverse(i, 3)
-        pos[i] += [(radical_inverse(i, 5) - 0.5) * geometry["height_mm"] / 1000,
-                   radius * np.cos(angle), radius * np.sin(angle)]
-        draw = normal.inv_cdf(lower + (1 - lower) * radical_inverse(i, 7))
-        vel[i, 0] = np.sqrt(2 * (mean_j + sigma_j * draw) / species.mass_kg)
-        vel[i, 1:] = [thermal * normal.inv_cdf(radical_inverse(i, base)) for base in (11, 13)]
-    return ParticleRelease(species, np.arange(1, count + 1, dtype=np.int64), np.ones(count),
-                           np.full(count, source_config["common_time_of_birth_s"]), pos, vel,
-                           cohort="ip-thermal-cylinder")
+    mean = energy["mean_ev"] * ELEMENTARY_CHARGE_C
+    time_s = source_config["common_time_of_birth_s"]
+    cloud = thermal_cloud(species, range(2, count+1), sequence(range(1, count), 6, method="halton"),
+                          center_m=center, radius_m=geometry["radius_mm"]/1000,
+                          length_m=geometry["height_mm"]/1000, mean_energy_j=mean,
+                          sigma_energy_j=energy["sigma_ev"]*ELEMENTARY_CHARGE_C,
+                          transverse_k=sampling["transverse_temperature_k"], time_s=time_s)
+    # This historic denominator includes a prescribed first row. New population samples do not.
+    return ParticleRelease(species, range(1, count+1), np.ones(count), np.full(count, time_s),
+                           np.vstack((center, cloud.position_m)),
+                           np.vstack(([speed_m_s(species, mean), 0., 0.], cloud.velocity_m_s)),
+                           cohort="ip-thermal-cylinder", state_kind="cloud")
 
 
 def read_inputs(root):
@@ -115,9 +103,8 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
                      no_quench_half_cycle=row(control, time + .5/electric["rf_frequency_hz"]))
 
     def batch(particle_ids):
-        streams = particle_rngs(rng_seed, particle_ids, "offline_collision_draw_check",
-                                sample_group=sample_group)
-        return np.array([rng.random(4) for rng in streams]).reshape(-1, 4)
+        return uniforms(particle_ids, 4, seed=rng_seed, sample_group=sample_group,
+                        process="offline_collision_draw_check")
 
     whole = batch(parent)
     first, missing, last = parent[:17], parent[17:49], parent[49:]

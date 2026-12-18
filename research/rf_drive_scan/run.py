@@ -3,7 +3,7 @@
 from copy import deepcopy
 from functools import cache
 from itertools import product
-from math import ceil, pi, sqrt
+from math import ceil, pi
 from time import perf_counter
 
 import numpy as np
@@ -24,6 +24,7 @@ from msdesign.fields.response import GridDomain, ResponseBasis
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
+from msdesign.physics.kinematics import speed_m_s
 from msdesign.tracing import trace_field
 from msdesign.tracing.observations import recording_planes
 
@@ -155,10 +156,10 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
     planes = recording_planes((exit_plane,))
     if source is None:
         species = ion(100., 1)
-        speed = sqrt(4*ELEMENTARY_CHARGE_C/species.mass_kg)
+        speed = speed_m_s(species, 2*ELEMENTARY_CHARGE_C)
         z0 = geometry.rod_z_min_m+.0001
         source = ParticleRelease(species=species, particle_id=[17, 83], weight=[1., 3.],
-                                  time_s=[.23e-6, .61e-6],
+                                  state_kind="flux", time_s=[.23e-6, .61e-6],
                                   position_m=[[center_m+.00004, center_m+.00003, z0],
                                               [center_m-.000035, center_m+.000045, z0]],
                                   velocity_m_s=[[0., 0., speed], [0., 0., speed]])

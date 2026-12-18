@@ -113,6 +113,7 @@ class ThreeZone:
                 or first.half_widths_m != grid.half_widths_m or first.radius_m != grid.radius_m):
             raise ValueError("提取窗口需要同轴、相同的有限第一区孔径")
         start, stop = vector(window_s, 2)
+        snapshots.source.require_population()
         candidates = np.flatnonzero((snapshots.time_s >= start) & (snapshots.time_s <= stop))
         if not len(candidates) or np.any(snapshots.status[candidates] == SampleStatus.MISSING):
             raise ValueError("提取窗口无候选时刻或存在缺测")

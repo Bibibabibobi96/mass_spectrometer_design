@@ -8,7 +8,7 @@ from typing import Literal
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, integer
+from ..physics.quantities import array64, immutable, integer, real64, vector
 from ..physics.species import Species
 
 
@@ -49,12 +49,25 @@ class ParticleRelease:
     position_m: np.ndarray
     velocity_m_s: np.ndarray
     cohort: str | None = field(default=None, kw_only=True)
+    state_kind: Literal["birth", "cloud", "flux", "crossing", "secondary", "resample"] = field(default="birth", kw_only=True)
+    role: Literal["population", "reference"] = field(default="population", kw_only=True)
+    weight_kind: Literal["relative", "importance", "count", "rate"] = field(default="relative", kw_only=True)
+    weight_basis: str | None = field(default=None, kw_only=True)
 
     def __post_init__(self):
         if self.cohort is not None and (type(self.cohort) is not str or not self.cohort.strip()):
             raise ValueError("母群名称须为非空字符串")
         if type(self.species) is not Species:
             raise TypeError("一次释放须传入公共物种值 Species")
+        if type(self.state_kind) is not str or self.state_kind not in ("birth", "cloud", "flux", "crossing", "secondary", "resample"):
+            raise ValueError("须明确出生、空间快照、入射流、穿面、次级来源或重抽样")
+        if type(self.role) is not str or self.role not in ("population", "reference"):
+            raise ValueError("母群用途须为正式样本或诊断参考")
+        if type(self.weight_kind) is not str or self.weight_kind not in ("relative", "importance", "count", "rate"):
+            raise ValueError("权重含义不明")
+        if self.weight_kind != "relative" or self.weight_basis is not None:
+            if type(self.weight_basis) is not str or not self.weight_basis.strip():
+                raise ValueError("须说明权重修正或标定依据")
         object.__setattr__(self, "particle_id", ids(self.particle_id))
         count = len(self.particle_id)
         if self._order is not None:
@@ -66,6 +79,56 @@ class ParticleRelease:
             object.__setattr__(self, column, numeric(getattr(self, column), shape))
         if np.any(self.weight < 0):
             raise ValueError("权重不能为负")
+        if self.state_kind == "cloud" and count and not np.all(self.time_s == self.time_s[0]):
+            raise ValueError("空间快照须在同一实验时刻")
+
+    def require_population(self):
+        if self.role != "population":
+            raise ValueError("诊断参考粒子不能参与正式统计或控制")
+
+    def shifted(self, *, position_m=None, velocity_m_s=None, time_s=None):
+        """Uniform paired perturbation. Preserve the ID, original weights and untouched columns."""
+        changes = {}
+        for name, delta in (("position_m", position_m), ("velocity_m_s", velocity_m_s)):
+            if delta is not None:
+                changes[name] = getattr(self, name) + vector(delta, 3)
+        if time_s is not None:
+            changes["time_s"] = self.time_s + real64(time_s)
+        return replace(self, **changes)
+
+    def with_species(self, species: Species, *, keep):
+        """Matched scan. A fixed energy per absolute charge is a separate experiment."""
+        if type(species) is not Species:
+            raise TypeError("须指定公共物种")
+        if keep == "velocity":
+            return replace(self, species=species)
+        ratio = self.species.mass_kg/species.mass_kg
+        if keep == "energy_per_charge":
+            if not self.species.charge_c or not species.charge_c:
+                raise ValueError("中性粒子没有单位电荷动能")
+            ratio *= abs(species.charge_c/self.species.charge_c)
+        elif keep != "energy":
+            raise ValueError("须明确保持速度、动能或单位电荷动能")
+        return replace(self, species=species, velocity_m_s=self.velocity_m_s*np.sqrt(ratio))
+
+    def reweighted(self, particle_ids, factors, *, basis):
+        """Apply one dimensionless importance factor per original ID, without normalization."""
+        self.require_population()
+        if type(self.weight_kind) is not str or self.weight_kind not in ("relative", "importance"):
+            raise ValueError("计数和产生率不能直接改作抽样权重")
+        rows = self.rows_for(particle_ids, coverage="complete")
+        f = array64(factors)
+        if f.shape != rows.shape or np.any(f < 0):
+            raise ValueError("逐粒子修正因子须完整且非负")
+        weights = self.weight.copy()
+        weights[rows] *= f
+        return replace(self, weight=weights, weight_kind="importance", weight_basis=basis)
+
+    @property
+    def description(self):
+        """Shared meaning of the columns, including the unit of weight."""
+        return dict(cohort=self.cohort, state_kind=self.state_kind, role=self.role,
+                    weight_kind=self.weight_kind, weight_basis=self.weight_basis)
 
     @cached_property
     def _order(self):
@@ -77,7 +140,7 @@ class ParticleRelease:
     def birth_digest(self) -> str:
         """Persistent binding for external row numbers. Ordinary calculations never need it."""
         species = self.species
-        header = ("SI-births-v1", self.cohort, species.kind, species.mass_kg, species.charge_c,
+        header = ("SI-births-v2", self.description, species.kind, species.mass_kg, species.charge_c,
                   len(self.particle_id))
         digest = sha256(json.dumps(header, separators=(",", ":")).encode())
         for column in (self.particle_id, self.weight, self.time_s, self.position_m, self.velocity_m_s):
@@ -120,7 +183,37 @@ class ParticleRelease:
         if self is other:
             return
         columns = ("particle_id", "weight", "time_s", "position_m", "velocity_m_s")
-        if (not isinstance(other, ParticleRelease) or self.cohort != other.cohort
+        if (not isinstance(other, ParticleRelease) or self.description != other.description
                 or self.species != other.species
                 or any(not np.array_equal(getattr(self, k), getattr(other, k)) for k in columns)):
             raise ValueError("观测与请求的出生母群或行序不符")
+
+
+def named_groups(releases):
+    """Keep local IDs and species distinct. No implicit summation or independent solves."""
+    groups = {}
+    for group in releases:
+        if type(group) is not ParticleRelease or not group.cohort or group.cohort in groups:
+            raise ValueError("多群须分别指定唯一母群名")
+        groups[group.cohort] = group
+    return groups
+
+
+def reference_probes(center, *, cohort, particle_ids, offsets_m, energy_changes_j):
+    """Local position and kinetic energy probes with the central direction and clock."""
+    from ..physics.kinematics import velocity_m_s
+
+    p = ids(particle_ids)
+    if len(center.particle_id) != 1 or not cohort or cohort == center.cohort or not len(p):
+        raise ValueError("参考探针须给一个中心态和独立命名的探针组")
+    offsets, changes = array64(offsets_m), array64(energy_changes_j)
+    if offsets.shape != (len(p), 3) or changes.shape != p.shape:
+        raise ValueError("逐探针位置与动能扰动须对应")
+    v = center.velocity_m_s[0]
+    energy = .5 * center.species.mass_kg * (v @ v) + changes
+    velocity = np.tile(v, (len(p), 1))
+    changed = changes != 0
+    if np.any(changed):
+        velocity[changed] = velocity_m_s(center.species, energy[changed], v)
+    return ParticleRelease(center.species, p, np.ones(len(p)), np.full(len(p), center.time_s[0]),
+                           center.position_m + offsets, velocity, role="reference", cohort=cohort)

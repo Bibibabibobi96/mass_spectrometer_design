@@ -59,6 +59,9 @@ def _check(source, target, families, where):
     if owner == other and owner in families and group in families[owner]:
         # A shared helper cannot call a concrete family, even as an intermediary.
         assert first == group, where
+    if other == "particles" and group in {"sampling", "distributions"}:
+        # Storage, backends, analysis and solvers receive realized births.
+        assert owner in DESIGN | {"particles", "compute"}, where
     if other == "fields" and group == "timing":
         # Only scientific owners and orchestration see unresolved controls.
         assert owner in DESIGN | {"fields", "compute"}, where

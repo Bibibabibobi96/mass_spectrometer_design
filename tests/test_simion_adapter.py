@@ -237,11 +237,13 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     assert cmd[1:5] == ["--quiet", "--nogui", "--noprompt", "lua"]
     assert cmd[-2:] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
     fly = (tmp_path / "run.fly2").read_text()
+    assert fly.count("cwf=1,") == len(mother.particle_id)
     assert "tob=2," in fly and "tob=3," in fly and "velocity=vector(1,0,0)" in fly
     config = (tmp_path / "config.lua").read_text()
     assert config.splitlines()[0] == birth_binding(mother)
     assert '["births"]' not in config and '["velocities"]' not in config
     program = (tmp_path / "run.lua").read_text()
+    assert "ion_cwf == 1" in program and "sim_repulsion == 'none'" in program
     assert "adjustable rf_amplitude_v = -70" in program and "adjustable rf_phase_rad = 0.25" in program
     assert "sim_trajectory_image_control = 1" in program
     assert "--retain-trajectories" not in (tmp_path / "launch.lua").read_text()
@@ -251,6 +253,10 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     with pytest.raises(ValueError, match="离线观测面"):
         simion.flight_key(sys.executable, identify=fingerprint, planes=(plane,), **settings)
     initial_key = simion.flight_key(sys.executable, identify=fingerprint, **settings)
+    rate = replace(mother, weight_kind="rate", weight_basis="measured flux")
+    assert simion.flight_key(sys.executable, identify=fingerprint, **dict(settings, source=rate)) != initial_key
+    with pytest.raises(ValueError, match="单物种"):
+        flight_request(None, [mother, rate], executable=sys.executable, namespace="sample")
     shorter = dict(settings, max_step_s=1e-9)
     assert simion.flight_key(sys.executable, identify=fingerprint, **shorter) != initial_key
     seed.write_bytes(b"different seed")

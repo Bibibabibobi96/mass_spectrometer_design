@@ -190,7 +190,9 @@ def release(base, scale):
     species = physics.ion(524,1)
     if not np.allclose(table["mass_kg"],species.mass_kg,atol=0,rtol=1e-14) or set(table["charge_state"])!={1}:
         raise ValueError("不匹配的 OA 物种")
-    return particles.ParticleRelease(species=species,particle_id=table["particle_id"],
+    # 0870 is the central ray and the two axial perturbations for detector focusing.
+    return particles.ParticleRelease(species=species, particle_id=table["particle_id"],
+        role="reference", cohort="oa-focus-0870",
         weight=table["weight"],time_s=table["time_s"],velocity_m_s=table["velocity_m_s"],
         position_m=scale_points(table["position_m"],factor=scale))
 

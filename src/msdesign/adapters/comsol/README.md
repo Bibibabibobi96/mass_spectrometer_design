@@ -30,7 +30,9 @@ work, result = solve_electrodes(
 
 - `geometry_work` 取 `run_geometry` 建模试次。核对定义及实体顺序。在副本上用真空盒减实体。只支持一个连通真空域、不共享边界面的具名电极、六个绝缘外表面，不接理想透明网。边界与网格级别 1 到 9 显式指定。探针给域内三维坐标，测电势可放在电极面上。
 - 原生面编号随布尔操作变化。取差集后的每个实体选择，按安装实例和电势组合并到 Electric Potential，按安装实例和实体分别建 Freeze 壁。外壁另列。实体没有边界面、重复认领同一面、选择错误或状态证据缺失均拒绝。冻结只说明接触或出域，吸收另需科学依据。
-- 同一物种、同刻出生、非零整数电荷态。Release from Data File 内嵌逐行位置速度，模型时间零对应出生实验时刻。`times_s` 给从零递增的相对秒。返回 `time_s` 为含边沿短步的实验秒，`potential_v`、`field_v_m` 按时刻和探针排列，矢量末轴为 xyz。`tracks` 保持原 ID 和出生顺序，可直接做公共穿面分析。用 `cpt.st` 和壁面记录截断冻结尾段，`cpt.fs` 在早期输出帧也可能是最终状态。
+- 一次只接收一个非空、同物种、非零整数电荷态的独立母群。模型零时刻对应最早出生。按精确出生时间稳定排序，同刻共用一个 [Release from Data File](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.27.html)，逐行内嵌位置和速度。各节点的 `rt` 均显式设置并加入输出时间表。出生须早于观察终点，时钟不可区分时拒绝，不量化或合并不同出生。`times_s` 给从零递增的相对秒。返回 `time_s` 为含边沿短步的实验秒，`potential_v`、`field_v_m` 按时刻和探针排列，矢量末轴为 xyz。`tracks` 保持原 ID 和出生顺序，可直接做公共穿面分析。用 `cpt.st` 和壁面记录截断冻结尾段，`cpt.fs` 在早期输出帧也可能是最终状态。
+- 核对各释放节点、粒子属性、储存粒子状态和禁止编号复用。对照 [`cpt.rti`](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/ParticleTracingModuleUsersGuide.pdf#page=44)、`cpt.pidx`、实际质量、电荷与出生状态，按原 ID 还原。出生前空帧不算运动，出生后缺测或编号冲突即拒绝。分时路径已核对离线输入和读回，原生释放顺序、时刻与运动待验。每个不同出生时刻增加一个节点，长连续流先评估节点数和输出规模。独立的双帧终态提取仍只接受同刻母群。
+- 依赖原生电离时逐项核对 [Ionization](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.09.html) 的初级、次级电子与离子生成选项，以及[次级容量和实际释放](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.02.html)。当前实体驱动入口不启动原生电离、混合物种反馈或自洽求解。
 - `electrode_result(work, source)` 离线读数。`read_electrodes(run.scope("read", compile_first=True), bin_dir, version, work, source)` 另开已求解 MPH 副本，复查设置与结果，不重算。求解和重开都返回工作目录和 `ElectrodeResult`。
 
 ## 多路电压和瞬态参考间隙

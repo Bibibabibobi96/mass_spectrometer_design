@@ -343,7 +343,8 @@ def test_parquet_offline(tmp_path, monkeypatch):
     pytest.importorskip("pyarrow")
     release, obs = counted_observation()
     high = 2**53
-    release = replace(release, particle_id=[high + 1, 23, high], cohort="first")
+    release = replace(release, particle_id=[high + 1, 23, high], cohort="first",
+                      state_kind="flux", weight_kind="rate", weight_basis="current at entry")
     ends = tuple(replace(e, particle_id=pid) for e, pid in zip(obs.ends, release.particle_id, strict=True))
     from msdesign.tracing.terminal import State
     ends = (replace(ends[0], last=State(7e-6, (0,0,.01), (0,0,3)), stop_s=7e-6), *ends[1:])
@@ -354,6 +355,7 @@ def test_parquet_offline(tmp_path, monkeypatch):
         write_observations(data, release, obs)
     assert {file.name for file in data.iterdir()} == {"particles.parquet", "events.parquet"}
     loaded_release, loaded_obs = read_observations(data)
+    loaded_release.require_same_births(release)
     assert loaded_release.cohort == "first" and loaded_obs.source is loaded_release
     with pytest.raises(ValueError, match="母群"):
         read_observations(data, source=replace(release, cohort="second"))
@@ -383,7 +385,7 @@ for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.adapters
 sys.modules['msdesign.tracing.solvers.reference'] = None
 sys.modules['msdesign.tracing.solvers.field'] = None
 sys.modules['scipy.integrate'] = None
-from msdesign.particles import particle_rng
+from msdesign.particles.sampling import particle_rng
 assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
 sys.modules['msdesign.store'] = None
 sys.modules['msdesign.tracing'] = None
@@ -427,4 +429,107 @@ print(transmission(source, obs.select(plane="exit", direction=1)))
         write_observations(tmp_path / "legacy", release, zero)
     with pytest.raises(ValueError, match="版本"):
         read_observations(tmp_path / "legacy")
+
+
+def test_sampling_keys_and_joint_space_time():
+    from msdesign.particles.sampling import sequence, shared_rng, uniforms
+    from msdesign.particles.distributions import (correlated_normal, cylinder, directions, normal,
+                                                  sphere, tabulated, thermal_velocity, uniform)
+
+    keys = dict(seed=19, sample_group="pulse-A", process="source")
+    p = [2**53, 7, 2**53+1]
+    whole = uniforms(p, 3, **keys)
+    uniforms(p, 6, **dict(keys, process="diagnostic"))
+    np.testing.assert_array_equal(whole[[2,0]], uniforms([p[2], p[0]], 3, **keys))
+    assert not np.array_equal(whole[0], whole[2])
+    def draw(scope, index=1, product=None):
+        return shared_rng(**keys, scope=scope, index=index, product=product).random()
+    assert draw("pulse") == draw("pulse")
+    assert len({draw("pulse"), draw("experiment"), draw("pulse", 2),
+                draw("event"), draw("event", product=0), draw("event", product=1)}) == 6
+    with pytest.raises(ValueError):
+        draw("pulse", product=0)
+    for method in ("halton", "sobol"):
+        for seed in (None, 42):
+            options = dict(method=method, scramble_seed=seed)
+            grid = sequence(range(128), 3, **options)
+            slots = [120, 0, 1, 27]
+            np.testing.assert_array_equal(sequence(slots, 3, **options), grid[slots])
+    with pytest.raises(ValueError):
+        sequence([1, 1], 3, method="halton")
+    u = sequence(range(4096), 3, method="sobol", scramble_seed=9)
+    cloud = cylinder(u, 1., 4.)
+    assert np.count_nonzero(np.hypot(*cloud[:, :2].T) < .5) == 1024
+    assert np.count_nonzero(cloud[:, 2] < -1.) == 1024
+    assert np.count_nonzero(np.linalg.norm(sphere(u, 2.), axis=1) < 1.) == 512
+    cone = directions(u[:, :2], law="cosine")
+    assert np.count_nonzero(cone[:, 2] > .5) == 3072
+    assert np.all(uniform(u, [1,2,3], [1,4,5])[:, 0] == 1.)
+    np.testing.assert_allclose(normal([0., .5], lower=0.), [0., .6744897501960817])
+    np.testing.assert_allclose(tabulated([.1, .6], [0,1,2,4], [0,.2,.2,1]), [.5,3.])
+    with pytest.raises(ValueError):
+        normal([1.])
+    v = thermal_velocity([[0, .5, 1]], physics.ion(100,1), 0., drift_m_s=(3,2,1))
+    np.testing.assert_array_equal(v, [[3,2,1]])
+    x = correlated_normal(u, [1,2,0], [[1,-2,0],[-2,4,0],[0,0,0]])
+    np.testing.assert_allclose(x[:, 0]+.5*x[:, 1], 2., atol=1e-13)
+    np.testing.assert_allclose(x.mean(axis=0), [1.,2.,0.], atol=.002)
+    np.testing.assert_allclose(np.cov(x.T, ddof=0), [[1,-2,0],[-2,4,0],[0,0,0]], atol=.02)
+    with pytest.raises(ValueError):
+        correlated_normal(u[:, :2], [0,0], [[1e-20,2e-6],[2e-6,1e8]])
+
+
+def test_probes_weight_and_joint_rows(tmp_path):
+    from msdesign.particles.provenance import resample_rows
+    from msdesign.particles.release import reference_probes
+    from msdesign.store.codecs.births import read_births, write_births
+
+    center = source(physics.ion(100, 1), birth=3e-7, vz=100.)
+    energy = center.species.mass_kg*5000
+    probes = reference_probes(center, cohort="focus", particle_ids=[17,18,19],
+                              offsets_m=[[0,0,0], [.001,0,0], [-.001,0,0]],
+                              energy_changes_j=[0, .1*energy, -.1*energy])
+    np.testing.assert_allclose(probes.velocity_m_s[:,2], 100*np.sqrt([1,1.1,.9]))
+    with pytest.raises(ValueError, match="诊断"):
+        event_totals(probes, parent_rows=[0, 1])
+    a = particles.ParticleRelease(center.species, [2**53+1, 4], [1., 1.], [3, 5],
+                                  [[0,0,7], [0,0,2]], [[0,0,-1], [0,0,3]], cohort="measured")
+    b = a.reweighted([4, 2**53+1], [3, 1], basis="inverse probability")
+    assert b.weight.tolist() == [1, 3] and np.all(a.weight == 1)
+    with pytest.raises(ValueError):
+        a.reweighted([4], [3], basis="incomplete")
+    with pytest.raises(ValueError):
+        replace(a, weight_kind="rate")
+    with pytest.raises(ValueError):
+        a.require_same_births(replace(a, velocity_m_s=a.velocity_m_s[::-1]))
+    result = resample_rows(b, [.1, .74, .75], cohort="copies", particle_ids=[11,2,3])
+    assert result.original_ids.tolist() == [4, 4, 2**53+1]
+    assert result.sample.weight.tolist() == [1, 1, 1]
+    assert result.sample.velocity_m_s[:,2].tolist() == [3, 3, -1]
+    with pytest.raises(ValueError, match="联合状态"):
+        replace(result, sample=replace(result.sample, time_s=[5,3,5]))
+    path = tmp_path/"copies.parquet"
+    write_births(path, result, frame="oa-entrance", basis="measured, reweighted")
+    with pytest.raises(ValueError, match="原母群"):
+        read_births(path, original=a)
+    restored, frame, basis = read_births(path, original=b)
+    assert (frame, basis) == ("oa-entrance", "measured, reweighted")
+    restored.sample.require_same_births(result.sample)
+    np.testing.assert_array_equal(restored.original_ids, result.original_ids)
+
+
+def test_correlated_oa_drift_preserves_focus_until_rows_are_shuffled():
+    # Identical position and velocity histograms do not imply identical TOF.
+    bunch = particles.ParticleRelease(physics.ion(100, 1), [13, 7], [1., 1.], [1e-6]*2,
+                                      [[0,0,.001], [0,0,.003]], [[0,0,2000], [0,0,1000]],
+                                      state_kind="cloud")
+    def arrivals(beam):
+        drift = AxialField([0, .01], [0.])
+        plane = ObservationPlane.axial("focus", .005)
+        obs = tracing.trace_axial_reference(beam, drift, planes=(plane,), duration_s=6e-6).observation
+        return np.sort(obs.time_s)
+
+    np.testing.assert_allclose(arrivals(bunch), [3e-6,3e-6], rtol=1e-9)
+    np.testing.assert_allclose(arrivals(replace(bunch, velocity_m_s=bunch.velocity_m_s[::-1])),
+                               [2e-6,5e-6], rtol=1e-9)
 

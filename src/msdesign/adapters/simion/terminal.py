@@ -18,7 +18,8 @@ class TerminalEvidence:
         data = json.loads(path.read_text(encoding="ascii"))
         count = len(source.particle_id)
         self.ends = {row[0]: row[1:4] for row in data["ends"]}
-        if len(data["ends"]) != count or self.ends.keys() != set(range(1, count+1)):
+        if (len(data["ends"]) != count or any(type(i) is not int for i in self.ends)
+                or self.ends.keys() != set(range(1, count+1))):
             raise ValueError("SIMION 终态须覆盖每个原生槽位恰好一次")
         if self.config.get("native_births"):
             for i, _, _, _, birth, mass, charge in data["ends"]:

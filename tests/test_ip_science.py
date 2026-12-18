@@ -9,7 +9,8 @@ from msdesign.components.ion_processor import (
     electrode_drives, functional_checks, occupancy_trigger, outcomes, region,
 )
 from msdesign.geometry.shapes import ObservationPlane, check_connection
-from msdesign.particles import ParticleRelease, particle_rng, particle_rngs
+from msdesign.particles import ParticleRelease
+from msdesign.particles.sampling import particle_rng, particle_rngs
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.tracing.crossings import observe_tracks
 from msdesign.tracing.observations import Observation
@@ -139,6 +140,9 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
     assert first == second == 1.
     np.testing.assert_array_equal(weights, [1e16 + 2, 1e16 + 2])
     np.testing.assert_array_equal(weights, permuted)
+    beam = replace(beam, role="reference")
+    with pytest.raises(ValueError, match="诊断"):
+        choose([0, 1, 2, 3])
 
 
 def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing():
@@ -393,3 +397,23 @@ def test_causal_return_after_retrospective_control_and_common_motion():
         compare(intermediate.prefix, ends=(replace(ends[0], stop_s=1.51), ends[1]))
     with pytest.raises(ValueError, match="终态"):
         compare(intermediate.prefix, ends=(replace(ends[0], stop_s=None), ends[1]))
+
+
+def test_ip_thermal_cylinder_matches_historical_noncentral_rows():
+    from msdesign.components.ion_processor.source import thermal_cloud
+    from msdesign.particles.sampling import sequence
+
+    slots = [99, 1]
+    cloud = thermal_cloud(ion(524, 1), [100, 2], sequence(slots, 6, method="halton"),
+                          center_m=(.001, 0, 0), radius_m=.001, length_m=.005,
+                          mean_energy_j=5*ELEMENTARY_CHARGE_C, sigma_energy_j=ELEMENTARY_CHARGE_C,
+                          transverse_k=300., time_s=3e-7)
+    assert cloud.state_kind == "cloud" and np.all(cloud.time_s == 3e-7)
+    np.testing.assert_allclose(cloud.position_m, [
+        [.00342, .0007754407071716716, .00041488457390110087],
+        [-.0005, -.00035355339059327365, .0006123724356957947]], rtol=1e-13)
+    np.testing.assert_allclose(cloud.velocity_m_s, [
+        [1207.2959506218265, -99.62227091405394, 27.856941926065222],
+        [1203.4014598062458, -92.11941225928905, -98.39091812016076]], rtol=1e-13)
+    with pytest.raises(ValueError, match="快照"):
+        replace(cloud, time_s=[0, 1])

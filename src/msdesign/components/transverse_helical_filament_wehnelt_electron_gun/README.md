@@ -1,6 +1,6 @@
 # 横置螺旋灯丝 Wehnelt 电子枪
 
-[GunGeometry](geometry.py) 用螺旋圆截面扫掠定义灯丝，用截面旋转定义杯极和阳极。灯丝中心线与发射抽样共用轴向和位姿。钨材料只绑定灯丝，发射只取其侧面。用 `ElectrodeSet.local("gun", gun.electrodes)` 取得三件实体。
+[GunGeometry](geometry.py) 用螺旋圆截面扫掠定义灯丝，用截面旋转定义杯极和阳极。发射位置、法向和切向使用同一螺旋的 `tube_surface` 及灯丝位姿。面积因子正比于 1 加上线半径、中心线曲率、截面方位角余弦三者的乘积。钨材料只绑定灯丝，发射只取其侧面。用 `ElectrodeSet.local("gun", gun.electrodes)` 取得三件实体。
 
 [ElectronGun](emission.py) 分离几何、静电设置与发射快照。`snapshot(stage)` 给出对应阶段的条件，`ElectronGun.from_snapshot(values)` 核对后返回阶段与设计。[跨进程读写](../../store/README.md#仓外目录和文件选择)由存储层负责。检查轴线、匝数、手性、线径、绕线半径、端点和电极间隙。静电设置快照本身没有求出场。
 

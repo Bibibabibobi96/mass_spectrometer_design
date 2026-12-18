@@ -13,10 +13,9 @@ from ...particles.release import ParticleRelease
 from ...physics.species import Species
 from ...tracing.observations import Observation
 from ...tracing.terminal import BoundaryEvent, State, TrackEnd
+from .births import birth_columns, units
 
-_UNITS = {"position_m": "m", "velocity_m_s": "m/s", "time_s": "s", "stop_s": "s",
-          "mass_kg": "kg", "charge_c": "C", "weight": "1"}
-_FORMAT_VERSION = 4  # Status and last witnessed boundary survive offline selection.
+_FORMAT_VERSION = 5  # Source kind, reference role and weight basis travel with both tables.
 _METADATA = b"msdesign.observations"
 _VECTOR_COLUMNS = ("position_m", "velocity_m_s")
 
@@ -71,10 +70,10 @@ def write_observations(path, source, obs, *, attempt=None):
         "result_id": uuid4().hex,
         "attempt": attempt,
         "version": _FORMAT_VERSION,
-        "units": _UNITS,
+        "units": units(source.description) | {"stop_s": "s"},
         "clock": "experiment",
         "species": asdict(source.species),
-        "cohort": source.cohort,
+        "release": source.description,
         "observation": {
             "planes": [asdict(plane) for plane in obs.planes],
             "directions": obs.directions,
@@ -90,11 +89,7 @@ def write_observations(path, source, obs, *, attempt=None):
     boundary = pa.struct([("time_s", floats), ("kind", pa.string()), ("basis", pa.string()),
                           ("target", pa.list_(pa.string())), ("reflected", pa.bool_())])
     particles = _table(pa, "particles", metadata, {
-        "particle_id": source.particle_id,
-        "weight": source.weight,
-        "time_s": source.time_s,
-        "position_m": source.position_m.tolist(),
-        "velocity_m_s": source.velocity_m_s.tolist(),
+        **birth_columns(pa, source),
         "stop_reason": [end.reason.value for end in obs.ends],
         "stop_s": [end.stop_s for end in obs.ends],
         "loss": [None if end.loss is None else end.loss.value for end in obs.ends],
@@ -128,8 +123,11 @@ def write_observations(path, source, obs, *, attempt=None):
 def _read(pq, file, role):
     table = pq.ParquetFile(file).read()
     metadata = json.loads((table.schema.metadata or {}).get(_METADATA, "{}"))
+    release = metadata.get("release", {})
     if (metadata.pop("role", None) != role or metadata.get("version") != _FORMAT_VERSION
-            or metadata.get("units") != _UNITS or metadata.get("clock") != "experiment"
+            or set(release) != {"cohort", "state_kind", "role", "weight_kind", "weight_basis"}
+            or metadata.get("units") != (units(release) | {"stop_s": "s"})
+            or metadata.get("clock") != "experiment"
             or not metadata.get("result_id")):
         raise ValueError(f"无法识别观测表的角色、版本、单位或时钟：{file.name}")
     columns = table.to_pydict()
@@ -156,7 +154,7 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
                      particles.pop("loss"), particles.pop("complete"), particles.pop("last"),
                      particles.pop("status"), particles.pop("boundary"), strict=True))
     stored = ParticleRelease(species=Species(**particle_meta["species"]),
-                             cohort=particle_meta.get("cohort"), **particles)
+                             **particle_meta["release"], **particles)
     if source is None:
         source = stored
     else:

@@ -60,7 +60,7 @@ def historical():
 
 
 def demonstration(*, source=None, **parameters):
-    """Pair coaxial_example(**parameters) with a world-frame source or three reference particles."""
+    """Pair coaxial_example(**parameters) with a world-frame source or a three-particle weighted example population."""
     instrument = coaxial_example(**parameters)
     if source is None:
         oa, oa_placement = instrument.accelerator, instrument.oa_placement
@@ -79,6 +79,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
              delta_z_m=1e-5, tracer=trace_axial, max_memory_bytes=None, **parameters):
     """Run the baseline once. Set delta_z_m=None to skip the four perturbed flights."""
     instrument, source = demonstration(**parameters)
+    source.require_population()
     pulse = instrument.drives["repeller"]
     if type(pulse) is not PulseDrive or pulse.count != 1:
         raise ValueError("按脉冲计时须指定唯一的引出脉冲")

@@ -653,7 +653,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     cfg.update(operation="electrode-read")
     settings.write_text("".join(f"{key}={value}\n" for key, value in cfg.items()))
     t = np.fromstring(cfg["times"], sep=" ")
-    rows = np.zeros((13, 2, len(t)))
+    rows = np.zeros((14, 2, len(t)))
     rows[0], rows[3], rows[4,0] = [[1],[2]], .2, 1.
     rows[1,0], rows[7], rows[9], rows[10] = np.minimum(t, .5), [[2],[1]], src.species.mass_kg, 1.
     rows[8,0], rows[11,0], rows[12,0] = .5, 2, .5
@@ -671,4 +671,31 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         read()
     rows[0,0] = 2
     with pytest.raises(ValueError, match="pidx"):
+        read()
+
+    # Native numbers follow release nodes, not the input order or the scientific ID.
+    from dataclasses import replace
+    src = replace(src, particle_id=[2**53+1, 2**53], time_s=[5.5, 5.], weight=[2., 4.])
+    with pytest.raises(ValueError, match="观察终点"):
+        _inputs(geo, drives, src, **dict(args, times_s=[0, .5]))
+    with pytest.raises(ValueError, match="单物种"):
+        _inputs(geo, drives, [src, src], **args)
+    cfg = _inputs(geo, drives, src, **args)
+    assert cfg["release_times"] == "0.0,0.5" and cfg["birth"].count("|") == 1
+    settings.write_text("operation=electrode-read\n"+"".join(f"{k}={v}\n" for k,v in cfg.items()))
+    t = np.fromstring(cfg["times"], sep=" ")
+    rows = np.zeros((14, 2, len(t)))
+    rows[0], rows[3], rows[4,1] = [[1],[2]], .2, 1.
+    rows[1,1], rows[7], rows[9], rows[10] = t-.5, 1., src.species.mass_kg, 1.
+    rows[13,1] = .5
+    rows[:,1,t<.5] = np.nan
+    late, early = read().tracks
+    assert (late.particle_id, early.particle_id) == (2**53+1, 2**53)
+    assert (late.time_s[0], early.time_s[0], late.time_s[-1]) == (5.5, 5., 6.)
+    rows[13,1] = .25
+    with pytest.raises(ValueError, match="释放时刻"):
+        read()
+    rows[13,1] = .5
+    rows[1,1,-1] = np.nan
+    with pytest.raises(ValueError, match="出生后"):
         read()
