@@ -52,6 +52,12 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     assert (preferences / "comsol.prefs").read_text() == "security.external.filepermission=full\n"
     assert plan.model is None
     assert (plan.cwd / "input.mph").read_bytes() == b"original"
+    from msdesign.adapters.comsol.batch import _batch
+    driver = tmp_path/"DriveRun.class"
+    driver.write_bytes(particles.read_bytes())
+    drive = _batch(bin_dir, driver, tmp_path/"drive", settings={"operation": "electrode-read"},
+                   input_model=solved, inputs=Inputs())
+    assert "-nosave" in drive.argv and "-outputfile" not in drive.argv
     (plan.cwd / "input.mph").write_bytes(b"modified")
     assert solved.read_bytes() == b"original"
 
@@ -714,6 +720,19 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     assert (gas["gas_name"], gas["gas_model"]) == ("N2", "test")
     assert gas["molar"] == pytest.approx(.028) and gas["density"] == bath.gas.density_m3
     assert gas["flow"] == "0.0[m/s],2.0[m/s],0.0[m/s]" and gas["area"] == 2e-18
+    from msdesign.fields.gas import AxialGas
+    profile = AxialGas("z", (.0055,), (bath.gas, Gas.ideal(n, .2, 300)), "step")
+    settings2 = _inputs(geo, drives, src, **args, elastic=replace(bath, gas=profile))
+    assert settings2["par.msgasz0_m"] == .0055 and settings2["density"] == "msgasn*1"
+    assert settings2["var.msgasn"] == "if((z/1[m])<msgasz0_m,msgasn0,msgasn1)"
+    assert settings2["par.msgasvy0"] == 2 and settings2["par.msgasvy1"] == 0
+    states = tuple(Gas.ideal(n, p, 300, (0, 0, v)) for p, v in ((12, 850), (6, 600), (1, 300)))
+    jet = AxialGas("z", (-.003, 0., .003), states, "linear")
+    settings3 = _inputs(geo, drives, src, **args, elastic=replace(bath, gas=jet))
+    for key in ("msgasn", "msgasvz"):
+        expr = settings3["var."+key]
+        assert expr.count("if(") == 3 and f"{key}1-{key}0" in expr and f"{key}2-{key}1" in expr
+    assert settings3["flow"].endswith("msgasvz*1[m/s]") and settings3["par.msgasvz2"] == 300
     with pytest.raises(ValueError, match="入射"):
         _inputs(geo, drives, replace(src, species=ion(40, 1)), **args, elastic=bath)
     saved = settings.read_bytes()

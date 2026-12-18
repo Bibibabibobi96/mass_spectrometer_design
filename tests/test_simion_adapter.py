@@ -225,28 +225,46 @@ def test_hs1_scope_readback_and_witnessed_jump(tmp_path):
         replace(bath, channel=replace(bath.channel, area_m2=lambda e: 1e-18))
     path = tmp_path/"hs1.lua"
     path.write_text("return {}")
-    hs1 = HS1(bath, path, seed=5, steps_per_mfp=20)
+    hs1 = HS1(bath, path, sample_group="cool", seed=5, steps_per_mfp=20)
     with pytest.raises(ValueError, match="版本"):
         hs1.bind(source())
+    from msdesign.adapters.simion.gas import _profile, _streams
+    from msdesign.fields.gas import AxialGas
+    group = source()
+    profile = AxialGas("x", (0., .001), (bath.gas, Gas.ideal(n, .2, 300)), "linear")
+    knobs = replace(hs1, bath=replace(bath, gas=profile)).settings(group)
+    assert knobs["_gas_x2_mm"] == 1 and knobs["_pressure2_pa"] == pytest.approx(.2)
+    assert "ion_px_mm" in _profile(profile) and "_vx2_gas_mmusec" in _profile(profile)
+    # Prepared stream rows follow stable IDs across reordering and batching.
+    first, second = _streams(group, 5, "cool").splitlines()[1:3]
+    assert _streams(group.batch(group.particle_id[::-1]), 5, "cool").splitlines()[1:3] == [
+        second+",", first.rstrip(",")]
+    assert second in _streams(group.batch(group.particle_id[1:]), 5, "cool")
+    assert second not in _streams(group, 5, "other")
     cfg = hs1.settings(source())
     assert (cfg["_gas_mass_amu"], cfg["_temperature_k"], cfg["_vx_bar_gas_mmusec"],
-            cfg["_random_seed"]) == (28, 300, .1, 6)
-    write_raw(tmp_path, [
-        ("birth", 1, 0, 1, 1), ("incident", 1, 1, 2, 1), ("step", 1, 1, 2, -1),
-        ("step", 1, 2, 1, -1), ("duration", 1, 2, 1, -1),
-        ("birth", 2, 0, 0, 0), ("step", 2, 2, 0, 0), ("duration", 2, 2, 0, 0)])
-    meta = dict(hs1=cfg, scale=1, origin_m=[0]*3, duration_s=2e-6, guard=True)
-    (tmp_path/"config.lua").write_text(birth_binding(source())+"\n-- msdesign terminal "+json.dumps(meta))
-    data = dict(hs1=cfg, ends=[[1,2,1,0],[2,2,1,0]], pitch_mm=[1]*3, shape=[5]*3)
-    path = tmp_path/"terminal.json"
-    path.write_text(json.dumps(data))
-    first, other = simion.read_trajectories(tmp_path, source()).tracks
+            cfg["_random_seed"]) == (28, 300, .1, 5)
+
+    def read(cutoff, mass=28):
+        write_raw(tmp_path, [
+            ("birth", 1, 0, 1, 1), ("incident", 1, 1, 2, 1), ("step", 1, 1, 2, -1),
+            ("step", 1, 2, 1, -1), ("duration", 1, cutoff, 1, -1),
+            ("birth", 2, 0, 0, 0), ("step", 2, 2, 0, 0), ("duration", 2, 2, 0, 0)])
+        meta = dict(hs1=cfg, scale=1, origin_m=[0]*3, duration_s=2e-6, guard=True)
+        (tmp_path/"config.lua").write_text(birth_binding(group)+"\n-- msdesign terminal "+json.dumps(meta))
+        data = dict(hs1=dict(cfg, _gas_mass_amu=mass), ends=[[1, cutoff, 1, 0], [2, 2, 1, 0]],
+                    pitch_mm=[1]*3, shape=[5]*3)
+        (tmp_path/"terminal.json").write_text(json.dumps(data))
+        return simion.read_trajectories(tmp_path, group).tracks
+
+    cutoff = np.nextafter(2., 0.)
+    first, other = read(cutoff)
     assert first.has_jumps and not other.has_jumps
     assert first.velocity_m_s[:, 0].tolist() == [1000, 1000, -1000, -1000]
-    cfg["_gas_mass_amu"] = 4
-    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="相符的原生步点"):
+        read(np.nextafter(cutoff, 0.))
     with pytest.raises(ValueError, match="HS1"):
-        simion.read_trajectories(tmp_path, source())
+        read(cutoff, mass=4)
 
 
 def test_native_particle_settings_and_effective_adjustables(tmp_path):
@@ -282,7 +300,7 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     assert '["births"]' not in config and '["velocities"]' not in config
     program = (tmp_path / "run.lua").read_text()
     assert "ion_cwf == 1" in program and "sim_repulsion == 'none'" in program
-    assert "adjustable rf_amplitude_v = -70" in program and "adjustable rf_phase_rad = 0.25" in program
+    assert "adjustable _rf_amplitude_v = -70" in program and "adjustable _rf_phase_rad = 0.25" in program
     assert "sim_trajectory_image_control = 1" in program
     assert "--retain-trajectories" not in (tmp_path / "launch.lua").read_text()
     assert "ion_vz_mm =" not in program and "ion_time_of_flight-ion_time_of_birth" in program
@@ -345,7 +363,8 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     limits = (driven/"config.lua").read_text()
     assert '["zl"]=-0.75' in limits and '["zr"]=4.25' in limits
     assert "Loaded bounds (mm)" in program and "simion.wb.bounds[key]-value" in program
-    assert "adjustable max_steps_per_particle = 500" in program
+    assert "adjustable _max_steps_per_particle = 500" in program
+    assert all(row.startswith("adjustable _") for row in program.splitlines() if row.startswith("adjustable "))
     assert program.count("function segment.tstep_adjust()") == 1
     assert "sample_table(" in program and "adj_elect01 =" in program and "adj_elect02 =" not in program
     assert "drive_edges = reset_edges()" in program and "drive_row('v',adj_elect[1],adj_elect[2])" in program
@@ -443,7 +462,8 @@ def test_workbench_exit_can_coincide_with_a_live_pa_instance(tmp_path):
     assert end.boundary.target == ("workbench","x+") and end.boundary.time_s == end.stop_s == 3e-6
 
 
-def test_grid_identity_departure_and_ambiguous_contact(tmp_path):
+@pytest.mark.parametrize("mode", [-1, -2])
+def test_grid_identity_departure_and_ambiguous_contact(tmp_path, mode):
     from msdesign.adapters.desktop import file_stamp
     from msdesign.tracing.terminal import Attribution, ParticleStatus
 
@@ -461,7 +481,8 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path):
     labels = tmp_path / "field.pa#"
     nodes = np.zeros((3, 3, 10), dtype="<f8")
     nodes[1, 1, 3] = 201.
-    labels.write_bytes(struct.pack("<iidiiiiddd", -2,1,100.,10,3,3,0,1.,1.,1.)+nodes.tobytes())
+    header = struct.pack("<iidiiii", mode, 1, 100., 10, 3, 3, 0)
+    labels.write_bytes(header + (struct.pack("<ddd", 1., 1., 1.) if mode == -2 else b"") + nodes.tobytes())
     config = dict(origin_m=[-.001]*3, duration_s=2e-6, scale=1, guard=True, native_births=True,
                   labels=str(labels), stamp=file_stamp(labels), owners=[
                       [1, "A", "rod", "electrode", [.003,0,0], [.004,.002,.002]],
@@ -542,21 +563,23 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     assert plan.breaks_us == (1., 2.)
     assert "adj_elect02" not in plan.program and "adj_elect03" in plan.program and "adj_elect01" in plan.program
     assert "local ms_t = ion_time_of_flight*1e-6" in plan.program
-    assert "return {ms_switch1_us,ms_switch2_us}" in plan.program
+    assert "adjustable _ms_b" in plan.program
+    assert all(line.startswith("adjustable _") for line in plan.program.splitlines() if line.startswith("adjustable "))
+    assert "return {_ms_switch1_us,_ms_switch2_us}" in plan.program
     assert f"adjustable {plan.inputs[mode]}_peak_v = 70" in plan.program
     edge = 0.2e-6
     us = edge*1e6
     assert _clock_s(us, [us], [edge]) == edge
     assert _clock_s(np.nextafter(us, 0), [us], [edge]) < edge
-    assert "ion_time_of_flight<ms_switch2_us" in plan.program and "math.sin" in plan.program
+    assert "ion_time_of_flight<_ms_switch2_us" in plan.program and "math.sin" in plan.program
     with pytest.raises(ValueError):
         voltage_settings(table, {y: 1, x: 2}, display_s=0.)
     continuous = voltage_settings(DriveTable({z: RFDrive(70., 1e6)}), {z: 1}, display_s=0.)
     assert continuous.program and not continuous.breaks_s
     swept = RFDrive(Ramp(1e-6, 2e-6, 1, 2, "linear"), Sweep(1e-6, 2e-6, 1e6, 2e6))
     program = voltage_settings(table.updated({mode: swept}), groups, display_s=0.).program
-    assert program.count("adjustable ms_switch") == 2
-    assert "ms_switch1_us/1e6" in program and "ms_switch2_us/1e6" in program
-    assert "return {ms_switch1_us,ms_switch2_us}" in program
+    assert program.count("adjustable _ms_switch") == 2
+    assert "_ms_switch1_us/1e6" in program and "_ms_switch2_us/1e6" in program
+    assert "return {_ms_switch1_us,_ms_switch2_us}" in program
     dc = DriveTable({z: StaticDrive(0)})
     assert voltage_settings(dc, {z: 1}, display_s=0.).program == ""

@@ -34,8 +34,8 @@ end
 -- voltage program
 local function rf_voltage(time_us)
   if not cfg.rf then return 0 end
-  local angle = 2*math.pi*rf_frequency_hz*1e-6*((time_us or ion_time_of_flight)-rf_epoch_us) + rf_phase_rad
-  return rf_amplitude_v * (rf_cosine==1 and math.cos or math.sin)(angle)
+  local angle = 2*math.pi*_rf_frequency_hz*1e-6*((time_us or ion_time_of_flight)-_rf_epoch_us) + _rf_phase_rad
+  return _rf_amplitude_v * (_rf_cosine==1 and math.cos or math.sin)(angle)
 end
 local function record(kind, splat, instance)
   assert(active[ion_number], 'callback has no source row')
@@ -69,7 +69,7 @@ function segment.load()
     simion.status(warning)
     return
   end
-  sim_trajectory_quality = trajectory_quality
+  sim_trajectory_quality = _trajectory_quality
   sim_trajectory_image_control = 1
   sim_repulsion = 'none'
   sim_grouped = 0
@@ -77,7 +77,7 @@ function segment.load()
 end
 local gradient, steps
 function segment.initialize_run()
-  assert(sim_trajectory_quality == trajectory_quality and sim_trajectory_image_control == 1
+  assert(sim_trajectory_quality == _trajectory_quality and sim_trajectory_image_control == 1
     and sim_repulsion == 'none' and sim_grouped == 0 and sim_relativity == 0,
     'Particles controls differ: open a new SIMION process and check T.Qual, View and Retain')
   assert(not checked, 'HS1 requires a fresh Fly process for initialization')
@@ -158,13 +158,13 @@ function segment.initialize()
   end
 end
 function segment.tstep_adjust()
-  if not (ion_time_step > 0) then ion_time_step = max_step_us end
+  if not (ion_time_step > 0) then ion_time_step = _max_step_us end
   if hs1 then hs1.segment.tstep_adjust() end
   if drive_edges then
     -- RK stages can evaluate either side of a jump, including an isolated final sample.
     local t = ion_time_of_flight
     local i = index_at(drive_edges,t)
-    local guard = math.max(max_step_us*1e-4,math.abs(t)*1e-15)
+    local guard = math.max(_max_step_us*1e-4,math.abs(t)*1e-15)
     if drive_edges[i] == t then ion_time_step = math.min(ion_time_step,guard) end
     local edge = drive_edges[i+1]
     if edge then
@@ -172,10 +172,10 @@ function segment.tstep_adjust()
       ion_time_step = math.min(ion_time_step, dt > 2*guard and dt-guard or dt)
     end
   end
-  local remaining = (ion_time_of_birth + duration_us) - ion_time_of_flight
+  local remaining = (ion_time_of_birth + _duration_us) - ion_time_of_flight
   if stopped[ion_number] then
-    ion_time_step = math.min(ion_time_step, max_step_us)
-  elseif remaining > 0 then ion_time_step = math.min(ion_time_step, max_step_us, remaining) end
+    ion_time_step = math.min(ion_time_step, _max_step_us)
+  elseif remaining > 0 then ion_time_step = math.min(ion_time_step, _max_step_us, remaining) end
 end
 if cfg.regional then
   function segment.efield_adjust()
@@ -206,15 +206,15 @@ function segment.other_actions()
     ion_splat = 1
     return
   end
-  if max_steps_per_particle then
+  if _max_steps_per_particle then
     steps[ion_number] = (steps[ion_number] or 0)+1
-    assert(steps[ion_number] <= max_steps_per_particle, 'Exceeded step budget for ion '..ion_number)
+    assert(steps[ion_number] <= _max_steps_per_particle, 'Exceeded step budget for ion '..ion_number)
   end
   if drive_edges then
     local start = previous[ion_number]
     local edge = drive_edges[index_at(drive_edges,start)+1]
-    local eps = math.max(math.abs(start),duration_us)*1e-15
-    assert(ion_time_of_flight <= start + max_step_us + eps and
+    local eps = math.max(math.abs(start),_duration_us)*1e-15
+    assert(ion_time_of_flight <= start + _max_step_us + eps and
            (not edge or ion_time_of_flight <= edge + eps),
            'SIMION skipped a drive step or edge; check stationary release')
     previous[ion_number] = ion_time_of_flight
@@ -223,7 +223,7 @@ function segment.other_actions()
   last_splat[ion_number], last_instance[ion_number] = splat, instance
   if hs1 and splat == 0 then hs1.segment.other_actions() end
   record('step', splat, instance)
-  if ion_splat == 0 and ion_time_of_flight >= ion_time_of_birth+duration_us then
+  if ion_splat == 0 and ion_time_of_flight >= ion_time_of_birth+_duration_us then
     stopped[ion_number] = true
   end
 end

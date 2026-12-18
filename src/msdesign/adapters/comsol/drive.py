@@ -118,6 +118,33 @@ def _run_drive(scope, bin_dir, version, settings, model, operation, check):
                       space_bytes=256 << 20, source_name="DriveRun")
 
 
+def _gas_profile(settings, profile):
+    # Dimensionless SI parameters remain editable in Global Definitions.
+    knots = []
+    for i, x in enumerate(profile.knots_m):
+        knots.append(f"msgas{profile.axis}{i}_m")
+        settings["par."+knots[-1]] = x
+    coord = f"({profile.axis}/1[m])"
+    for name, series in zip(("n", "vx", "vy", "vz"),
+                            zip(*((s.density_m3, *s.velocity_m_s) for s in profile.states))):
+        tag = "msgas"+name
+        if all(v == series[0] for v in series):
+            settings["par."+tag] = series[0]
+            continue
+        nodes = [f"{tag}{i}" for i in range(len(series))]
+        settings.update({"par."+key: v for key, v in zip(nodes, series)})
+        expr = nodes[-1]
+        for i in reversed(range(len(knots))):
+            val = nodes[i]
+            if profile.interpolation == "linear" and i:
+                a, b = knots[i-1:i+1]
+                prior = nodes[i-1]
+                val = f"{prior}+({val}-{prior})*(({coord}-{a})/({b}-{a}))"
+            expr = f"if({coord}<{knots[i]},{val},{expr})"
+        settings["var."+tag] = expr
+    settings.update(density="msgasn*1", flow=",".join(f"msgasv{a}*1[m/s]" for a in "xyz"))
+
+
 def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
             shape=None, elastic: ElasticBath | None = None):
     bodies = members(geometry)
@@ -132,14 +159,16 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s)
     if elastic is not None:
         if type(elastic) is not ElasticBath:
-            raise ValueError("须指定原生均匀弹性气浴")
+            raise ValueError("须指定原生弹性气浴")
         elastic.require_projectile(source)
-        gas = elastic.gas
+        gas = elastic.states[0]
         settings.update(gas_name=json.dumps(gas.species.kind)[1:-1],
                         gas_model=json.dumps(elastic.channel.model)[1:-1],
                         density=gas.density_m3, molar=gas.species.mass_kg*AVOGADRO_MOL_INV,
                         temperature=gas.temperature_k, area=elastic.channel.area_m2,
                         flow=",".join(f"{v}[m/s]" for v in gas.velocity_m_s))
+        if len(elastic.states) > 1:
+            _gas_profile(settings, elastic.gas)
     definition = definition_signature((geometry, ()))
     if shape is not None and (shape["definition"] != definition or int(shape["grids"])):
         raise ValueError("已构建的实体与本次电极定义不符")

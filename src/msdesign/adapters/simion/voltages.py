@@ -42,7 +42,7 @@ def voltage_settings(table, groups, *, display_s, window_s=None, record=False):
 
     def clock(edge):
         if edge in indices:
-            return switches.setdefault(edge, f"ms_switch{indices[edge]}_us")
+            return switches.setdefault(edge, f"_ms_switch{indices[edge]}_us")
         return _number(edge*1e6)
 
     def interval(d):
@@ -61,7 +61,7 @@ def voltage_settings(table, groups, *, display_s, window_s=None, record=False):
 
     names, parameters, inputs, outputs = expressions(
         table, math_prefix="math.", choose=choose, interval=interval, sampled=sampled,
-        window_s=window_s, groups=dynamic)
+        window_s=window_s, groups=dynamic, prefix="_ms_")
     edges = tuple(real64(x*1e6) for x in breaks)
     if len(set(edges)) != len(edges):
         raise ValueError("微秒时钟无法区分切换边沿")

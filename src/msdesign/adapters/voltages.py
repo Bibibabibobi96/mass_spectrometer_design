@@ -11,7 +11,7 @@ def _interval(d):
     return d.start_s, d.stop_s, d.stop_s-d.start_s
 
 
-def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, interval=_interval):
+def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, interval=_interval, prefix="ms_"):
     """Emit dimensionless SI numbers. The target supplies clock ms_t, units and branch syntax."""
     if type(table) is not DriveTable:
         raise ValueError("须指定具名电压表")
@@ -103,7 +103,7 @@ def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, i
 
     keys = table.groups if groups is None else groups
     needed = keys if table.wiring is None else {k for g in keys for k in table.wiring[g].gains}
-    names = {key: f"ms_u{i}" for i, key in enumerate(sorted(needed), 1)}
+    names = {key: f"{prefix}u{i}" for i, key in enumerate(sorted(needed), 1)}
     for key, name in names.items():
         inputs[name] = formula(table.channels[key], name)
     if table.wiring is None:
@@ -111,7 +111,7 @@ def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, i
     else:
         for i, key in enumerate(sorted(keys), 1):
             row = table.wiring[key]
-            terms = [parameter(f"ms_b{i}_v", row.offset_v)]
+            terms = [parameter(f"{prefix}b{i}_v", row.offset_v)]
             terms.extend(f"({gain})*{names[k]}" for k, gain in sorted(row.gains.items()))
             outputs[key] = "("+"+".join(terms)+")"
     return names, parameters, inputs, outputs

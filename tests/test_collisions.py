@@ -10,7 +10,7 @@ from msdesign.components.apertured_tube_electron_impact_ion_source.ionization im
 from msdesign.components.ion_processor import dual_pressure
 from msdesign.components.rf_multipole import IdealQuadrupole
 from msdesign.fields.drive import RFDrive
-from msdesign.fields.gas import GasField
+from msdesign.fields.gas import AxialGas, GasField
 from msdesign.fields.query import FieldStatus, GasSample, Region
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
@@ -84,6 +84,22 @@ def test_competing_gases_share_one_depth_and_ignore_channel_order():
     assert events == simulate(gases[::-1], channels[::-1])
     depth = event_rng(0, "root", 1, 1, "depth", sample_group="B4").exponential()
     assert events[0].time_s == pytest.approx(depth/(4e20*HS.area_m2*1000), abs=1e-18)
+
+
+def test_pressure_interface_and_funnel_flow_match_the_installed_axis():
+    low = Gas.ideal(N2, .2, 300, (0, 0, 500))
+    split = AxialGas("z", (.0055,), (HP, low), "step")
+    jet = AxialGas("x", (-.001, .001), (low, HP), "linear")
+    assert split.at(.0055) == low
+    assert jet.at(0.).velocity_m_s == (0., 0., 250.)
+    for g, j in ((split, 2), (jet, 0)):
+        field = g.field()
+        for x in (-.01, 0., .0054, .0055, .006):
+            assert field.sample(x*np.eye(3)[j], 0.).gases == (g.at(x),)
+    with pytest.raises(ValueError, match="递增"):
+        replace(jet, knots_m=(0., 0.))
+    with pytest.raises(ValueError, match="等温"):
+        replace(split, states=(HP, replace(low, temperature_k=320)))
 
 
 def test_dual_cone_rz_and_rotated_xyz_do_not_fill_missing_or_exterior():

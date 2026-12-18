@@ -14,6 +14,8 @@ Python 负责组织与读取，Java 负责模型 API。`compiled_class(scope, bi
 
 [批处理入口](batch.py)按 Java 类和动作确定试次类型与完整产物，启动前核对实际写入的 `operation`。`PlateRun` 只负责静态平板，`GeometryRun` 只负责建域和几何读回。同为 `particle-read`，`ParticleRun` 提取样本和摘要，`TerminalRun` 提取终态。只按主进程日志计求解启动次数，核对完成次序和该入口支持的重开标记。批处理日志用于独立核查，转发的同一启动不能重复计数。
 
+`DriveRun` 独占一次批处理进程。求解时由程序显式保存 `drive.mph`，只读时不保存模型。使用 [`-nosave`](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_running.38.31.html) 避免退出时再次保存。6.4 实测显式移除模型时曾发生进程崩溃，交由进程退出释放。已有文件但无完成凭据时保留失败记录，独立重开只能证明已保存解的可读性与读回内容。
+
 路径、编译、许可证、模型求解和提取错误分别处理。日志里定位第一处失败的 feature、选择和实际解，不要靠更换工作目录、重复启动或增加网格密度掩盖问题。
 
 ## 已安装实体的瞬态驱动
@@ -33,14 +35,17 @@ work, result = solve_electrodes(
 - 一次只接收一个非空、同物种、非零整数电荷态的独立母群。模型零时刻对应最早出生。按精确出生时间稳定排序，同刻共用一个 [Release from Data File](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.27.html)，逐行内嵌位置和速度。各节点的 `rt` 均显式设置并加入输出时间表。出生须早于观察终点，时钟不可区分时拒绝，不量化或合并不同出生。`times_s` 给从零递增的相对秒。返回 `time_s` 为含边沿短步的实验秒，`potential_v`、`field_v_m` 按时刻和探针排列，矢量末轴为 xyz。无气体时 `tracks` 保持原 ID 和出生顺序，可直接做公共穿面分析。用 `cpt.st` 和壁面记录截断冻结尾段，`cpt.fs` 在早期输出帧也可能是最终状态。
 - 6.4 实体追踪已用六个乱序入射粒子核对三次分时释放及重开。当前独立路径显式选择牛顿方程，关闭相对论修正，物种自定义，质量按 kg 给定。逐节点指定粒子属性、时刻列表、文件列并保留全部输入行。打开释放统计与状态记录，禁止复用槽位。用 `cpt.releaseindex` 对释放节点，`cpt.pidx` 对原生槽，[实际释放时刻](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/ParticleTracingModuleUsersGuide.pdf#page=44) `cpt.rti` 对模型时钟，再逐行核质量、电荷、位置、速度并恢复原整数 ID。出生前可能已有编号与末态，但不得有运动数据。出生后缺测或变种均拒绝。旧解缺统计不能补认。连续流先评估不同出生时刻数和输出规模。
 - 原生 [Ionization](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.09.html) 单母电子对照中，原电子继续运动，两个新增物种分别绑定电子和正离子属性。打开碰撞计数，逐项核对放行选项和[次级容量](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.02.html)。容量 4 时实际新增 2，容量 1 时只新增电子，求解仍正常结束。核对事件、警告、`cpt.nsr`（已释放）、`cpt.nsu`（未用槽）、各产物状态和实际物种。空槽也有编号及默认物性，释放序号不能指认母粒子。实体驱动入口仍只接收独立母群，拒收额外槽位。
-- 6.4 单代电离实测，同一释放节点内可以有多个原电子。用零导数辅助量在原电子释放时保存 `mslaunch=cpt.pidx`，在 Ionization 的产物初值中取 `msparent=mslaunch`，另存发生时刻和坐标。此处直接取 `cpt.pidx` 得到产物自身槽号。三个原电子各电离一次，后两对产物分占槽 6、8 和 7、9。按原电子槽映射回母群整数 ID，核对计数、出生和物种，禁止按相邻槽号配对。该辅助量只验证到单代、每个母电子一次电离。另一次冷气体对照中，两种产物从首个可见输出起速度均为零。释放瞬间速度及能量分配仍待直接核对，不能用输出帧反推。
+- 6.4 实测，产物初值中直接取 `cpt.pidx` 得到产物自身槽号。原电子释放时用零导数辅助量存 `mslaunch=cpt.pidx`。Ionization 新产物同时取 `msparent=mslaunch` 和 `mslaunch=cpt.pidx`，前者记录直接母槽，后者供下一代继承。另存发生时刻和坐标。按释放表映射原始整数 ID，按母槽、发生时空、物种和每母计数核对。时空匹配不唯一时保持未知。禁止按相邻槽配对。三母电子场中试验有 21 次电离，第一代 16、第二代 26 个产物。容量减到 1 的另一解有 12 次电离，仅一个产物。
+- 产物辅助初值直接读取 `cpt.vx/vy/vz` 时，同一对电子和正离子读到相同的高速值，与实际两种运动不符。不得当作产物初速度，首个可见帧也不能代替出生瞬间。增加记录量还可能改变随机历程。电离的出生速度分配及截面适用性待验。冷气体近似按零背景速度计算碰撞频率，界面有温度值不证明采用了热靶频率。
 - `electrode_result(work, source)` 离线读数。`read_electrodes(run.scope("read", compile_first=True), bin_dir, version, work, source)` 另开已求解 MPH 副本，复查设置与结果，不重算。求解和重开都返回工作目录和 `ElectrodeResult`。
 
-## 均匀气体弹性碰撞
+## 气体弹性碰撞
 
-实体追踪 `solve_electrodes` 可显式传 `elastic=ElasticBath(gas, channel)`。仅接受与母群匹配的单组分均匀热气浴、各向同性正的定截面弹性碰撞。[DriveRun](DriveRun.java) 在运动域建 Collisions 和 Elastic，指定粒子属性、数密度 m⁻³、摩尔质量 kg/mol、温度 K、流速 m/s、截面 m²、按求解器时间步检测及计数。构建和读回均核设置。不得为加速换用[冷气体近似](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.34.html)。
+实体追踪 `solve_electrodes` 可传 `elastic=ElasticBath(gas, channel)`。只接受与母群匹配的单组分均匀或[沿轴变化](../../fields/theory.md#给定气体分布)的等温热气浴、各向同性正的定截面弹性碰撞。[DriveRun](DriveRun.java) 在运动域建 Collisions 和 Elastic。指定粒子属性、数密度 m⁻³、摩尔质量 kg/mol、温度 K、流速 m/s、截面 m²、按求解器时间步检测及计数。构建和读回均核设置。不得为加速换用[冷气体近似](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.34.html)。
 
-按原出生顺序从 `collisions` 取实验时刻、位置、速度、非递减累计次数和终态。计数不能推断帧间碰撞时刻，故 `tracks` 留空，禁止据此插值过面。Java 编译与离线数组核对已通过。原生属性、重开可见设置、真实作用、计数变量及随机复现仍待实机核对。此入口未接入非均匀气流、统计输运和电离产物。
+沿轴变化时在 Parameters 核对 `msgas` 开头的 SI 数值（节点序号从 0 开始），在 Variables 核对空间表达式，在 Collisions 确认实际引用及单位。对保存解用粒子求值逐帧对照 `msgasn` 和 `msgasvx/vy/vz` 与实际位置。两区阶跃和三环梯度已核，变更密度的请求被原生重开检查拒绝。
+
+按原出生顺序从 `collisions` 取实验时刻、位置、速度、非递减累计次数 `cpt.coll1.Nc` 和终态。计数不能推断帧间碰撞时刻，故 `tracks` 留空，禁止据此插值过面。选择预飞时刻只取同一原生时刻实际保存的完整快照。同设定重算零场样例逐字节一致，未证明随机序列可跨模型、分批或求解器调整复用。此入口未接入一般流场、统计输运和电离产物。
 
 ## 多路电压和瞬态参考间隙
 

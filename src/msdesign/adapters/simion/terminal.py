@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-import struct
 
 import numpy as np
 
@@ -10,6 +9,7 @@ from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ...tracing.terminal import (Attribution, BoundaryEvent, BoundaryKind, ParticleStatus, State,
                                  StopReason, TrackEnd)
 from ..desktop import file_stamp
+from .inputs import pa_header
 
 
 class TerminalEvidence:
@@ -52,12 +52,13 @@ class TerminalEvidence:
         if file_stamp(path) != self.config["stamp"]:
             raise ValueError("原始电极编号阵列已变化")
         with path.open("rb") as stream:
-            mode,sym,maximum,nx,ny,nz,flags,*pitch = struct.unpack("<iidiiiiddd",stream.read(56))
-        if ((mode,sym,nx,ny,nz) != (-2,1,*self.shape) or flags & 7 or not 0 < maximum < np.inf
+            sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
+            offset = stream.tell()
+        if ((sym,nx,ny,nz) != (1,*self.shape) or flags & 7 or not 0 < maximum < np.inf
                 or not np.allclose(pitch, self.pitch*1000, rtol=0, atol=1e-12)):
             raise ValueError("编号阵列与工作台不符")
         self.maximum = maximum
-        self.nodes = np.memmap(path, dtype="<f8", mode="r", offset=56, shape=(nx,ny,nz), order="F")
+        self.nodes = np.memmap(path, dtype="<f8", mode="r", offset=offset, shape=(nx,ny,nz), order="F")
 
     def contact(self, time, point):
         if "owners" not in self.config:

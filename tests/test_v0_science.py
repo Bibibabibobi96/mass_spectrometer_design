@@ -385,7 +385,7 @@ for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.adapters
 sys.modules['msdesign.tracing.solvers.reference'] = None
 sys.modules['msdesign.tracing.solvers.field'] = None
 sys.modules['scipy.integrate'] = None
-from msdesign.particles.sampling import particle_rng
+from msdesign.particles.streams import particle_rng
 assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
 sys.modules['msdesign.store'] = None
 sys.modules['msdesign.tracing'] = None
@@ -432,7 +432,8 @@ print(transmission(source, obs.select(plane="exit", direction=1)))
 
 
 def test_sampling_keys_and_joint_space_time():
-    from msdesign.particles.sampling import sequence, shared_rng, uniforms
+    from msdesign.particles.sampling import sequence, uniforms
+    from msdesign.particles.streams import shared_rng
     from msdesign.particles.distributions import (correlated_normal, cylinder, directions, normal,
                                                   sphere, tabulated, thermal_velocity, uniform)
 

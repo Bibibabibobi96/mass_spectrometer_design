@@ -110,3 +110,50 @@ class GasField:
 
         installed = tuple(body.placed(placement) for body in solids)
         return cls((Region(faces, read, installed, cuts),))
+
+
+@dataclass(frozen=True)
+class AxialGas:
+    """Isothermal gas along one experiment axis. Steps are right continuous, linear ends held."""
+
+    axis: str
+    knots_m: tuple[float, ...]
+    states: tuple[Gas, ...]
+    interpolation: str
+
+    def __post_init__(self):
+        knots = tuple(map(real64, self.knots_m))
+        states = tuple(self.states)
+        if (self.axis not in ("x", "y", "z") or self.interpolation not in ("step", "linear")
+                or len(states) < 2 or len(states) != len(knots)+(self.interpolation == "step")
+                or any(a >= b for a, b in zip(knots, knots[1:]))
+                or any(type(g) is not Gas or g.species != states[0].species
+                       or g.temperature_k != states[0].temperature_k for g in states)):
+            raise ValueError("沿实验轴给出同种等温气体，阶跃用分界，线性用递增节点")
+        object.__setattr__(self, "knots_m", knots)
+        object.__setattr__(self, "states", states)
+
+    def at(self, coordinate_m):
+        x = real64(coordinate_m)
+        i = int(np.searchsorted(self.knots_m, x, side="right"))
+        if self.interpolation == "step":
+            return self.states[i]
+        if i == 0 or i == len(self.states):
+            return self.states[0 if not i else -1]
+        a, b = self.states[i-1:i+1]
+        left, right = self.knots_m[i-1:i+1]
+        w = (x-left)/(right-left)
+        return replace(a, density_m3=(1-w)*a.density_m3+w*b.density_m3,
+                       velocity_m_s=tuple((1-w)*u+w*v for u, v in zip(a.velocity_m_s, b.velocity_m_s)))
+
+    def field(self):
+        j = "xyz".index(self.axis)
+        normal = np.eye(3)[j]
+        cuts = tuple(ObservationPlane(f"gas{i}", x*normal, normal=-normal) for i, x in enumerate(self.knots_m))
+        if self.interpolation == "linear":
+            def read(p, t):
+                return GasSample(FieldStatus.VALID, (self.at(p[j]),))
+            return GasField((Region((), read, cuts=cuts),))
+        # Descending priority keeps the one-sided limits separate during integration.
+        regions = [GasField.uniform((g,), faces=(cut,)) for cut, g in zip(cuts, self.states[1:])]
+        return GasField.priority(*reversed(regions), GasField.uniform((self.states[0],)))

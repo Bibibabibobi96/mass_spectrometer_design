@@ -441,7 +441,7 @@ public class DriveRun {
             if ("electrode-solve".equals(get("operation"))) build(m,count);
         }
         read(m,count);
-        ModelUtil.remove("Drive");
+        // This one-shot process owns the model. Explicit removal can crash 6.4 during cleanup.
         System.out.println("MSDESIGN_COMSOL_COMPLETE");
     }
 }

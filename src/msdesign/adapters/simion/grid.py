@@ -208,15 +208,15 @@ def _array_spec(projection):
 
 def verify_geometry(path, projection):
     """Stream a newly converted PA#. Return counts by electrode group, excluding free nodes."""
-    import struct
+    from .inputs import pa_header
 
     _, groups, shape, pitch_m = _array_spec(projection)
     if set(groups.values()) != set(range(1, len(groups)+1)):
         raise ValueError("电势组与 GEM 编号不一一对应")
     counts = np.zeros(len(groups)+1, dtype=np.int64)
     with path.open("rb") as stream:
-        mode,sym,maximum,nx,ny,nz,flags,*pitch = struct.unpack("<iidiiiiddd",stream.read(56))
-        if (mode,sym,nx,ny,nz)!=(-2,1,*shape) or flags & 7 or not 0 < maximum < np.inf:
+        sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
+        if (sym,nx,ny,nz)!=(1,*shape) or flags & 7 or not 0 < maximum < np.inf:
             raise ValueError("原生网格与完整三维装配不符")
         np.testing.assert_allclose(pitch,np.multiply(pitch_m, 1000),rtol=0,atol=1e-12)
         for z in range(nz):

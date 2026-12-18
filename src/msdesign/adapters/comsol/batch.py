@@ -192,7 +192,9 @@ def _batch(
     argv = (
         str(executable), "-np", "2", "-autosave", "off", "-tmpdir", str(work),
         "-prefsdir", str(preferences), "-migrateprefs", "off", "-inputfile", str(bytecode),
-        "-outputfile", str(work / "batch-output.mph"), "-batchlog", str(log),
+        # DriveRun writes the requested solution itself. Do not save an extra copy on exit.
+        *(("-nosave",) if bytecode.stem == "DriveRun" else ("-outputfile", str(work / "batch-output.mph"))),
+        "-batchlog", str(log),
     )
     model = next((work/name for name in names if name.endswith(".mph")), None)
     return Batch(argv, work, work/names[0], log, model)

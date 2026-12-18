@@ -1,22 +1,28 @@
-"""Common representability limit of the two uniform native elastic paths."""
+"""Common representability limit of the two native elastic paths."""
 
 from dataclasses import dataclass
 
+from ..fields.gas import AxialGas
 from ..physics.collisions.rates import Channel
 from ..physics.gas import Gas
 
 
 @dataclass(frozen=True)
 class ElasticBath:
-    gas: Gas
+    gas: Gas | AxialGas
     channel: Channel
 
+    @property
+    def states(self):
+        return self.gas.states if type(self.gas) is AxialGas else (self.gas,)
+
     def __post_init__(self):
-        g, c = self.gas, self.channel
+        g, c = self.states[0], self.channel
         if (type(g) is not Gas or type(c) is not Channel or c.target != g.species
-                or min(g.density_m3, g.temperature_k) <= 0 or c.process != "elastic"
+                or g.temperature_k <= 0 or any(s.density_m3 <= 0 for s in self.states)
+                or c.process != "elastic"
                 or callable(c.area_m2) or not c.area_m2 or c.cosine is not None):
-            raise ValueError("原生均匀气浴只接受单组分正温度、正密度、各向同性定截面弹性碰撞")
+            raise ValueError("原生气浴只接受单组分正温度、正密度、各向同性定截面弹性碰撞")
 
     def require_projectile(self, source):
         if source.species != self.channel.projectile:

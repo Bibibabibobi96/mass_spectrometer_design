@@ -10,7 +10,7 @@ from msdesign.components.ion_processor import (
 )
 from msdesign.geometry.shapes import ObservationPlane, check_connection
 from msdesign.particles import ParticleRelease
-from msdesign.particles.sampling import particle_rng, particle_rngs
+from msdesign.particles.streams import particle_rng, particle_rngs
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.tracing.crossings import observe_tracks
 from msdesign.tracing.observations import Observation

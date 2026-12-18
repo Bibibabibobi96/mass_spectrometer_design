@@ -54,6 +54,7 @@ def read_trajectories(work, source):
         raise ValueError("SIMION 终态缺少工作台配置")
     tracks = [array("d") for _ in source.particle_id]
     endpoints = [None] * len(tracks)
+    terminal_us = [None] * len(tracks)
     incidents = [set() for _ in tracks]
     last_step = [None] * len(tracks)
     voltages = [array("d") for _ in tracks]
@@ -85,6 +86,12 @@ def read_trajectories(work, source):
                 incidents[i].add(len(track)//7)
                 track.extend(state)
             elif kind in ("duration", "terminal"):
+                terminal_us[i] = state[0]
+                # Terminate can reconstruct the accepted clock one float away.
+                # Preserve the raw terminal clock for independent evidence checks.
+                if (evidence and evidence.config.get("guard") and (kind == "duration" or splat != 0)
+                        and list(track[-6:]) == state[1:] and np.nextafter(state[0], track[-7]) == track[-7]):
+                    state[0] = track[-7]
                 if evidence and (last_step[i] is None or last_step[i][:2] != (instance, splat) or
                         (kind == "duration" and evidence.config.get("guard") and list(track[-7:]) != state)):
                     raise ValueError("终止缺少相符的原生步点")
@@ -135,7 +142,7 @@ def read_trajectories(work, source):
         if np.any((np.diff(time) <= 0) & (np.diff(elapsed[keep]) > 0)):
             raise ValueError("实验时钟无法分辨相邻原生步点")
         points = position[keep]
-        end = terminal(evidence, i, source.particle_id[i], endpoints[i], time, points, native[-1, 0], velocity[-1])
+        end = terminal(evidence, i, source.particle_id[i], endpoints[i], time, points, terminal_us[i], velocity[-1])
         result.append(SampledTrack(time, points, velocity[keep], end))
         if has_rf:
             voltage = np.asarray(voltages[i])
@@ -145,7 +152,7 @@ def read_trajectories(work, source):
     return FlightTracks(work, source, tuple(result), tuple(rf) if has_rf else None)
 
 
-EXTRACTION_METHOD = "simion_accepted_step_linear_v7"
+EXTRACTION_METHOD = "simion_accepted_step_linear_v8"
 
 
 def require_tracks(work, source, tracks):

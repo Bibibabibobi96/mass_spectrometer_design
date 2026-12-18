@@ -303,7 +303,8 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     if module is not None:
         _write(work/"collision_hs1.lua", module)
         cfg["hs1"] = evidence["hs1"] = hs1.settings(source)
-        evidence.update(gas=hs1.bath.gas.species.kind, model=hs1.bath.channel.model)
+        evidence.update(gas=hs1.bath.channel.target.kind, model=hs1.bath.channel.model,
+                        sample_group=hs1.sample_group)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
     bounds = _flight_limits(source, workbench_m, max_steps_per_particle)
     if bounds is not None:
@@ -320,7 +321,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         from .regional import stage_regions
 
         program = program.replace("-- region settings", stage_regions(work, regions, values))
-    knobs = "\n".join(f"adjustable {key} = {_number(v)}" for key,v in values.items())
+    knobs = "\n".join(f"adjustable _{key} = {_number(v)}" for key,v in values.items())
     _write(work/"run.lua", program.replace("-- settings", knobs))
     header = birth_binding(source) + "\n-- msdesign terminal " + json.dumps(evidence, allow_nan=False)
     _write(work / "config.lua", header + "\nreturn " + _wire(cfg) + "\n")

@@ -7,7 +7,7 @@ import numpy as np
 
 from ...analysis.population import tally
 from ...particles.release import ParticleRelease, ids
-from ...particles.sampling import particle_rngs
+from ...particles.streams import particle_rngs
 from ...physics.kinematics import thermal_sigma_m_s
 from ...physics.quantities import array64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron

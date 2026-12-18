@@ -11,7 +11,8 @@ from msdesign.analysis.population import moments
 from msdesign.components.ion_processor import dual_pressure, electrode_drives
 from msdesign.components.ion_processor.source import thermal_cloud
 from msdesign.particles import ParticleRelease
-from msdesign.particles.sampling import particle_rng, sequence, uniforms
+from msdesign.particles.sampling import sequence, uniforms
+from msdesign.particles.streams import particle_rng
 from msdesign.physics.kinematics import speed_m_s
 from msdesign.physics.gas import Gas
 from msdesign.physics.collisions.rates import Channel, collision_rate
