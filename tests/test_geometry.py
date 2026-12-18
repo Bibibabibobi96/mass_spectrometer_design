@@ -190,7 +190,8 @@ for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.executio
                 'msdesign.compute', 'msdesign.store', 'msdesign.tracing', 'msdesign.particles',
                 'research', 'cadquery', 'msdesign.adapters.cadquery'):
     sys.modules[package] = None
-from msdesign.fields.drive import DriveTable, PulseDrive, StaticDrive
+from msdesign.fields.drive import PulseDrive, StaticDrive
+from msdesign.fields.wiring import DriveTable
 from msdesign.fields.response import GridDomain, ResponseBasis
 from msdesign.fields.multipole import MultipoleField
 from msdesign.geometry.curves import Polynomial

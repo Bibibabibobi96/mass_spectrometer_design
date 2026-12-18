@@ -1,12 +1,12 @@
 """Sampled motion in the experiment frame, independent of file and solver formats."""
 
-from dataclasses import InitVar, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from ..particles.release import ParticleRelease, id64, numeric
 from ..physics.quantities import array64, immutable, real64
-from .terminal import State, TrackEnd
+from .terminal import State, StopReason, TrackEnd
 
 
 @dataclass(frozen=True, eq=False)
@@ -108,12 +108,13 @@ def checked_tracks(source, tracks):
 class PrefixCheck:
     """Fix the comparison before sampling. The actual trigger selects the required prefix."""
 
-    source: InitVar[ParticleRelease]
+    source: ParticleRelease
     required_keys: tuple[tuple[int, float], ...]
     position_atol_m: float
     velocity_atol_m_s: float
 
-    def __post_init__(self, source):
+    def __post_init__(self):
+        source = self.source
         for name in ("position_atol_m", "velocity_atol_m_s"):
             value = real64(getattr(self, name))
             if value < 0:
@@ -127,14 +128,18 @@ class PrefixCheck:
             raise ValueError("前缀采样时刻早于出生")
         object.__setattr__(self, "required_keys", keys)
 
-    def against(self, first, *, before_s):
+    def against(self, first, *, before_s, ends):
         before_s = real64(before_s)
-        required = {key for key in self.required_keys if key[1] < before_s}
+        prior = self._stops(ends, before_s)
+        required = {(pid, t) for pid, t in self.required_keys if t < before_s
+                    and (pid not in prior or t <= prior[pid][0])}
         left = _prefix(first, before_s)
         if not required or left.keys() != required:
             raise ValueError("预飞采样与预先规定的非空公共采样不符")
 
-        def compare(second):
+        def compare(second, *, ends):
+            if prior != self._stops(ends, before_s):
+                raise ValueError("控制前终止事实不同")
             right = _prefix(second, before_s)
             if left.keys() != right.keys():
                 raise ValueError("两次追踪的脉冲前公共采样范围不同")
@@ -145,6 +150,22 @@ class PrefixCheck:
                     raise ValueError(f"脉冲前公共状态偏差：{key}")
 
         return compare
+
+    def _stops(self, ends, before_s):
+        if ends is None or len(ends) != len(self.source.particle_id):
+            raise ValueError("缺少控制前终态证据")
+        prior = {}
+        for pid, birth, end in zip(self.source.particle_id, self.source.time_s, ends, strict=True):
+            if birth >= before_s:
+                continue
+            if (pid != end.particle_id or not end.complete or end.stop_s is None
+                    or end.reason in (StopReason.SOLVER_FAILURE, StopReason.UNKNOWN)):
+                raise ValueError("控制前终态或时间证据不足")
+            if end.stop_s < before_s:
+                if end.reason in (StopReason.DURATION, StopReason.PLANE):
+                    raise ValueError("追踪窗口未覆盖控制前运动")
+                prior[pid] = end.stop_s, end.outcome, end.boundary
+        return prior
 
 
 def _prefix(samples, before_s):

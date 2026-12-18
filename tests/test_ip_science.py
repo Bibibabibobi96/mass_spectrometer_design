@@ -45,6 +45,22 @@ def test_ip_quench_uses_the_same_clock_for_scalar_types():
     assert table.voltages_v(-1e-6)["trap", "E09"] == 11.
     control, time = electrode_drives(baseline, point, instance="trap", quench_s=None)
     assert time is None and control.voltages_v(pulse)["trap", "E05"] == pytest.approx(60.)
+    # A zero crossing alone cannot prove the gate was applied.
+    for when, on, off in ((1e-6, 50., 0.), (1.25e-6, 1.5625, 1.5625), (2e-6, 60., -290.)):
+        assert control.voltages_v(when)["trap", "E05"] == pytest.approx(on)
+        assert table.voltages_v(when)["trap", "E05"] == pytest.approx(off)
+    assert table.voltages_v(2e-6)["trap", "E02"] == pytest.approx(-20.)
+    assert table.voltages_v(2e-6)["trap", "E04"] == pytest.approx(-50.)
+    assert table.voltages_v(2e-6)["trap", "E08"] == pytest.approx(310.)
+    assert len(table.channels) == 10 and len(table.groups) == 15
+    baseline["electric"].update(rf_frequency_hz=3.7e6, rf_peak_to_peak_v=1000, rf_quench_delay_cycles=.5)
+    baseline["schedule"].update(capture_end_us=1500, transfer_end_us=6000, lift_end_us=7500)
+    point.update(lift_v=4000, extraction_push_relative_v=900, extraction_pull_relative_v=-900)
+    working, kick = electrode_drives(baseline, point, instance="trap", quench_s=.0075)
+    assert (kick-.0075)*1e9 == pytest.approx(135.135135135, abs=1e-8)
+    assert working.voltages_v(.0075)["trap", "E07"] == pytest.approx(3500.)
+    assert working.voltages_v(.0075001)["trap", "E06"] == 4000.
+    assert [working.voltages_v(kick)["trap", f"E0{i}"] for i in range(5, 9)] == [3100, 4900, 3100, 4900]
 
 
 def test_original_and_conditional_denominators():
@@ -149,7 +165,8 @@ def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing():
 
 
 def test_replay_needs_complete_preflight_and_keeps_original_samples():
-    from msdesign.compute.ion_processor import CapturePass, capture_replay
+    from msdesign.compute.ion_processor import capture_replay
+    from msdesign.compute.replay import ReplayPass, ReplayBasis
     from research.rf_ip_mr.run import automatic, offline_example
 
     assert offline_example(window_s=(1e-6, 1e-6))["trigger_s"] == 1e-6
@@ -157,15 +174,19 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     calls, prefix = [], []
     position = np.zeros(3)
 
-    def trace(source, *, quench_s):
+    basis = ReplayBasis("clock", "fixture-v1", "field-v1", None)
+    stops = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=4.) for pid in (11, 23))
+
+    def trace(source, *, controls):
+        quench_s = controls[0].actions[0].effective_s if controls else None
         calls.append(quench_s)
         if quench_s is not None:
             position[0] += 1.e-6
             prefix[0] = (11, State(1., position, np.zeros(3)))
         occupancy = PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3)))
-        return CapturePass(source, prefix, occupancy=occupancy)
+        return ReplayPass(source, basis, controls, prefix, snapshots=replace(occupancy, ends=stops))
 
-    options = dict(candidate_times_s=[2.], window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
+    options = dict(basis=basis, candidate_times_s=[2.], window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
                    selections=(), required_prefix_keys=[(11, 1.)],
                    position_atol_m=0., velocity_atol_m_s=0.)
     with pytest.raises(ValueError, match="严格递增"):
@@ -193,19 +214,20 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
         automatic(release(), trace, **(options | {"position_atol_m": -1}))
     assert not calls
 
-    def wrong_group(source, *, quench_s):
-        return CapturePass(replace(source, cohort="independent"), ())
+    def wrong_group(source, *, controls):
+        return ReplayPass(replace(source, cohort="independent"), basis, controls, ())
 
     with pytest.raises(ValueError, match="母群"):
         automatic(release(), wrong_group, **options)
 
-    def replay(source, *, quench_s):
-        if quench_s is None:
-            return CapturePass(source, prefix, PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3))))
+    def replay(source, *, controls):
+        if not controls:
+            grid = PositionSnapshots(source, [2.], source.particle_id, np.ones((1, 2, 3)), stops)
+            return ReplayPass(source, basis, controls, prefix, grid)
         plane = ObservationPlane.axial("out", 0.)
-        ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in source.particle_id)
+        ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True, stop_s=4.) for pid in source.particle_id)
         rows = [(11, 3., plane.center_m, plane.normal, 0, 1, 1)]
-        return CapturePass(source, prefix, observation=Observation.from_crossings(source, (plane,), rows, ends, method="sample"))
+        return ReplayPass(source, basis, controls, prefix, observation=Observation.from_crossings(source, (plane,), rows, ends, method="sample"))
 
     result = automatic(release(), replay, **(options | {"selections": [dict(plane="out", direction=1)]}))
     stage, = result["interfaces"]
@@ -213,9 +235,19 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     assert stage["cumulative_fraction"] == stage["conditional_fraction"] == 2/7
     del options["selections"]
     options["in_capture_region"] = lambda p: p[..., 0] < 0
-    empty = capture_replay(release(), trace, **options)
+    empty = capture_replay(release(), trace, instance="ip", **options)
     assert empty.trigger_s is empty.observation is None and calls == [None]
     assert not empty.occupancy_count.flags.writeable and not empty.candidate_times_s.flags.writeable
+    first = trace(release(), controls=())
+    grid = PositionSnapshots(first.source, [1., 2.], [11, 23],
+                             [[[0., 0., 0.], [np.nan]*3], [[1., 0., 0.]]*2], stops)
+    first = replace(first, snapshots=grid)
+    calls.clear()
+    capture_replay(first.source, trace, instance="ip", preflight=first, **options)
+    with pytest.raises(ValueError, match="运动条件"):
+        capture_replay(first.source, trace, instance="ip", preflight=replace(first, basis=replace(basis, clock_phase="rf1")),
+                       **options)
+    assert not calls
 
 
 def test_bath_masks_and_random_restart():
@@ -265,14 +297,15 @@ def test_pose_and_common_prefix_counterexamples():
         check_connection(end, replace(end, normal=(0, 0, 1)),
                          position_tolerance_m=0, angular_tolerance_rad=0)
     p = [(11, State(1, point, [0, 0, 1]))]
-    compare = PrefixCheck(release(), [(11, 1)], 0, 0).against(p, before_s=2)
-    compare(p)
+    ends = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=4.) for pid in (11, 23))
+    compare = PrefixCheck(release(), [(11, 1)], 0, 0).against(p, before_s=2, ends=ends)
+    compare(p, ends=ends)
     with pytest.raises(ValueError, match="预先规定"):
-        PrefixCheck(release(), [(11, 1), (11, 1.5)], 0, 0).against(p, before_s=2)
+        PrefixCheck(release(), [(11, 1), (11, 1.5)], 0, 0).against(p, before_s=2, ends=ends)
     with pytest.raises(ValueError, match="状态偏差"):
-        compare([(11, State(1, point, [0, 0, -1]))])
+        compare([(11, State(1, point, [0, 0, -1]))], ends=ends)
     with pytest.raises(ValueError, match="重复"):
-        compare(p + p)
+        compare(p + p, ends=ends)
     for vector in (0, [np.inf] * 3):
         with pytest.raises(ValueError):
             State(1, vector, [0, 0, 1])
@@ -309,3 +342,54 @@ def test_joint_directed_apertures_and_time_order():
         stages(2)
     with pytest.raises(ValueError, match="完整"):
         stages(3, complete=False)
+
+
+def test_causal_return_after_retrospective_control_and_common_motion():
+    from msdesign.components.multi_reflection_tof.detector import return_control
+    from msdesign.compute.replay import ReplayPass, ReplayBasis, replay
+    from msdesign.fields.timing import Action, Control, Trigger
+
+    source = release()
+    basis = ReplayBasis("rf0", "gas-v1", "joint-v1", ("PCG64", "A", "seed7-collisions-v1"))
+    plane = ObservationPlane.axial("gate", 0., instance="mr")
+    ends = (TrackEnd(11, StopReason.CONTACT, complete=True, stop_s=1.5, loss=Loss.ABSORBED),
+            TrackEnd(23, StopReason.DURATION, complete=True, stop_s=27.))
+    keys = [(11, 1.), (23, 3.), (23, 23.)]
+    position = [0., 0., 0.]
+    calls = []
+
+    def trace(original, *, controls):
+        assert original is source
+        calls.append(len(controls))
+        rows = [(23, i+2., plane.center_m, plane.normal, 0, 1, i) for i in range(1, 21)] if controls else []
+        obs = Observation.from_crossings(source, (plane,), rows, ends, method="event fixture")
+        prefix = [(pid, State(t, position, [0., 0., 1.])) for pid, t in keys]
+        return ReplayPass(source, basis, controls, prefix, observation=obs)
+
+    check = PrefixCheck(source, keys, 0., 0.)
+    preflight = trace(source, controls=())
+    a = Control(Trigger("retrospective", 2., 4.),
+                (Action(("ip", "quench"), 2., 1.99), Action(("ip", "push"), 2.5, 2.5)))
+    intermediate = replay(trace, preflight, a, basis=basis, check=check)
+    args = dict(reference_id=23, crossing=20, through_s=26., plane=plane, direction=1,
+                channel=("mr", "gate"), latency_s=.25, delay_s=.5)
+    b = return_control(intermediate.observation, **args)
+    assert b.trigger == Trigger("causal", 22., 22.25) and b.first_effect_s == 22.75
+    assert return_control(preflight.observation, **args) is None
+    with pytest.raises(ValueError, match="覆盖"):
+        return_control(preflight.observation, **(args | {"through_s": 28.}))
+    with pytest.raises(ValueError, match="因果"):
+        replace(b, actions=(Action(("mr", "gate"), 22., 22.75),))
+    with pytest.raises(ValueError, match="运动条件"):
+        replay(trace, intermediate, b, basis=replace(basis, random_stream=("PCG64", "B", "seed7")), check=check)
+    with pytest.raises(ValueError, match="回溯"):
+        replay(trace, intermediate, a, basis=basis, check=check)
+    with pytest.raises(ValueError, match="共同采样"):
+        replay(trace, intermediate, b, basis=basis, check=PrefixCheck(source, keys[:1], 0., 0.))
+    assert replay(trace, intermediate, b, basis=basis, check=check).controls == (a, b)
+    assert calls == [0, 1, 2]
+    compare = check.against(intermediate.prefix, before_s=b.first_effect_s, ends=ends)
+    with pytest.raises(ValueError, match="终止事实"):
+        compare(intermediate.prefix, ends=(replace(ends[0], stop_s=1.51), ends[1]))
+    with pytest.raises(ValueError, match="终态"):
+        compare(intermediate.prefix, ends=(replace(ends[0], stop_s=None), ends[1]))

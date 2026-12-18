@@ -81,7 +81,7 @@ assert grid.position_m[0, 0, 2] == obs.position_m[0, 2] == .001
 assert obs.ends[0].last.time_s == 2e-6 and obs.ends[0].loss is None
 ```
 
-预飞前用 [PrefixCheck](motion.py) 固定母群中须核对的 `(原 ID, 实验时刻)` 和位置、速度绝对公差。拒绝重复键、未知 ID 与早于出生的采样。选出触发时刻后，`compare = check.against(first, before_s=trigger)` 固定严格早于触发的完整样本，`compare(second)` 核对正式重放。两组都传 `(原 ID, State)` 序列。公共采样须非空且逐项对应，排列和积分步号可以不同。
+预飞前用 [PrefixCheck](motion.py) 固定须核对的 `(原 ID, 实验时刻)` 和位置、速度绝对公差。拒绝重复键、未知 ID 与早于出生的采样。用 `compare = check.against(first, before_s=first_effect_s, ends=first_ends)` 固定严格早于最早物理影响的样本，`compare(second, ends=second_ends)` 核对正式重放。两组都传 `(原 ID, State)` 序列和原出生行序的终态。公共采样须非空且逐项对应，排列和积分步号可以不同。停止后不再请求该粒子的状态。已经终止的粒子另核停止时间、原因、状态、损失与边界。提前截断、终止时刻不明或记录不完整均不能证实共同运动。
 
 ## 事件发生后做什么
 

@@ -561,3 +561,25 @@ def test_simultaneous_disappearances_share_a_face_without_sharing_ids():
     assert _disappearances([cell], slots, [wall]) == {1:1,48:1,49:1}
     with pytest.raises(ValueError):
         _disappearances([[1,4,3,48,49,49]], slots, [wall])
+
+
+def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothing():
+    from msdesign.adapters.comsol.voltages import voltage_settings
+    from msdesign.fields.drive import PulseDrive, RFDrive, Ramp, Sweep, SampledDrive
+    from msdesign.fields.wiring import DriveTable
+
+    a, b = ("first", "x"), ("second", "x")
+    table = DriveTable({a: PulseDrive(8, 2, 3, 1, 2, 2),
+                        b: RFDrive(Ramp(1, 2, 0, 8, "cubic"), Sweep(1, 3, 1, 5), waveform="cosine")})
+    settings = voltage_settings(table, {b: "pot1", a: "pot2"}, epoch_s=1.)
+    assert settings.events_s == (0., 1., 2., 3., 4.)
+    assert settings.variables["ms_t"] == "t/1[s]+(1.0)"
+    mode = settings.inputs[b]
+    assert settings.potentials["pot1"] == f"({mode})*1[V]"
+    assert settings.parameters[mode+"_stop_hz"] == 5
+    assert "cos(" in settings.variables[mode] and "if(t/1[s]<(1.0)" in settings.variables[settings.inputs[a]]
+    with pytest.raises(ValueError):
+        voltage_settings(table, {a: "pot1", b: "pot1"}, epoch_s=0.)
+    sampled = SampledDrive([0, 1], [1, 0], 0, 0, None, "hold", "reject", 1)
+    with pytest.raises(ValueError, match="采样"):
+        voltage_settings(table.updated({b: sampled}), {a: "pot1", b: "pot2"}, epoch_s=0.)

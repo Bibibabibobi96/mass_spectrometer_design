@@ -8,7 +8,8 @@ from scipy.integrate import solve_ivp
 from msdesign import particles, physics, tracing
 from msdesign.analysis.beam import transmission
 from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
-from msdesign.fields.drive import DriveTable, PulseDrive, RFDrive, StaticDrive, SumDrive
+from msdesign.fields.drive import PulseDrive, RFDrive, StaticDrive, SumDrive
+from msdesign.fields.wiring import DriveTable
 from msdesign.fields.electric import UniformField
 from msdesign.fields.query import FieldSample, FieldStatus, RegionalField
 from msdesign.fields.response import GridDomain, ResponseBasis
@@ -611,4 +612,113 @@ def test_ideal_rf_with_independent_rk45(amplitude, phase):
     assert obs.velocity_m_s[0] == pytest.approx([ref_vx, ref_vy, vz], abs=5e-4)
     assert obs.position_m == pytest.approx(fine.position_m, abs=5e-10)
     assert obs.velocity_m_s == pytest.approx(fine.velocity_m_s, abs=5e-4)
+
+
+def test_absolute_pulses_sampled_supply_and_switches():
+    from msdesign.fields.drive import Ramp, SampledDrive, Segments
+
+    train = PulseDrive(3., .25, .75, -1., 1., 3)
+    assert train.breaks_s == (.25, .75, 1.25, 1.75, 2.25, 2.75)
+    for i, t in enumerate(train.breaks_s):
+        expected = 2 if not i % 2 else -1
+        assert train.voltage_v(np.nextafter(t, -np.inf)) != expected
+        assert train.voltage_v(t) == train.voltage_v(np.nextafter(t, np.inf)) == expected
+    assert train.voltage_v(3.5) == -1
+    with pytest.raises(ValueError):
+        replace(train, period_s=.5)
+    y = np.array([0., .5, 1.])
+    measured = SampledDrive([0., .5, 1.], y, 2., -2., 4., "linear", "reject", 2)
+    y[:] = 0
+    assert measured.breaks_s == (2., 2.5, 3., 3.5, 4.)
+    assert measured.voltage_v([2., 2.25, 2.75, 3., 4.]).tolist() == [-2., -1., 1., -2., 2.]
+    with pytest.raises(ValueError):
+        measured.voltage_v(1.99)
+    held = replace(measured, scale_v=None, interpolation="hold", outside="hold")
+    assert held.voltage_v([1., 2.49, 2.5, 3., 5.]).tolist() == [-2., -2., -1.5, -2., -1.]
+    assert replace(held, outside="zero").voltage_v(5.) == 0.
+    with pytest.raises(ValueError):
+        replace(held, time_s=[0, .5, .5])
+    finite = Segments((2., 4.), (train, measured, StaticDrive(0)))
+    assert finite.breaks_s == (.25, .75, 1.25, 1.75, 2., 2.5, 3., 3.5, 4.)
+    assert finite.voltage_v([.5, 2., 2.75, 4., 5.]).tolist() == [2., -2., 1., 0., 0.]
+    assert DriveTable({("gate", "out"): finite}).voltages_v(4.) == {("gate", "out"): 0.}
+    with pytest.raises(ValueError):
+        replace(finite, pieces=(train, finite, train))
+    ramp = Ramp(1., 2., 0., 8., "cubic")
+    assert ramp.voltage_v([0., 1., 1.25, 2., 3.]).tolist() == [0., 0., 1.25, 8., 8.]
+    assert replace(ramp, shape="linear").voltage_v(1.25) == 2.
+
+
+def test_integrated_chirp_phase_reset_and_relative_clock():
+    from msdesign.fields.drive import Ramp, Sweep
+    from msdesign.fields.timing import Timing
+
+    key = ("section", "carrier")
+    half = Timing(oscillator=key, cycles=.5)
+    for f, ns in ((3.7e6, 135.135135135), (4e6, 125.)):
+        rf = RFDrive.from_peak_to_peak(280, f, measurement="opposed_pair")
+        assert rf == RFDrive.from_peak_to_peak(140, f, measurement="single")
+        assert (half.after(.0055, {key: rf})-.0055)*1e9 == pytest.approx(ns, abs=1e-8)
+    with pytest.raises(ValueError):
+        Timing(oscillator=key, delay_s=1., cycles=1.)
+    with pytest.raises(ValueError):
+        half.after(0., {})
+    rf = RFDrive(Ramp(0, 1, 0, 8, "linear"), Sweep(0., 1., 1., 3.))
+    # Integral of 1+2t at t=.5 is .75 cycle, not one full cycle.
+    assert rf.phase_at([-.5, 0, .5, 1, 2])/(2*pi) == pytest.approx([-.5, 0, .75, 2., 5.])
+    assert rf.voltage_v(.5) == pytest.approx(-4.)
+    assert Timing(oscillator=key, phase_rad=1.5*pi).after(0., {key: rf}) == pytest.approx(.5)
+    for f in (Sweep(0., 1., 3., 1.), rf.frequency_hz):
+        carrier = replace(rf, frequency_hz=f)
+        for t in (-1., .2, .99, 2.):
+            end = half.after(t, {key: carrier})
+            assert carrier.phase_at(end)-carrier.phase_at(t) == pytest.approx(pi)
+    gated = replace(rf, stop_s=.25)
+    assert gated.voltage_v([.5, 1.]).tolist() == [0., 0.]
+    assert gated.retuned(.5, 2, phase="continuous").voltage_v(.5) == pytest.approx(-4.)
+    assert gated.retuned(.5, 2, phase="reset", phase_rad=pi/2).voltage_v(.5) == pytest.approx(4.)
+    assert gated.retuned(.5, 2, phase="reference").phase_at(.5) == 2*pi
+    phase = Timing(oscillator=key, phase_rad=0)
+    rf = RFDrive(10, 3.7e6)
+    exact = 11/rf.frequency_hz
+    assert phase.after(exact, {key: rf}) == exact
+    assert phase.after(np.nextafter(exact, np.inf), {key: rf}) == 12/rf.frequency_hz
+
+    rods = CircularQuadrupole(.004, .004, .001, .01)
+    scan = rods.ratio_scan("filter", RFDrive(Ramp(0, 1, 0, 40, "linear"), 1), dc_per_peak=.2, common_v=3)
+    assert scan.voltages_v(.25) == pytest.approx({("filter", "x"): 15, ("filter", "y"): -9})
+    assert scan.voltages_v(.75) == pytest.approx({("filter", "x"): -21, ("filter", "y"): 27})
+    assert Timing(oscillator=("filter", "balanced"), cycles=.5).after(.25, scan.channels) == .75
+
+
+def test_independent_inputs_generate_joint_settings_and_one_background():
+    from msdesign.fields.wiring import Connection
+
+    u, v = ("a", "drive"), ("b", "drive")
+    x, y = ("a", "rod"), ("b", "rod")
+    rows = {x: Connection(10, {u: 1, v: 1}), y: Connection(10, {v: 1, u: -1})}
+    table = DriveTable({u: PulseDrive(2, 1, 2, period_s=2, count=2), v: StaticDrive(3)}, rows)
+    base, windows = table.rectangular_basis()
+    assert base == {x: 13., y: 13.}
+    assert windows == {(1., 2.): {x: 2., y: -2.}, (3., 4.): {x: 2., y: -2.}}
+    zero = {u: 0., v: 0.}
+    baseline, settings = table.response_settings(zero, {u: 1., v: 2.})
+    assert baseline == {x: 10, y: 10} and settings == {u: {x: 11, y: 9}, v: {x: 12, y: 12}}
+    # Independent reference field is 5 + 2*x - y. Full solves include the common 15.
+    one = np.ones((2, 2, 2, 3))
+    grid = GridDomain.from_endpoints("joint", ([0, 1],)*3, baseline_v=zero, baseline_v_m=15*one,
+                                     endpoints_v={u: {u: 1, v: 0}, v: {u: 0, v: 2}},
+                                     endpoints_v_m={u: 18*one, v: 17*one})
+    modes = ResponseBasis((grid,), table.wiring)
+    groups = ResponseBasis((GridDomain("full", ([0, 1],)*3, 5*one, {x: 2*one, y: -one}),))
+    for basis in modes, groups:
+        active = basis.driven_by(table)
+        assert [active.sample([.2]*3, t).electric_v_m[0] for t in (0, 1, 2, 3)] == pytest.approx([18,24,18,24])
+    assert table.updated({v: StaticDrive(0)}).voltages_v(1.) == {x: 12, y: 8}
+    assert table.voltages_v(1.) == {x: 15, y: 11}
+    with pytest.raises(ValueError):
+        modes.driven_by(replace(table, wiring=rows | {x: Connection(0, {v: 1})}))
+    for wrong in ({u: Connection(1, {v: 1})}, {x: Connection(0, {u: 1})}, {y: Connection(0, {x: 1})}):
+        with pytest.raises(ValueError):
+            replace(table, wiring=wrong)
 

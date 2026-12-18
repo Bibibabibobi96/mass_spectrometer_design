@@ -6,6 +6,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ...analysis.population import Tally, tally
+from ...fields.timing import Action, Control, Trigger
 from ...physics.quantities import array64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C
 from ...tracing.snapshots import SampleStatus
@@ -21,6 +22,16 @@ def region(position_m, *, guide_end_m, hp_end_m, radius_m, query_min_m, query_ma
         [~valid, transverse & (x >= hp_end_m), transverse & (x >= guide_end_m)],
         ["unavailable", "lp", "hp"], default="vacuum",
     )
+
+
+def capture_control(snapshots, *, window_s, capture_mask, instance):
+    """The retrospective optimum fixes the first quench. Relative actions follow from wiring."""
+    t, count, weight = occupancy_trigger(snapshots, window_s=window_s, capture_mask=capture_mask)
+    control = None
+    if t is not None:
+        last = snapshots.time_s[snapshots.time_s <= window_s[1]][-1]
+        control = Control(Trigger("retrospective", t, last), (Action((instance, "lp_primary"), t, t),))
+    return control, count, weight
 
 
 def occupancy_trigger(snapshots, *, window_s, capture_mask):

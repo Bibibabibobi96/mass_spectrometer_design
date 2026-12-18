@@ -2,7 +2,6 @@
 
 from ...components.orthogonal_accelerator.acceleration import three_zone
 from ...components.single_reflection_tof.ion_mirror import Reflectron
-from ...fields.drive import PulseDrive
 from ...components.orthogonal_accelerator.geometry import open_plates
 from ...physics.quantities import vector
 from ...geometry.placement import Placement
@@ -29,8 +28,7 @@ def coaxial_example(*, potentials_v=(100., 70., 30., 0.), pulse_start_s=2e-6,
         shield_cap_m=.001, shield_gap_m=.01, detector_center_m=detector_center_m,
         detector_z_m=detector_z_m,
         detector_radius_m=.004, detector_thickness_m=.001)
-    drives = {name: PulseDrive(voltage, pulse_start_s, pulse_stop_s)
-              for name, voltage in oa.potentials_v.items()}
+    drives = oa.pulse(dict.fromkeys(oa.potentials_v, 0.), start_s=pulse_start_s, stop_s=pulse_stop_s)
     front = Placement() if oa_placement is None else oa_placement
     return Instrument(oa, tof, name="coaxial_software_demonstration_v1", drives=drives,
                       oa_placement=front, tof_placement=front if tof_placement is None else tof_placement)

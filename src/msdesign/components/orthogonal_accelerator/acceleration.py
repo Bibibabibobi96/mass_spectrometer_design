@@ -7,6 +7,10 @@ from types import MappingProxyType
 
 import numpy as np
 
+from ...analysis.population import moments
+from ...fields.timing import Trigger
+from ...geometry.placement import Placement
+from ...tracing.snapshots import SampleStatus
 from ...fields.drive import PulseDrive, StaticDrive
 from ...fields.electric import AxialField, AxialVoltages
 from ...geometry.electrodes import Electrode, IdealGrid
@@ -90,6 +94,47 @@ class ThreeZone:
     def trace(self, source, *, tracer, stop_s, drives=None):
         field = AxialVoltages(self.edges_m, self.voltage_drives(drives)) if drives else self.field
         return tracer(source, field, planes=self.planes, stop_s=stop_s)
+
+    def pulse(self, off_v, *, start_s, stop_s, period_s=None, count=1):
+        """One shared time window. Unlisted groups retain their nominal potentials."""
+        if not off_v or not off_v.keys() <= self.potentials_v.keys():
+            raise ValueError("脉冲须指定实际电势组的关断电压")
+        result = {}
+        for k, v in off_v.items():
+            pulse = PulseDrive(self.potentials_v[k]-real64(v), start_s, stop_s, v, period_s, count)
+            result[k] = pulse if pulse.amplitude_v else StaticDrive(v)
+        return result
+
+    def extraction_trigger(self, snapshots, *, window_s, placement=Placement()):
+        """Rank only first-zone particles by count, normalized spread, centering, then time."""
+        first, grid = self.planes[:2]
+        widths = first.half_widths_m or (first.radius_m,)*2
+        if (widths[0] is None or first.center_m[:2] != grid.center_m[:2]
+                or first.half_widths_m != grid.half_widths_m or first.radius_m != grid.radius_m):
+            raise ValueError("提取窗口需要同轴、相同的有限第一区孔径")
+        start, stop = vector(window_s, 2)
+        candidates = np.flatnonzero((snapshots.time_s >= start) & (snapshots.time_s <= stop))
+        if not len(candidates) or np.any(snapshots.status[candidates] == SampleStatus.MISSING):
+            raise ValueError("提取窗口无候选时刻或存在缺测")
+        center = np.add(first.center_m, grid.center_m)/2
+        scale = (*widths, (grid.z_m-first.z_m)/2)
+        order = np.argsort(snapshots.parent_rows)
+        best = None
+        for i in candidates:
+            present = order[snapshots.status[i, order] == SampleStatus.PRESENT]
+            if not len(present):
+                continue
+            p = placement.local_position(snapshots.position_m[i, present])
+            inside = first.in_aperture(p) & (p[:, 2] > first.z_m) & (p[:, 2] < grid.z_m)
+            n = int(inside.sum())
+            if not n or best is not None and n < -best[0]:
+                continue
+            stats = moments((p[inside]-center)/scale, weights=np.ones(n))
+            score = (-n, np.trace(stats.covariance), stats.mean @ stats.mean, snapshots.time_s[i])
+            if best is None or score < best:
+                best = score
+        if best is not None:
+            return Trigger("retrospective", best[-1], snapshots.time_s[candidates[-1]])
 
     def require_drives(self, drives):
         if not drives.keys() <= self.potentials_v.keys() or any(

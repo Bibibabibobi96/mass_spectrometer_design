@@ -1,10 +1,11 @@
 """四极圆杆几何与独立的理想双曲四极空间响应。"""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 
-from ...fields.drive import DriveTable, RFDrive, StaticDrive, SumDrive
+from ...fields.drive import Ramp, Drive, RFDrive, StaticDrive, SumDrive
+from ...fields.wiring import Connection, DriveTable
 from ...fields.multipole import MultipoleField
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.placement import Placement
@@ -49,11 +50,20 @@ class CircularQuadrupole:
     def group_drives(self, instance, rf, *, common_v=0., differential_v=0.):
         if type(rf) is not RFDrive:
             raise ValueError("四极杆须明确指定射频驱动")
-        common, differential = real64(common_v), real64(differential_v)
-        return DriveTable({
-            key: SumDrive((StaticDrive(common+sign*differential), replace(rf, polarity=sign*rf.polarity)))
-            for key, sign in self.balanced_mode(instance).items()
+        dc = differential_v if type(differential_v) is Ramp else StaticDrive(differential_v)
+        mode = (instance, "balanced")
+        signal = rf if type(dc) is StaticDrive and dc.amplitude_v == 0 else SumDrive((dc, rf))
+        return DriveTable({mode: signal}, {
+            key: Connection(common_v, {mode: sign}) for key, sign in self.balanced_mode(instance).items()
         })
+
+    def ratio_scan(self, instance, rf, *, dc_per_peak, common_v=0.):
+        """One ramp sets the RF envelope and the signed differential DC during flight."""
+        if type(rf) is not RFDrive or type(rf.amplitude_v) is not Ramp or rf.stop_s is not None:
+            raise ValueError("比例扫描须指定未截断的射频幅值斜坡")
+        a, k = rf.amplitude_v, real64(dc_per_peak)
+        dc = Ramp(a.start_s, a.stop_s, k*a.start_v, k*a.stop_v, a.shape)
+        return self.group_drives(instance, rf, common_v=common_v, differential_v=dc)
 
     @property
     def planes(self):
@@ -75,5 +85,5 @@ class IdealQuadrupole:
         if self.inscribed_radius_m <= 0 or self.z_min_m >= self.z_max_m:
             raise ValueError("理想四极须有有限正孔径和非空轴向区间")
 
-    def driven_by(self, drive: RFDrive, *, instance="multipole"):
+    def driven_by(self, drive: Drive, *, instance="multipole"):
         return MultipoleField(2, self.inscribed_radius_m, self.z_min_m, self.z_max_m, drive, instance)

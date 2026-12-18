@@ -9,7 +9,8 @@ import numpy as np
 
 from ...components.orthogonal_accelerator.acceleration import ThreeZone
 from ...components.single_reflection_tof.ion_mirror import Reflectron
-from ...fields.drive import DriveTable, PulseDrive, StaticDrive
+from ...fields.drive import PulseDrive, StaticDrive
+from ...fields.wiring import DriveTable
 from ...fields.electric import AxialVoltages
 from ...geometry.layout import Instance, Layout
 from ...geometry.placement import Placement

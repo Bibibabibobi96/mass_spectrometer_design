@@ -2,7 +2,7 @@
 
 [联合研究](../../../../research/rf_ip_mr/run.py)的 `automatic` 选择接口和统计口径，调用 [capture_replay](../../compute/README.md#预飞和控制重放) 组织两次追踪。正式路径从相同出生重放，只在选定时刻改变控制。
 
-两次追踪交付的 `CapturePass.source` 须与原母群逐行一致。调用前指定共同实验时刻 `candidate_times_s`。预飞返回的 `occupancy` 是 IP 局部坐标的 `PositionSnapshots`，须与指定时刻逐项相符。粒子列可换序，不能漏掉尚未出生的粒子。选时按 [IP 预飞判据](../../components/ion_processor/theory.md)，窗内缺测时不启动重放。
+`automatic` 给出共同运动依据 `basis`，IP 安装名为 `ip`。两次追踪交付的 `ReplayPass.source` 须与原母群逐行一致。调用前指定共同实验时刻 `candidate_times_s`。预飞返回的 `snapshots` 是 IP 局部坐标的 `PositionSnapshots`，须与指定时刻逐项相符。粒子列可换序，不能漏掉尚未出生的粒子。选时按 [IP 预飞判据](../../components/ion_processor/theory.md)，窗内缺测时不启动重放。
 
 ## 核对触发前的运动与过面顺序
 
@@ -12,5 +12,5 @@
 
 ## 证据范围
 
-- **联合离线示例**按加权占据选 2 µs，预飞和重放使用同一份预设的触发前记录。该例检验选择逻辑和坐标变换，真实接口、场覆盖与连续传输待验。
+- **联合离线示例**在 1、2、3 µs 分别得到占据权重 1、3、3。看完 3 µs 后回顾选出 2 µs，预飞和重放使用同一份预设的触发前记录。该例检验选择逻辑和坐标变换，真实接口、场覆盖与连续传输待验。
 - **旧分段结果**中 100 u 未捕获，524 u 引出 81/100。该比例只适用于当时的分段工况。

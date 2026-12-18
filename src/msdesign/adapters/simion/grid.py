@@ -7,7 +7,7 @@ from operator import index
 
 import numpy as np
 
-from ...fields.drive import Channel, DriveTable
+from ...fields.wiring import Channel, DriveTable
 from ...geometry.electrodes import grid_members, members
 from ...geometry.solids import bore, inside, local_xyz
 from ...invocations.operation import Files, Operation
@@ -123,9 +123,9 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
     groups = group_numbers(bodies, grids)
     unsupported = ()
     if drives is not None:
-        if type(drives) is not DriveTable or not groups.keys() <= drives.channels.keys():
+        if type(drives) is not DriveTable or not groups.keys() <= drives.groups:
             raise ValueError("每个电极须在驱动表中指定电压")
-        unsupported = tuple(k for k in drives.channels if k not in groups)
+        unsupported = tuple(k for k in drives.groups if k not in groups)
         if ideal_grids is None and not unsupported:
             raise ValueError("须显式声明理想栅，确认无栅时用 ideal_grids=()")
     ideal_groups = tuple(dict.fromkeys((g.plane.instance, g.group) for g in grids))

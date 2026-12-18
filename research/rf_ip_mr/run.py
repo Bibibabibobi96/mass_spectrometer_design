@@ -6,15 +6,16 @@ import numpy as np
 
 from msdesign.analysis.beam import ordered_arrivals
 from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import IP_COMPATIBLE_FRAME
-from msdesign.compute.ion_processor import CapturePass, capture_replay
+from msdesign.compute.ion_processor import capture_replay
+from msdesign.compute.replay import ReplayPass, ReplayBasis
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.physics.quantities import integer
 from msdesign.tracing.snapshots import PositionSnapshots
-from msdesign.tracing.terminal import State
+from msdesign.tracing.terminal import State, StopReason, TrackEnd
 
 
-def automatic(source, trace, *, candidate_times_s, window_s, in_capture_region, selections,
+def automatic(source, trace, *, basis, candidate_times_s, window_s, in_capture_region, selections,
               position_atol_m, velocity_atol_m_s, required_prefix_keys):
     """Report first directed crossings along the selected continuous path."""
     path = []
@@ -22,10 +23,11 @@ def automatic(source, trace, *, candidate_times_s, window_s, in_capture_region, 
         if set(selection) != {"plane", "direction"} or integer(selection["direction"]) not in (-1, 1):
             raise ValueError("首次有向过面须指定面及方向 ±1")
         path.append(dict(selection, crossing=1))
-    replay = capture_replay(source, trace, candidate_times_s=candidate_times_s, window_s=window_s,
+    replay = capture_replay(source, trace, basis=basis, instance="ip", candidate_times_s=candidate_times_s, window_s=window_s,
                             in_capture_region=in_capture_region, required_prefix_keys=required_prefix_keys,
                             position_atol_m=position_atol_m, velocity_atol_m_s=velocity_atol_m_s)
     result = {"source_count": len(source.particle_id), "trigger_s": replay.trigger_s,
+              "available_s": replay.control.trigger.available_s if replay.control else None,
               "candidate_times_s": replay.candidate_times_s.tolist(), "window_s": replay.window_s,
               "occupancy_count": replay.occupancy_count.tolist(),
               "occupancy_weight": replay.occupancy_weight.tolist(), "interfaces": None}
@@ -63,13 +65,17 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
               (24, State(1e-6, world[0, 0], np.zeros(3)))]
     times = (1e-6, 2e-6, 3e-6)
 
-    def trace(release, *, quench_s):
+    basis = ReplayBasis("fixture-clock-v1", "fixture-positions-v1", "no-field", None)
+    ends = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=max(t, times[-1]))
+                 for pid, t in zip(source.particle_id, source.time_s, strict=True))
+
+    def trace(release, *, controls):
         if release is not source:
             raise RuntimeError("正式追踪替换了原始释放")
-        grid = PositionSnapshots(release, times, release.particle_id, restored) if quench_s is None else None
-        return CapturePass(release, prefix, occupancy=grid)
+        grid = PositionSnapshots(release, times, release.particle_id, restored, ends)
+        return ReplayPass(release, basis, controls, prefix, snapshots=grid)
 
-    result = automatic(source, trace, candidate_times_s=times, window_s=window_s,
+    result = automatic(source, trace, basis=basis, candidate_times_s=times, window_s=window_s,
                        in_capture_region=lambda p: (start < p[..., 0]) & (p[..., 0] < end),
                        selections=(),
                        position_atol_m=0, velocity_atol_m_s=0, required_prefix_keys=[(24, 0.), (24, 1e-6)])

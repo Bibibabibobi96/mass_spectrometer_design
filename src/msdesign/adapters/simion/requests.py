@@ -1,6 +1,7 @@
 """SIMION 场准备与飞行的输入身份、命令和工作文件。"""
 
 import json
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
 from functools import partial
@@ -13,6 +14,7 @@ from types import MappingProxyType
 import numpy as np
 
 from ...fields.drive import RFDrive
+from ...fields.wiring import channel_key
 from ...invocations.operation import Files, InputFiles, Operation
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
@@ -133,12 +135,19 @@ def _basis_inputs(projection, voltages, convergence):
 
 
 def require_continuous_rf(rf):
-    if type(rf) is not RFDrive or rf.stop_s is not None:
+    if (type(rf) is not RFDrive or rf.stop_s is not None or type(rf.frequency_hz) is not float
+            or type(rf.amplitude_v) is not float):
         raise ValueError("此 SIMION 飞行回调只支持单个连续射频模式")
 
 
 def _validate_modes(voltages, rf, regional):
     boolean(regional)
+    if voltages is not None:
+        if not isinstance(voltages, Mapping) or not voltages:
+            raise ValueError("稳态调压须指定完整的具名电压")
+        for key, value in voltages.items():
+            channel_key(key)
+            real64(value)
     if rf is not None:
         require_continuous_rf(rf)
     if sum((bool(regional), rf is not None, voltages is not None)) > 1:
@@ -290,6 +299,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
 def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None,
                    executable_identity=None, program_ids=None, **options):
     """Freeze mutable wire values once for both the key and the command."""
+    _validate_modes(options.get("voltages_v"), options.get("rf"), options.get("regional", False))
     executable = _absolute(executable)
     regions, options = deepcopy((regions, options))
     if not len(source.particle_id):

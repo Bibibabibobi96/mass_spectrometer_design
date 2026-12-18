@@ -13,7 +13,8 @@ from ..geometry.electrodes import Body
 from ..geometry.placement import Placement
 from ..geometry.shapes import ObservationPlane, box_faces
 from ..physics.quantities import array64, immutable, real64
-from .drive import Channel, DriveTable, StaticDrive, channel_key
+from .drive import StaticDrive
+from .wiring import Channel, Connection, DriveTable, channel_key
 from .query import FieldSample, FieldStatus, Region, sample_regions
 
 
@@ -153,6 +154,7 @@ class ResponseBasis:
     """Domains override in declared order. Each uses the same named physical channels."""
 
     domains: tuple[GridDomain, ...]
+    wiring: Mapping[Channel, Connection] | None = None
 
     def __post_init__(self):
         domains = tuple(self.domains)
@@ -163,11 +165,14 @@ class ResponseBasis:
         if any(d.per_volt.keys() != domains[0].per_volt.keys() for d in domains[1:]):
             raise ValueError("各场域的响应通道必须一致")
         object.__setattr__(self, "domains", domains)
+        if self.wiring is not None:
+            zero = dict.fromkeys(domains[0].per_volt, StaticDrive(0))
+            object.__setattr__(self, "wiring", DriveTable(zero, self.wiring).wiring)
 
     def at_voltages(self, voltages_v):
         if not isinstance(voltages_v, Mapping):
             raise ValueError("须按通道名提供工作电压")
-        return self.driven_by(DriveTable({k: StaticDrive(v) for k, v in voltages_v.items()}))
+        return self.driven_by(DriveTable({k: StaticDrive(v) for k, v in voltages_v.items()}, self.wiring))
 
     def driven_by(self, drives):
         return SampledField(self, drives)
@@ -179,11 +184,19 @@ class SampledField:
 
     basis: ResponseBasis
     drives: DriveTable
+    _coefficients: DriveTable = field(init=False, repr=False)
 
     def __post_init__(self):
         if type(self.basis) is not ResponseBasis or type(self.drives) is not DriveTable:
             raise ValueError("场工况须指定响应基和具名驱动表")
-        self.drives.require_channels(self.basis.domains[0].per_volt)
+        coefficients = self.drives
+        if self.basis.wiring is not None:
+            if self.drives.wiring != self.basis.wiring:
+                raise ValueError("独立模式响应的接线或共同偏置已改变")
+            # The spatial increments already contain the signed electrode gains.
+            coefficients = DriveTable(self.drives.channels)
+        coefficients.require_channels(self.basis.domains[0].per_volt)
+        object.__setattr__(self, "_coefficients", coefficients)
 
     @property
     def breaks_s(self):
@@ -192,7 +205,7 @@ class SampledField:
     @cached_property
     def regions(self):
         return tuple(Region(tuple(box_faces(d.axes_m, d.placement, d.name)),
-                            partial(d._sample, drives=self.drives),
+                            partial(d._sample, drives=self._coefficients),
                             tuple(s.placed(d.placement) for s in d.solids), d._cuts) for d in self.basis.domains)
 
     def sample(self, position_m, time_s):

@@ -9,7 +9,7 @@ from types import MappingProxyType
 
 import numpy as np
 
-from ...fields.drive import Channel, channel_key
+from ...fields.wiring import Channel, channel_key
 from ...geometry.curves import Line, polyline_m
 from ...geometry.electrodes import definition_signature, grid_members, members
 from ...geometry.placement import Placement

@@ -1,14 +1,30 @@
-"""Prescribed group voltages on the absolute experiment clock."""
+"""Voltages on the absolute experiment clock. All intervals switch on their left edge."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from functools import cached_property
 from math import pi
-from types import MappingProxyType
 from typing import get_args
 
 import numpy as np
 
-from ..physics.quantities import array64, integer, real64
+from ..physics.quantities import array64, immutable, integer, real64
+
+
+def _values(obj, *names):
+    for name in names:
+        object.__setattr__(obj, name, real64(getattr(obj, name)))
+
+
+def _time(value):
+    if np.isscalar(value):
+        return real64(value)
+    t = array64(value)
+    return float(t) if t.ndim == 0 else t
+
+
+def breaks_s(drives):
+    """Absolute times to split steps. Coincident edges have one right-hand state."""
+    return tuple(sorted({t for drive in drives for t in drive.breaks_s}))
 
 
 @dataclass(frozen=True)
@@ -17,55 +33,13 @@ class StaticDrive:
     breaks_s = ()
 
     def __post_init__(self):
-        object.__setattr__(self, "amplitude_v", real64(self.amplitude_v))
+        _values(self, "amplitude_v")
 
     def voltage_v(self, time_s):
         if np.isscalar(time_s):
             real64(time_s)
             return self.amplitude_v
-        return np.full_like(array64(time_s), self.amplitude_v)
-
-
-@dataclass(frozen=True)
-class RFDrive:
-    """One group's zero-to-peak carrier. Stopping it leaves independent DC terms intact."""
-
-    amplitude_v: float
-    frequency_hz: float
-    phase_rad: float = 0.0
-    time_zero_s: float = 0.0
-    waveform: str = "sine"
-    polarity: int = 1
-    stop_s: float | None = None
-
-    def __post_init__(self):
-        for name in ("amplitude_v", "frequency_hz", "phase_rad", "time_zero_s"):
-            object.__setattr__(self, name, real64(getattr(self, name)))
-        object.__setattr__(self, "polarity", integer(self.polarity))
-        if self.stop_s is not None:
-            object.__setattr__(self, "stop_s", real64(self.stop_s))
-        if self.amplitude_v < 0 or self.frequency_hz <= 0 or self.polarity not in (-1, 1):
-            raise ValueError("RF 振幅须非负，频率须为正，极性须为 ±1")
-        if type(self.waveform) is not str or self.waveform not in ("sine", "cosine"):
-            raise ValueError("RF 波形须为 sine 或 cosine")
-
-    @property
-    def period_s(self):
-        return 1.0 / self.frequency_hz
-
-    @property
-    def breaks_s(self):
-        return () if self.stop_s is None else (self.stop_s,)
-
-    def voltage_v(self, time_s):
-        t = array64(time_s)
-        phase = 2*pi*self.frequency_hz*(t-self.time_zero_s) + self.phase_rad
-        wave = np.sin if self.waveform == "sine" else np.cos
-        v = self.polarity*self.amplitude_v*wave(phase)
-        return v if self.stop_s is None else np.where(t < self.stop_s, v, 0.)[()]
-
-    def with_amplitude_v(self, amplitude_v):
-        return replace(self, amplitude_v=amplitude_v)
+        return np.full_like(array64(time_s), self.amplitude_v)[()]
 
 
 @dataclass(frozen=True)
@@ -76,59 +50,250 @@ class PulseDrive:
     start_s: float
     stop_s: float | None
     bias_v: float = 0.0
+    period_s: float | None = None
+    count: int = 1
 
     def __post_init__(self):
-        for name in ("amplitude_v", "start_s", "bias_v"):
-            object.__setattr__(self, name, real64(getattr(self, name)))
+        _values(self, "amplitude_v", "start_s", "bias_v")
+        real64(self.bias_v + self.amplitude_v)
+        object.__setattr__(self, "count", integer(self.count))
         if self.stop_s is not None:
-            object.__setattr__(self, "stop_s", real64(self.stop_s))
+            _values(self, "stop_s")
             if self.start_s >= self.stop_s:
                 raise ValueError("脉冲起始须早于结束")
-        real64(self.bias_v + self.amplitude_v)
+        if self.count == 1 and self.period_s is None:
+            return
+        _values(self, "period_s")
+        if self.count < 2 or self.stop_s is None or self.period_s <= self.stop_s-self.start_s:
+            raise ValueError("脉冲列须指定重复次数和大于脉宽的周期")
+        if any(b <= a for a, b in zip(self.breaks_s, self.breaks_s[1:])):
+            raise ValueError("实验时钟无法分辨脉冲列边沿")
 
-    @property
+    @cached_property
     def breaks_s(self):
-        return (self.start_s,) if self.stop_s is None else (self.start_s, self.stop_s)
+        if self.period_s is None:
+            return (self.start_s,) if self.stop_s is None else (self.start_s, self.stop_s)
+        return tuple(real64(t + n*self.period_s) for n in range(self.count)
+                     for t in (self.start_s, self.stop_s))
 
     def voltage_v(self, time_s):
-        t = array64(time_s)
-        on = t >= self.start_s
-        if self.stop_s is not None:
-            on = on & (t < self.stop_s)
+        t = _time(time_s)
+        if self.period_s is not None:
+            on = np.searchsorted(self._edges, t, side="right") % 2
+        else:
+            on = t >= self.start_s
+            if self.stop_s is not None:
+                on = on & (t < self.stop_s)
         return self.bias_v + self.amplitude_v*on
+
+    @cached_property
+    def _edges(self):
+        return immutable(np.asarray(self.breaks_s))
 
 
 @dataclass(frozen=True)
-class CubicRamp:
-    """Hold both endpoints, with zero slope at each end of the transition."""
-
+class Ramp:
     start_s: float
     stop_s: float
     start_v: float
     stop_v: float
+    shape: str
 
     def __post_init__(self):
-        for name in ("start_s", "stop_s", "start_v", "stop_v"):
-            object.__setattr__(self, name, real64(getattr(self, name)))
-        if self.start_s >= self.stop_s:
-            raise ValueError("过渡起始须早于结束")
+        _values(self, "start_s", "stop_s", "start_v", "stop_v")
+        if self.start_s >= self.stop_s or type(self.shape) is not str or self.shape not in ("linear", "cubic"):
+            raise ValueError("须指定递增的过渡区间和 linear 或 cubic 形状")
 
     @property
     def breaks_s(self):
         return self.start_s, self.stop_s
 
     def voltage_v(self, time_s):
-        u = np.clip((array64(time_s)-self.start_s)/(self.stop_s-self.start_s), 0., 1.)
-        s = u*u*(3-2*u)
+        u = (_time(time_s)-self.start_s)/(self.stop_s-self.start_s)
+        u = min(1., max(0., u)) if type(u) is float else np.clip(u, 0., 1.)
+        s = u if self.shape == "linear" else u*u*(3-2*u)
         return (1-s)*self.start_v + s*self.stop_v
 
 
-def breaks_s(drives):
-    """Absolute times to split steps. Coincident edges have one right-hand state."""
-    return tuple(sorted({t for drive in drives for t in drive.breaks_s}))
+@dataclass(frozen=True, eq=False)
+class SampledDrive:
+    """Offsets from an explicit origin. scale_v=None means samples already in volts."""
+
+    time_s: np.ndarray
+    samples: np.ndarray
+    time_zero_s: float
+    reference_v: float
+    scale_v: float | None
+    interpolation: str
+    outside: str
+    periods: int
+
+    def __post_init__(self):
+        _values(self, "time_zero_s", "reference_v")
+        t, y = immutable(array64(self.time_s)), immutable(array64(self.samples))
+        object.__setattr__(self, "time_s", t)
+        object.__setattr__(self, "samples", y)
+        object.__setattr__(self, "periods", integer(self.periods))
+        if self.scale_v is not None:
+            _values(self, "scale_v")
+        if t.ndim != 1 or t.size < 2 or t.shape != y.shape or self.periods < 1:
+            raise ValueError("须给成对的采样时刻、电压和正整数周期数")
+        if (type(self.interpolation) is not str or self.interpolation not in ("linear", "hold")
+                or type(self.outside) is not str or self.outside not in ("reject", "hold", "zero")):
+            raise ValueError("须明确指定插值和区间外规则")
+        if not np.all(np.diff(self._knots) > 0) or not np.isfinite(self._knots).all():
+            raise ValueError("实验时钟上的采样时刻须严格递增")
+        if not np.isfinite(self._volts).all():
+            raise ValueError("实测电压换算超出范围")
+
+    @cached_property
+    def _volts(self):
+        return immutable(self.reference_v + (self.samples if self.scale_v is None else self.scale_v*self.samples))
+
+    @cached_property
+    def _knots(self):
+        t = self.time_s
+        offsets = np.arange(self.periods)*(t[-1]-t[0])
+        return immutable(self.time_zero_s + np.r_[(offsets[:, None]+t[:-1]).ravel(), offsets[-1]+t[-1]])
+
+    @cached_property
+    def breaks_s(self):
+        return tuple(map(float, self._knots))
+
+    def voltage_v(self, time_s):
+        t, x, y = array64(time_s), self._knots, self._volts
+        out = (t < x[0]) | (t > x[-1])
+        if self.outside == "reject" and np.any(out):
+            raise ValueError("查询超出实测电压时段")
+        i = np.clip(np.searchsorted(x, t, side="right")-1, 0, len(x)-2)
+        j = i % (len(y)-1)
+        v = y[j]
+        if self.interpolation == "linear":
+            w = (np.clip(t, x[0], x[-1])-x[i])/(x[i+1]-x[i])
+            v = (1-w)*v + w*y[j+1]
+        v = np.where(t >= x[-1], y[-1], v)
+        return np.where(out, 0., v)[()] if self.outside == "zero" else v[()]
 
 
-Elementary = StaticDrive | RFDrive | PulseDrive | CubicRamp
+@dataclass(frozen=True)
+class Sweep:
+    """Linear frequency ramp in Hz, constant on each side."""
+
+    start_s: float
+    stop_s: float
+    start_hz: float
+    stop_hz: float
+
+    def __post_init__(self):
+        _values(self, "start_s", "stop_s", "start_hz", "stop_hz")
+        if self.start_s >= self.stop_s or min(self.start_hz, self.stop_hz) <= 0:
+            raise ValueError("扫频须有正频率和递增时段")
+
+    @property
+    def breaks_s(self):
+        return self.start_s, self.stop_s
+
+    @property
+    def rate(self):
+        return (self.stop_hz-self.start_hz)/(self.stop_s-self.start_s)
+
+    def cycles(self, t):
+        dt = t-self.start_s
+        ramp = np.clip(dt, 0., self.stop_s-self.start_s)
+        return (self.start_hz*np.minimum(dt, 0.) + (self.start_hz+.5*self.rate*ramp)*ramp
+                + self.stop_hz*np.maximum(t-self.stop_s, 0.))
+
+
+@dataclass(frozen=True)
+class RFDrive:
+    """Single-pole zero-to-peak carrier. stop_s gates output only."""
+
+    amplitude_v: float | Ramp | SampledDrive
+    frequency_hz: float | Sweep
+    phase_rad: float = 0.0
+    time_zero_s: float = 0.0
+    waveform: str = "sine"
+    polarity: int = 1
+    stop_s: float | None = None
+
+    def __post_init__(self):
+        _values(self, "phase_rad", "time_zero_s")
+        object.__setattr__(self, "polarity", integer(self.polarity))
+        if self.stop_s is not None:
+            _values(self, "stop_s")
+        if type(self.frequency_hz) is not Sweep:
+            _values(self, "frequency_hz")
+            if self.frequency_hz <= 0:
+                raise ValueError("RF 频率须为正")
+        a = self.amplitude_v
+        if type(a) is Ramp:
+            low = min(a.start_v, a.stop_v)
+        elif type(a) is SampledDrive:
+            low = np.min(a._volts)
+        else:
+            _values(self, "amplitude_v")
+            low = self.amplitude_v
+        if low < 0 or self.polarity not in (-1, 1):
+            raise ValueError("RF 振幅须非负，极性须为 ±1")
+        if type(self.waveform) is not str or self.waveform not in ("sine", "cosine"):
+            raise ValueError("RF 波形须为 sine 或 cosine")
+
+    @classmethod
+    def from_peak_to_peak(cls, value_v, frequency_hz, *, measurement, **settings):
+        if measurement not in ("single", "opposed_pair"):
+            raise ValueError("须指定单极或对称反相双极峰峰值")
+        return cls(real64(value_v)/(2 if measurement == "single" else 4), frequency_hz, **settings)
+
+    @property
+    def period_s(self):
+        if type(self.frequency_hz) is Sweep:
+            raise ValueError("扫频没有固定周期")
+        return 1.0 / self.frequency_hz
+
+    @property
+    def breaks_s(self):
+        edges = breaks_s(d for d in (self.amplitude_v, self.frequency_hz) if type(d) is not float)
+        return edges if self.stop_s is None else (*[x for x in edges if x < self.stop_s], self.stop_s)
+
+    def phase_at(self, time_s):
+        return self._phase(_time(time_s))
+
+    def _phase(self, t):
+        f = self.frequency_hz
+        cycles = (f.cycles(t)-f.cycles(self.time_zero_s) if type(f) is Sweep
+                  else f*(t-self.time_zero_s))
+        return 2*pi*cycles + self.phase_rad
+
+    def retuned(self, at_s, frequency_hz, *, phase, phase_rad=None):
+        at_s = real64(at_s)
+        if phase == "reference" and phase_rad is None:
+            return replace(self, frequency_hz=frequency_hz, stop_s=None)
+        if phase == "continuous" and phase_rad is None:
+            phase_rad = self.phase_at(at_s)
+        elif phase != "reset" or phase_rad is None:
+            raise ValueError("相位须选择 continuous、reference 或明确给出 reset 相位")
+        return replace(self, frequency_hz=frequency_hz, time_zero_s=at_s, phase_rad=phase_rad, stop_s=None)
+
+    def voltage_v(self, time_s):
+        t, a = _time(time_s), self.amplitude_v
+        if self.stop_s is not None and type(t) is float and t >= self.stop_s:
+            return 0.
+        wave = np.sin if self.waveform == "sine" else np.cos
+        mask = None if self.stop_s is None or type(t) is float else t < self.stop_s
+        active = t if mask is None else t[mask]
+        amplitude = a if type(a) is float else a.voltage_v(active)
+        values = self.polarity*amplitude*wave(self._phase(active))
+        if mask is None:
+            return values
+        v = np.zeros_like(t)
+        v[mask] = values
+        return v
+
+    def with_amplitude_v(self, amplitude_v):
+        return replace(self, amplitude_v=amplitude_v)
+
+
+Elementary = StaticDrive | RFDrive | PulseDrive | Ramp | SampledDrive
 
 
 @dataclass(frozen=True)
@@ -151,62 +316,42 @@ class SumDrive:
         return sum(d.voltage_v(time_s) for d in self.terms)
 
 
-Drive = Elementary | SumDrive
-Channel = tuple[str, str]
-
-
-def channel_key(key):
-    if type(key) is not tuple or len(key) != 2 or any(type(s) is not str or not s.strip() for s in key):
-        raise ValueError("通道须由实例名和局部通道名共同指定")
-    return key
-
-
 @dataclass(frozen=True)
-class DriveTable:
-    """Each channel identifies an installed group or a declared response mode."""
+class Segments:
+    """One more piece than edges. Inactive pieces need not cover query times."""
 
-    channels: Mapping[Channel, Drive]
+    switches_s: tuple[float, ...]
+    pieces: tuple[Elementary | SumDrive, ...]
 
     def __post_init__(self):
-        if not isinstance(self.channels, Mapping):
-            raise ValueError("须按通道名提供驱动")
-        items = {channel_key(k): d for k, d in self.channels.items()}
-        if any(type(d) not in get_args(Drive) for d in items.values()):
-            raise ValueError("各通道须显式指定电压波形，接地使用 StaticDrive(0)")
-        object.__setattr__(self, "channels", MappingProxyType(items))
+        edges = tuple(map(real64, self.switches_s))
+        pieces = tuple(self.pieces)
+        if not edges or len(pieces) != len(edges)+1 or tuple(sorted(set(edges))) != edges:
+            raise ValueError("须按递增切换时刻逐段给定波形")
+        if any(type(p) not in get_args(Elementary | SumDrive) for p in pieces):
+            raise ValueError("不允许分段递归")
+        object.__setattr__(self, "switches_s", edges)
+        object.__setattr__(self, "pieces", pieces)
 
-    def require_channels(self, keys):
-        difference = self.channels.keys() ^ set(keys)
-        if difference:
-            raise ValueError(f"驱动与响应通道不对应 {sorted(difference)}")
-
-    def updated(self, changes):
-        changes = dict(changes)
-        if not changes.keys() <= self.channels.keys():
-            raise ValueError("只能更改已绑定的通道")
-        return DriveTable(self.channels | changes)
-
-    @property
+    @cached_property
     def breaks_s(self):
-        return breaks_s(self.channels.values())
+        edges = set(self.switches_s)
+        limits = (-np.inf, *self.switches_s, np.inf)
+        for i, p in enumerate(self.pieces):
+            edges.update(t for t in p.breaks_s if limits[i] < t < limits[i+1])
+        return tuple(sorted(edges))
 
-    def voltages_v(self, time_s):
-        t = real64(time_s)
-        return {key: d.amplitude_v if type(d) is StaticDrive else real64(d.voltage_v(t))
-                for key, d in self.channels.items()}
+    def voltage_v(self, time_s):
+        t = array64(time_s)
+        index = np.searchsorted(self.switches_s, t, side="right")
+        if t.ndim == 0:
+            return self.pieces[index].voltage_v(t)
+        result = np.empty_like(t)
+        for i in np.unique(index):
+            mask = index == i
+            result[mask] = self.pieces[i].voltage_v(t[mask])
+        return result
 
-    def rectangular_basis(self):
-        """One base setting plus a difference for each distinct finite pulse window."""
-        baseline, windows = {}, {}
-        for key, drive in self.channels.items():
-            if isinstance(drive, StaticDrive):
-                baseline[key] = drive.amplitude_v
-            elif isinstance(drive, PulseDrive) and drive.stop_s is not None:
-                baseline[key] = drive.bias_v
-                if drive.amplitude_v:
-                    windows.setdefault((drive.start_s, drive.stop_s), {})[key] = drive.amplitude_v
-            else:
-                raise ValueError("矩形响应分解只支持静态或有限矩形脉冲")
-        return baseline, {edge: dict.fromkeys(baseline, 0.) | entries
-                          for edge, entries in sorted(windows.items())}
+
+Drive = Elementary | SumDrive | Segments
 

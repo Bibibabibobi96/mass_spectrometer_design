@@ -47,6 +47,18 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
     mother = source()
     tracks = simion.read_trajectories(tmp_path, mother)
+    from research.rf_drive_scan.run import _clock_error
+
+    def recorded(drive):
+        return replace(tracks, rf_voltage_v=tuple(drive.voltage_v(t.time_s) for t in tracks.tracks))
+
+    resolved = RFDrive(70., .25e6)
+    assert _clock_error(recorded(resolved), resolved, 1e-6) == 0.
+    with pytest.raises(ValueError, match="指定时钟"):
+        _clock_error(recorded(resolved), replace(resolved, polarity=-1), 1e-6)
+    zero_crossings = RFDrive(70., 1e6)
+    with pytest.raises(ValueError, match="正负峰值"):
+        _clock_error(recorded(zero_crossings), zero_crossings, 1e-9)
     other = replace(mother, particle_id=[2**53, 2**53 + 1])
     with pytest.raises(ValueError, match="槽位"):
         simion.read_trajectories(tmp_path, other)
@@ -208,6 +220,12 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     mother = source()
     settings = dict(seed_iob=seed, carrier_pa=carrier, source=mother, duration_s=1e-5,
                     max_step_s=2e-9, rf=rf)
+    from msdesign.fields.drive import Ramp, Sweep
+    from msdesign.adapters.simion.requests import flight_request
+    for changed in (replace(rf, frequency_hz=Sweep(0, 1, 4e6, 1e6)),
+                    rf.with_amplitude_v(Ramp(0, 1, 0, 70, "cubic"))):
+        with pytest.raises(ValueError, match="连续射频"):
+            flight_request(None, mother, executable=None, namespace="unavailable", rf=changed)
     stopped = dict(settings, rf=replace(rf, stop_s=5e-6))
     with pytest.raises(ValueError, match="连续射频"):
         simion.flight_key(sys.executable, identify=fingerprint, **stopped)
@@ -398,3 +416,27 @@ def test_native_callbacks_report_one_start_and_require_ordered_completion(tmp_pa
     assert observe(tmp_path, 0, action="fly") == Evidence(False, "fly", 1)
     log.write_bytes(b"\n".join(lines))
     assert observe(tmp_path, 0, action="fly") == Evidence(True, "fly", 1)
+
+
+def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
+    from msdesign.adapters.simion.voltages import voltage_settings
+    from msdesign.fields.drive import PulseDrive, StaticDrive
+    from msdesign.fields.wiring import Connection, DriveTable
+
+    mode, gate = ("A", "mode"), ("B", "gate")
+    x, y, z = ("A", "x"), ("A", "y"), ("B", "shield")
+    groups = {z: 2, y: 1, x: 3}
+    table = DriveTable({mode: RFDrive(70., 1e6, stop_s=2e-6), gate: PulseDrive(3., 1e-6, 2e-6)},
+                       {x: Connection(4, {gate: 1, mode: 1}), y: Connection(4, {mode: -1}), z: Connection(-5, {})})
+    plan = voltage_settings(table, groups, display_s=.25e-6)
+    assert plan.fast_adjust_v == pytest.approx({1: -66., 2: -5., 3: 74.})
+    assert plan.breaks_us == (1., 2.)
+    assert "adj_elect02" not in plan.program and "adj_elect03" in plan.program and "adj_elect01" in plan.program
+    assert "local ms_t = ion_time_of_flight*1e-6" in plan.program
+    assert "ion_time_step = math.min" in plan.program
+    assert f"adjustable {plan.inputs[mode]}_peak_v = 70" in plan.program
+    assert "ion_time_of_flight<2" in plan.program and "math.sin" in plan.program
+    with pytest.raises(ValueError):
+        voltage_settings(table, {y: 1, x: 2}, display_s=0.)
+    dc = DriveTable({z: StaticDrive(0)})
+    assert voltage_settings(dc, {z: 1}, display_s=0.).program == ""

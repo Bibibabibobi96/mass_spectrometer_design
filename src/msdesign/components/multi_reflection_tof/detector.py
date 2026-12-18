@@ -4,10 +4,30 @@ from math import isfinite
 
 import numpy as np
 
+from ...fields.timing import Action, Control, Timing, Trigger
 from ...geometry.placement import unit_vector
 from ...physics.quantities import real64
 from ...tracing.crossings import sampled_crossings
 from ...tracing.terminal import State, StopReason
+
+
+def return_control(observation, *, reference_id, plane, direction, crossing, through_s,
+                   channel, latency_s, delay_s):
+    """First causal decision at the nth directed return of the specified reference ion."""
+    until = real64(through_s)
+    latency, delay = Timing(delay_s=latency_s), Timing(delay_s=delay_s)
+    end = observation.end_for(reference_id)
+    if not end.complete or end.reason in (StopReason.UNKNOWN, StopReason.SOLVER_FAILURE):
+        raise ValueError("参考离子返回记录不完整")
+    selected = observation.select(plane=plane, direction=direction, crossing=crossing)
+    times = selected.time_s[selected.particle_id == reference_id]
+    if not len(times) or times[0] > until:
+        if end.stop_s is None or end.stop_s < until and end.reason in (StopReason.DURATION, StopReason.PLANE):
+            raise ValueError("记录未覆盖指定返回窗口")
+        return None
+    t = times[0]
+    command = latency.after(t)
+    return Control(Trigger("causal", t, command), (Action(channel, command, delay.after(command)),))
 
 
 @dataclass(frozen=True)

@@ -64,6 +64,18 @@ class PositionSnapshots:
         object.__setattr__(self, "position_m", immutable(p))
         object.__setattr__(self, "status", immutable(status))
 
+    def at_times(self, time_s):
+        """Reuse only exact candidate instants. Never interpolate a missing column."""
+        times = array64(time_s)
+        if times.ndim != 1 or not times.size or np.any(np.diff(times) <= 0):
+            raise ValueError("须指定严格递增的候选时刻")
+        if np.array_equal(times, self.time_s):
+            return self
+        rows = np.searchsorted(self.time_s, times)
+        if rows[-1] >= len(self.time_s) or not np.array_equal(self.time_s[rows], times):
+            raise ValueError("预飞采样未覆盖指定的完整候选时刻")
+        return PositionSnapshots(self.source, times, self.particle_ids, self.position_m[rows], self.ends)
+
     @classmethod
     def from_tracks(cls, source, tracks, time_s, *, max_gap_s=None):
         """Query only the requested instants. Never substitute a particle's last point."""

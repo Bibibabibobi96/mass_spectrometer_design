@@ -19,7 +19,7 @@ from msdesign.analysis.comparison import paired_arrivals
 from msdesign.analysis.population import moments
 from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
 from msdesign.compute.flight import prepare_basis, trace
-from msdesign.fields.drive import DriveTable, RFDrive
+from msdesign.fields.drive import RFDrive
 from msdesign.fields.response import GridDomain, ResponseBasis
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
@@ -47,32 +47,41 @@ def sample_axes(geometry, pitch_m, center_m):
     return xy, np.linspace(.0005, end, ceil((end-.0005)/(.5*pitch_m))+1)
 
 
-def _sampled_field(work, xy, z, drive):
+def _sampled_field(work, xy, z, drive, geometry=RODS):
     _, unit = read_field_samples(work, list(product(xy, xy, z)))
     unit = unit.reshape(len(xy), len(xy), len(z), 3)
-    mode = ("rf_quad", "balanced")
+    table = geometry.group_drives("rf_quad", drive)
+    mode, = table.channels
     domain = GridDomain("bore", (xy, xy, z), np.zeros_like(unit), {mode: unit})
-    return ResponseBasis((domain,)).driven_by(DriveTable({mode: drive}))
+    return ResponseBasis((domain,), table.wiring).driven_by(table)
 
 
-def _clock_error(tracks, drive):
-    errors = []
-    if tracks.rf_voltage_v is None:
+def _clock_error(tracks, drive, max_step_s):
+    if not tracks.tracks or tracks.rf_voltage_v is None:
         raise ValueError("缺少逐步 RF 电压记录")
+    tolerance = 3e-11
+    error, low, high = 0., np.inf, -np.inf
     for track, voltage in zip(tracks.tracks, tracks.rf_voltage_v, strict=True):
         expected = drive.voltage_v(track.time_s)
-        np.testing.assert_allclose(voltage, expected, atol=3e-11, rtol=0.)
-        errors.append(np.max(abs(voltage-expected)))
-    return float(max(errors))
+        error = max(error, np.max(abs(voltage-expected)))
+        low, high = min(low, voltage.min()), max(high, voltage.max())
+    if error > tolerance:
+        raise ValueError("实测 RF 与指定时钟或波形不符")
+    # A resolved peak must have a sample within half a maximum integration step.
+    peak = drive.amplitude_v*np.cos(pi*drive.frequency_hz*max_step_s)
+    if drive.amplitude_v and (max_step_s >= drive.period_s/2 or peak <= tolerance
+                              or min(high, -low) < peak-tolerance):
+        raise ValueError("RF 记录不足以核对正负峰值")
+    return float(error)
 
 
 def _check_case(work, source, selected, drive, *, tracks=None, geometry=RODS,
                 pitch_m=PITCH_M, center_m=CENTER_M, max_step_s=STEP_S, duration_s=DURATION_S):
     xy, z = sample_axes(geometry, pitch_m, center_m)
-    field = _sampled_field(work, xy, z, drive)
+    field = _sampled_field(work, xy, z, drive, geometry)
     tracks = tracks if tracks is not None else simion.read_trajectories(work, source)
     simion.require_tracks(work, source, tracks)
-    clock = _clock_error(tracks, drive)
+    clock = _clock_error(tracks, drive, max_step_s)
     peak = pi/2 if drive.waveform == "sine" else 0.
     peak_time = drive.time_zero_s + (peak-drive.phase_rad)/(2*pi*drive.frequency_hz)
     ideal = IdealQuadrupole(geometry.inscribed_radius_m, z[0], z[-1]).driven_by(drive)

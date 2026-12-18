@@ -248,8 +248,8 @@ def test_cutoff_and_clock():
         full = next(s for s in long.segments if (s.particle_id,s.start_s)==(segment.particle_id,segment.start_s))
         assert full.state(segment.end_s) == segment.state(segment.end_s)
     delay = 50e-6
-    shifted = replace(instrument, drives={name:replace(d,start_s=d.start_s+delay,stop_s=d.stop_s+delay)
-                                         for name,d in instrument.drives.items()})
+    shifted = coaxial_example(pulse_start_s=2e-6+delay, pulse_stop_s=12e-6+delay)
+    assert shifted.drives["exit_grid"] == instrument.drives["exit_grid"] == StaticDrive(0)
     delayed = replace(source,time_s=source.time_s+delay)
     copy = shifted.trace(delayed,tracer=trace_axial,stop_s=60e-6+delay)
     np.testing.assert_allclose(copy.observation.time_s-delay,long.observation.time_s,rtol=0,atol=1e-16)
@@ -400,3 +400,55 @@ def test_cutoff_agrees_across_techniques(tmp_path, duration_us, expected):
         missing = replace(selected, ends=(replace(selected.ends[0], complete=False),))
         with pytest.raises(ValueError, match="覆盖不足"):
             transmission(source, missing)
+
+
+def test_first_zone_selection_ignores_outside_particles_and_replays_original_births():
+    from msdesign.compute.replay import ReplayPass, ReplayBasis, replay
+    from msdesign.fields.timing import Action, Control
+    from msdesign.tracing.motion import PrefixCheck
+    from msdesign.tracing.snapshots import PositionSnapshots
+
+    instrument, source = demonstration()
+    oa = instrument.accelerator
+    # At t=3 the same two eligible particles are closer, but the third is very far away.
+    positions = np.zeros((2, 3, 3))
+    positions[:, :, 2] = .0025
+    positions[:, :, 0] = [[-.002, .002, .006], [-.001, .001, 1.]]
+    grid = PositionSnapshots(source, [2e-6, 3e-6], source.particle_id, positions)
+    assert oa.extraction_trigger(grid, window_s=(2e-6, 3e-6)).observed_s == 3e-6
+    positions[1, 2] = np.nan
+    with pytest.raises(ValueError, match="缺测"):
+        oa.extraction_trigger(replace(grid, position_m=positions), window_s=(2e-6, 3e-6))
+
+    basis = ReplayBasis("lab-v1", "coaxial-v1", "ideal-axial-v1", None)
+    times = (2e-6, 3e-6)
+    births = source.particle_id
+    keys = [(pid, 1.5e-6) for pid in births]
+
+    def trace(source, *, controls):
+        off = dict.fromkeys(oa.potentials_v, 0.)
+        drives = dict.fromkeys(off, StaticDrive(0))
+        if controls:
+            t = controls[0].actions[0].effective_s
+            drives = oa.pulse(off, start_s=t, stop_s=t+10e-6)
+        result = replace(instrument, drives=drives).trace(source, tracer=trace_axial, stop_s=60e-6)
+
+        def state(pid, t):
+            return next(s.state(t) for s in result.segments if s.particle_id == pid and s.start_s <= t <= s.end_s)
+
+        points = None
+        if not controls:
+            p = [[state(pid, t).position_m for pid in births] for t in times]
+            points = PositionSnapshots(source, times, births, p)
+        return ReplayPass(source, basis, controls, [(pid, state(pid, t)) for pid, t in keys], points, result.observation)
+
+    first = trace(source, controls=())
+    trigger = oa.extraction_trigger(first.snapshots, window_s=times)
+    t = trigger.observed_s
+    assert (t, trigger.available_s) == times and trigger.kind == "retrospective"
+    control = Control(trigger, (Action(("oa", "extract"), t, t),))
+    formal = replay(trace, first, control, basis=basis, check=PrefixCheck(source, keys, 0., 0.))
+    arrival = formal.observation.select(plane=("tof", "detector"), direction=-1)
+    assert set(arrival.particle_id) == set(births)
+    expected = instrument.trace(source, tracer=trace_axial, stop_s=60e-6).observation
+    np.testing.assert_array_equal(formal.observation.time_s, expected.time_s)

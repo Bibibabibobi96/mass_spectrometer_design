@@ -9,8 +9,8 @@ from msdesign.analysis.population import moments
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import Instrument, arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import Reflectron
-from msdesign.fields.drive import PulseDrive
 from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
+from msdesign.fields.drive import PulseDrive
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing import trace_axial
@@ -55,9 +55,8 @@ def historical():
                      shield_gap_m=t["shield_axial_gap"], detector_z_m=t["detector_z"],
                      detector_center_m=(c["detector_x"]*1e-3, 0.),
                      detector_radius_m=t["detector_radius"], detector_thickness_m=t["detector_thickness"])
-    return Instrument(oa, tof, name=HISTORICAL, drives={
-        name: PulseDrive(entry["on_voltage_v"]-entry["off_voltage_v"], start, end, entry["off_voltage_v"])
-        for name, entry in groups.items() if entry["kind"] == "pulse"})
+    off = {k: entry["off_voltage_v"] for k, entry in groups.items() if entry["kind"] == "pulse"}
+    return Instrument(oa, tof, name=HISTORICAL, drives=oa.pulse(off, start_s=start, stop_s=end))
 
 
 def demonstration(*, source=None, **parameters):
@@ -80,13 +79,15 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
              delta_z_m=1e-5, tracer=trace_axial, max_memory_bytes=None, **parameters):
     """Run the baseline once. Set delta_z_m=None to skip the four perturbed flights."""
     instrument, source = demonstration(**parameters)
+    pulse = instrument.drives["repeller"]
+    if type(pulse) is not PulseDrive or pulse.count != 1:
+        raise ValueError("按脉冲计时须指定唯一的引出脉冲")
     result = instrument.trace(source, tracer=tracer, stop_s=stop_s)
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
     totals = arrival_totals(source, arrival)
     if totals.parents.count != totals.events.count:
         raise ValueError("束斑与时间展宽须选定每粒子一次穿面")
     print(instrument.name)
-    pulse = instrument.drives["repeller"]
     birth_tof = arrival.tof_s()
     pulse_tof = arrival.time_s - pulse.start_s
     for pid, time, age, delay in zip(arrival.particle_id, arrival.time_s, birth_tof, pulse_tof, strict=True):
