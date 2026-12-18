@@ -1,4 +1,4 @@
-"""Oriented observation planes in local or experiment coordinates."""
+"""Oriented surfaces in local or experiment coordinates."""
 
 from dataclasses import dataclass, replace
 from math import atan2
@@ -84,6 +84,78 @@ class ObservationPlane:
         if self.radius_m is not None:
             return np.linalg.norm(np.cross(delta, self.normal), axis=-1) <= self.radius_m
         return np.ones(delta.shape[:-1], dtype=bool)
+
+
+@dataclass(frozen=True)
+class CylindricalSide:
+    """Finite lateral surface along the positive normal of a circular base."""
+
+    base: ObservationPlane
+    length_m: float
+
+    def __post_init__(self):
+        object.__setattr__(self, "length_m", real64(self.length_m))
+        if type(self.base) is not ObservationPlane or self.base.radius_m is None or self.length_m <= 0:
+            raise ValueError("圆柱侧面需要圆形底面和正长度")
+
+    @property
+    def key(self):
+        return self.base.key
+
+    def radial_m(self, positions):
+        delta = xyz(positions) - self.base.center_m
+        return delta - np.expand_dims(delta @ self.base.normal, -1) * self.base.normal
+
+    def signed_distance_m(self, positions):
+        return np.linalg.norm(self.radial_m(positions), axis=-1) - self.base.radius_m
+
+    def in_aperture(self, positions):
+        depth = self.base.signed_distance_m(positions)
+        return (depth >= 0.) & (depth <= self.length_m)
+
+
+Surface = ObservationPlane | CylindricalSide
+
+
+def normal_at(surface: Surface, point_m):
+    if isinstance(surface, ObservationPlane):
+        return np.asarray(surface.normal)
+    radial = surface.radial_m(point_m)
+    return radial / np.linalg.norm(radial)
+
+
+def inside_faces(faces, point, towards=None):
+    """Convex intersection. At a shared face use the side entered, without moving the point."""
+    for face in faces:
+        d = face.signed_distance_m(point)
+        if towards is not None and abs(d) <= 16*np.finfo(float).eps*np.linalg.norm(point):
+            speed = np.dot(towards, normal_at(face, point))
+            if speed > 0 or (speed == 0 and isinstance(face, CylindricalSide)):
+                return False
+        elif d > 0 or (d == 0 and isinstance(face, CylindricalSide)):
+            return False
+    return True
+
+
+def cylinder_faces(base, length_m):
+    side = CylindricalSide(base, length_m)
+    return (replace(base, name="z-", normal=np.negative(base.normal)),
+            replace(base, name="z+", center_m=base.center_m+length_m*np.asarray(base.normal)), side)
+
+
+def box_faces(axes_m, placement, instance):
+    """Outward finite faces of an installed rectangular grid."""
+    center = [(axis[0]+axis[-1])/2 for axis in axes_m]
+    widths = [(axis[-1]-axis[0])/2 for axis in axes_m]
+    for i, axis in enumerate(axes_m):
+        j, k = (i+1) % 3, (i+2) % 3
+        for side, sign in ((0, -1), (-1, 1)):
+            p = center.copy()
+            p[i] = axis[side]
+            face = ObservationPlane("xyz"[i]+("-" if sign < 0 else "+"), p,
+                                    normal=np.eye(3)[i]*sign, half_widths_m=(widths[j], widths[k]),
+                                    width_axis=np.eye(3)[j])
+            yield face.placed(placement, instance=instance)
 
 
 def check_connection(upstream, downstream, *, position_tolerance_m, angular_tolerance_rad,

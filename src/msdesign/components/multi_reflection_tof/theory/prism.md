@@ -4,6 +4,8 @@
 
 在正离子、90° 楔形硬边界及原论文的角度约定下，入射角 α、出射角 β、初始能量每电荷量 w₀ 给出偏压 v = w₀ cos(α+β) sin(β−α)。例如 4000 V、4° 到 1.8° 约为 −153 V。先把局部角度换到楔形参考系。此值只用于检查量级与极性。真实边缘、两次通过的不同位置及沿程时间需要轨迹对照，不能直接拿作 P2 的工作电压。
 
+硬边界近似中，镜背景场在棱镜内仍可有梯度。以实际斜边的法向和交点施加[理想电势阶跃](../../../physics/README.md#从电势到速度)，沿途仍积分镜背景。同一参考电势下只取穿越的常势区增量。禁止以质心代替边界，或把含镜场区整段拼成直线。当前公共追踪可处理平面阶跃，尚未验证真实棱镜边缘或曲线条带。[旧仓的含镜背景推导](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/multi_reflection_tof/docs/theory/injection_prism_source_and_calibration.md#L169)
+
 ## 从轨迹找正确事件
 
 [measure_prism_handoff](../prism.py) 需要完整、有序的中心轨迹。沿负 z 通过 P1 出口，进入负镜，再沿正 z 离开负镜，穿过指定孔径的 P2 入口。P1 的结果取这个入口状态。仅接触面后返回不能算通过。

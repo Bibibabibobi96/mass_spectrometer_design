@@ -75,5 +75,5 @@ class IdealQuadrupole:
         if self.inscribed_radius_m <= 0 or self.z_min_m >= self.z_max_m:
             raise ValueError("理想四极须有有限正孔径和非空轴向区间")
 
-    def driven_by(self, drive: RFDrive):
-        return MultipoleField(2, self.inscribed_radius_m, self.z_min_m, self.z_max_m, drive)
+    def driven_by(self, drive: RFDrive, *, instance="multipole"):
+        return MultipoleField(2, self.inscribed_radius_m, self.z_min_m, self.z_max_m, drive, instance)

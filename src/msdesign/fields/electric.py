@@ -1,38 +1,14 @@
 """Point samples and exact piecewise axial fields in SI units."""
 
 from dataclasses import dataclass
-from enum import StrEnum
-from functools import cached_property
+from functools import cached_property, partial
 
 import numpy as np
 
+from ..geometry.shapes import ObservationPlane
 from ..physics.quantities import array64, immutable, real64, vector
 from .drive import PulseDrive, StaticDrive, breaks_s
-
-
-class FieldStatus(StrEnum):
-    VALID = "valid"
-    OUTSIDE = "outside"
-    SOLID = "solid"
-    MISSING = "missing"
-
-
-@dataclass(frozen=True, eq=False)
-class FieldSample:
-    """A missing component is unknown. A known zero must have three explicit zeros."""
-
-    status: FieldStatus
-    electric_v_m: np.ndarray | None = None
-    magnetic_t: np.ndarray | None = None
-
-    def __post_init__(self):
-        known = self.electric_v_m is not None or self.magnetic_t is not None
-        if type(self.status) is not FieldStatus or known != (self.status is FieldStatus.VALID):
-            raise ValueError("有效场须有实测或计算分量，非有效状态不能携带场值")
-        for name in ("electric_v_m", "magnetic_t"):
-            value = getattr(self, name)
-            if value is not None:
-                object.__setattr__(self, name, immutable(np.asarray(vector(value, 3))))
+from .query import FieldSample, FieldStatus, Region
 
 
 @dataclass(frozen=True)
@@ -59,6 +35,18 @@ def _edges(values):
     return immutable(edges)
 
 
+def _axial_value(field, zone, position_m, time_s):
+    return FieldSample(FieldStatus.VALID, (0., 0., field.ez_at(zone, time_s)))
+
+
+def _regions(field):
+    e = field.edges_m
+    # Descending priority gives a stationary point on an interface to its right.
+    return tuple(Region((ObservationPlane(str(i), (0., 0., e[i]), "axial", normal=(0., 0., -1.)),
+                         ObservationPlane.axial(str(i+1), e[i+1], "axial")),
+                        partial(_axial_value, field, i)) for i in reversed(range(len(e)-1)))
+
+
 def _sample(field, position_m, time_s):
     _, _, z = vector(position_m, 3)
     t = real64(time_s)
@@ -66,7 +54,7 @@ def _sample(field, position_m, time_s):
     if not edges[0] <= z <= edges[-1]:
         return FieldSample(FieldStatus.OUTSIDE)
     zone = min(np.searchsorted(edges, z, side="right")-1, len(edges)-2)
-    return FieldSample(FieldStatus.VALID, (0., 0., field.ez_at(zone, t)))
+    return _axial_value(field, zone, position_m, t)
 
 
 @dataclass(frozen=True, eq=False)
@@ -75,6 +63,7 @@ class AxialField:
     ez_v_m: np.ndarray
     breaks_s = ()
     sample = _sample
+    regions = cached_property(_regions)
 
     def __post_init__(self):
         edges = _edges(self.edges_m)
@@ -106,6 +95,7 @@ class AxialVoltages:
     edges_m: np.ndarray
     drives: tuple[StaticDrive | PulseDrive, ...]
     sample = _sample
+    regions = cached_property(_regions)
 
     def __post_init__(self):
         edges = _edges(self.edges_m)

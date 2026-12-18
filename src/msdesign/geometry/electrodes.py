@@ -6,8 +6,8 @@ import numpy as np
 
 from ..physics.quantities import vector
 from .placement import Placement
-from .shapes import ObservationPlane
-from .solids import Solid, bounds_m, inside, require_solid
+from .shapes import ObservationPlane, box_faces, cylinder_faces
+from .solids import Box, Cylinder, Solid, bounds_m, inside, require_solid
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,18 @@ class Body:
 
     def contains(self, point_m):
         return bool(inside(self.shape, *self.placement.local_position(vector(point_m, 3))))
+
+    @property
+    def faces(self):
+        """Outward surfaces available for continuous intersection."""
+        shape = self.shape
+        if isinstance(shape, Box):
+            a, b = shape.width_m/2, shape.depth_m/2
+            return tuple(box_faces(((-a, a), (-b, b), (0., shape.length_m)), self.placement, self.name))
+        if isinstance(shape, Cylinder):
+            base = ObservationPlane.axial("radius", 0., radius_m=shape.radius_m)
+            return cylinder_faces(base.placed(self.placement, instance=self.name), shape.length_m)
+        raise ValueError(f"{type(shape).__name__} 尚不支持连续求交，不能仅按离散点排除穿透")
 
     def placed(self, parent):
         return replace(self, placement=parent.compose(self.placement))

@@ -9,11 +9,13 @@ from msdesign import particles, physics, tracing
 from msdesign.analysis.beam import transmission
 from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
 from msdesign.fields.drive import DriveTable, PulseDrive, RFDrive, StaticDrive, SumDrive
-from msdesign.fields.electric import FieldSample, FieldStatus, UniformField
+from msdesign.fields.electric import UniformField
+from msdesign.fields.query import FieldSample, FieldStatus, RegionalField
 from msdesign.fields.response import GridDomain, ResponseBasis
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.tracing.terminal import Loss, StopReason
+from msdesign.tracing.boundaries import Limit, PotentialStep, Wall
+from msdesign.tracing.terminal import BoundaryKind, Loss, StopReason
 
 
 def test_static_response_fixed_once_and_domains():
@@ -208,6 +210,243 @@ def test_rf_probe_translation_checks_coordinates_units_and_interpolation(tmp_pat
         _sampled_field(tmp_path, xy, z, drive)
 
 
+def _beam():
+    return particles.ParticleRelease(physics.ion(100, 1), [17], [1.], [0.],
+                                     [[0., 0., .001]], [[0., 0., 1000.]])
+
+
+def _uniform(ez=0.):
+    return UniformField(FieldSample(FieldStatus.VALID, [0., 0., ez]))
+
+
+def test_dense_turn_is_not_a_tangent_or_an_output_sample():
+    from msdesign.fields.electric import AxialField
+
+    src = _beam()
+    ez = -1e9/src.species.charge_to_mass_c_kg
+    monitor = ObservationPlane.axial("out", .001375)
+    turn = ObservationPlane.axial("turn", .0015)
+    options = dict(planes=(monitor, turn), duration_s=2e-6)
+    exact = tracing.trace_axial(src, AxialField([0., .003], [ez]), **options).observation
+
+    class Independent:
+        breaks_s = ()
+
+        def sample(self, position_m, time_s):
+            return FieldSample(FieldStatus.VALID, (0., 0., ez))
+
+    for step in (2e-6, 1e-6, .05e-6):
+        result = tracing.trace_field(src, Independent(), max_step_s=step, **options)
+        obs = result.observation
+        assert obs.direction.tolist() == [1, -1]
+        assert obs.plane_index.tolist() == [0, 0]
+        np.testing.assert_allclose(obs.time_s, exact.time_s, atol=1e-17, rtol=0.)
+    stopped = tracing.trace_field(src, Independent(), max_step_s=2e-6, **options,
+                                  stop_on=(monitor, 1), sample_times_s={17: [1e-6]})
+    assert stopped.observation.direction.tolist() == [1]
+    assert stopped.tracks[0].time_s == pytest.approx([0., .5e-6], abs=1e-17)
+
+
+def test_grid_trial_is_rejected_before_committing_any_crossings():
+    from msdesign.tracing.solvers.field import FieldUnavailable
+
+    grid = GridDomain("bore", ([-.004, .004],)*2+([0., .01],), np.zeros((2, 2, 2, 3)), {})
+    field = ResponseBasis((grid,)).at_voltages({})
+    monitor = ObservationPlane.axial("exit", .0099)
+    for step in (2e-6, .4e-6, .05e-6):
+        result = tracing.trace_field(_beam(), field, planes=(monitor,), stop_on=(monitor, 1),
+                                     max_step_s=step, duration_s=12e-6)
+        assert result.observation.time_s == pytest.approx([8.9e-6], abs=1e-17)
+        assert result.observation.ends[0].reason is StopReason.PLANE
+    edge = ObservationPlane.axial("edge", .01)
+    opts = dict(planes=(edge,), max_step_s=2e-6, duration_s=12e-6)
+    with pytest.raises(FieldUnavailable) as failure:
+        tracing.trace_field(_beam(), field, **opts)
+    assert failure.value.status is FieldStatus.OUTSIDE and failure.value.particle_id == 17
+    assert failure.value.last.position_m[2] == pytest.approx(.01, abs=1e-15)
+    end = tracing.trace_field(_beam(), field, **opts, boundaries=(Limit(edge),)).observation
+    assert end.time_s == pytest.approx([9e-6], abs=1e-17)
+    assert end.ends[0].boundary.target == edge.key and end.ends[0].loss is None
+
+
+def test_joint_endpoints_and_thin_region_reentry():
+    a, b = ("first", "x"), ("next", "x")
+    zero = np.zeros((2, 2, 2, 3))
+    axes = ([-.004, .004],)*2+([.00199, .00201],)
+    data = dict(baseline_v={a: 5., b: -1.}, endpoints_v={a: {a: 6., b: -1.}, b: {a: 5., b: -2.}},
+                baseline_v_m=zero+[0, 0, 10], endpoints_v_m={a: zero+[0, 0, 12], b: zero+[0, 0, 13]})
+    grid = GridDomain.from_endpoints("local", axes, **data)
+    field = ResponseBasis((grid,)).at_voltages({b: -2., a: 6.})
+    assert field.sample([0., 0., .002], 0.).electric_v_m.tolist() == [0., 0., 15.]
+    with pytest.raises(ValueError, match="wrong electrode"):
+        GridDomain.from_endpoints("local", axes, **(data | {"endpoints_v": {a: data["endpoints_v"][b],
+                                                                          b: data["endpoints_v"][a]}}))
+    src = _beam()
+    local = replace(grid, fixed_v_m=zero+[0., 0., 1e9/src.species.charge_to_mass_c_kg])
+    mirror = Wall(ObservationPlane.axial("wall", .003), BoundaryKind.WALL, "reflect")
+    combined = RegionalField((ResponseBasis((local,)).at_voltages(data["baseline_v"]), _uniform()))
+    for step in (4e-6, .1e-6):
+        obs = tracing.trace_field(src, combined, planes=(mirror.surface,), boundaries=(mirror,),
+                                  duration_s=4e-6, max_step_s=step).observation
+        assert obs.velocity_m_s[0, 2] == pytest.approx(sqrt(1000**2 + 2e9*20e-6), abs=1e-8)
+        assert obs.ends[0].last.velocity_m_s[2] == pytest.approx(-1000., abs=1e-8)
+    c, s = np.cos(np.pi/6), np.sin(np.pi/6)
+    pose = Placement([[c,0,s], [0,1,0], [-s,0,c]], [.0034, -.002, -.00165])
+    rotated = ResponseBasis((replace(local, placement=pose),)).at_voltages(data["baseline_v"])
+    beam = replace(src, position_m=pose.position(src.position_m), velocity_m_s=pose.vector(src.velocity_m_s))
+    result = tracing.trace_field(beam, RegionalField((rotated, _uniform())), duration_s=4e-6, max_step_s=4e-6)
+    v = pose.vector((0., 0., sqrt(1000**2 + 2e9*20e-6)))
+    assert result.observation.ends[0].last.velocity_m_s == pytest.approx(v, abs=1e-8)
+
+
+def test_simultaneous_observation_and_wall_replaces_later_motion():
+    probe, wall, late = (ObservationPlane.axial(name, z) for name, z in
+                         (("probe", .002), ("hit", .003), ("late", .004)))
+    bounce = Wall(wall, BoundaryKind.ELECTRODE, "reflect")
+    contact = replace(bounce, action="absorb")
+    opts = dict(planes=(probe, wall, late), max_step_s=4e-6)
+    for deadline in (2e-6, 4e-6):
+        obs = tracing.trace_field(_beam(), _uniform(), duration_s=deadline, stop_on=(wall, 1),
+                                  boundaries=(contact,), **opts).observation
+        assert obs.plane_index.tolist() == [0, 1]
+        end = obs.ends[0]
+        assert end.loss is Loss.ABSORBED and end.boundary.target == wall.key
+        assert end.boundary.time_s == end.stop_s == obs.time_s[-1]
+    for pair in ((contact, bounce), (bounce, contact)):
+        with pytest.raises(ValueError, match="冲突"):
+            tracing.trace_field(_beam(), _uniform(), duration_s=4e-6, boundaries=pair, **opts)
+    jump = PotentialStep(probe, .1)
+    result = tracing.trace_field(_beam(), _uniform(), duration_s=4e-6, boundaries=(bounce, jump),
+                                 sample_times_s={17: []}, **opts)
+    obs, track = result.observation, result.tracks[0]
+    assert obs.plane_index.tolist() == [0, 1, 0] and obs.direction.tolist() == [1, 1, -1]
+    assert obs.ends[0].boundary.reflected and obs.ends[0].last.velocity_m_s[2] == pytest.approx(-1000.)
+    speed = sqrt(1e6 - .2*_beam().species.charge_to_mass_c_kg)
+    assert track.velocity_m_s[:, 2] == pytest.approx([1000., 1000., speed, speed, -speed, -speed, -1000., -1000.])
+    with pytest.raises(ValueError, match="动能不足"):
+        tracing.trace_field(_beam(), _uniform(), duration_s=4e-6,
+                            boundaries=(PotentialStep(probe, 2.),), **opts)
+
+
+def test_tilted_jump_keeps_tangential_motion_and_electromagnetic_balance():
+    src = _beam()
+    normal = np.array([.6, 0., .8])
+    face = ObservationPlane("prism", [0., 0., .002], "first", normal=normal)
+    step = PotentialStep(face, .1)
+    qm = src.species.charge_to_mass_c_kg
+    opts = dict(planes=(face,), stop_on=(face, 1), max_step_s=3e-6, duration_s=3e-6)
+    result = tracing.trace_field(src, _uniform(-100.), boundaries=(step,), **opts)
+    before = result.observation.velocity_m_s[0]
+    after = np.array(result.observation.ends[0].last.velocity_m_s)
+    assert before[2] == pytest.approx(sqrt(1e6-2*qm*.1))
+    assert np.cross(after-before, normal) == pytest.approx([0.]*3, abs=1e-10)
+    assert np.dot(after, after) == pytest.approx(np.dot(before, before)-2*qm*.1)
+    e = UniformField(FieldSample(FieldStatus.VALID, [0., -1000., 0.]))
+    b = UniformField(FieldSample(FieldStatus.VALID, magnetic_t=[1., 0., 0.]))
+    straight = tracing.trace_field(src, e, magnetic_field=b, **opts).observation
+    assert straight.time_s == pytest.approx([1e-6], abs=1e-16)
+    np.testing.assert_array_equal(straight.velocity_m_s, src.velocity_m_s)
+
+
+def test_multiple_axial_regions_and_signed_return_agree_with_closed_form():
+    from msdesign.fields.electric import AxialField
+
+    src = _beam()
+    field = AxialField([0., .002, .003, .005], [0., 100., -1000.])
+    planes = tuple(ObservationPlane.axial(str(i), z) for i, z in enumerate([.002, .003, .0033]))
+    options = dict(planes=planes, stop_on=(planes[0], -1), duration_s=6e-6)
+    exact = tracing.trace_axial(src, field, **options).observation
+    for result in (tracing.trace_axial_reference(src, field, **options),
+                   tracing.trace_field(src, field, max_step_s=6e-6, **options)):
+        obs = result.observation
+        assert obs.direction.tolist() == [1, 1, 1, -1, -1, -1]
+        assert obs.plane_index.tolist() == exact.plane_index.tolist()
+        np.testing.assert_allclose(obs.time_s, exact.time_s, atol=1e-16, rtol=0.)
+        np.testing.assert_allclose(obs.velocity_m_s, exact.velocity_m_s, atol=1e-7, rtol=0.)
+        assert obs.ends[0].reason is StopReason.PLANE
+
+
+def test_hidden_invalid_stencils_and_masked_solids_are_not_impacts():
+    from msdesign.geometry.electrodes import Body
+    from msdesign.geometry.solids import Box, Cylinder
+    from msdesign.tracing.solvers.field import FieldUnavailable
+
+    axes = ([-.004, .004],)*2+([0., .00214999, .00215, .00215001, .01],)
+    zero = np.zeros((2, 2, 5, 3))
+    missing = zero.copy()
+    missing[:, :, 2] = np.nan
+    slab = GridDomain("local", axes, missing, {})
+    opts = dict(max_step_s=4e-6, duration_s=4e-6)
+
+    def installed(grid):
+        return RegionalField((ResponseBasis((grid,)).at_voltages({}), _uniform()))
+
+    with pytest.raises(FieldUnavailable) as failure:
+        tracing.trace_field(_beam(), installed(slab), **opts)
+    assert failure.value.status is FieldStatus.MISSING
+    assert failure.value.last.position_m[2] == pytest.approx(.00214999, abs=1e-16)
+    front = ObservationPlane.axial("guard", .00215, "guide")
+    for shape in (Box(.001, .001, 1e-8), Cylinder(.001, 1e-8)):
+        mask = Body("guard", shape, Placement(translation_m=front.center_m))
+        field = installed(replace(slab, fixed_v_m=zero, solids=(mask,)))
+        with pytest.raises(FieldUnavailable) as failure:
+            tracing.trace_field(_beam(), field, **opts)
+        assert failure.value.status is FieldStatus.SOLID
+        wall = Wall(front, BoundaryKind.ELECTRODE, "stop")
+        obs = tracing.trace_field(_beam(), field, boundaries=(wall,), **opts).observation
+        assert obs.ends[0].boundary.target == front.key and obs.ends[0].loss is None
+
+
+def test_temporary_radial_exit_and_aperture_plate_are_separate_conditions():
+    from msdesign.geometry.shapes import CylindricalSide
+
+    disk = ObservationPlane("hole", (0., 0., 0.), radius_m=.000375)
+    side = CylindricalSide(disk, .004)
+    src = replace(_beam(), velocity_m_s=[[1000., 0., 1000.]])
+    field = UniformField(FieldSample(FieldStatus.VALID, [-1e9/src.species.charge_to_mass_c_kg, 0., 0.]))
+    opts = dict(duration_s=2e-6, max_step_s=2e-6)
+    result = tracing.trace_field(src, field, boundaries=(Limit(side, StopReason.APERTURE),), **opts)
+    end = result.observation.ends[0]
+    assert end.stop_s == pytest.approx(.5e-6, abs=1e-17)
+    assert end.reason is StopReason.APERTURE and end.loss is None and end.boundary is None
+    opening = replace(disk, center_m=(0., 0., .002))
+    plate = Wall(opening, BoundaryKind.ELECTRODE, "absorb", outside_aperture=True)
+    for beam, count, reason in ((src, 0, StopReason.CONTACT), (_beam(), 1, StopReason.DURATION)):
+        obs = tracing.trace_field(beam, _uniform(), planes=(opening,), boundaries=(plate,), **opts).observation
+        assert len(obs.time_s) == count and obs.ends[0].reason is reason
+
+
+def test_standing_on_an_interface_and_unresolved_events():
+    from msdesign.fields.electric import AxialField
+
+    src = replace(_beam(), velocity_m_s=[[0., 0., 0.]])
+    f = AxialField([0., .001, .005], [-200., -50.])
+    opts = dict(duration_s=1e-6, max_step_s=1e-6)
+    exact = tracing.trace_axial(src, f, duration_s=1e-6).observation.ends[0].last
+    y = tracing.trace_field(src, f, **opts).observation.ends[0].last
+    assert y.velocity_m_s == pytest.approx(exact.velocity_m_s, abs=1e-9)
+    with pytest.raises(ValueError, match="方向不一致"):
+        tracing.trace_field(src, replace(f, ez_v_m=[100., -50.]), **opts)
+    faces = (ObservationPlane.axial("a", .0015), ObservationPlane.axial("b", .00150001))
+    with pytest.raises(ArithmeticError, match="先后"):
+        tracing.trace_field(_beam(), _uniform(), planes=faces, event_resolution_s=2e-11, **opts)
+
+
+@pytest.mark.parametrize("order", (2, 3, 4))
+def test_pulsed_multipoles_do_not_own_domain_exit_or_observation(order):
+    from msdesign.fields.multipole import MultipoleField
+
+    field = MultipoleField(order, .004, 0., .003, RFDrive(60., 1e6, stop_s=.77e-6), "guide")
+    src = replace(_beam(), position_m=[[.00015, .0002, .001]])
+    entrance, exit_face, _ = field.faces
+    result = tracing.trace_field(src, field, planes=(entrance, exit_face), boundaries=(Limit(exit_face),),
+                                 max_step_s=.2e-6, duration_s=3e-6, sample_times_s={17: [.77e-6]})
+    obs = result.observation
+    assert obs.time_s == pytest.approx([2e-6], abs=1e-17)
+    assert obs.ends[0].boundary.target == ("guide", "z+")
+    assert result.tracks[0].velocity_m_s[1] == pytest.approx(obs.velocity_m_s[0], abs=1e-9)
+
+
 def test_missed_observation_aperture_is_not_a_physical_loss():
     from msdesign.analysis.beam import final_transmission
     from msdesign.particles import ParticleRelease
@@ -216,6 +455,7 @@ def test_missed_observation_aperture_is_not_a_physical_loss():
     field = IdealQuadrupole(.004, 0., .01).driven_by(RFDrive(0., 1e6))
     plane = ObservationPlane.axial("monitor", .006, radius_m=.001)
     trace = tracing.trace_field(source, field, planes=(plane,), stop_on=(plane.key, 1),
+                                boundaries=(Limit(field.faces[1]),),
                                 max_step_s=field.drive.period_s/32, duration_s=10e-6)
     obs = trace.observation.select(plane=plane, direction=1)
     assert transmission(source, obs) == 0.
@@ -261,12 +501,12 @@ def test_magnetic_rotation_crosses_oriented_plane_again_with_original_id():
     omega = src.species.charge_to_mass_c_kg
     period = 2*pi/omega
     options = dict(max_step_s=period/24, planes=(plane,), stop_on=(plane, -1, 2), duration_s=2*period)
-    with pytest.raises(ValueError, match="磁场"):
-        tracing.trace_field(src, field, **options)
-    with pytest.raises(ValueError, match="零电场"):
-        tracing.trace_field(src, UniformField(FieldSample(FieldStatus.VALID, magnetic_t=[0.,0.,1.])),
-                            magnetic=True, **options)
-    result = tracing.trace_field(src, field, magnetic=True, **options)
+    magnet = UniformField(FieldSample(FieldStatus.VALID, magnetic_t=[0.,0.,1.]))
+    with pytest.raises(ValueError, match="电场"):
+        tracing.trace_field(src, magnet, **options)
+    result = tracing.trace_field(src, magnetic_field=magnet, **options)
+    both = tracing.trace_field(src, field, magnetic_field=field, **options)
+    assert result.observation.ends == both.observation.ends
     obs = result.observation
     assert obs.direction.tolist() == [-1, 1, -1]
     assert obs.crossing.tolist() == [1, 1, 2]
@@ -354,7 +594,8 @@ def test_ideal_rf_with_independent_rk45(amplitude, phase):
     ref_x, ref_vx, ref_y, ref_vy = reference.y[:, -1]
     def integrate(steps):
         flight = tracing.trace_field(release, field, planes=(plane,), stop_on=(plane.key, 1),
-                                     duration_s=8e-6, max_step_s=wave.period_s/steps, aperture_loss=True)
+                                     duration_s=8e-6, max_step_s=wave.period_s/steps,
+                                     boundaries=(Limit(field.faces[2], StopReason.APERTURE, Loss.APERTURE),))
         assert flight.tracks is None
         return flight.observation.select(plane=plane, direction=1)
 

@@ -1,20 +1,22 @@
-"""Vacuum reference in the experiment frame. No native files or instrument definitions."""
+"""Nonrelativistic motion in prescribed fields, in the experiment frame."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import groupby
 
 import numpy as np
 from scipy.integrate import DOP853
-from scipy.optimize import brentq
 
-from ...fields.electric import UniformField
-from ...fields.multipole import MultipoleField
-from ...fields.response import SampledField
-from ...physics.quantities import array64, boolean, real64
+from ...fields.query import Field, FieldStatus, local_branch, regions_of
+from ...geometry.shapes import ObservationPlane, normal_at
+from ...physics.interfaces import potential_step, specular
+from ...physics.quantities import array64, real64
+from ..boundaries import Limit, PotentialStep, Wall
 from ..motion import SampledTrack
 from ..observations import Observation
+from ..terminal import Attribution, BoundaryEvent, BoundaryKind, Loss, State, StopReason
+from .intersections import intersections
 from .propagation import Crossings, cutoffs
-from ..terminal import Attribution, BoundaryEvent, BoundaryKind, Loss, StopReason
 
 
 @dataclass(frozen=True)
@@ -24,128 +26,244 @@ class FieldTrace:
     max_step_s: float
 
 
-def _force(field, magnetic):
-    if type(field) is MultipoleField:
-        if magnetic:
-            raise ValueError("多极电场没有指定磁场")
-        # Analytic continuation is valid for trial steps when locating the bore.
-        return lambda p, v, t: field.electric_v_m(p, t)
-    if type(field) not in (SampledField, UniformField):
-        raise ValueError("三维参考须使用匀强场、采样场或理想多极场")
-    if type(field) is UniformField and field.value.electric_v_m is None:
-        raise ValueError("须显式给定电场，纯磁场题请指定零电场")
-    if magnetic and (type(field) is not UniformField or field.value.magnetic_t is None):
-        raise ValueError("磁力积分需要显式磁场")
-    if type(field) is UniformField and field.value.magnetic_t is not None and not magnetic:
-        raise ValueError("已给定磁场，须显式启用磁力")
+class FieldUnavailable(ValueError):
+    """No conclusion about contact or loss follows from missing field coverage."""
 
-    def evaluate(p, v, t):
-        sample = field.sample(p, t)
-        electric = sample.electric_v_m
-        if electric is None:
-            raise ValueError(f"积分所需电场不可用 {sample.status}，t={t} s，位置 {p} m")
-        return electric + np.cross(v, sample.magnetic_t) if magnetic else electric
-
-    return evaluate
+    def __init__(self, pid, last, status, component):
+        self.particle_id, self.last, self.status, self.component = pid, last, status, component
+        super().__init__(f"粒子 {pid} 所需{component}不可用 {status}，最后可信状态 {last}")
 
 
-def _crossings(planes, dense, lo, hi, left, right):
-    """Directed roots on one accepted step, open on the left and closed on the right."""
-    for i, plane in enumerate(planes):
-        n = np.asarray(plane.normal)
-        a = (left[:3]-plane.center_m) @ n
-        b = (right[:3]-plane.center_m) @ n
-        if a == 0 or (b != 0 and np.signbit(a) == np.signbit(b)):
+class _TrialFailed(Exception):
+    pass
+
+
+def _branches(fields, y, t, qm):
+    """Choose one-sided force laws. No displacement or reset of the experiment clock."""
+    p, v = y[:3], y[3:]
+
+    def choose(towards):
+        interfaces, cuts, samples = [], [], []
+        for regions, component in zip(fields, ("电场", "磁场"), strict=True):
+            if not regions:
+                samples.append(None)
+                continue
+            branch = local_branch(regions, p, towards)
+            if isinstance(branch, FieldStatus):
+                raise _TrialFailed(branch, component)
+            sample, faces, partitions = branch
+            interfaces.extend(faces)
+            cuts.extend(partitions)
+            samples.append(sample)
+        return samples, tuple(dict.fromkeys(interfaces)), tuple(dict.fromkeys(cuts))
+
+    initial = choose(v)
+    for face in initial[1]:
+        if not isinstance(face, ObservationPlane) or v @ face.normal or face.signed_distance_m(p):
             continue
-        dt = hi if b == 0 else brentq(lambda t: (dense(t)[:3]-plane.center_m) @ n, lo, hi, xtol=1e-30)
-        y = right if dt == hi else dense(dt)
-        if a*(y[3:] @ n) < 0:
-            yield dt, i, y[:3]-((y[:3]-plane.center_m) @ n)*n, y[3:]
+        if not face.in_aperture(p):
+            continue
+        n = np.asarray(face.normal)
+        a = qm*_force(*initial[0], p, v, t) @ n
+        for direction in (n, -n):
+            try:
+                other = choose(direction)
+            except _TrialFailed:
+                continue
+            if np.sign(qm*_force(*other[0], p, v, t) @ n) != np.sign(a):
+                raise ValueError("场区交界处法向静止，两侧受力方向不一致")
+        if a:
+            return choose(n if a > 0 else -n)
+    return initial
 
 
-def _bore_exit(bore, state, birth):
-    """The ideal multipole has no longitudinal force, even during switching."""
-    z, vz = state[2], state[5]
-    clearance = bore.clearance_m(state[:3])
-    if not bore.z_min_m <= z <= bore.z_max_m or clearance < 0:
-        raise ValueError("出生位置在多极场有效域之外")
-    if clearance == 0:
-        return birth, StopReason.APERTURE, None
-    if not vz:
-        return np.inf, None, None
-    target = bore.z_max_m if vz > 0 else bore.z_min_m
-    exit_s = birth + (target-z)/vz
-    if target != z and exit_s <= birth:
-        raise ArithmeticError("实验时钟分辨率不足以区分出生与离域")
-    return exit_s, StopReason.DOMAIN_EXIT, target
+def _force(electric, magnetic, p, v, t):
+    e = electric(p, t) if electric is not None else None
+    if e is not None and e.electric_v_m is None:
+        raise _TrialFailed(FieldStatus.MISSING if e.status is FieldStatus.VALID else e.status, "电场")
+    if magnetic is None:
+        return e.electric_v_m
+    b = e if magnetic is electric else magnetic(p, t)
+    if b.magnetic_t is None:
+        raise _TrialFailed(FieldStatus.MISSING if b.status is FieldStatus.VALID else b.status, "磁场")
+    vxB = np.cross(v, b.magnetic_t)
+    return vxB if e is None else e.electric_v_m + vxB
 
 
-def _advance(pid, state, birth, limit, breaks, force, qm, max_step, bore, events, times, samples):
-    reason, z_end = StopReason.DURATION, None
-    if bore is not None:
-        exit_s, action, z = _bore_exit(bore, state, birth)
-        if exit_s <= limit:
-            limit, reason, z_end = exit_s, action, z
+def _event(pid, events, start, hits, interfaces, boundaries, resolution, previous):
+    """Keep simultaneous incident observations. Never inspect a superseded continuation."""
+    def time(hit):
+        return hit[0]
 
-    start = birth
-    switches = [b for b in breaks if birth < b < limit]
-    for end in [*switches, limit]:
-        if start == end:
+    pending = None
+    for dt, simultaneous in groupby(sorted(hits, key=time), key=time):
+        group = {face: (state, outward) for _, face, state, outward in simultaneous}
+        inside = {face for face, (state, _) in group.items() if face.in_aperture(state[:3])}
+        change = not inside.isdisjoint(interfaces)
+        actions, limits = [], []
+        for rule in boundaries:
+            if rule.surface not in group:
+                continue
+            _, outward = group[rule.surface]
+            applies = rule.surface in inside
+            if isinstance(rule, Wall) and rule.outside_aperture:
+                applies = not applies
+            if not applies:
+                continue
+            if isinstance(rule, Limit):
+                if outward:
+                    limits.append(rule)
+            else:
+                actions.append(rule)
+        candidates = [(dt, k, group[f][0][:3], group[f][0][3:]) for k, f in enumerate(events.planes)
+                      if f in inside]
+        if not (actions or limits or change or candidates):
+            continue
+        if previous is not None and start+dt-previous <= max(resolution, 4*abs(np.spacing(previous))):
+            raise ArithmeticError("相邻事件先后无法分辨，请细化精度")
+        if pending:
             break
-        # Both RK endpoint stages must use the left limit at a switch. The next
-        # interval starts at the same time and position with the new drive.
-        last = np.nextafter(end, start) if end in breaks else end
+        previous = start+dt
+        if len(actions) > 1 or len(limits) > 1:
+            raise ValueError("同刻边界作用冲突，须明确物理模型")
+        stop = events.record(pid, start, candidates) is not None
+        if actions or limits or change or stop:
+            action = actions[0] if actions else None
+            bound = limits[0] if limits else None
+            face = (action or bound).surface if action or bound else next(f for f in group if f in inside)
+            pending = dt, group[face][0], action, bound, stop
+    return pending, previous
 
-        def derivative(dt, y):
-            return (*y[3:], *(qm * force(y[:3], y[3:], min(start+dt, last))))
 
-        solver = DOP853(derivative, 0., state, end-start, first_step=min(max_step, end-start),
-                        max_step=max_step, rtol=2e-11, atol=(1e-14,)*3+(1e-9,)*3)
-        while solver.status == "running":
-            previous = state
+def _shorter_step(h, surfaces, state):
+    # A straight-line estimate only chooses a trial size. The integrator must
+    # still accept the whole step and the actual trajectory must meet the face.
+    times = []
+    for face in surfaces:
+        if isinstance(face, ObservationPlane):
+            vn = state[3:] @ face.normal
+            distance = face.signed_distance_m(state[:3])
+            if vn and abs(distance) > 16*np.finfo(float).eps*np.linalg.norm(state[:3]):
+                dt = -distance/vn
+                if 0 < dt < h:
+                    times.append(dt)
+    return min(times)*(1-8*np.finfo(float).eps) if times else h/2
+
+
+def _steps(pid, derivative, start, end, state, surfaces, cuts, max_step, precision, sample):
+    """Yield only complete accepted segments, including all requested dense stages."""
+    rtol, atol, _ = precision
+    lo, span = 0., end-start
+    solver = None
+    h, retries = min(max_step, span), 0
+    while lo < span:
+        try:
+            if solver is None:
+                solver = DOP853(derivative, lo, state, span, first_step=h, max_step=max_step,
+                                rtol=rtol, atol=atol)
+            h = min(span-lo, solver.step_size or h, max_step)
             error = solver.step()
             if solver.status == "failed":
-                raise ArithmeticError(f"粒子 {pid} 数值追踪失败 {error}")
-            lo, dt, state = solver.t_old, solver.t, solver.y
-            aperture = bore is not None and bore.clearance_m(state[:3]) <= 0
-            dense = solver.dense_output() if aperture or events.planes or times is not None else None
-            if aperture:
-                dt = brentq(lambda t: bore.clearance_m(dense(t)[:3]), lo, dt, xtol=1e-30)
-                state = dense(dt)
-            elif z_end is not None and end == limit and solver.status == "finished":
-                state = state.copy()
-                state[2] = z_end
-            candidates = _crossings(events.planes, dense, lo, dt, previous, state)
-            arrival = events.record(pid, start, candidates)
-            if arrival is not None and (not aperture or arrival[0] < dt):
-                dt, p, v = arrival
-                state = np.concatenate((p, v))
-                aperture = False
-            t = end if dt == end-start else start+dt
-            # A final fractional remainder can share the previous absolute
-            # timestamp. Internal elapsed time must still advance.
-            if dt <= lo or (t <= start+lo and (t != end or aperture or arrival is not None)):
-                raise ArithmeticError("实验时钟分辨率不足以区分积分步")
-            if times is not None:
-                a, b = np.searchsorted(times, (start+lo, t), side="right")
-                if b > a:
-                    samples.append((times[a:b], dense(times[a:b]-start).T))
-            if aperture or arrival is not None:
-                return t, state, StopReason.APERTURE if aperture else StopReason.PLANE
-        start = end
-    return limit, state, reason
+                last = State(start+lo, state[:3], state[3:])
+                raise ArithmeticError(f"粒子 {pid} 数值追踪失败 {error}，最后可信状态 {last}")
+            dense = solver.dense_output() if surfaces or sample else None
+            hits = list(intersections(surfaces, dense, lo, solver.t))
+            if cuts and hits:
+                # The first interval has one stencil validity pattern. No accepted
+                # continuation may skip a thin patch of missing measurements.
+                mid = (lo + min(hit[0] for hit in hits))/2
+                derivative(mid, dense(mid))
+        except _TrialFailed as error:
+            retries += 1
+            h = _shorter_step(h, surfaces, state) if retries == 1 else h/2
+            if solver is None or retries > 48 or start+(lo+h) <= start+lo:
+                raise FieldUnavailable(pid, State(start+lo, state[:3], state[3:]), *error.args) from None
+            solver = None
+            continue
+        yield lo, solver.t, solver.y, dense, hits
+        lo, state, retries = solver.t, solver.y, 0
 
 
-def trace_field(source, field, *, max_step_s, planes=(), stop_s=None, duration_s=None, stop_on=None,
-                aperture_loss=False, magnetic=False, sample_times_s=None):
-    """Integrate one release. Optional samples are absolute times keyed by particle ID."""
-    max_step = real64(max_step_s)
-    if max_step <= 0:
-        raise ValueError("积分最大步长须为正")
-    force = _force(field, boolean(magnetic))
-    bore = field if type(field) is MultipoleField else None
-    if boolean(aperture_loss) and bore is None:
-        raise ValueError("只有显式多极孔径能指定孔径损失")
+def _advance(pid, state, birth, limit, breaks, fields, qm, max_step, precision, events, boundaries,
+             times, samples):
+    boundary = previous = None
+    start = birth
+    for end in [*(t for t in breaks if birth < t < limit), limit]:
+        while start < end:
+            try:
+                (electric, magnetic), interfaces, cuts = _branches(fields, state, start, qm)
+            except _TrialFailed as error:
+                raise FieldUnavailable(pid, State(start, state[:3], state[3:]), *error.args) from None
+            interfaces += cuts
+            surfaces = tuple(dict.fromkeys((*interfaces, *events.planes, *(b.surface for b in boundaries))))
+            last = np.nextafter(end, start) if end in breaks else end
+
+            def derivative(dt, y):
+                force = _force(electric, magnetic, y[:3], y[3:], min(start+dt, last))
+                return (*y[3:], *(qm*force))
+
+            for lo, hi, y, dense, hits in _steps(pid, derivative, start, end, state, surfaces, cuts,
+                                                max_step, precision, times is not None):
+                hit, previous = _event(pid, events, start, hits, interfaces, boundaries, precision[2], previous)
+                dt, state, rule, bound, stop = hit or (hi, y, None, None, False)
+                t = end if dt == end-start else start+dt
+                if dt <= lo or (t <= start+lo and (t != end or hit)):
+                    raise ArithmeticError("实验时钟分辨率不足以区分积分步")
+                if times is not None:
+                    a, b = np.searchsorted(times, (start+lo, t), side="right")
+                    if b > a:
+                        samples.extend(zip(times[a:b], dense(times[a:b]-start).T, strict=True))
+                if hit is None:
+                    continue
+                if isinstance(rule, Wall):
+                    reflected = rule.action == "reflect"
+                    boundary = BoundaryEvent(t, rule.kind, Attribution.MODEL, rule.surface.key, reflected)
+                    if not reflected:
+                        loss = Loss.ABSORBED if rule.action == "absorb" else None
+                        return t, state, StopReason.CONTACT, loss, boundary
+                    after = specular(state[3:], normal_at(rule.surface, state[:3]))
+                elif isinstance(rule, PotentialStep):
+                    after = potential_step(state[3:], rule.surface.normal, qm, rule.delta_v)
+                else:
+                    after = state[3:]
+                if not np.array_equal(after, state[3:]):
+                    before = state
+                    state = np.concatenate((state[:3], after))
+                    if times is not None:
+                        if samples[-1][0] == t:
+                            samples.pop()
+                        samples.extend(((t, before), (t, state)))
+                if bound and not isinstance(rule, Wall):
+                    if bound.reason is StopReason.DOMAIN_EXIT:
+                        boundary = BoundaryEvent(t, BoundaryKind.OUTER, Attribution.DOMAIN, bound.surface.key)
+                    return t, state, bound.reason, bound.loss, boundary
+                if stop:
+                    return t, state, StopReason.PLANE, None, boundary
+                start = t
+                break
+            else:
+                start = end
+    return limit, state, StopReason.DURATION, None, boundary
+
+
+def trace_field(source, field: Field | None = None, *, magnetic_field: Field | None = None,
+                max_step_s, planes=(), boundaries=(), stop_s=None, duration_s=None, stop_on=None,
+                sample_times_s=None, rtol=2e-11, position_atol_m=1e-14, velocity_atol_m_s=1e-9,
+                event_resolution_s=0.):
+    """Pass the electric and/or magnetic providers explicitly. Times are absolute per particle."""
+    max_step, rtol = real64(max_step_s), real64(rtol)
+    atol = (real64(position_atol_m),)*3 + (real64(velocity_atol_m_s),)*3
+    precision = rtol, atol, real64(event_resolution_s)
+    if min(max_step, rtol, *atol) <= 0 or precision[2] < 0:
+        raise ValueError("积分步长和容差须为正，事件分辨时间须非负")
+    if field is None and magnetic_field is None:
+        raise ValueError("须指定电场或磁场")
+    electric = () if field is None else regions_of(field)
+    magnetic = () if magnetic_field is None else (electric if field is magnetic_field else regions_of(magnetic_field))
+    breaks = sorted({real64(t) for f in (field, magnetic_field) if f is not None for t in f.breaks_s})
+    boundaries = tuple(boundaries)
+    if any(not isinstance(b, (Wall, Limit, PotentialStep)) for b in boundaries):
+        raise ValueError("边界须指定独立的物理作用或停止条件")
     limits = cutoffs(source, stop_s, duration_s)
     events = Crossings(planes, stop_on)
     tracks = []
@@ -153,7 +271,6 @@ def trace_field(source, field, *, max_step_s, planes=(), stop_s=None, duration_s
         if not isinstance(sample_times_s, Mapping):
             raise ValueError("采样时刻须按原粒子 ID 指定")
         source.rows_for(sample_times_s.keys(), coverage="complete")
-    breaks = field.breaks_s
     qm = source.species.charge_to_mass_c_kg
     for pid, p, v, birth, limit in zip(source.particle_id, source.position_m, source.velocity_m_s,
                                       source.time_s, limits, strict=True):
@@ -161,23 +278,17 @@ def trace_field(source, field, *, max_step_s, planes=(), stop_s=None, duration_s
         if times is not None and (times.ndim != 1 or np.any(np.diff(times) <= 0) or np.any(times < birth)):
             raise ValueError("采样须按粒子给出从出生起严格递增的实验时刻")
         initial = np.concatenate((p, v))
-        samples = []
-        t, y, reason = _advance(pid, initial, birth, limit, breaks, force, qm, max_step,
-                                bore, events, times, samples)
-        boundary = None
-        if reason is StopReason.DOMAIN_EXIT:
-            boundary = BoundaryEvent(t, BoundaryKind.OUTER, Attribution.DOMAIN,
-                                     ("multipole", "z+" if v[2] > 0 else "z-"))
-        loss = Loss.APERTURE if aperture_loss and reason is StopReason.APERTURE else None
+        samples = [(birth, initial)]
+        t, y, reason, loss, boundary = _advance(pid, initial, birth, limit, breaks, (electric, magnetic),
+                                              qm, max_step, precision, events, boundaries, times, samples)
         events.finish(pid, reason, t, y[:3], y[3:], boundary=boundary, loss=loss)
         if times is not None:
-            stamps = np.concatenate(([birth], *(a for a, _ in samples)))
-            states = np.vstack((initial, *(b for _, b in samples)))
-            if stamps[-1] == t:
-                states[-1] = y
-            else:
-                stamps = np.append(stamps, t)
-                states = np.vstack((states, y))
-            tracks.append(SampledTrack(stamps, states[:, :3], states[:, 3:], events.ends[-1]))
-    method = "lorentz_dop853" if magnetic else "electric_dop853"
-    return FieldTrace(events.observation(source, method), None if sample_times_s is None else tuple(tracks), max_step)
+            if samples[-1][0] == t:
+                samples.pop()
+            samples.append((t, y))
+            stamps, states = zip(*samples, strict=True)
+            data = np.asarray(states)
+            tracks.append(SampledTrack(stamps, data[:, :3], data[:, 3:], events.ends[-1]))
+    method = "electric" if not magnetic else ("lorentz" if electric else "magnetic")
+    return FieldTrace(events.observation(source, method=method+"_dop853_v2"),
+                      None if sample_times_s is None else tuple(tracks), max_step)

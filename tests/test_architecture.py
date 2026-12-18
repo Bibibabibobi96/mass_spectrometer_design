@@ -66,6 +66,8 @@ def _check(source, target, families, where):
             assert first == group, where
     if owner == "geometry" and other == "physics":
         assert group == "quantities", where
+    if owner == "tracing" and other == "fields":
+        assert group == "query" or (source == "tracing.solvers.axial" and group == "electric"), where
     if owner == "store" and first != "codecs":
         assert other == "store" and group != "codecs", where
     if owner == "execution" and other == "store":

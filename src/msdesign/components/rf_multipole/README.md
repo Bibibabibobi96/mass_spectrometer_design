@@ -10,6 +10,8 @@
 | 比较四、六、八极杆 | [高阶多极场](theory/higher_multipoles.md)，可用 [MultipoleField](../../fields/multipole.py) 的 2、3、4 阶对照理想场。已用三粒子核对四、六、八极带关断的理想场穿面和轴向离域。六、八极的真实端场与传输仍待验 |
 | 研究出口束质、碰撞和下游接受 | [传输与匹配](theory/transport.md) |
 
+**理想导向段的终点。** 用 `driven_by(wave, instance="guide")` 区分多次安装，按 `entrance, exit_face, side = field.faces` 取得外法向面。单独研究时可用 [Limit](../../tracing/boundaries.py) 指定两个端面离域、侧面孔径停止。若还要进入下游已定义场区，交界处不加离域条件。出口束质面可单独设置更小的有效半径，漏过观测孔径不等于撞杆。
+
 ## 证据范围
 
 下面是 Windows / Python 3.11 留存原生对照，误差为对应样本最大绝对差。不能从两粒子外推接受度。
