@@ -176,8 +176,8 @@ def box_faces(axes_m, placement, instance):
 
 
 def check_connection(upstream, downstream, *, position_tolerance_m, angular_tolerance_rad,
-                     offset_m=(0., 0., 0.)):
-    """Check signed centre displacement and co-directed normals in a shared frame."""
+                     offset_m=(0., 0., 0.), align_width=False, clear_points_m=None):
+    """Optionally require co-directed first edges and a specified footprint at both apertures."""
     tolerance, angular = real64(position_tolerance_m), real64(angular_tolerance_rad)
     if min(tolerance, angular) < 0:
         raise ValueError("接口公差须非负")
@@ -187,5 +187,14 @@ def check_connection(upstream, downstream, *, position_tolerance_m, angular_tole
     angle = atan2(np.linalg.norm(np.cross(a, b)), np.dot(a, b))
     if residual > tolerance or angle > angular:
         raise ValueError("接口中心位移或有向法向不符")
+    if align_width:
+        u, v = upstream.width_axis, downstream.width_axis
+        if u is None or v is None or atan2(np.linalg.norm(np.cross(u, v)), np.dot(u, v)) > angular:
+            raise ValueError("接口孔径第一轴不符")
+    if clear_points_m is not None:
+        points = xyz(clear_points_m)
+        if (points.ndim != 2 or not len(points) or not upstream.in_aperture(points).all()
+                or not downstream.in_aperture(points + offset_m).all()):
+            raise ValueError("指定通光点未通过两端孔径")
     return residual, angle
 

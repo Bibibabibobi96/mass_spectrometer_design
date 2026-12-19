@@ -7,11 +7,13 @@ import numpy as np
 from ...fields.drive import Ramp, Drive, RFDrive, StaticDrive, SumDrive
 from ...fields.wiring import Connection, DriveTable
 from ...fields.multipole import MultipoleField
+from ...fields.accuracy import Refinement, Resolution
+from ...geometry.extent import Extent
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder
 from ...geometry.shapes import ObservationPlane
-from ...physics.quantities import real64
+from ...physics.quantities import integer, real64
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,17 @@ class CircularQuadrupole:
         """One volt of the differential mode means +1 V on x and −1 V on y."""
         return {(instance, "x"): 1, (instance, "y"): -1}
 
+    def refinements(self, *, divisions, fringe_m):
+        """Resolve the bore, rod curvature and nearest inter-rod gap at the installed dimensions."""
+        n, fringe = integer(divisions), real64(fringe_m)
+        if n <= 0 or fringe < 0:
+            raise ValueError("须指定正分段数和非负端部延伸")
+        r, a = self.inscribed_radius_m, self.rod_radius_m
+        h = min(r, a, np.sqrt(2)*(r+a)-2*a)/n
+        half = r+2*a
+        region = Extent((-half, -half, self.rod_z_min_m-fringe), (half, half, self.rod_z_max_m+fringe))
+        return (Refinement(("local", "rods"), region, Resolution.isotropic(h)),)
+
     def group_drives(self, instance, rf, *, common_v=0., differential_v=0.):
         if type(rf) is not RFDrive:
             raise ValueError("四极杆须明确指定射频驱动")
@@ -95,5 +108,5 @@ class IdealQuadrupole:
         if self.inscribed_radius_m <= 0 or self.z_min_m >= self.z_max_m:
             raise ValueError("理想四极须有有限正孔径和非空轴向区间")
 
-    def driven_by(self, drive: Drive, *, instance="multipole"):
-        return MultipoleField(2, self.inscribed_radius_m, self.z_min_m, self.z_max_m, drive, instance)
+    def driven_by(self, drive: Drive, *, instance="multipole", placement=Placement()):
+        return MultipoleField(2, self.inscribed_radius_m, self.z_min_m, self.z_max_m, drive, instance, placement)

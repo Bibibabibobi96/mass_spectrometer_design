@@ -144,25 +144,3 @@ def local_branch(regions, point, towards):
             cuts = region.cuts(point) if callable(region.cuts) else region.cuts
             return region.sample, interfaces, cuts
     return FieldStatus.OUTSIDE
-
-
-@dataclass(frozen=True)
-class RegionalField:
-    """Explicit priority, highest first. All queries use experiment coordinates."""
-
-    fields: tuple[Field, ...]
-
-    def __post_init__(self):
-        object.__setattr__(self, "fields", tuple(self.fields))
-        regions_of(self)
-
-    @cached_property
-    def regions(self):
-        return tuple(r for field in self.fields for r in regions_of(field))
-
-    @property
-    def breaks_s(self):
-        return tuple(sorted({t for field in self.fields for t in field.breaks_s}))
-
-    def sample(self, position_m, time_s):
-        return sample_regions(self.regions, position_m, time_s)

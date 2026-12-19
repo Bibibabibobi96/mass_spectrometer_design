@@ -9,10 +9,12 @@ from types import MappingProxyType
 import numpy as np
 
 from ..geometry.electrodes import Body
+from ..geometry.extent import Extent
 from ..geometry.placement import Placement
 from ..geometry.shapes import ObservationPlane, box_faces
 from ..physics.quantities import array64, immutable, real64
 from .drive import StaticDrive
+from .coverage import Coverage
 from .grid import missing_cuts, nodes_at
 from .wiring import Channel, Connection, DriveTable, channel_key
 from .query import FieldSample, FieldStatus, Region, sample_regions
@@ -116,10 +118,12 @@ class GridDomain:
             planes.append(face.placed(self.placement, instance=self.name))
         object.__setattr__(self, "_cuts", tuple(planes))
 
-    def _region(self, drives=None):
+    def _region(self, drives=None, active=None):
         if drives is None and self.per_volt:
             raise ValueError("电压响应须先绑定全部驱动")
-        return Region(tuple(box_faces(self.axes_m, self.placement, self.name)),
+        faces = (box_faces(self.axes_m, self.placement, self.name) if active is None else
+                 box_faces(tuple(zip(active.low_m, active.high_m)), Placement(), self.name))
+        return Region(tuple(faces),
                       partial(self._sample, drives=drives),
                       tuple(s.placed(self.placement) for s in self.solids), self._cuts)
 
@@ -158,10 +162,11 @@ class GridDomain:
 
 @dataclass(frozen=True)
 class ResponseBasis:
-    """Domains override in declared order. Each uses the same named physical channels."""
+    """Multiple grids require an explicit, independently checked joint coverage."""
 
     domains: tuple[GridDomain, ...]
     wiring: Mapping[Channel, Connection] | None = None
+    coverage: Coverage | None = None
 
     def __post_init__(self):
         domains = tuple(self.domains)
@@ -171,6 +176,20 @@ class ResponseBasis:
             raise ValueError("场域名称重复")
         if any(d.per_volt.keys() != domains[0].per_volt.keys() for d in domains[1:]):
             raise ValueError("各场域的响应通道必须一致")
+        if self.coverage is None:
+            if len(domains) != 1:
+                raise ValueError("多个响应网格须指定共同问题及可信覆盖")
+        else:
+            by_name = {d.name: d for d in domains}
+            if by_name.keys() != {w.source for w in self.coverage.windows}:
+                raise ValueError("取场区与网格不对应")
+            domains = tuple(by_name[w.source] for w in self.coverage.windows)
+            for d, w in zip(domains, self.coverage.windows):
+                limits = Extent(*(tuple(axis[i] for axis in d.axes_m) for i in (0, -1)))
+                if (not all(limits.contains(p) for p in d.placement.local_position(w.computed.corners_m))
+                        or any(np.max(np.diff(axis)) > h for axis, h in zip(d.axes_m, w.spacing_m))
+                        or (not np.array_equal(d.placement.rotation, np.eye(3)) and len(set(w.spacing_m)) > 1)):
+                    raise ValueError("计算范围或声明的分辨率与实际网格不符")
         object.__setattr__(self, "domains", domains)
         if self.wiring is not None:
             zero = dict.fromkeys(domains[0].per_volt, StaticDrive(0))
@@ -211,7 +230,10 @@ class SampledField:
 
     @cached_property
     def regions(self):
-        return tuple(d._region(self._coefficients) for d in self.basis.domains)
+        if self.basis.coverage is None:
+            return (self.basis.domains[0]._region(self._coefficients),)
+        return tuple(d._region(self._coefficients, w.active)
+                     for d, w in zip(self.basis.domains, self.basis.coverage.windows))
 
     def sample(self, position_m, time_s):
         return sample_regions(self.regions, position_m, time_s)

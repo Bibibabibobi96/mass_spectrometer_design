@@ -11,6 +11,8 @@ from ...fields.electric import AxialField
 from ...geometry.electrodes import Body, Electrode, IdealGrid
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder, bored
+from ...geometry.extent import Extent
+from ...fields.accuracy import Refinement, Resolution
 from ...geometry.shapes import ObservationPlane
 from ...physics.quantities import integer, real64, vector
 
@@ -133,6 +135,20 @@ class Reflectron:
         for stage, count in enumerate(self.ring_counts or (), 1):
             for index in range(1, count+1):
                 yield f"reflectron_stage{stage}_ring_{index}", stage, index, count+1
+
+    def refinements(self, *, divisions, fringe_m):
+        n, margin = integer(divisions), real64(fringe_m)
+        if n <= 0 or margin < 0 or self.ring_radius_m is None:
+            raise ValueError("实体镜精度须有实际环尺寸、正分段数和非负余量")
+        x, y = self.center_m
+        r = self.ring_radius_m+margin
+        t = self.ring_thickness_m
+        items = []
+        for i, length in enumerate(self.stages_m, 1):
+            step = length/((self.ring_counts[i-1] if self.ring_counts else 0)+1)
+            box = Extent((x-r, y-r, self.edges_m[i]-margin), (x+r, y+r, self.edges_m[i+1]+t+margin))
+            items.append(Refinement(("local", f"stage{i}"), box, Resolution.isotropic(min(t, step-t)/n)))
+        return tuple(items)
 
     @cached_property
     def potentials_v(self) -> Mapping[str, float]:

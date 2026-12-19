@@ -245,21 +245,21 @@ def bezier_spans(curve, *, split_extrema=False):
 
 
 def polyline_m(path, *, deflection_m, max_segments=100000):
-    """Subdivide a planar path. Bound each arc sagitta or Bézier control hull."""
+    """Bound each arc sagitta or Bézier control hull. Helix height is linear in angle."""
     tol, limit = real64(deflection_m), integer(max_segments)
     if tol <= 0 or limit < 1:
         raise ValueError("弦偏差与分段上限须为正")
     first = path.segments[0]
     points = [first.position_m(first.parameter_range[0])]
-    if len(points[0]) != 2:
-        raise ValueError("离散轮廓须为二维")
     for segment in path.segments:
-        if isinstance(segment, Arc):
+        if isinstance(segment, (Arc, Helix)):
+            turn = segment.parameter_range[1]
+            angle = abs(segment.sweep_rad) if isinstance(segment, Arc) else 2*np.pi*turn
             step = 4*np.arcsin(np.sqrt(min(.5, tol/(2*segment.radius_m))))
-            if step == 0 or abs(segment.sweep_rad) > step*(limit+1-len(points)):
+            if step == 0 or angle > step*(limit+1-len(points)):
                 raise ValueError("圆弧分段上限不足")
-            n = int(np.ceil(abs(segment.sweep_rad)/step))
-            points.extend(segment.position_m(np.arange(1, n+1)/n))
+            n = int(np.ceil(angle/step))
+            points.extend(segment.position_m(np.linspace(0., turn, n+1)[1:]))
             continue
         stack = list(reversed(bezier_spans(segment)))
         while stack:

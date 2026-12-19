@@ -12,7 +12,7 @@ from msdesign.geometry.curves import Arc, BSplineCurve, Helix, Line, Path, Polyn
 from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
 from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
-from msdesign.geometry.shapes import ObservationPlane
+from msdesign.geometry.shapes import ObservationPlane, check_connection
 from msdesign.geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved, bored,
 )
@@ -69,6 +69,21 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     with pytest.raises(ValueError, match="独立观测面"):
         Instance("bad", planes=(device.accelerator,))
     layout = Layout("double", [front, other])
+    mounted = layout.mounted(parent, ids={"second": "B2", "oa": "B1"})
+    pair = Layout("two channels", (*layout.instances, *reversed(mounted)))
+    assert pair.instance("B2").placement == parent.compose(pose)
+    assert pair.instance("B1").electrodes is front.electrodes
+    for invalid in ({"oa": "B"}, {"oa": "B", "second": "B"}):
+        with pytest.raises(ValueError):
+            layout.mounted(parent, ids=invalid)
+    slit = ObservationPlane.axial("slit", 0., half_widths_m=(.003, .001))
+    turned = replace(slit, width_axis=(0., 1., 0.))
+    limits = dict(position_tolerance_m=0., angular_tolerance_rad=0.)
+    with pytest.raises(ValueError, match="第一轴"):
+        check_connection(slit, turned, align_width=True, **limits)
+    with pytest.raises(ValueError, match="通光"):
+        check_connection(slit, turned, clear_points_m=[(.002, 0., 0.)], **limits)
+    check_connection(slit, turned, clear_points_m=[(.0005, .0005, 0.)], **limits)
     assert layout.containing(pose.position([0, 0, -.0005])) == (("second", "repeller"),)
     assert layout.containing([0, 0, -.0005]) == (("oa", "repeller"),)
     exit_plane = layout.planes[-1]

@@ -1,13 +1,12 @@
 """Ideal 2n-pole harmonic on a cylindrical region in its axial frame."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import get_args
 
-import numpy as np
-
+from ..geometry.placement import Placement
 from ..geometry.shapes import ObservationPlane, cylinder_faces
-from ..physics.quantities import integer, real64, vector
+from ..physics.quantities import integer, real64
 from .drive import Drive
 from .query import FieldSample, FieldStatus, Region, sample_regions
 
@@ -22,6 +21,7 @@ class MultipoleField:
     z_max_m: float
     drive: Drive
     instance: str = "multipole"
+    placement: Placement = field(default_factory=Placement)
 
     def __post_init__(self):
         object.__setattr__(self, "order", integer(self.order))
@@ -31,8 +31,8 @@ class MultipoleField:
             raise ValueError("多极场须指定正阶次、正孔径与递增的轴向范围")
         if type(self.drive) not in get_args(Drive):
             raise ValueError("多极场须指定单一模式的电压波形")
-        if type(self.instance) is not str or not self.instance.strip():
-            raise ValueError("须指定场区实例名")
+        if type(self.instance) is not str or not self.instance.strip() or type(self.placement) is not Placement:
+            raise ValueError("须指定场区实例名和位姿")
 
     @property
     def breaks_s(self):
@@ -40,7 +40,8 @@ class MultipoleField:
 
     @cached_property
     def faces(self):
-        base = ObservationPlane.axial("radius", self.z_min_m, self.instance, radius_m=self.radius_m)
+        base = ObservationPlane.axial("radius", self.z_min_m, radius_m=self.radius_m)
+        base = base.placed(self.placement, instance=self.instance)
         return cylinder_faces(base, self.z_max_m-self.z_min_m)
 
     @cached_property
@@ -48,14 +49,14 @@ class MultipoleField:
         return (Region(self.faces, self._analytic),)
 
     def potential_v(self, position_m, time_s):
-        x, y, _ = vector(position_m, 3)
+        x, y, _ = self.placement.local_position(position_m)
         return self.drive.voltage_v(time_s) * ((complex(x, y)/self.radius_m)**self.order).real
 
     def electric_v_m(self, position_m, time_s):
         """Analytic continuation for trial steps when locating an aperture crossing."""
-        x, y, _ = vector(position_m, 3)
+        x, y, _ = self.placement.local_position(position_m)
         derivative = self.order/self.radius_m * (complex(x, y)/self.radius_m)**(self.order-1)
-        return self.drive.voltage_v(real64(time_s))*np.array([-derivative.real, derivative.imag, 0.])
+        return self.drive.voltage_v(real64(time_s))*self.placement.vector((-derivative.real, derivative.imag, 0.))
 
     def _analytic(self, position_m, time_s):
         return FieldSample(FieldStatus.VALID, self.electric_v_m(position_m, time_s))

@@ -13,6 +13,8 @@ from ...components.orthogonal_accelerator.acceleration import ThreeZone
 from ...components.single_reflection_tof.ion_mirror import Reflectron
 from ...fields.drive import PulseDrive, StaticDrive
 from ...fields.wiring import DriveTable
+from ...fields.accuracy import FieldAccuracy, Refinement
+from ...geometry.extent import transition
 from ...fields.electric import AxialVoltages
 from ...geometry.layout import Instance, Layout
 from ...geometry.placement import Placement
@@ -73,8 +75,20 @@ class Instrument:
 
     def group_drives(self):
         oa = self.accelerator.group_drives(self.drives)
-        return DriveTable({("oa", k): d for k, d in oa.items()} |
-                          {("tof", k): StaticDrive(v) for k, v in self.downstream.potentials_v.items()})
+        return DriveTable.assemble(DriveTable({("oa", k): d for k, d in oa.items()}),
+                                   DriveTable({("tof", k): StaticDrive(v)
+                                               for k, v in self.downstream.potentials_v.items()}))
+
+    def accuracy(self, overall, *, oa_divisions, fringe_m, drift, mirror_divisions):
+        """Explicit straight drift. Include both owners' local requirements once."""
+        oa = self.accelerator.refinements(divisions=oa_divisions, fringe_m=fringe_m)
+        mirror = self.downstream.refinements(divisions=mirror_divisions, fringe_m=fringe_m)
+        planes = {p.key: p for p in self.planes}
+        span = transition(planes["oa", "exit_grid"], planes["tof", "mirror_entrance"], margin_m=fringe_m)
+        local = tuple(item.placed(pose, instance=name)
+                      for name, items, pose in (("oa", oa, self.oa_placement), ("tof", mirror, self.tof_placement))
+                      for item in items)
+        return FieldAccuracy(overall, (*local, Refinement((self.name, "drift"), span, drift)))
 
     def trace(self, source, *, tracer, stop_s):
         """Ideal piecewise field for aligned, adjoining OA and TOF domains."""

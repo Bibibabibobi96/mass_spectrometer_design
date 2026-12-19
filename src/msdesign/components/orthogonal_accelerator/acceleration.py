@@ -9,6 +9,8 @@ import numpy as np
 
 from ...analysis.population import moments
 from ...fields.timing import Trigger
+from ...fields.accuracy import Refinement, Resolution
+from ...geometry.extent import transition
 from ...geometry.placement import Placement
 from ...tracing.snapshots import SampleStatus
 from ...fields.drive import PulseDrive, StaticDrive
@@ -16,7 +18,7 @@ from ...fields.electric import AxialField, AxialVoltages
 from ...geometry.electrodes import Electrode, IdealGrid
 from ...geometry.solids import bore
 from ...geometry.shapes import ObservationPlane
-from ...physics.quantities import array64, real64, vector
+from ...physics.quantities import array64, integer, real64, vector
 
 
 _ZONE_GROUPS = ("repeller", "intermediate_grid_1", "intermediate_grid_2", "exit_grid")
@@ -77,6 +79,14 @@ class ThreeZone:
         if not set(names) <= holes:
             raise ValueError("声明的束流通孔未对应到实体孔")
         object.__setattr__(self, "required_bores", names)
+
+    def refinements(self, *, divisions, fringe_m):
+        n = integer(divisions)
+        if n <= 0:
+            raise ValueError("加速间隙分段数须为正")
+        return tuple(Refinement(("local", b.name), transition(a, b, margin_m=fringe_m),
+                                Resolution.isotropic((b.z_m-a.z_m)/n))
+                     for a, b in zip(self.planes, self.planes[1:]))
 
     @property
     def ideal_grids(self):

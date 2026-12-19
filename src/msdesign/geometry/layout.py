@@ -1,6 +1,7 @@
 """Install independent local designs in a common right-handed frame."""
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 from .electrodes import Electrode, ElectrodeSet
@@ -50,6 +51,23 @@ class Layout:
         if len({part.name for part in parts}) != len(parts):
             raise ValueError("装配须有实例且实例名唯一")
         object.__setattr__(self, "instances", parts)
+
+    def mounted(self, placement: Placement, *, ids: Mapping[str, str]) -> tuple[Instance, ...]:
+        """Flatten one copy. Bind every leaf explicitly, independently of display or traversal order."""
+        if (type(placement) is not Placement or not isinstance(ids, Mapping)
+                or set(ids) != {part.name for part in self.instances}):
+            raise ValueError("重复安装须指定父位姿及每个子实例的新身份")
+        installed = tuple(replace(part, name=ids[part.name], placement=placement.compose(part.placement))
+                          for part in self.instances)
+        if len({part.name for part in installed}) != len(installed):
+            raise ValueError("重复安装的实例身份冲突")
+        return installed
+
+    def instance(self, name: str) -> Instance:
+        for part in self.instances:
+            if part.name == name:
+                return part
+        raise KeyError(name)
 
     @cached_property
     def planes(self):

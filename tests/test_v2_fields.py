@@ -11,7 +11,9 @@ from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
 from msdesign.fields.drive import PulseDrive, RFDrive, StaticDrive, SumDrive
 from msdesign.fields.wiring import DriveTable
 from msdesign.fields.electric import UniformField
-from msdesign.fields.query import FieldSample, FieldStatus, RegionalField
+from msdesign.fields.query import FieldSample, FieldStatus, Region, sample_regions
+from msdesign.fields.coverage import Coverage, FieldWindow
+from msdesign.geometry.extent import Extent
 from msdesign.fields.response import GridDomain, ResponseBasis
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
@@ -78,9 +80,25 @@ def test_static_response_fixed_once_and_domains():
     unit = {left: fixed/5, right: -fixed/5}
     gap = GridDomain("gap", axes, fixed, unit)
     mask = Body("wall", Box(.0005, .002, .001))
-    guard = GridDomain("guard", (axes[0]/2, *axes[1:]), fixed*0,
+    guard = GridDomain("guard", (axes[0]*.6, *axes[1:]), fixed*0,
                        {right: fixed*0, left: fixed*0}, solids=(mask,))
-    basis = ResponseBasis((guard, gap))
+    domain = Extent((0.,)*3, (.001,)*3)
+    solved = Extent(domain.low_m, (.0006, .001, .001))
+    active = Extent(domain.low_m, (.0005, .001, .001))
+    parent = FieldWindow("plates:1", "gap", domain, domain, domain, (.001,)*3)
+    inner = FieldWindow("plates:1", "guard", solved, solved, active, (.0006, .001, .001))
+    coverage = Coverage(domain, (parent, inner))
+    with pytest.raises(ValueError, match="共同问题"):
+        ResponseBasis((guard, gap))
+    basis = ResponseBasis((gap, guard), coverage=coverage)
+    assert coverage.source_at((.0005,)*3) == "guard"
+    assert coverage == Coverage(domain, (inner, parent))
+    with pytest.raises(ValueError, match="拼接"):
+        Coverage(domain, (parent, replace(inner, problem="different")))
+    with pytest.raises(ValueError, match="重叠"):
+        Coverage(domain, (parent, replace(inner, reliable=active)))
+    with pytest.raises(ValueError, match="空洞"):
+        Coverage(domain, (inner,))
     point = [.00075, .0005, .0005]
     settings = {right: 5., left: 12.}
     a = basis.at_voltages(settings)
@@ -111,14 +129,40 @@ def test_static_response_fixed_once_and_domains():
     for data in (gap.axes_m[0], gap.per_volt[left], gap.fixed_v_m, sample.electric_v_m):
         with pytest.raises(ValueError):
             data.setflags(write=True)
-    missing = replace(gap, name="missing", fixed_v_m=fixed)
-    overlay = ResponseBasis((missing, gap)).at_voltages({left: 0, right: 0})
-    assert overlay.sample(point, 0.).status is FieldStatus.MISSING
+    missing = replace(gap, name="fine", fixed_v_m=fixed)
+    overlay = ResponseBasis((missing, gap), coverage=Coverage(domain, (
+        parent, replace(parent, source="fine", active=active)))).at_voltages({left: 0, right: 0})
+    assert overlay.sample([.0004]*3, 0.).status is FieldStatus.MISSING
+    assert overlay.sample(point, 0.).status is FieldStatus.VALID
     assert overlay.sample([.001]*3, 0.).status is FieldStatus.VALID
     unit[left][0, 0, 0] = np.nan
     partial = ResponseBasis((replace(gap, per_volt=unit),))
     assert partial.at_voltages({left: 0, right: 1}).sample(point, 0.).status is FieldStatus.VALID
     assert partial.at_voltages({left: 1, right: 0}).sample(point, 0.).status is FieldStatus.MISSING
+
+
+def test_installed_quadrupoles_keep_independent_modes_and_rotate_their_fields():
+    rods = CircularQuadrupole(.002, .001, 0., .01)
+    rf = RFDrive(10., 1e6)
+    a, b = (rods.group_drives(name, rf) for name in ("A", "B"))
+    ka, kb = ("A", "balanced"), ("B", "balanced")
+    separate = DriveTable.assemble(a, b).updated({kb: StaticDrive(3.)})
+    linked = DriveTable.assemble(a, b, shared={kb: ka}).updated({ka: StaticDrive(3.)})
+    assert separate.voltages_v(0.)[("A", "x")] == rf.voltage_v(0.)
+    assert linked.voltages_v(0.) == {(name, g): v for name in "AB" for g, v in (("x", 3.), ("y", -3.))}
+    with pytest.raises(ValueError, match="共用电源"):
+        DriveTable.assemble(a, b.updated({kb: StaticDrive(3.)}), shared={kb: ka})
+    with pytest.raises(ValueError, match="重复"):
+        DriveTable.assemble(a, a)
+    design = IdealQuadrupole(.002, 0., .01)
+    pose = Placement([[0, 0, 1], [1, 0, 0], [0, 1, 0]], [.05, .02, 0.])
+    ref = design.driven_by(StaticDrive(3.))
+    installed = design.driven_by(separate.channels[kb], instance="B", placement=pose)
+    p = (.001, .0002, .005)
+    assert installed.sample(p, 0.).status == FieldStatus.OUTSIDE
+    np.testing.assert_allclose(installed.sample(pose.position(p), 0.).electric_v_m,
+                               pose.vector(ref.electric_v_m(p, 0.)))
+    assert installed.potential_v(pose.position(p), 0.) == pytest.approx(ref.potential_v(p, 0.))
 
 
 def test_installed_dynamic_fields_and_clock_edges():
@@ -292,6 +336,14 @@ def _uniform(ez=0.):
     return UniformField(FieldSample(FieldStatus.VALID, [0., 0., ez]))
 
 
+def _zero_outside(slab):
+    """Manufactured discontinuity for testing the integrator only."""
+    from types import SimpleNamespace
+    regions = (*slab.regions, Region((), _uniform().sample))
+    return SimpleNamespace(breaks_s=slab.breaks_s, regions=regions,
+                           sample=lambda p, t: sample_regions(regions, p, t))
+
+
 def test_dense_turn_is_not_a_tangent_or_an_output_sample():
     from msdesign.fields.electric import AxialField
 
@@ -357,7 +409,7 @@ def test_joint_endpoints_and_thin_region_reentry():
     src = _beam()
     local = replace(grid, fixed_v_m=zero+[0., 0., 1e9/src.species.charge_to_mass_c_kg])
     mirror = Wall(ObservationPlane.axial("wall", .003), BoundaryKind.WALL, "reflect")
-    combined = RegionalField((ResponseBasis((local,)).at_voltages(data["baseline_v"]), _uniform()))
+    combined = _zero_outside(ResponseBasis((local,)).at_voltages(data["baseline_v"]))
     for step in (4e-6, .1e-6):
         obs = tracing.trace_field(src, combined, planes=(mirror.surface,), boundaries=(mirror,),
                                   duration_s=4e-6, max_step_s=step).observation
@@ -367,7 +419,7 @@ def test_joint_endpoints_and_thin_region_reentry():
     pose = Placement([[c,0,s], [0,1,0], [-s,0,c]], [.0034, -.002, -.00165])
     rotated = ResponseBasis((replace(local, placement=pose),)).at_voltages(data["baseline_v"])
     beam = replace(src, position_m=pose.position(src.position_m), velocity_m_s=pose.vector(src.velocity_m_s))
-    result = tracing.trace_field(beam, RegionalField((rotated, _uniform())), duration_s=4e-6, max_step_s=4e-6)
+    result = tracing.trace_field(beam, _zero_outside(rotated), duration_s=4e-6, max_step_s=4e-6)
     v = pose.vector((0., 0., sqrt(1000**2 + 2e9*20e-6)))
     assert result.observation.ends[0].last.velocity_m_s == pytest.approx(v, abs=1e-8)
 
@@ -452,7 +504,7 @@ def test_hidden_invalid_stencils_and_masked_solids_are_not_impacts():
     opts = dict(max_step_s=4e-6, duration_s=4e-6)
 
     def installed(grid):
-        return RegionalField((ResponseBasis((grid,)).at_voltages({}), _uniform()))
+        return _zero_outside(ResponseBasis((grid,)).at_voltages({}))
 
     with pytest.raises(FieldUnavailable) as failure:
         tracing.trace_field(_beam(), installed(slab), **opts)

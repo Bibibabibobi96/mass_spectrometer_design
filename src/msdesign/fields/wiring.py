@@ -52,11 +52,36 @@ class DriveTable:
             if not isinstance(self.wiring, Mapping):
                 raise ValueError("须按电势组名提供接线")
             rows = {channel_key(k): v for k, v in self.wiring.items()}
-            if rows.keys() & items.keys() or any(type(row) is not Connection for row in rows.values()):
+            if (any(type(row) is not Connection for row in rows.values())
+                    or any(rows[k] != Connection(0., {k: 1.}) for k in rows.keys() & items.keys())):
                 raise ValueError("须显式区分电势组与独立输入")
             if {k for row in rows.values() for k in row.gains} != items.keys():
                 raise ValueError("接线引用须完整对应所有独立输入")
             object.__setattr__(self, "wiring", MappingProxyType(rows))
+
+    @classmethod
+    def assemble(cls, *tables, shared: Mapping[Channel, Channel] | None = None):
+        """Join installed wiring once. An explicit alias means one physical supply."""
+        inputs, rows = {}, {}
+        for table in tables:
+            if inputs.keys() & table.channels.keys() or rows.keys() & table.groups:
+                raise ValueError("安装输入或电极组重复")
+            inputs.update(table.channels)
+            rows.update(table.wiring if table.wiring is not None else
+                        {k: Connection(0., {k: 1.}) for k in table.channels})
+        if not rows:
+            raise ValueError("装配缺少驱动")
+        if not shared:
+            return cls(inputs, rows if any(t.wiring is not None for t in tables) else None)
+        if (not shared.keys() <= inputs.keys() or not set(shared.values()) <= inputs.keys() - shared.keys()
+                or any(inputs[k] != inputs[v] for k, v in shared.items())):
+            raise ValueError("共用电源须直接指向同一生效波形的独立输入")
+        for group, row in rows.items():
+            gains = {shared.get(k, k): gain for k, gain in row.gains.items()}
+            if len(gains) != len(row.gains):
+                raise ValueError("同一电极重复接入共用电源，须直接给出合并系数")
+            rows[group] = Connection(row.offset_v, gains)
+        return cls({k: d for k, d in inputs.items() if k not in shared}, rows)
 
     @property
     def groups(self):
