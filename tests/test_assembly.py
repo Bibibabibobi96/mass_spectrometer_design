@@ -68,3 +68,88 @@ def test_joint_windows_coplanar_overlap_and_anisotropy():
     assert len(parallel.at((0.,)*3)) == 2
     with pytest.raises(ValueError, match="表面"):
         c.require(parallel)
+
+
+def test_continuous_replay_through_reversed_instances_and_refinement():
+    from msdesign.analysis.beam import passage
+    from msdesign.analysis.footprint import swept_cells
+    from msdesign.compute.refinement import refine_flights
+    from msdesign.compute.replay import ReplayBasis, ReplayPass
+    from msdesign.fields.drive import StaticDrive
+    from msdesign.fields.response import GridDomain, ResponseBasis
+    from msdesign.fields.timing import Action, Control, Trigger, switched
+    from msdesign.fields.wiring import DriveTable
+    from msdesign.geometry.shapes import ObservationPlane
+    from msdesign.particles import ParticleRelease
+    from msdesign.physics import ion
+    from msdesign.tracing import trace_field
+    from msdesign.tracing.motion import PrefixCheck
+
+    source = ParticleRelease(ion(100, 1), [17, 29], [1., 3.], [0., 0.],
+                             [[0., 0., -.003], [0., 0., .003]], [[0., 0., 1000.], [0., 0., -1000.]])
+    planes = tuple(ObservationPlane.axial("gate", z, name) for name, z in (("A", -.001), ("B", .001)))
+    key = ("A", "push")
+    initial = FieldAccuracy(Resolution.isotropic(.002))
+    limits = PrefixCheck(source, [(17, .5e-6), (29, .5e-6)], 1e-14, 1e-9)
+    calls = []
+
+    def resolve(controls):
+        return switched(DriveTable({key: StaticDrive(0.)}), controls,
+                        waveforms={(key, c.first_effect_s): StaticDrive(1.) for c in controls})
+
+    def prepare(spec):
+        h = spec.overall.spacing_m[0]
+        axis = np.linspace(-.006, .006, round(.012/h)+1)
+        field = np.zeros((2, 2, len(axis), 3))
+        domain = GridDomain("joint", ([-.002, .002],)*2+(axis,), field, {key: field+[0., 0., 1.]})
+        basis = ReplayBasis("lab", "fixed", str(h), None)
+
+        def trace(original, *, controls):
+            assert source is original
+            drives = resolve(controls)
+            calls.append((h, None if not controls else controls[0].first_effect_s))
+            data = trace_field(source, ResponseBasis((domain,)).driven_by(drives), planes=planes,
+                               duration_s=6e-6, max_step_s=.25e-6,
+                               sample_times_s={pid: [.5e-6, 3e-6] for pid in source.particle_id})
+            prefix = [(t.particle_id, t.state_at(.5e-6)) for t in data.tracks]
+            return ReplayPass(source, basis, controls, prefix, observation=data.observation,
+                              drives=drives, tracks=data.tracks)
+        return basis, trace
+
+    def decide(first):
+        # Two different quantizations of the same measured crossing force a frozen-control arm.
+        hit, = first.observation.select(plane=planes[0], direction=1, crossing=1).time_s
+        t = round(hit + (0. if first.basis.field_coverage == "0.002" else .5e-6), 11)
+        return Control(Trigger("retrospective", hit, 3e-6), (Action(key, t, t),))
+
+    def propose(result):
+        support = swept_cells(source, result.tracks, origin_m=(0.,)*3, cell_m=.001,
+                              acceleration_bound_m_s2=1e6, margin_m=.00005, max_cells=128)
+        assert support.population.weight == 4 and support.cells >= 24
+        assert any(Extent(*bounds).contains((0., 0., 0.)) for bounds in support.bounds_m)
+        return FieldAccuracy(Resolution.isotropic(.001)), True
+
+    def compare(previous, fixed, new):
+        assert previous.controls == fixed.controls != new.controls
+        for a, b in zip(previous.tracks, fixed.tracks):
+            np.testing.assert_allclose(a.position_m, b.position_m, atol=1e-14)
+        return "changed"
+
+    args = dict(prepare=prepare, propose=propose, decisions=(decide,), check=limits,
+                resolve_drives=resolve, compare=compare)
+    result = refine_flights(source, initial, max_rounds=2, **args)
+    assert result.reason == "cycle"
+    assert calls == [(.002, None), (.002, 2e-6), (.001, None), (.001, 2.5e-6), (.001, 2e-6)]
+    obs = result.flight.observation
+    assert passage(obs, plane=("C", "gate"), direction=1, crossing=1) is None
+    for plane in planes:
+        report = passage(obs, plane=plane.key, direction=-1, crossing=1).totals()
+        assert report.passed.weight == 3 and report.pending.weight == 1
+        assert passage(obs, plane=plane.key, direction=1, crossing=2).totals().pending.count == 2
+    assert refine_flights(source, initial, max_rounds=1, **args).reason == "budget"
+    steady = args | dict(decisions=(), compare=lambda a, b, c: "stable")
+    assert refine_flights(source, initial, max_rounds=2, **steady).reason == "converged"
+    assert refine_flights(source, initial, max_rounds=2, **(steady | dict(
+        propose=lambda f: (None, True)))).reason == "unverified"
+    with pytest.raises(ValueError, match="生效驱动"):
+        result.flight.require(source, result.flight.basis, result.flight.controls, drives=resolve(()))

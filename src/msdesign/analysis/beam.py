@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import immutable, real64
+from ..physics.quantities import immutable, integer, real64
 from ..tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason, boundary_key
 from .acceptance import Outcomes
 from .population import EventTotals, Tally, event_totals, tally
@@ -45,6 +45,18 @@ def transmission(source, obs) -> float:
     if fraction is None:
         raise ValueError("传输率不可计算：母群为空或总权重为零")
     return fraction
+
+
+def passage(obs, *, plane, direction, crossing):
+    """Assess one independent branch. None denotes an unrecorded scope, never zero hits."""
+    direction, crossing = integer(direction), integer(crossing)
+    if direction not in (-1, 1) or crossing < 1:
+        raise ValueError("须指定方向及正穿面序号")
+    if any(v is not None for v in (obs.selected_plane, obs.selected_direction, obs.selected_crossing)):
+        raise ValueError("分支统计需要原始观测")
+    if direction not in obs.directions or not any(p.key == plane or p == plane or p.name == plane for p in obs.planes):
+        return None
+    return arrival_outcomes(obs.select(plane=plane, direction=direction, crossing=crossing))
 
 
 def arrival_outcomes(obs) -> Outcomes:

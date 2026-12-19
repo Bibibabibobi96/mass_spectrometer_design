@@ -15,15 +15,17 @@ from msdesign.tracing.snapshots import Snapshots
 from msdesign.tracing.terminal import State, StopReason, TrackEnd
 
 
-def automatic(source, trace, *, basis, candidate_times_s, window_s, in_capture_region, selections,
+def automatic(source, trace, *, basis, instance, placement, candidate_times_s, window_s, in_capture_region, selections,
               position_atol_m, velocity_atol_m_s, required_prefix_keys):
-    """Report first directed crossings along the selected continuous path."""
+    """Report an explicitly selected sequence in one continuous observation."""
     path = []
     for selection in selections:
-        if set(selection) != {"plane", "direction"} or integer(selection["direction"]) not in (-1, 1):
-            raise ValueError("首次有向过面须指定面及方向 ±1")
-        path.append(dict(selection, crossing=1))
-    replay = capture_replay(source, trace, basis=basis, instance="ip", candidate_times_s=candidate_times_s, window_s=window_s,
+        if (set(selection) != {"plane", "direction", "crossing"}
+                or integer(selection["direction"]) not in (-1, 1) or integer(selection["crossing"]) < 1):
+            raise ValueError("过面须指定面、方向 ±1 及正序号")
+        path.append(selection)
+    replay = capture_replay(source, trace, basis=basis, instance=instance, placement=placement,
+                            candidate_times_s=candidate_times_s, window_s=window_s,
                             in_capture_region=in_capture_region, required_prefix_keys=required_prefix_keys,
                             position_atol_m=position_atol_m, velocity_atol_m_s=velocity_atol_m_s)
     result = {"source_count": len(source.particle_id), "trigger_s": replay.trigger_s,
@@ -58,11 +60,6 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
     local[0, 0] = [0.17, 0, 0]
     local[1:3, 1] = [0.17, 0, 0]
     world = IP_COMPATIBLE_FRAME.position(local, allow_absent=True)
-    restored = IP_COMPATIBLE_FRAME.local_position(world, allow_absent=True)
-    if not np.allclose(local, restored, equal_nan=True):
-        raise RuntimeError("IP 兼容坐标往返失败")
-    axes = IP_COMPATIBLE_FRAME.vector(np.eye(3))
-    np.testing.assert_array_equal(axes, [[0, 1, 0], [0, 0, -1], [-1, 0, 0]])
     # Even the earliest possible trigger has a strictly earlier common sample.
     prefix = [(24, State(0., source.position_m[0], source.velocity_m_s[0])),
               (24, State(1e-6, world[0, 0], np.zeros(3)))]
@@ -75,10 +72,11 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
     def trace(release, *, controls):
         if release is not source:
             raise RuntimeError("正式追踪替换了原始释放")
-        grid = Snapshots(release, times, release.particle_id, restored, ends)
+        grid = Snapshots(release, times, release.particle_id, world, ends)
         return ReplayPass(release, basis, controls, prefix, snapshots=grid)
 
-    result = automatic(source, trace, basis=basis, candidate_times_s=times, window_s=window_s,
+    result = automatic(source, trace, basis=basis, instance="ip", placement=IP_COMPATIBLE_FRAME,
+                       candidate_times_s=times, window_s=window_s,
                        in_capture_region=lambda p: (start < p[..., 0]) & (p[..., 0] < end),
                        selections=(),
                        position_atol_m=0, velocity_atol_m_s=0, required_prefix_keys=[(24, 0.), (24, 1e-6)])

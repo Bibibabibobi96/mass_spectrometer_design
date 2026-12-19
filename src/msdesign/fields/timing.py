@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import pi, sqrt
 
 from ..physics.quantities import real64
-from .drive import RFDrive, SumDrive, Sweep
+from .drive import RFDrive, Segments, SumDrive, Sweep
 from .wiring import Channel, channel_key
 
 
@@ -147,3 +147,22 @@ class Control:
     @property
     def first_effect_s(self):
         return self.actions[0].effective_s
+
+
+def switched(table, controls, *, waveforms):
+    """Resolve all committed edges on the experiment clock. No trigger or timing inside a drive."""
+    edges = {}
+    for control in controls:
+        for action in control.actions:
+            key = action.channel, action.effective_s
+            if key in edges or action.channel not in table.channels:
+                raise ValueError("重复切换或没有相应的独立通道")
+            edges[key] = action
+    if edges.keys() != waveforms.keys():
+        raise ValueError("每个生效边沿须对应唯一的新波形")
+    updates = {}
+    for channel, drive in table.channels.items():
+        times = tuple(sorted(t for k, t in edges if k == channel))
+        if times:
+            updates[channel] = Segments(times, (drive, *(waveforms[channel, t] for t in times)))
+    return table.updated(updates) if updates else table

@@ -9,6 +9,7 @@ from msdesign.components.ion_processor import (
     electrode_drives, functional_checks, occupancy_trigger, outcomes, dual_pressure,
 )
 from msdesign.geometry.shapes import ObservationPlane, check_connection
+from msdesign.geometry.placement import Placement
 from msdesign.particles import ParticleRelease
 from msdesign.particles.streams import particle_rng, particle_rngs
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
@@ -215,7 +216,8 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
         occupancy = Snapshots(source, [2.], source.particle_id, np.ones((1, 2, 3)))
         return ReplayPass(source, basis, controls, prefix, snapshots=replace(occupancy, ends=stops))
 
-    options = dict(basis=basis, candidate_times_s=[2.], window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
+    options = dict(basis=basis, instance="ip2", placement=Placement(),
+                   candidate_times_s=[2.], window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
                    selections=(), required_prefix_keys=[(11, 1.)],
                    position_atol_m=0., velocity_atol_m_s=0.)
     with pytest.raises(ValueError, match="严格递增"):
@@ -258,7 +260,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
         rows = [(11, 3., plane.center_m, plane.normal, 0, 1, 1)]
         return ReplayPass(source, basis, controls, prefix, observation=Observation.from_crossings(source, (plane,), rows, ends, method="sample"))
 
-    result = automatic(release(), replay, **(options | {"selections": [dict(plane="out", direction=1)]}))
+    result = automatic(release(), replay, **(options | {"selections": [dict(plane="out", direction=1, crossing=1)]}))
     stage, = result["interfaces"]
     assert result["selected_ids"] == [11, 23] and stage["not_arrived_ids"] == (23,)
     assert stage["arrived"] == dict(count=1, weight=2.)
@@ -266,7 +268,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     assert result["peak_times_s"] == [2.]
     del options["selections"]
     options["in_capture_region"] = lambda p: p[..., 0] < 0
-    empty = capture_replay(release(), trace, instance="ip", **options)
+    empty = capture_replay(release(), trace, **options)
     assert empty.trigger_s is empty.observation is None and calls == [None]
     assert not empty.occupancy_count.flags.writeable and not empty.candidate_times_s.flags.writeable
     first = trace(release(), controls=())
@@ -274,9 +276,9 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
                              [[[0., 0., 0.], [np.nan]*3], [[1., 0., 0.]]*2], stops)
     first = replace(first, snapshots=grid)
     calls.clear()
-    capture_replay(first.source, trace, instance="ip", preflight=first, **options)
+    capture_replay(first.source, trace, preflight=first, **options)
     with pytest.raises(ValueError, match="运动条件"):
-        capture_replay(first.source, trace, instance="ip", preflight=replace(first, basis=replace(basis, clock_phase="rf1")),
+        capture_replay(first.source, trace, preflight=replace(first, basis=replace(basis, clock_phase="rf1")),
                        **options)
     assert not calls
 
@@ -303,7 +305,7 @@ def test_capture_scan_shares_preflight_keeps_ties_and_replays_distinct_controls(
         calls.append(controls[0].first_effect_s if controls else None)
         return ReplayPass(births, basis, controls, prefix, snapshots=grid)
 
-    args = dict(basis=basis, instance="ip", candidate_times_s=grid.time_s,
+    args = dict(basis=basis, instance="ip", placement=Placement(), candidate_times_s=grid.time_s,
                 in_capture_region=lambda p: p[..., 0] > 0, required_prefix_keys=[(11, 1.)],
                 position_atol_m=0., velocity_atol_m_s=0.)
     assert capture_scan(source, trace, windows_s=[], **args) == ()

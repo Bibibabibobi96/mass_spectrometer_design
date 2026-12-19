@@ -136,7 +136,7 @@ class PrefixCheck:
             raise ValueError("前缀采样时刻早于出生")
         object.__setattr__(self, "required_keys", keys)
 
-    def against(self, first, *, before_s, ends):
+    def against(self, first, *, before_s, ends, after_s=None):
         before_s = real64(before_s)
         prior = self._stops(ends, before_s)
         required = {(pid, t) for pid, t in self.required_keys if t < before_s
@@ -144,6 +144,8 @@ class PrefixCheck:
         left = _prefix(first, before_s)
         if not required or left.keys() != required:
             raise ValueError("预飞采样与预先规定的非空公共采样不符")
+        if after_s is not None and not any(t > real64(after_s) for _, t in required):
+            raise ValueError("后续控制缺少上个控制生效后的实际共同采样")
 
         def compare(second, *, ends):
             later = self._stops(ends, before_s)
