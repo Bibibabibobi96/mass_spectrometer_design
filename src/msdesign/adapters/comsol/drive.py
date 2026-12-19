@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ...geometry.electrodes import definition_signature, members
+from ...geometry.electrodes import definition_signature, members, require_axial_half_turn
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, immutable, integer, real64
 from ...physics.species import AVOGADRO_MOL_INV, ELEMENTARY_CHARGE_C
@@ -22,12 +22,18 @@ from .terminal import WallBinding, _check_birth, _end
 
 @dataclass(frozen=True)
 class CollisionSamples:
-    """Frames and cumulative counts. Times of jumps between frames are unknown."""
+    """Cumulative counts and, on request, the last recorded collision at each output."""
     time_s: np.ndarray
     position_m: np.ndarray
     velocity_m_s: np.ndarray
     counts: np.ndarray
     end: TrackEnd
+    last_collision_s: np.ndarray | None = None
+
+    def collision_times_s(self):
+        if self.last_collision_s is None or (np.diff(self.counts) > 1).any():
+            raise ValueError("缺少逐次碰撞时刻，不能将末次时刻分配给同帧内的多次碰撞")
+        return immutable(self.last_collision_s[1:][np.diff(self.counts) == 1])
 
 
 @dataclass(frozen=True)
@@ -37,6 +43,7 @@ class ElectrodeResult:
     probes_m: np.ndarray
     potential_v: np.ndarray
     field_v_m: np.ndarray
+    force_field_v_m: np.ndarray
     walls: tuple[WallBinding, ...]
     tracks: tuple[SampledTrack, ...] | None
     collisions: tuple[CollisionSamples, ...] | None = None
@@ -64,18 +71,23 @@ def _time_grid(times, events, epoch, step):
     end = times[-1]
     grid = np.unique([0., *(t for t in events if 0 <= t <= end), end])
     eps = 4*np.spacing(max(abs(epoch), end))
-    if np.any(np.diff(grid) <= eps) or step <= eps:
-        raise ValueError("实验时钟精度不足以分辨驱动边沿、释放时刻或积分步长")
+    # The same experiment instant may appear as 5.3-5 or as 0.3. Keep the
+    # native edge in that case, never collapse distinct releases or observations.
+    required = np.union1d(grid, times[~np.isin(epoch+times, epoch+grid)])
+    if (np.any(np.diff(required) <= eps) or np.any(np.diff(epoch+times) <= 0)
+            or step <= eps):
+        raise ValueError("实验时钟精度不足以分辨驱动边沿、释放、输出时刻或积分步长")
     guard = max(step*1e-4, 2*eps)
     extra = []
     for left, right in zip(grid, grid[1:]):
-        if right-left > 2*guard:
+        if right-left > 2*guard+eps:
             extra.extend((left+guard, right-guard))
         extra.extend(np.linspace(left, right, int(np.ceil((right-left)/step))+1)[1:-1])
-    nodes = np.unique(np.r_[grid, extra])
-    i = np.searchsorted(nodes, times)
-    keep = (nodes[i]-times > eps) & (times-nodes[i-1] > eps)
-    return np.unique(np.r_[nodes, times[keep]])
+    # Discard nearby generated steps, never a requested observation.
+    nodes = np.unique(extra)
+    i = np.searchsorted(required, nodes)
+    keep = (required[i]-nodes > eps) & (nodes-required[i-1] > eps)
+    return np.union1d(required, nodes[keep])
 
 
 def _release_order(source):
@@ -123,7 +135,7 @@ def _read_arrays(data, cfg, npoints):
     times = np.fromstring(cfg["times"], sep=" ")
     ft = np.array(data["field_time_s"])
     if (ft.shape != times.shape or not np.allclose(ft, times, rtol=1e-12, atol=0)
-            or field.shape != (4, len(times), npoints)
+            or field.shape != (7 if "half_turn" in cfg else 4, len(times), npoints)
             or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())
             or t.shape != times.shape or not np.allclose(t, times, rtol=1e-12, atol=0)):
         raise ValueError("瞬态电场、粒子或求解时钟不对应")
@@ -165,7 +177,8 @@ def _gas_profile(settings, profile):
 
 
 def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
-            shape=None, elastic: ElasticBath | None = None, collision_argument=None):
+            shape=None, elastic: ElasticBath | None = None, collision_argument=None,
+            record_collision_times=False, max_particle_step_s=None, axial_half_turn=False):
     bodies = members(geometry)
     groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
@@ -176,10 +189,24 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
         raise ValueError("须指定真空域的两角、网格级别和三维场探针")
     lo, hi = bounds
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s)
+    if max_particle_step_s is not None:
+        step = real64(max_particle_step_s)
+        if not 0 < step <= settings["step"]:
+            raise ValueError("粒子步长上限须为正且不超过场步长上限")
+        settings["step"] = step
+    if boolean(axial_half_turn):
+        if not np.array_equal(lo[:2], -hi[:2]):
+            raise ValueError("计算域不满足绕实验 z 轴半周对称")
+        require_axial_half_turn(geometry)
+        settings["half_turn"] = "z"
     if collision_argument is not None:
         if elastic is None or not 0 <= integer(collision_argument) < 2**31:
             raise ValueError("碰撞随机参数须配合弹性气浴，取非负 32 位有符号整数")
         settings["par.ms_collision_i"] = int(collision_argument)
+    if boolean(record_collision_times):
+        if elastic is None:
+            raise ValueError("记录碰撞时刻须指定弹性气浴")
+        settings["collision_clock"] = "last"
     if elastic is not None:
         if type(elastic) is not ElasticBath:
             raise ValueError("须指定原生弹性气浴")
@@ -218,11 +245,14 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
 
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
                      bounds_m, mesh_level, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None,
-                     collision_argument: int | None = None):
+                     collision_argument: int | None = None, record_collision_times=False,
+                     max_particle_step_s=None, axial_half_turn=False):
     """Use one verified geometry, one single-species release and one experiment-clock DriveTable."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
-                  shape=_settings(work, "geometry-build"), elastic=elastic, collision_argument=collision_argument)
+                  shape=_settings(work, "geometry-build"), elastic=elastic, collision_argument=collision_argument,
+                  record_collision_times=record_collision_times,
+                  max_particle_step_s=max_particle_step_s, axial_half_turn=axial_half_turn)
     return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "electrode-solve",
                       lambda w: _result(w, cfg, source))
 
@@ -258,9 +288,10 @@ def _result(work, cfg, source):
                               tuple(cfg[f"wall{i}"].split("/")) if i < count else ("vacuum", "outer"))
                   for i, faces in enumerate(data["faces"]))
     gas = "density" in cfg
+    clock = "collision_clock" in cfg
     faces = [f for wall in walls for f in wall.faces]
     if (len(walls) != count+1 or len(walls[-1].faces) != 6 or len(faces) != len(set(faces))
-            or rows.shape != (15 if gas else 14, len(source.particle_id), len(t))):
+            or (clock and not gas) or rows.shape != (14 + gas + clock, len(source.particle_id), len(t))):
         raise ValueError("实体壁面、粒子或原生时刻数不对应")
     epoch, order, offsets = _release_order(source)
     # Bind native slots using both the table order and the actual cpt.rti, never a row guess.
@@ -301,9 +332,23 @@ def _result(work, cfg, source):
             if (counts[0] != 0 or np.any(np.diff(counts) < 0) or np.any(counts != np.floor(counts))
                     or counts[-1] > 2**53 or np.any(counts[times >= end.stop_s] != counts[-1])):
                 raise ValueError("COMSOL 碰撞累计次数无效")
+            last = None
+            if clock:
+                # The native clock is updated at the start of the collision step.
+                values = row[15]
+                changed = np.diff(counts) > 0
+                at = values[1:][changed] + epoch
+                if (values[0] != 0 or np.any(np.diff(values)[~changed] != 0)
+                        or np.any(at < times[:-1][changed]) or np.any(at > times[1:][changed])
+                        or np.any(at > end.stop_s) or np.any(np.diff(at) <= 0)):
+                    raise ValueError("原生碰撞时刻与帧区间、终态或累计次数不符")
+                last = np.where(counts > 0, values + epoch, np.nan)
+                last = immutable(np.r_[last[keep], last[-1]])
             tracks[i] = CollisionSamples(immutable(stamps), immutable(states[:, :3]), immutable(states[:, 3:]),
-                                         immutable(np.r_[counts[keep], counts[-1]].astype(np.int64)), end)
+                                         immutable(np.r_[counts[keep], counts[-1]].astype(np.int64)), end, last)
         else:
             tracks[i] = SampledTrack(stamps, states[:, :3], states[:, 3:], end)
-    return ElectrodeResult(source, immutable(t+epoch), probes, field[0], np.moveaxis(field[1:], 0, -1), walls,
+    raw = np.moveaxis(field[1:4], 0, -1)
+    force = np.moveaxis(field[4:], 0, -1) if "half_turn" in cfg else raw
+    return ElectrodeResult(source, immutable(t+epoch), probes, field[0], raw, force, walls,
                            None if gas else tuple(tracks), tuple(tracks) if gas else None)

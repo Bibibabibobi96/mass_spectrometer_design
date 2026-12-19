@@ -86,11 +86,13 @@ public class DriveRun {
 
     private static void walls(ModelNode c, int[][] faces, boolean build) {
         var pt = c.physics("cpt");
+        String[] records = get("collision_clock")==null ? new String[]{"mswall","msclock"}
+                                                        : new String[]{"mswall","msclock","mslast"};
         if (build) {
             pt.prop("StoreParticleReleaseStatistics").set("StoreParticleReleaseStatistics",true);
             pt.prop("StoreParticleStatusData").set("StoreParticleStatusData",true);
             pt.prop("ReuseParticleDegreesOfFreedom").set("ReuseParticleDegreesOfFreedom","NoneParticle");
-            for (String name : new String[]{"mswall","msclock"}) {
+            for (String name : records) {
                 var aux = pt.create(name,"AuxiliaryField",-1);
                 aux.set("fieldVariableName",name);
                 aux.set("R","0");
@@ -102,7 +104,7 @@ public class DriveRun {
                 || !pt.prop("StoreParticleStatusData").getBoolean("StoreParticleStatusData")
                 || !"NoneParticle".equals(pt.prop("ReuseParticleDegreesOfFreedom").getString("ReuseParticleDegreesOfFreedom")))
             throw new IllegalStateException("Missing particle status or reused slots");
-        for (String name : new String[]{"mswall","msclock"}) {
+        for (String name : records) {
             var aux = pt.feature(name);
             if (!aux.isActive() || !name.equals(aux.getString("fieldVariableName"))
                     || !"0".equals(aux.getString("R")) || !"std1/time".equals(aux.getString("StudyStep")))
@@ -166,6 +168,10 @@ public class DriveRun {
             for (var pair : parent) col.set(pair[0],pair[1]);
             col.set("u",flow);
             col.set("CountAllCollisions",true);
+            if (get("collision_clock")!=null) {
+                col.set("caux_mslast","1");
+                col.set("daux_mslast","t/1[s]");
+            }
             var el = col.create("ela1","Elastic");
             el.label(get("gas_model"));
             for (var pair : child) el.set(pair[0],pair[1]);
@@ -174,6 +180,10 @@ public class DriveRun {
         }
         var col = pt.feature("coll1");
         var el = col.feature("ela1");
+        if (get("collision_clock")!=null && (!"1".equals(col.getString("caux_mslast"))
+                || !"t/1[s]".equals(col.getString("daux_mslast"))
+                || !"FromParent".equals(el.getString("NewValueOfAuxiliaryDependentVariable_mslast"))))
+            throw new IllegalStateException("Collision time recorder differs");
         if (custom && !"ms_collision_i".equals(col.getString("i")))
             throw new IllegalStateException("Collision random arguments differ");
         if (!col.isActive() || !el.isActive() || !"Collisions".equals(col.getType())
@@ -270,7 +280,8 @@ public class DriveRun {
         pt.feature("pp1").set("Z",get("charge"));
         var force = pt.create("ef1","ElectricForce",3);
         force.selection().all();
-        force.set("E",forceField());
+        if (get("half_turn")!=null) force.label("Electric Force (180 degree symmetry about z)");
+        force.set("E",electricField(true));
         m.study().create("std1");
         var study = m.study("std1");
         study.create("field","Transient");
@@ -288,8 +299,8 @@ public class DriveRun {
         force.set("StudyStep","std1/time");
         pt.feature("pp1").set("StudyStep","std1/time");
         releases(c,true);
-        bath(c,true);
         if (n>0) walls(c,faces,true);
+        bath(c,true);
         study.createAutoSequences("sol");
         var time = m.sol("sol1").feature("t1");
         time.set("odesolvertype","implicit");
@@ -324,9 +335,19 @@ public class DriveRun {
         m.save("drive.mph");
     }
 
-    private static String[] forceField() {
+    private static String[] electricField(boolean particle) {
         String[] field = {"es.Ex","es.Ey","es.Ez"};
-        for (int i=0; i<3; i++) field[i] = "withsol('sol2',"+field[i]+",setval(t,t))";
+        // Stabilize the inverse finite-element coordinate map at roundoff scale.
+        String x = "round(x/1e-15[m])*1e-15[m]", y = "round(y/1e-15[m])*1e-15[m]";
+        for (int i=0; i<3; i++) {
+            String v = field[i];
+            if (get("half_turn")!=null) {
+                if (!"z".equals(get("half_turn"))) throw new IllegalArgumentException("Invalid half turn");
+                v = "(comp1.at3("+x+","+y+",z,"+v+")"+(i==2 ? "+" : "-")
+                    +"comp1.at3(-"+x+",-"+y+",z,"+v+"))/2";
+            }
+            field[i] = particle ? "withsol('sol2',"+v+",setval(t,t))" : v;
+        }
         return field;
     }
 
@@ -389,7 +410,7 @@ public class DriveRun {
         if (trace.getDouble("rtol") != RTOL || !"std1/time".equals(pt.feature("ef1").getString("StudyStep"))
                 || !(get("mass")+"[kg]").equals(pt.feature("pp1").getString("mp"))
                 || !get("charge").equals(pt.feature("pp1").getString("Z"))
-                || !Arrays.equals(forceField(),pt.feature("ef1").getStringArray("E"))
+                || !Arrays.equals(electricField(true),pt.feature("ef1").getStringArray("E"))
                 || !"sol2".equals(m.result().dataset("fdata").getString("solution"))
                 || !"sol1".equals(m.result().dataset("pdata").getString("solution"))
                 || !"explicit".equals(trace.getString("odesolvertype")) || !"rk".equals(trace.getString("timemethodexp"))
@@ -407,14 +428,21 @@ public class DriveRun {
         var interp = m.result().numerical().create("fields","Interp");
         interp.set("data","fdata");
         interp.set("coord",points);
-        interp.set("expr",new String[]{"V/1[V]","es.Ex/1[V/m]","es.Ey/1[V/m]","es.Ez/1[V/m]"});
+        String[] probesExpr = {"V/1[V]","es.Ex/1[V/m]","es.Ey/1[V/m]","es.Ez/1[V/m]"};
+        if (get("half_turn")!=null) {
+            probesExpr = Arrays.copyOf(probesExpr,7);
+            String[] components = electricField(false);
+            for (int i=0; i<3; i++) probesExpr[i+4] = "("+components[i]+")/1[V/m]";
+        }
+        interp.set("expr",probesExpr);
         var ev = m.result().numerical().create("track","Particle");
         ev.set("data","pdata");
         String[] expr = {"cpt.pidx","qx/1[m]","qy/1[m]","qz/1[m]","cpt.vx/1[m/s]","cpt.vy/1[m/s]","cpt.vz/1[m/s]",
                          "cpt.fs","cpt.st/1[s]","cpt.mp/1[kg]","cpt.Z","mswall","msclock","cpt.rti/1[s]"};
         if (get("density")!=null) {
-            expr = Arrays.copyOf(expr,expr.length+1);
-            expr[expr.length-1] = "cpt.coll1.Nc";
+            expr = Arrays.copyOf(expr,get("collision_clock")==null ? 15 : 16);
+            expr[14] = "cpt.coll1.Nc";
+            if (expr.length==16) expr[15] = "mslast";
         }
         double[][][] tracks = new double[expr.length][][];
         for (int i=n>0?0:1; i<(n>0?expr.length:7); i++) {

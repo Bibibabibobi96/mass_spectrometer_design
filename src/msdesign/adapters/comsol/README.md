@@ -31,12 +31,15 @@ work, result = solve_electrodes(
 ```
 
 - `geometry_work` 取 `run_geometry` 建模试次。核对定义及实体顺序。有独立测量的扫掠体沿用同一建模试次验证过的安装包络（m），不按内核显示余量扩大计算域。在副本上用外盒减实体。只支持一个连通运动域、不共享边界面的具名电极、六个绝缘外表面，不接理想透明网。边界与网格级别 1 到 9 显式指定。探针给域内三维坐标，测电势可放在电极面上。
+- 单独检验粒子积分误差时，保持 `max_step_s` 与输出表不变，另传较小的 `max_particle_step_s`。前者控制场和公共采样，后者只收紧追踪器上限。显式输出时刻优先于自动插入的邻近步点。同一实验时刻的观测和开关保留开关在模型中的时刻。不同物理边沿、不同出生或两次观测不可分辨时拒绝输入。
+- 原场直接施力是默认行为。只有要检验理想半周对称模型时，才显式传 `axial_half_turn=True`。须证明外盒、逐实例实体和每组接线绕实验 z 轴转 180° 后不变。只接收纯平移放置的盒、圆柱、椭圆柱、圆台或单个同形贯通孔。装配失调、不同组恰巧同压或不能证明时禁止使用。粒子出生无须成对。
+- 在 Electric Force 核对 [at3](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_definitions.21.039.html) 同时刻的两处取值。将对侧的矢量转回再平均，横向取半差，纵向取半和。对两处查询共用按 10⁻¹⁵ m 舍入的 x、y，避免空间映射舍入把轴上同一点分到不同单元。不改粒子坐标或场解。仅用于该取值尺度可忽略的研究。始终保留 `field_v_m` 原场，`force_field_v_m` 给同探针施力场。对照原场残差、轴上轨迹和正负偏心粒子，继续独立细化网格。不能用轴上抵消结果证明离轴精度。
 - 原生面编号随布尔操作变化。取差集后的每个实体选择，按安装实例和电势组合并到 Electric Potential，按安装实例和实体分别建 Freeze 壁。外壁另列。实体没有边界面、重复认领同一面、选择错误或状态证据缺失均拒绝。冻结只说明接触或出域，吸收另需科学依据。
 - 一次只接收一个非空、同物种、非零整数电荷态的独立母群。模型零时刻对应最早出生。按精确出生时间稳定排序，同刻共用一个 [Release from Data File](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.27.html)，逐行内嵌位置和速度。各节点的 `rt` 均显式设置并加入输出时间表。出生须早于观察终点，时钟不可区分时拒绝，不量化或合并不同出生。`times_s` 给从零递增的相对秒。返回 `time_s` 为含边沿短步的实验秒，`potential_v`、`field_v_m` 按时刻和探针排列，矢量末轴为 xyz。无气体时 `tracks` 保持原 ID 和出生顺序，可直接做公共穿面分析。用 `cpt.st` 和壁面记录截断冻结尾段，`cpt.fs` 在早期输出帧也可能是最终状态。
 - 6.4 实体追踪已用六个乱序入射粒子核对三次分时释放及重开。当前独立路径显式选择牛顿方程，关闭相对论修正，物种自定义，质量按 kg 给定。逐节点指定粒子属性、时刻列表、文件列并保留全部输入行。打开释放统计与状态记录，禁止复用槽位。用 `cpt.releaseindex` 对释放节点，`cpt.pidx` 对原生槽，[实际释放时刻](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/ParticleTracingModuleUsersGuide.pdf#page=44) `cpt.rti` 对模型时钟，再逐行核质量、电荷、位置、速度并恢复原整数 ID。出生前可能已有编号与末态，但不得有运动数据。出生后缺测或变种均拒绝。旧解缺统计不能补认。连续流先评估不同出生时刻数和输出规模。
 - 原生 [Ionization](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.09.html) 单母电子对照中，原电子继续运动，两个新增物种分别绑定电子和正离子属性。打开碰撞计数，逐项核对放行选项和[次级容量](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.02.html)。容量 4 时实际新增 2，容量 1 时只新增电子，求解仍正常结束。核对事件、警告、`cpt.nsr`（已释放）、`cpt.nsu`（未用槽）、各产物状态和实际物种。空槽也有编号及默认物性，释放序号不能指认母粒子。实体驱动入口仍只接收独立母群，拒收额外槽位。
 - 6.4 实测，产物初值中直接取 `cpt.pidx` 得到产物自身槽号。原电子释放时用零导数辅助量存 `mslaunch=cpt.pidx`。Ionization 新产物同时取 `msparent=mslaunch` 和 `mslaunch=cpt.pidx`，前者记录直接母槽，后者供下一代继承。另存发生时刻和坐标。按释放表映射原始整数 ID，按母槽、发生时空、物种和每母计数核对。时空匹配不唯一时保持未知。禁止按相邻槽配对。零导数辅助量仍可能有数值噪声。实测辅助槽号偏离整数约 10⁻¹⁴，同一事件的两个产物按浮点时空完全相等分组会把 21 组拆成 22 组。辅助槽先核有限值、唯一近整数和有效范围，再同原生 `pidx`、母槽与计数交叉核对。时空公差须能分开相邻事件。禁用直接截断或将原始整数 ID 转入求解变量。三母电子场中试验有 21 次电离，第一代 16、第二代 26 个产物。容量减到 1 的另一解有 12 次电离，仅一个产物。
-- 产物辅助初值直接读取 `cpt.vx/vy/vz` 时，同一对电子和正离子读到相同的高速值，与实际两种运动不符。不得当作产物初速度，首个可见帧也不能代替出生瞬间。增加记录量还可能改变随机历程。电离的出生速度分配及截面适用性待验。冷气体近似按零背景速度计算碰撞频率，界面有温度值不证明采用了热靶频率。
+- 产物辅助初值直接读取 `cpt.vx/vy/vz` 时，同一对电子和正离子读到相同的高速值，与实际两种运动不符。不得当作产物初速度，首个可见帧也不能代替出生瞬间。增加记录量还可能改变随机历程。[6.4 碰撞理论](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.34.html)规定该 Ionization 模型新增的电子和离子均从静止开始。本机零场对照 `08ea76260979` 中三个入射电子各有一次电离，六个产物从首个可见帧起位移和速度均为零，独立重开一致。有场时首帧速度已受加速影响。零初速只能注明来自该模型假设，不能当作测量值、母电子散射速度或其他反应的通则。真实能量分配与截面适用性待验。冷气体近似按零背景速度计算碰撞频率，界面有温度值不证明采用了热靶频率。
 - `electrode_result(work, source)` 离线读数。`read_electrodes(run.scope("read", compile_first=True), bin_dir, version, work, source)` 另开已求解 MPH 副本，复查设置与结果，不重算。求解和重开都返回工作目录和 `ElectrodeResult`。
 
 ## 气体弹性碰撞
@@ -46,6 +49,8 @@ work, result = solve_electrodes(
 需要改变弹性碰撞随机历程时，传 `collision_argument=5241` 这样的非负 32 位有符号整数。不传时使用 Generate unique arguments。传入时在带电粒子追踪的[随机数生成方式](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_modeling.05.13.html)核对 User defined，若物理接口隐藏高级项，通过 [Show More Options](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_environment.18.40.html) 展开。核对 Parameters 的 `ms_collision_i`，在 Collisions 看附加参数 `i` 对它的引用。6.4.0.293 的定截面单通道对照中，Elastic 页无独立随机参数框。只经 API 改该子节点的 `i`，两对各 128 个粒子的保存结果均逐字节相同。仅改父节点，63 个粒子的首个非零计数帧或是否发生碰撞改变。只提供父节点参数。它不能指定跨软件共用的事件序列。
 
 沿轴变化时在 Parameters 核对 `msgas` 开头的 SI 数值（节点序号从 0 开始），在 Variables 核对空间表达式，在 Collisions 确认实际引用及单位。对保存解用粒子求值逐帧对照 `msgasn` 和 `msgasvx/vy/vz` 与实际位置。两区阶跃和三环梯度已核，变更密度的请求被原生重开检查拒绝。
+
+若需要碰撞时刻，在求解时传 `record_collision_times=True`。打开模型核对辅助变量 `mslast` 初值与变化率为零、Collisions 赋值 `t/1[s]`、Elastic 沿用父节点。[按求解器时间步检测](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/ParticleTracingModuleUsersGuide.pdf#page=157)时，记录的是原生判定所在步的起点，可等于上一输出时刻。`last_collision_s` 以实验秒表示，首次碰撞前为 NaN。只在已开启记录且相邻帧计数最多增加一次时调用 `collision_times_s()`。同帧多次只能确定末次，禁止复制时刻。没有受撞气体速度和散射前后状态时仍不能逐事件复算。
 
 按原出生顺序从 `collisions` 取实验时刻、位置、速度、非递减累计次数 `cpt.coll1.Nc` 和终态。计数不能推断帧间碰撞时刻，故 `tracks` 留空，禁止据此插值过面。用 `result.recorded_snapshots(result.time_s[rows], velocity=True)` 取实际记录的实验时刻与原始 ID。默认只取位置。这里的记录指软件输出帧。即使步进为 Strict，也应区分界面的 Output times by interpolation 与内部步，不能声称掌握所有子步。不得以相近点、帧间插值或冻结尾帧补成完整占据，保留未出生、已知损失与缺测的区别。同设定重算零场样例逐字节一致，未证明随机序列可跨模型、分批或求解器调整复用。此入口未接入一般流场、统计输运和电离产物。
 

@@ -83,13 +83,17 @@ assert installed.normal == (1., 0., 0.)
 
 ## 定义观测面
 
-[ObservationPlane](shapes.py) 用三维中心和有向单位法向定义。正 z 面可直接用 `axial(name, z_m, center_xy_m=…)`，只有这种方向允许读取 `plane.z_m` 用于轴向计算。倾斜面或反向面直接指定 `normal`。圆孔给半径。矩形给两个正半宽和垂直于法向的单位第一轴 `width_axis`，第二轴取法向叉乘第一轴。两类孔径互斥，都省略表示无限平面。
+[ObservationPlane](shapes.py) 用三维中心和有向单位法向定义。正 z 面可直接用 `axial(name, z_m, center_xy_m=…)`，只有这种方向允许读取 `plane.z_m` 用于轴向计算。倾斜面或反向面直接指定 `normal`。圆面给 `radius_m`。环面另给较小的 `inner_radius_m`，内外边缘都计入，缩放时两个半径一起变化。矩形给两个正半宽和垂直于法向的单位第一轴 `width_axis`，第二轴取法向叉乘第一轴。两类孔径互斥，都省略表示无限平面。
 
 `signed_distance_m` 判断在哪一侧。`in_aperture` 只判横向投影，包含孔径边缘。点在孔径内不能证明穿面或撞击。装配变换时同时变换中心、法向和矩形第一轴。存储和比较保留这些定义，禁止只取中心的一个分量。
 
 ## 电极与投影
 
 [Body(name, shape, placement)](electrodes.py) 给独立实体命名并在部件内定位。`Electrode(body, group)` 只补充电势组。材料、发射、吸收等条件按实体关联，只有部分表面适用时再明确局部区域。例如钨丝侧面发射不能推广到端面、杯极或整个电势组。软件域号、面号只用于核对该次映射。
+
+`Body.faces` 为同轴直圆通孔的圆柱提供两片有限环面、外圆柱面和朝向孔内的 `bore` 面。仅限唯一、全长的同轴圆柱切除。由追踪调用方选择接触、吸收或反射，穿孔不等于接触入口圆盘。理想栅暂不支持环形。
+
+`require_axial_half_turn` 只证明绕实验 z 轴转 180° 后形体和接线相同。仅认平移定位的盒、圆柱、椭圆柱、圆锥台及可证明的同形直通孔。同一实例、同一组、同一形体及 z 位置必须在 (x, y) 和 (−x, −y) 等量配对。计算域与其他物理条件由使用方另核。
 
 取局部电极用 `ElectrodeSet.local("rf", rods.electrodes)`，取安装后的一件用 `instance.electrode_geometry`，取全装配用 `layout.electrode_geometry`。三者返回同一种独立数据。每个成员只有实例名、已定位的实体和组名，不能从中取回部件。位置已合成，调用者不得再次应用安装位姿。
 

@@ -12,12 +12,19 @@ local function write(path, data)
   assert(f:close())
 end
 
+-- A stalled loader can leave buffered output empty. These stages do not count as a Fly.
+local function mark(message)
+  print(message)
+  io.stdout:flush()
+end
 simion.pas:close()
+mark('MSDESIGN_LOADING_SEED')
 simion.command(string.format('%q', cfg.seed))
 local wb = assert(simion.wb)
 assert(#wb.instances == #cfg.domains, 'workbench slots and domains differ')
 for slot, domain in ipairs(cfg.domains) do
   local instance = wb.instances[slot]
+  mark('MSDESIGN_LOADING_PA '..slot)
   instance.pa:load(domain.pa)
   instance.pa.path = domain.pa
   if cfg.regional then instance.pa.refinable = false end
@@ -40,7 +47,7 @@ for slot, domain in ipairs(cfg.domains) do
       assert(math.abs(actual[i]-expected) < 1e-8, 'workbench PA pose mismatch')
     end
   end
-  print('MSDESIGN_WORKBENCH_DOMAIN '..slot..' '..domain.pa)
+  mark('MSDESIGN_WORKBENCH_DOMAIN '..slot..' '..domain.pa)
 end
 if cfg.bounds then
   local b = wb.bounds
@@ -57,8 +64,7 @@ wb:load_particles(cfg.particles)
 wb:save(cfg.iob)
 write(cfg.program, program)
 write(cfg.particles, particles)
-print('MSDESIGN_FLY_REQUESTED')
-io.stdout:flush()
+mark('MSDESIGN_FLY_REQUESTED')
 simion.command(string.format('fly %q', cfg.iob))
 assert(bytes(cfg.finished) == 'completed\n', 'missing native completion callback')
 print('MSDESIGN_COMMAND_COMPLETED')

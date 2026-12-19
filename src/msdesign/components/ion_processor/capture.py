@@ -23,17 +23,9 @@ def capture_control(snapshots, *, window_s, capture_mask, instance):
 
 def occupancy_trigger(snapshots, *, window_s, capture_mask):
     """Pick earliest maximal positive weighted occupancy on a complete candidate grid."""
-    start, stop = vector(window_s, 2)
-    time = snapshots.time_s
-    window = (time >= start) & (time <= stop)
-    if stop < start or not window.any():
-        raise ValueError("占据选择窗口无效或没有候选时刻")
     region = occupancy(snapshots, mask=capture_mask)
-    counts, weighted = region.counts, region.weights
-    if np.isnan(counts[window]).any():
-        raise ValueError("占据候选时刻有缺测，无法确定触发时间")
-    candidates = np.flatnonzero(window & (weighted > 0))
-    trigger = None if not candidates.size else float(time[candidates[np.argmax(weighted[candidates])]])
+    peaks = region.peak_times_s(window_s)
+    trigger = float(peaks[0]) if peaks.size else None
     return trigger, region
 
 

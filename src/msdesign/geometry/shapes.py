@@ -19,12 +19,17 @@ class ObservationPlane:
     radius_m: float | None = None
     half_widths_m: tuple[float, float] | None = None
     width_axis: tuple[float, float, float] | None = None
+    inner_radius_m: float = 0.
 
     def __post_init__(self):
         if not all(isinstance(value, str) and value.strip() for value in self.key):
             raise ValueError("观测面须有实例和名称")
         object.__setattr__(self, "center_m", vector(self.center_m, 3))
         object.__setattr__(self, "normal", unit_vector(self.normal))
+        inner = real64(self.inner_radius_m)
+        if inner < 0 or (inner and (self.radius_m is None or inner >= real64(self.radius_m))):
+            raise ValueError("环面的内半径须非负且小于外半径")
+        object.__setattr__(self, "inner_radius_m", inner)
         if self.radius_m is not None:
             object.__setattr__(self, "radius_m", real64(self.radius_m))
             if self.radius_m <= 0:
@@ -42,8 +47,10 @@ class ObservationPlane:
             raise ValueError("仅矩形需要第一轴")
 
     @classmethod
-    def axial(cls, name, z_m, instance="default", *, center_xy_m=(0., 0.), radius_m=None, half_widths_m=None):
+    def axial(cls, name, z_m, instance="default", *, center_xy_m=(0., 0.), radius_m=None,
+              inner_radius_m=0., half_widths_m=None):
         return cls(name, (*center_xy_m, z_m), instance, radius_m=radius_m, half_widths_m=half_widths_m,
+                   inner_radius_m=inner_radius_m,
                    width_axis=None if half_widths_m is None else (1., 0., 0.))
 
     @property
@@ -65,6 +72,7 @@ class ObservationPlane:
         center = scale_points(self.center_m, factor=factor, origin_m=origin_m)
         factor = float(factor)
         return replace(self, center_m=center,
+                       inner_radius_m=self.inner_radius_m * factor,
                        radius_m=None if self.radius_m is None else self.radius_m * factor,
                        half_widths_m=None if self.half_widths_m is None else np.multiply(self.half_widths_m, factor))
 
@@ -82,7 +90,8 @@ class ObservationPlane:
             a, b = self.half_widths_m
             return (np.abs(delta @ u) <= a) & (np.abs(delta @ v) <= b)
         if self.radius_m is not None:
-            return np.linalg.norm(np.cross(delta, self.normal), axis=-1) <= self.radius_m
+            r = np.linalg.norm(np.cross(delta, self.normal), axis=-1)
+            return (self.inner_radius_m <= r) & (r <= self.radius_m)
         return np.ones(delta.shape[:-1], dtype=bool)
 
 
@@ -92,10 +101,14 @@ class CylindricalSide:
 
     base: ObservationPlane
     length_m: float
+    inward: bool = False
 
     def __post_init__(self):
         object.__setattr__(self, "length_m", real64(self.length_m))
-        if type(self.base) is not ObservationPlane or self.base.radius_m is None or self.length_m <= 0:
+        if type(self.inward) is not bool:
+            raise ValueError("须指定圆柱面的法向")
+        if (type(self.base) is not ObservationPlane or self.base.radius_m is None
+                or self.base.inner_radius_m or self.length_m <= 0):
             raise ValueError("圆柱侧面需要圆形底面和正长度")
 
     @property
@@ -107,7 +120,8 @@ class CylindricalSide:
         return delta - np.expand_dims(delta @ self.base.normal, -1) * self.base.normal
 
     def signed_distance_m(self, positions):
-        return np.linalg.norm(self.radial_m(positions), axis=-1) - self.base.radius_m
+        d = np.linalg.norm(self.radial_m(positions), axis=-1) - self.base.radius_m
+        return -d if self.inward else d
 
     def in_aperture(self, positions):
         depth = self.base.signed_distance_m(positions)
@@ -121,11 +135,11 @@ def normal_at(surface: Surface, point_m):
     if isinstance(surface, ObservationPlane):
         return np.asarray(surface.normal)
     radial = surface.radial_m(point_m)
-    return radial / np.linalg.norm(radial)
+    return (-radial if surface.inward else radial) / np.linalg.norm(radial)
 
 
 def inside_faces(faces, point, towards=None):
-    """Convex intersection. At a shared face use the side entered, without moving the point."""
+    """Intersect inward regions. At shared faces use the side entered without moving the point."""
     for face in faces:
         d = face.signed_distance_m(point)
         if towards is not None and abs(d) <= 16*np.finfo(float).eps*np.linalg.norm(point):
@@ -138,9 +152,12 @@ def inside_faces(faces, point, towards=None):
 
 
 def cylinder_faces(base, length_m):
-    side = CylindricalSide(base, length_m)
+    sides = (CylindricalSide(replace(base, inner_radius_m=0.), length_m),)
+    if base.inner_radius_m:
+        hole = replace(base, name="bore", radius_m=base.inner_radius_m, inner_radius_m=0.)
+        sides += (CylindricalSide(hole, length_m, inward=True),)
     return (replace(base, name="z-", normal=np.negative(base.normal)),
-            replace(base, name="z+", center_m=base.center_m+length_m*np.asarray(base.normal)), side)
+            replace(base, name="z+", center_m=base.center_m+length_m*np.asarray(base.normal)), *sides)
 
 
 def box_faces(axes_m, placement, instance):

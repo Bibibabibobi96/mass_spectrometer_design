@@ -1,5 +1,6 @@
 """Named local bodies and their electrical use. No instrument or software state."""
 
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -7,7 +8,7 @@ import numpy as np
 from ..physics.quantities import vector
 from .placement import Placement
 from .shapes import ObservationPlane, box_faces, cylinder_faces
-from .solids import Box, Cylinder, Solid, bounds_m, inside, require_solid
+from .solids import Box, Cylinder, EllipticCylinder, Frustum, Solid, bore, bounds_m, inside, require_solid
 
 
 @dataclass(frozen=True)
@@ -35,8 +36,12 @@ class Body:
         if isinstance(shape, Box):
             a, b = shape.width_m/2, shape.depth_m/2
             return tuple(box_faces(((-a, a), (-b, b), (0., shape.length_m)), self.placement, self.name))
+        hole = bore(shape)
+        if isinstance(hole, Cylinder) and len(shape.tools) == 1:
+            shape = shape.base
         if isinstance(shape, Cylinder):
-            base = ObservationPlane.axial("radius", 0., radius_m=shape.radius_m)
+            base = ObservationPlane.axial("radius", 0., radius_m=shape.radius_m,
+                                          inner_radius_m=hole.radius_m if hole else 0.)
             return cylinder_faces(base.placed(self.placement, instance=self.name), shape.length_m)
         raise ValueError(f"{type(shape).__name__} 尚不支持连续求交，不能仅按离散点排除穿透")
 
@@ -90,6 +95,22 @@ def members(geometry):
     return geometry.members
 
 
+def require_axial_half_turn(geometry):
+    """Prove invariance under (x, y, z) -> (-x, -y, z), including the wiring."""
+    bodies = Counter()
+    for instance, electrode in members(geometry):
+        body = electrode.body
+        x, y, z = body.placement.require_translation()
+        shape = body.shape
+        if (not isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum))
+                and not (bore(shape) and len(shape.tools) == 1)):
+            raise ValueError("尚不能证明该形体绕实验 z 轴半周对称")
+        bodies[instance, electrode.group, shape, x, y, z] += 1
+    for (instance, group, shape, x, y, z), count in bodies.items():
+        if bodies[instance, group, shape, -x, -y, z] != count:
+            raise ValueError("实体或接线不满足绕实验 z 轴半周对称")
+
+
 @dataclass(frozen=True)
 class IdealGrid:
     """An explicitly requested finite equipotential surface with free passage."""
@@ -101,6 +122,8 @@ class IdealGrid:
             raise ValueError("理想栅需要独立的面和电势组")
         if self.plane.radius_m is None and self.plane.half_widths_m is None:
             raise ValueError("理想栅必须明确定义有限孔径")
+        if self.plane.inner_radius_m:
+            raise ValueError("理想栅仅支持整圆或矩形，不能填平环面内孔")
 
     @property
     def placement(self):

@@ -6,7 +6,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..particles.release import ids, named_groups
-from ..physics.quantities import array64, immutable, real64
+from ..physics.quantities import array64, immutable, real64, vector
 
 
 def mixture_weights(releases, *, fractions):
@@ -126,6 +126,18 @@ class Occupancy(NamedTuple):
     inside: np.ndarray
     counts: np.ndarray
     weights: np.ndarray
+
+    def peak_times_s(self, window_s):
+        """All positive maxima by weight in the closed window, in time order."""
+        start, stop = vector(window_s, 2)
+        i = self.time_s.searchsorted(start)
+        j = self.time_s.searchsorted(stop, side="right")
+        if i >= j:
+            raise ValueError("占据选择窗口无效或没有候选时刻")
+        w = self.weights[i:j]
+        if not np.isfinite(w).all():
+            raise ValueError("占据候选时刻有缺测，无法确定触发时间")
+        return immutable(self.time_s[i:j][(w > 0) & (w == w.max())])
 
     def ids_at(self, time_s):
         t = real64(time_s)

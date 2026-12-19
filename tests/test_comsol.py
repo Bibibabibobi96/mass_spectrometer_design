@@ -617,6 +617,12 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events():
 
     with pytest.raises(ValueError, match="时钟"):
         _time_grid(np.array([0., 1.]), (.3, .1+.2), 5., .1)
+    with pytest.raises(ValueError, match="时钟"):
+        _time_grid(np.array([0., .3, 1.]), (.1+.2,), 0., .1)
+    # IP observations take precedence over the four-nanosecond linspace grid.
+    frames = np.r_[0., np.arange(1, 22)*1e-7, 2.4e-6]
+    nodes = _time_grid(frames, (), 0., 4e-9)
+    assert np.isin(frames, nodes).all() and np.min(np.diff(nodes)) > 1e-14
     a, b = ("first", "x"), ("second", "x")
     source = ParticleRelease(ion(100, 1), [17], [1.], [5.], [[.002,.002,.004]], [[0.,0.,100.]])
     table = DriveTable({a: StaticDrive(0), b: PulseDrive(100., 5.3, 5.7)})
@@ -649,6 +655,19 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     args = dict(bounds_m=[[-1]*3, [1]*3], mesh_level=5, probes_m=[[0,0,0]], times_s=[0,1], max_step_s=.25)
     cfg = _inputs(geo, drives, src, **args)
     assert cfg["body0"] == cfg["body1"] and cfg["count"] == 1
+    tight = _inputs(geo, drives, src, **args, max_particle_step_s=.05, axial_half_turn=True)
+    assert tight == {**cfg, "step": .05, "half_turn": "z"}
+    for step in (0., .3):
+        with pytest.raises(ValueError, match="粒子步长"):
+            _inputs(geo, drives, src, **args, max_particle_step_s=step)
+    with pytest.raises(ValueError, match="计算域"):
+        _inputs(geo, drives, src, **dict(args, bounds_m=[[-1.01, -1, -1], [1]*3]), axial_half_turn=True)
+    with pytest.raises(ValueError, match="半周"):
+        _inputs(ElectrodeSet("half", geo.members[:1]), drives, src, **args, axial_half_turn=True)
+    split = ElectrodeSet.local("pair", [geo.members[0][1], Electrode(geo.members[1][1].body, "other")])
+    equal = DriveTable({("pair", name): StaticDrive(10) for name in ("u", "other")})
+    with pytest.raises(ValueError, match="半周"):
+        _inputs(split, equal, src, **args, axial_half_turn=True)
     settings = tmp_path/"input.properties"
     settings.write_text("operation=geometry-build\ndefinition=stale\n")
     with pytest.raises(ValueError, match="实体"):
@@ -663,14 +682,24 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     rows[0], rows[3], rows[4,0] = [[1],[2]], .2, 1.
     rows[1,0], rows[7], rows[9], rows[10] = np.minimum(t, .5), [[2],[1]], src.species.mass_kg, 1.
     rows[8,0], rows[11,0], rows[12,0] = .5, 2, .5
-    def read():
+    def read(nfield=4):
+        field = np.zeros((nfield, len(t), 1))
+        field[1] = 50.
         data = dict(time_s=t.tolist(), field_time_s=t.tolist(), faces=[[7],[8],[1,2,3,4,5,6]],
-                    field=np.zeros((4,len(t),1)).tolist(), track=rows.tolist())
+                    field=field.tolist(), track=rows.tolist())
         (tmp_path/"drive.json").write_text(json.dumps(data))
         return electrode_result(tmp_path, src)
 
     from msdesign.tracing.snapshots import SampleStatus
     result = read()
+    assert result.force_field_v_m is result.field_v_m
+    raw = settings.read_bytes()
+    settings.write_bytes(raw + b"half_turn=z\n")
+    with pytest.raises(ValueError, match="电场"):
+        read()
+    projected = read(7)
+    assert np.all(projected.field_v_m[:, 0, 0] == 50.) and not projected.force_field_v_m.any()
+    settings.write_bytes(raw)
     hit, live = result.tracks
     positions = result.recorded_snapshots([5.5, 6.])
     assert positions.velocity_m_s is None
@@ -757,7 +786,31 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     np.testing.assert_array_equal(snapshots.velocity_m_s[-1], [[1., 0, 0], [0, 0, 0]])
     with pytest.raises(ValueError, match="跨帧"):
         measured.recorded_snapshots([np.nextafter(5.5, 6.)])
-    rows[-1, 0, -1] = 1
+    with pytest.raises(ValueError, match="逐次"):
+        measured.collisions[1].collision_times_s()
+    with pytest.raises(ValueError, match="气浴"):
+        _inputs(geo, drives, src, **args, record_collision_times=True)
+    clock = _inputs(geo, drives, src, **args, elastic=bath, record_collision_times=True)
+    assert clock == {**gas, "collision_clock": "last"}
+    without_clock = settings.read_bytes()
+    settings.write_bytes(without_clock + b"collision_clock=last\n")
+    rows = np.vstack((rows, np.zeros_like(rows[:1])))
+    rows[15, 0, -2:] = t[-3]
+    early = read().collisions[1]
+    assert np.isnan(early.last_collision_s[0]) and early.last_collision_s[-1] == 5.+t[-3]
+    with pytest.raises(ValueError, match="逐次"):
+        early.collision_times_s()
+    rows[14, 0, -2:] = 1
+    assert read().collisions[1].collision_times_s().tolist() == [5.+t[-3]]
+    rows[15, 0, -1] = t[-1]
+    with pytest.raises(ValueError, match="原生碰撞时刻"):
+        read()
+    rows[15, 0, -2:] = t[-4]
+    with pytest.raises(ValueError, match="原生碰撞时刻"):
+        read()
+    settings.write_bytes(without_clock)
+    rows = rows[:15]
+    rows[-1, 0, -2] = 2
     with pytest.raises(ValueError, match="碰撞"):
         read()
     rows = rows[:14]

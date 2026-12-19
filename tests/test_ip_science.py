@@ -116,6 +116,7 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
     p[:, 0] = 0.
     result = trigger([11, 23])
     assert result[0] is None
+    assert not result[1].peak_times_s((0, 1)).size
     p[1, 1] = [1, 0, 0]
     with pytest.raises(ValueError, match="出生"):
         trigger([11, 23])
@@ -134,6 +135,10 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
     def choose(order):
         grid = Snapshots(beam, [1., 2.], beam.particle_id[order], samples[:, order])
         selected, series = occupancy_trigger(grid, window_s=(1, 2), capture_mask=mask(grid.position_m))
+        assert series.peak_times_s((1, 2)).tolist() == [1., 2.]
+        assert series.peak_times_s((1.5, 2)).tolist() == [2.]
+        with pytest.raises(ValueError, match="窗口"):
+            series.peak_times_s((1.1, 1.9))
         assert set(series.ids_at(1.)) == {1, 2, 3} and set(series.ids_at(2.)) == {1, 4}
         return selected, series.weights
 

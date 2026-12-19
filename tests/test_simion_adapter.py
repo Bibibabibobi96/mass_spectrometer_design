@@ -414,6 +414,8 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     settings["voltages_v"]["A","g"] = 40.
     assert '["voltages"]={[1]=40,[2]=0}' in (work/"config.lua").read_text()
     launch = (work/"launch.lua").read_text()
+    assert launch.index("MSDESIGN_LOADING_SEED") < launch.index("simion.command(")
+    assert launch.index("MSDESIGN_LOADING_PA") < launch.index(":load(domain.pa)") < launch.index("MSDESIGN_WORKBENCH_DOMAIN")
     assert launch.index(":fast_adjust(") < launch.index(":save(domain.pa)") < launch.index("wb:save(")
     assert "fast_adjust" not in (work/"run.lua").read_text()
     for ext in (".pa0", ".pa1", ".pa2", ".pa-surf"):

@@ -421,6 +421,31 @@ def test_temporary_radial_exit_and_aperture_plate_are_separate_conditions():
         assert len(obs.time_s) == count and obs.ends[0].reason is reason
 
 
+def test_finite_bore_entry_inner_wall_and_exterior_in_one_step():
+    from msdesign.geometry.electrodes import Body, IdealGrid
+    from msdesign.geometry.shapes import normal_at
+    from msdesign.geometry.solids import Cylinder, bored
+
+    tube = Body("tube", bored(Cylinder(.008, .001), Cylinder(.002, .001)))
+    front, back, outer, inner = tube.faces
+    assert front.in_aperture([.002, 0, 0]) and not back.in_aperture([0, 0, .001])
+    assert front.scaled(2.).inner_radius_m == .004
+    assert inner.signed_distance_m([0, 0, 0]) == .002
+    np.testing.assert_array_equal(normal_at(inner, [.002, 0, 0]), [-1., 0., 0.])
+    with pytest.raises(ValueError, match="内半径"):
+        replace(front, inner_radius_m=.008)
+    with pytest.raises(ValueError, match="理想栅"):
+        IdealGrid(front, "x")
+    walls = tuple(Wall(f, BoundaryKind.ELECTRODE, "stop") for f in tube.faces)
+    for x, vx, face, us in ((.002023, 0, front, 1.), (.0005, 1000, inner, 1.5),
+                            (.0095, -1000, outer, 1.5), (.00199, 0, None, 3.), (.009, 0, None, 3.)):
+        src = replace(_beam(), position_m=[[x, 0, -.001]], velocity_m_s=[[vx, 0, 1000.]])
+        end = tracing.trace_field(src, _uniform(), boundaries=walls,
+                                  max_step_s=3e-6, duration_s=3e-6).observation.ends[0]
+        assert (end.boundary.target if end.boundary else None) == (face.key if face else None)
+        assert end.stop_s == pytest.approx(us*1e-6, abs=1e-19)
+
+
 def test_standing_on_an_interface_and_unresolved_events():
     from msdesign.fields.electric import AxialField
 
