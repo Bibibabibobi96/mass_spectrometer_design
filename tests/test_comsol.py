@@ -636,7 +636,7 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
 
 def test_drive_grid_resolves_steps_and_does_not_merge_physical_events():
     import numpy as np
-    from msdesign.adapters.comsol.drive import _time_grid
+    from msdesign.adapters.comsol.drive import _read_arrays, _time_grid
     from msdesign.adapters.comsol.drive_cell import _solve_inputs
     from msdesign.fields.drive import PulseDrive, StaticDrive
     from msdesign.fields.wiring import DriveTable
@@ -661,6 +661,17 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events():
     for edge in (5.3-5., 5.7-5.):
         i = grid.tolist().index(edge)
         assert grid[i+1]-grid[i-1] < .001
+
+    # One representable step before the falling edge is still on the plateau.
+    shifted = grid.copy()
+    falling = 5.7-5.
+    shifted[grid == falling] = np.nextafter(falling, 0.)
+    for key in ("time_s", "field_time_s"):
+        data = dict(time_s=grid, field_time_s=grid, field=np.zeros((4, len(grid), 3)),
+                    track=np.zeros((6, len(grid))))
+        data[key] = shifted
+        with pytest.raises(ValueError, match="时钟"):
+            _read_arrays(data, settings, 3)
 
 
 def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):

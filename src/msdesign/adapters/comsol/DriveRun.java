@@ -284,14 +284,15 @@ public class DriveRun {
         force.set("E",electricField(true));
         m.study().create("std1");
         var study = m.study("std1");
+        study.setGenPlots(false);
         study.create("field","Transient");
         study.feature("field").label("Electrode fields");
-        study.feature("field").activate("cpt",false);
         study.create("time","Transient");
         study.feature("time").label("Trace in stored fields");
-        study.feature("time").activate("es",false);
         for (String step : new String[]{"field","time"}) {
             var feature = study.feature(step);
+            feature.setSolveFor("/physics/es",step.equals("field"));
+            feature.setSolveFor("/physics/cpt",step.equals("time"));
             feature.set("tlist",get("times"));
             feature.set("rtolactive",true);
             feature.set("rtol",RTOL);
@@ -325,14 +326,41 @@ public class DriveRun {
         trace.set("maxstepdopri5",get("step"));
         trace.set("rtol",RTOL);
         m.result().dataset().create("fdata","Solution");
-        m.result().dataset("fdata").label("Electrostatic solution used by Electric Force");
+        m.result().dataset("fdata").label("Electrode fields");
         m.result().dataset("fdata").set("solution","sol2");
         m.result().dataset().create("pdata","Particle");
+        m.result().dataset("pdata").label("Particle motion");
         m.result().dataset("pdata").set("solution","sol1");
         System.out.println("MSDESIGN_COMSOL_SOLVE_START");
         System.out.flush();
-        m.sol("sol1").runAll(true);
+        // Automatic electrostatic plots follow the final particle step, not the stored field.
+        m.sol("sol1").runAll(false);
+        plots(m,true);
         m.save("drive.mph");
+    }
+
+    private static void plots(Model m, boolean create) {
+        plot(m,create,"potential","Electric potential","fdata","Multislice","V");
+        plot(m,create,"field","Electric field norm (raw)","fdata","Multislice","es.normE");
+        plot(m,create,"tracks","Particle trajectories","pdata","ParticleTrajectories",null);
+    }
+
+    private static void plot(Model m, boolean create, String tag, String label, String dataset,
+                             String type, String expr) {
+        if (create) {
+            m.result().create(tag,"PlotGroup3D");
+            var group = m.result(tag);
+            group.label(label);
+            group.set("data",dataset);
+            group.create("view",type);
+            if (expr!=null) group.feature("view").set("expr",expr);
+            return;
+        }
+        var group = m.result(tag);
+        var view = group.feature("view");
+        if (!dataset.equals(group.getString("data")) || !"parent".equals(view.getString("data"))
+                || !type.equals(view.getType()) || (expr!=null && !expr.equals(view.getString("expr"))))
+            throw new IllegalStateException("Plot does not use the measured data: "+tag);
     }
 
     private static String[] electricField(boolean particle) {
@@ -396,13 +424,17 @@ public class DriveRun {
             throw new IllegalStateException("Particle species or force differs");
         for (String step : new String[]{"field","time"}) {
             var feature = m.study("std1").feature(step);
-            if (!feature.getBoolean("rtolactive") || feature.getDouble("rtol") != RTOL
+            if (feature.solveFor("/physics/es") != step.equals("field")
+                    || feature.solveFor("/physics/cpt") != step.equals("time")
+                    || !feature.getBoolean("rtolactive") || feature.getDouble("rtol") != RTOL
                     || !get("times").equals(feature.getString("tlist")))
-                throw new IllegalStateException("Study output times or tolerance differ: "+step);
+                throw new IllegalStateException("Study physics, output times or tolerance differ: "+step);
         }
+        plots(m,false);
         var field = m.sol("sol1").feature("t1");
         if (field.getDouble("rtol") != RTOL || !"implicit".equals(field.getString("odesolvertype")) || !"bdf".equals(field.getString("timemethod"))
                 || !"manual".equals(field.getString("tstepsbdf"))
+                || !get("times").equals(field.getString("timestepbdf"))
                 || !"1".equals(field.getString("bdforder")) || !"tsteps".equals(field.getString("tout"))
                 || field.getBoolean("storeudot") || field.getDouble("bwinitstepfrac") != 1e-14)
             throw new IllegalStateException("Field integration or storage differs");
@@ -411,6 +443,8 @@ public class DriveRun {
                 || !(get("mass")+"[kg]").equals(pt.feature("pp1").getString("mp"))
                 || !get("charge").equals(pt.feature("pp1").getString("Z"))
                 || !Arrays.equals(electricField(true),pt.feature("ef1").getStringArray("E"))
+                || !"Solution".equals(m.result().dataset("fdata").getType())
+                || !"Particle".equals(m.result().dataset("pdata").getType())
                 || !"sol2".equals(m.result().dataset("fdata").getString("solution"))
                 || !"sol1".equals(m.result().dataset("pdata").getString("solution"))
                 || !"explicit".equals(trace.getString("odesolvertype")) || !"rk".equals(trace.getString("timemethodexp"))

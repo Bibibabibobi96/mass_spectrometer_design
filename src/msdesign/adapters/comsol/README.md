@@ -66,4 +66,8 @@ work, result = solve_electrodes(
 
 [DriveRun](DriveRun.java) 在一个研究中先求时变电场，再追踪。核对每组 Electric Potential 的选择和 V0、粒子释放与物种、[Electric Force](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.22.html) 三分量引用的 `sol2` 同时刻场、粒子解 `sol1`。
 
+**桌面读图。** 两步研究曾将默认场图指向末步粒子解。显式建立电势 `V` 和原始场强 `es.normE` 图，均与探针共用 Electrode fields（`fdata → sol2`）。半转投影后的施力场不能从原始场强图读取。轨迹图用 Particle motion（`pdata → sol1`）。保存和重开均检查图组、子图继承、表达式与解。旧模型缺少这些绑定时不通过此项核验，不回写原件。
+
+切换时刻后点 Plot，核对图内时间再与探针对照。用脉冲前、平台内、关断后三帧排除旧画面或错解，静态图不足以发现错位。手动场步和严格粒子步都须逐点还原指定的模型秒，禁止用相对容差把开关两侧当作同一时刻。
+
 核对[时间求解器](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_solver.51.51.html)先看 `odesolvertype`。研究的两步与对应求解器都显式设置并复核相对容差 `1e-8`，逐步核对时刻表。电场步只启用静电，粒子步只启用追踪。电力、粒子属性、释放、碰撞和记录接触的壁都指向粒子步。不能从生成解成功推断研究树中的步骤和容差正确。场用隐式 `timemethod` 的一阶 BDF 手动步并保存实际步。粒子用显式 `timemethodexp` 的严格 DOPRI5 与步长上限。时间网格加入边沿及两侧短步，核对两套实际时刻和数组。曾在联立求解时看到 100 V 脉冲过冲到 142.1875 V。改变初始化、步进或插值后，须复查开关前后和平台内的电压、场与冲量。

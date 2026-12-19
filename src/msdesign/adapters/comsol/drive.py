@@ -133,11 +133,10 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s):
 def _read_arrays(data, cfg, npoints):
     t, field, track = (np.array(data[k], dtype=float) for k in ("time_s", "field", "track"))
     times = np.fromstring(cfg["times"], sep=" ")
-    ft = np.array(data["field_time_s"])
-    if (ft.shape != times.shape or not np.allclose(ft, times, rtol=1e-12, atol=0)
+    # Both solvers store requested instants. Even one ulp can cross a switch.
+    if (not np.array_equal(data["field_time_s"], times) or not np.array_equal(t, times)
             or field.shape != (7 if "half_turn" in cfg else 4, len(times), npoints)
-            or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())
-            or t.shape != times.shape or not np.allclose(t, times, rtol=1e-12, atol=0)):
+            or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())):
         raise ValueError("瞬态电场、粒子或求解时钟不对应")
     return t, field, track
 
@@ -295,10 +294,8 @@ def _result(work, cfg, source):
         raise ValueError("实体壁面、粒子或原生时刻数不对应")
     epoch, order, offsets = _release_order(source)
     # Bind native slots using both the table order and the actual cpt.rti, never a row guess.
-    grid = np.fromstring(cfg["times"], sep=" ")
-    first = np.searchsorted(grid, offsets)
-    if (np.any(first >= len(grid)) or not np.array_equal(grid[first], offsets)
-            or not np.allclose(t[first], offsets, rtol=2e-14, atol=0)):
+    first = np.searchsorted(t, offsets)
+    if np.any(first >= len(t)) or not np.array_equal(t[first], offsets):
         raise ValueError("COMSOL 实际释放时刻与母群不符")
     slots = np.arange(len(order))
     born = rows[:, slots, first].T
