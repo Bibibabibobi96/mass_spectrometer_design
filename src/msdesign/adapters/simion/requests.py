@@ -26,7 +26,7 @@ from .geometry import StlProjection, numbered_voltages
 from .grid import GridProjection
 from .gas import HS1
 from .regional import region_paths, stage_regions
-from .windows import install, native_windows
+from .windows import TRANSFER, grid_header, install, native_windows
 from .voltages import VoltageSettings, voltage_settings
 from .inputs import (_BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
                      _wire, _write, birth_binding, pa_header)
@@ -263,12 +263,12 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
                     owners=json.loads(tail[len(marker):]) if tail.startswith(marker) else [])
     if grid is not None:
         metadata.update(problem=grid.problem, origin_m=grid.origin_m, pitch_m=grid.pitch_m,
-                        shape=grid.nodes.shape)
+                        shape=grid.nodes.shape, surface=grid.surface)
         if grid.local != (parent is not None):
             raise ValueError("局部求解须绑定对应的父响应")
         if parent:
             cfg["parent"] = parent
-            metadata["parent"] = parent["path"]
+            metadata.update(parent=parent["path"], transfer=TRANSFER)
     _write(work/"field.json", json.dumps(metadata, allow_nan=False))
     _write(work / "prepare_config.lua", "return " + _wire(cfg) + "\n")
     _resource(work, "prepare.lua")
@@ -442,16 +442,21 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
         family = _family(path)
         dependencies = [bound.identify(p) for p in (path.with_suffix(".json"), *family)]
         meta, groups = _electrodes(path, family)
-        if (meta.get("problem") != gem.problem or groups != gem.groups or "parent" in meta
-                or np.any(np.asarray(gem.pitch_m) > meta["pitch_m"])
-                or bound.watch(path.with_suffix(".pa-surf")) is not None):
+        if (meta.get("problem") != gem.problem or groups != gem.groups
+                or np.any(np.asarray(gem.pitch_m) > meta["pitch_m"])):
             raise ValueError("父响应与局部几何、激励或尺度不匹配")
+        surface, maximum, _ = grid_header(path, meta, bound.watch)
+        if surface:
+            dependencies.append(bound.identify(surface))
         offset = np.subtract(gem.origin_m, meta["origin_m"])
         end = offset + np.multiply(np.subtract(gem.nodes.shape, 1), gem.pitch_m)
         span = np.multiply(np.subtract(meta["shape"], 1), meta["pitch_m"])
         if np.any(offset < 0) or np.any(end > span+8*np.spacing(span)):
             raise ValueError("局部求解超出父响应")
-        parent = dict(path=path.as_posix(), offset_mm=offset*1e3)
+        if "parent" in meta and (np.any(offset <= 0) or np.any(end >= span-8*np.spacing(span))):
+            raise ValueError("嵌套求解盒须严格位于上一层转移边界内部")
+        # Native electrode marking adds twice the header scale to a double.
+        parent = dict(path=path.as_posix(), offset_mm=offset*1e3, roundoff_v=16*np.spacing(2*maximum))
     if executable_identity is not None and bound.identify(executable) != executable_identity:
         raise ValueError("求场程序已变更")
     if isinstance(gem, StlProjection):
@@ -467,14 +472,26 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
                                parent=parent)
     key = preparation_key(executable, gem, voltages, convergence, identify=bound.identify)
     if parent:
-        key = _digest((key, parent, dependencies))
+        key = _digest((key, TRANSFER, parent, dependencies))
     text = gem[0] if isinstance(gem, tuple) else gem.gem
     dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
     size = (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)
     names = ("process.log", "geometry.gem", "field.json", "field.pa#", *(f"field.pa{i}" for i in range(len(voltages)+1)))
+
+    def collect(work):
+        products = pa_files(work, "field", names)
+        if isinstance(gem, GridProjection) and gem.surface == "fractional":
+            # Aligned surfaces can legitimately produce no sidecar. Retain the actual fact.
+            path = work/"field.json"
+            meta = json.loads(path.read_text(encoding="ascii"))
+            side = work/"field.pa-surf"
+            meta["surface_bytes"] = side.stat().st_size if side.exists() else 0
+            path.write_text(json.dumps(meta, allow_nan=False), encoding="ascii")
+        return products
+
     return Operation(method="simion.refine.v2", kind="prepare", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="refine"),
-                     collect=lambda w: pa_files(w, "field", names), peak_bytes=size,
+                     collect=collect, peak_bytes=size,
                      exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check), "field.pa0"
 
 
@@ -527,9 +544,8 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         row["files"] = _family(path)
         if i > 1:
             current.update(native_inputs(options["seed_iob"], path, identify=bound.identify, watch=bound.watch))
-            extra.update({f"window{i}"+p.suffix: p for p in row["files"]})
-        if path.with_suffix(".pa-surf").exists():
-            raise ValueError("多 PA 尚未核验分数表面")
+            row["copies"] = row["files"] + ((row["surface"],) if row["surface"] else ())
+            extra.update({f"window{i}"+p.suffix: p for p in row["copies"]})
     regional = options.get("regional", False)
     scripts = programs(regional, watch=bound.watch)
     hs1 = options.get("hs1")
@@ -546,6 +562,8 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         mapping = _electrodes(carrier, family, windows[0]["meta"] if windows else None)
     if mapping and "parent" in mapping[0] and not windows:
         raise ValueError("局部 PA 必须在已核对的共同覆盖内使用")
+    if mapping and not windows and mapping[0].get("surface") == "fractional":
+        grid_header(carrier, mapping[0], bound.watch)
     for row in windows[1:]:
         if _electrodes(row["path"], row["files"], row["meta"])[1] != mapping[1]:
             raise ValueError("响应文件组不一致")

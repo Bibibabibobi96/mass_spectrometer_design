@@ -102,7 +102,7 @@ def test_conditional_acceptance_distinguishes_measure_beam_and_unresolved_outcom
 
 def test_ordered_clock_matching_and_compensating_segment_errors():
     from msdesign.analysis.beam import segment_times
-    from msdesign.analysis.comparison import first_difference
+    from msdesign.analysis.comparison import first_difference, flight_changes
     from msdesign.analysis.uncertainty import error_budget
     from msdesign.geometry.shapes import ObservationPlane
     from msdesign.tracing.observations import Observation
@@ -126,6 +126,23 @@ def test_ordered_clock_matching_and_compensating_segment_errors():
         refinement([2,1], [1.,1.], observations=(obs, changed))
     with pytest.raises(ValueError, match="筛选"):
         refinement([2,1], [1.,1.], observations=(obs, obs.select(**path[0])))
+    with pytest.raises(ValueError, match="末状态"):
+        flight_changes(obs, fine)
+
+    def finished(pop, offset, stop=6.):
+        events = [(pid, j+1.+offset, [0, 0, 1], [0, 0, 1], 0, 1, 1)
+                  for j, pid in enumerate(src.particle_id)]
+        ends = [TrackEnd.at_state(pid, StopReason.DURATION, stop, [offset, 0, z], [0, 0, 1])
+                for pid, z in zip(pop.particle_id, pop.weight, strict=True)]
+        return Observation.from_crossings(pop, planes, events, ends, method="test")
+
+    left = finished(src, 0.)
+    right = finished(src.batch(src.particle_id[::-1]), .125)
+    change = flight_changes(left, right)
+    np.testing.assert_array_equal(change.crossing_time_s, .125)
+    np.testing.assert_array_equal(change.stop_distance_m, .125)
+    with pytest.raises(ValueError, match="分支"):
+        flight_changes(left, finished(src, 0., 7.))
     segments = segment_times(obs, path, origin_s="birth")
     assert segments.duration_s.tolist() == [[1, 4], [2, 3], [3, 2], [4, 1]]
     budget = error_budget(segments.duration_s, weights=segments.weights, coefficients=[1, 1])

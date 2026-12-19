@@ -27,6 +27,12 @@ def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
     plane = ObservationPlane.axial("grid", .01, center_xy_m=center, half_widths_m=widths)
     center[0] = widths[1] = cut[0][0] = .02
     assert body.contains((.002, 0., .005)) and not body.contains((0., 0., .005))
+    rod = Body("rod", Cylinder(.0005, .002), Placement(translation_m=(.0015, 0., -.0025)))
+    # A sampled ray can enter a physical rod before the backend reports a collision.
+    ray = np.array([[x, .000375, -.0015] for x in (0., .001, .00125, .0015)])
+    np.testing.assert_array_equal(rod.contains(ray), [False, False, True, True])
+    assert not rod.contains((.001, 0., -.0015))
+    assert not body.contains([[0., 0., .005], [.004, 0., .005]]).any()
     assert plane.in_aperture((.002, 0., .01)) and not plane.in_aperture((0., .004, .01))
     for bad in (None, False, np.nan, 0.):
         with pytest.raises(ValueError):

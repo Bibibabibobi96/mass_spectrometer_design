@@ -437,7 +437,7 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
 
 def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path):
     from msdesign.adapters.simion.grid import grid_problem, project_grid
-    from msdesign.adapters.simion.windows import native_windows, plan_windows
+    from msdesign.adapters.simion.windows import TRANSFER, native_windows, plan_windows
     from msdesign.components.rf_multipole import CircularQuadrupole
     from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
     from msdesign.geometry.extent import Extent
@@ -463,6 +463,9 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
         project_grid(geo, window=inner, **options)
     local = project_grid(geo, window=box, **options)
     assert local.problem == problem and local.nodes.shape == (33, 33, 17)
+    fractional = project_grid(geo, window=box, surface="fractional", **options)
+    assert fractional.problem == problem and "surface=fractional" in fractional.gem
+    assert "cylinder3d" in fractional.gem and "box3d" not in fractional.gem
     with pytest.raises(ValueError, match="父响应"):
         simion.basis_request(Inputs(), local, drives.voltages_v(0.), 1e-7, executable=sys.executable, namespace="test")
     arrays = {w.source: tmp_path/(w.source+".pa0") for w in coverage.windows}
@@ -471,7 +474,10 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
         meta = dict(origin_m=w.computed.low_m, problem=problem, groups=sorted(drives.groups),
                     owners=[[i, "Q", str(i), "electrode", [0.]*3, [.001]*3] for i in (1, 2)])
         if w.source == "inner":
-            meta["parent"] = str(arrays["outer"])
+            meta.update(parent=str(arrays["outer"]), transfer=TRANSFER)
+        else:
+            meta.update(surface="fractional", surface_bytes=4)
+            pa.with_suffix(".pa-surf").write_bytes(b"surf")
         shape = np.rint(np.subtract(w.computed.high_m, w.computed.low_m)/w.spacing_m).astype(int)+1
         meta.update(shape=shape.tolist(), pitch_m=w.spacing_m)
         pa.with_suffix(".json").write_text(json.dumps(meta))
@@ -490,6 +496,7 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
     work.mkdir()
     op.prepare(work)
     assert (work/"window2.pa0").read_bytes() == arrays["outer"].read_bytes()
+    assert (work/"window2.pa-surf").read_bytes() == b"surf"
     header = (work/"config.lua").read_text().splitlines()[1]
     evidence = json.loads(header.removeprefix("-- msdesign terminal "))
     assert evidence["problem"] == problem and [w["source"] for w in evidence["windows"]] == ["inner","outer"]
@@ -499,6 +506,48 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
     path = arrays["inner"].with_suffix(".json")
     path.write_text(json.dumps(dict(json.loads(path.read_text()), parent=str(tmp_path/"other.pa0"))))
     with pytest.raises(ValueError, match="父响应"):
+        native_windows(coverage, arrays, accuracy)
+    arrays["outer"].with_suffix(".pa-surf").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="分数表面"):
+        native_windows(coverage, arrays, accuracy)
+
+
+def test_nested_windows_keep_each_scale_and_inherit_only_trusted_faces(tmp_path):
+    from msdesign.adapters.simion.windows import TRANSFER, native_windows, plan_windows
+    from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
+    from msdesign.geometry.extent import Extent
+
+    def cube(mm):
+        return Extent((-mm*.001,)*3, (mm*.001,)*3)
+
+    local = {"fine": (cube(1.625), cube(1.25), cube(1.)),
+             "mid": (cube(2.), cube(1.75), cube(1.5))}
+    targets = (Refinement(("line", k), local[k][2], Resolution.isotropic(h))
+               for k, h in (("mid", .000125), ("fine", .0000625)))
+    accuracy = FieldAccuracy(Resolution.isotropic(.00025), tuple(targets))
+
+    def plan():
+        return plan_windows("one", cube(3.), accuracy, whole="outer", local=local)
+
+    coverage = plan()
+    assert [w.spacing_m[0] for w in coverage.windows] == [.0000625, .000125, .00025]
+    arrays = {w.source: tmp_path/(w.source+".pa0") for w in coverage.windows}
+    for w in coverage.windows:
+        path = arrays[w.source]
+        shape = np.rint(np.subtract(w.computed.high_m, w.computed.low_m)/w.spacing_m).astype(int)+1
+        meta = dict(origin_m=w.computed.low_m, problem=w.problem, shape=shape.tolist(), pitch_m=w.spacing_m,
+                    groups=[["a","x"]], owners=[[1,"a","rod","electrode",[0.]*3,[.001]*3]])
+        if w.source in local:
+            meta.update(parent=str(arrays["mid" if w.source == "fine" else "outer"]), transfer=TRANSFER)
+        path.with_suffix(".json").write_text(json.dumps(meta))
+        path.write_bytes(struct.pack("<iidiiiiddd", -2, 1, 1e5, *shape, 1600, *np.multiply(w.spacing_m, 1e3)))
+    assert len(native_windows(coverage, arrays, accuracy)) == 3
+    local["mid"] = cube(2.), cube(1.55), cube(1.5)
+    with pytest.raises(ValueError, match="可信区"):
+        native_windows(plan(), arrays, accuracy)
+    path = arrays["mid"].with_suffix(".json")
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), transfer="unknown")))
+    with pytest.raises(ValueError, match="节点传递"):
         native_windows(coverage, arrays, accuracy)
 
 

@@ -28,8 +28,8 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     assert p.origin_m == pytest.approx((-.034, -.034, -.007))
     marker, header, *fills, owners = p.gem.splitlines()
     layout = coaxial_example().layout.electrode_geometry
-    assert [(label, instance, body, kind) for label, instance, body, kind, *_ in
-            json.loads(owners.removeprefix("; msdesign owners "))] == [
+    owners = json.loads(owners.removeprefix("; msdesign owners "))
+    assert [(label, instance, body, kind) for label, instance, body, kind, *_ in owners] == [
                 (p.groups[key, e.group], key, e.body.name, "electrode") for key, e in layout.members]
     assert marker == "; MSDesign geometry only: oa/intermediate_grid_2, oa/exit_grid, tof/reflectron_entry_grid"
     assert header == "pa_define(137,137,484,planar,none,electrostatic,,0.5,unit=gu,surface=none)"
@@ -41,6 +41,18 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
         assert not block.any()
         block.fill(int(group))
     np.testing.assert_array_equal(nodes, p.nodes)
+
+    # The hollow wall, rear cap and detector share ground and intersecting envelopes.
+    from msdesign.adapters.simion.terminal import _ContactGrid
+    contacts = _ContactGrid(dict(owners=owners, origin_m=p.origin_m),
+                            dict(shape=nodes.shape, pitch_mm=np.multiply(p.pitch_m, 1000)))
+    contacts.maximum = 100.
+    contacts.nodes = nodes.copy()
+    contacts.nodes[contacts.nodes != 0] += 200
+    for point, expected in (((-.00958, 0., -.004), "shield_rear_cap"),
+                            ((.030, 0., .175), "shield_wall"), ((.010, 0., .020), "detector")):
+        assert contacts.contact(0., point).target == ("tof", expected)
+    assert contacts.contact(0., (.030, 0., -.004)).target is None
 
     def label(point):
         i = np.rint((np.asarray(point)-p.origin_m)/p.pitch_m).astype(int)

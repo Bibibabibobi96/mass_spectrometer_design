@@ -42,13 +42,15 @@ def _mm(values):
     return ",".join(format(float(v)*1000, ".15g") for v in values)
 
 
-def _grid(extent_m, pitch_m, surface="none"):
+def _grid(extent_m, pitch_m, surface="none", *, shape=None):
     if surface not in ("none", "fractional"):
         raise ValueError("整张 PA 须明确选择 none 或 fractional")
     steps = vector(pitch_m, 3) if np.ndim(pitch_m) else (real64(pitch_m),)*3
     if min(steps) <= 0 or min(extent_m) <= 0:
         raise ValueError("格距和计算区域须为正")
-    shape = ",".join(str(ceil(size/step)+1) for size, step in zip(extent_m, steps, strict=True))
+    if shape is None:
+        shape = (ceil(size/step)+1 for size, step in zip(extent_m, steps, strict=True))
+    shape = ",".join(map(str, shape))
     return f"pa_define({shape},planar,none,electrostatic,,{_mm(steps)},surface={surface})"
 
 
@@ -171,14 +173,14 @@ def _terms(shape, pose, tol, negative=False):
     return [list(chain.from_iterable(choice)) for choice in product(*parts)]
 
 
-def _native_member(instance, electrode, label, frame, extent, deflection_m, surface):
+def _native_member(instance, electrode, label, frame, extent, deflection_m, surface, *, crop=False):
     origin = -frame.translation_m
     body = electrode.body
     try:
         low, high = body.bounds_m
     except ValueError as error:
         raise ValueError(f"{instance}/{body.name} 请单独确认 STL 转换，{error}") from error
-    if np.any(low < origin-1e-14) or np.any(high > origin+extent+1e-14):
+    if not crop and (np.any(low < origin-1e-14) or np.any(high > origin+extent+1e-14)):
         raise ValueError(f"电极 {instance}/{body.name} 超出计算区域")
     try:
         terms = _terms(body.shape, frame.compose(body.placement), deflection_m)
@@ -194,7 +196,7 @@ def _native_member(instance, electrode, label, frame, extent, deflection_m, surf
         yield f"e({label}) {{ fill {{ {include} {{ {positive} }}{holes} }} }}"
 
 
-def owner_map(bodies, groups, origin, grids=(), *, pa_bounds=None):
+def owner_map(bodies, groups, origin, grids=(), *, pa_bounds=None, occupied=None):
     """PA-local bounds constrain ownership of a labelled node, never prove contact."""
     rows = []
     for instance, e, *_ in bodies:
@@ -203,6 +205,8 @@ def owner_map(bodies, groups, origin, grids=(), *, pa_bounds=None):
         if box is None:
             box = np.asarray(e.body.bounds_m)-origin
         rows.append([groups[instance, e.group], *key, "electrode", *box.tolist()])
+        if occupied and key in occupied:
+            rows[-1].append(occupied[key])
     rows.extend([groups[g.plane.instance, g.group], *g.plane.key, "wall",
                  *(np.asarray(g.bounds_m)-origin).tolist()] for g in grids)
     return "; msdesign owners " + json.dumps(rows, allow_nan=False, separators=(",", ":")) + "\n"

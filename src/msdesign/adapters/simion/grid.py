@@ -10,12 +10,13 @@ import numpy as np
 from ...fields.wiring import Channel, DriveTable
 from ...geometry.electrodes import definition_signature, grid_members, members
 from ...geometry.extent import Extent
+from ...geometry.placement import Placement
 from ...geometry.solids import bore, inside, local_xyz
 from ...invocations.operation import Operation
 from ...physics.quantities import immutable, real64, vector
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
 from .evidence import observe, pa_files
-from .geometry import StlProjection, group_numbers, owner_map
+from .geometry import StlProjection, _grid, _native_member, group_numbers, owner_map
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
@@ -34,6 +35,7 @@ class GridProjection:
     unsupported_groups: tuple
     problem: str
     local: bool
+    surface: str
 
     def require_field_support(self):
         """Reject field or flight preparation when active electrical groups are absent."""
@@ -44,13 +46,7 @@ class GridProjection:
             raise ValueError(f"SIMION has no electrical boundary for: {missing}")
 
 
-def _node_gem(nodes, pitch_m):
-    """Encode exactly the selected nodes as rectangular GEM fills."""
-    dx = ",".join(_number(v*1000) for v in pitch_m)
-    if len(set(pitch_m)) == 1:
-        dx = _number(pitch_m[0]*1000)
-    lines = [f"pa_define({','.join(map(str, nodes.shape))},planar,none,electrostatic,,"
-             f"{dx},unit=gu,surface=none)"]
+def _node_boxes(nodes):
     for z_lo in range(nodes.shape[2]):
         section = nodes[:, :, z_lo]
         if z_lo and np.array_equal(section, nodes[:, :, z_lo-1]):
@@ -69,10 +65,32 @@ def _node_gem(nodes, pitch_m):
                 group = row[y_lo]
                 if group:
                     box = (x_lo, y_lo, z_lo, x_hi, next_y-1, z_hi)
-                    args = ",".join(map(str, box))
-                    lines.append(f"e({group}) {{ fill {{ within {{ box3d({args}) }} }} }}")
+                    yield group, box
             x_lo = x_hi + 1
-    return "\n".join(lines) + "\n"
+
+
+def _node_gem(nodes, pitch_m):
+    """Encode exactly the selected nodes as rectangular GEM fills."""
+    dx = ",".join(_number(v*1000) for v in pitch_m)
+    if len(set(pitch_m)) == 1:
+        dx = _number(pitch_m[0]*1000)
+    lines = [f"pa_define({','.join(map(str, nodes.shape))},planar,none,electrostatic,,"
+             f"{dx},unit=gu,surface=none)"]
+    for group, box in _node_boxes(nodes):
+        args = ",".join(map(str, box))
+        lines.append(f"e({group}) {{ fill {{ within {{ box3d({args}) }} }} }}")
+    return "\n".join(lines)+"\n"
+
+
+def _extend_boxes(runs, mask, offset):
+    """Reuse the actual fill decomposition, merging slabs split only for memory."""
+    for _, box in _node_boxes(mask):
+        x, y, z, u, v, w = map(int, np.add(box, (*offset, *offset)))
+        spans = runs.setdefault((x, y, u, v), [])
+        if spans and spans[-1][1]+1 == z:
+            spans[-1][1] = w
+        else:
+            spans.append([z, w])
 
 
 def _place_grid(nodes, boundary, label, origin, step):
@@ -113,8 +131,8 @@ def grid_problem(geometry, domain, *, ideal_grids):
 
 
 def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), pitch_m=.0005, padding_m=.002,
-                 max_memory_bytes=None, domain=None, window=None):
-    """Report each detected bore. Only explicitly requested passages must be clear."""
+                 max_memory_bytes=None, domain=None, window=None, surface="none"):
+    """Preflight nominal nodes. Fractional surfaces come from physical shapes, never voxel boxes."""
     pitch_m = vector(pitch_m, 3) if np.ndim(pitch_m) else (real64(pitch_m),)*3
     padding_m = real64(padding_m)
     if min(pitch_m) <= 0 or max(pitch_m) > padding_m:
@@ -127,6 +145,8 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         except ValueError as error:
             raise ValueError(f"{name}/{electrode.body.name} 无法直接离散到 SIMION 网格，{error}") from error
     grids = grid_members(() if ideal_grids is None else ideal_grids)
+    if surface not in ("none", "fractional") or grids and surface != "none":
+        raise ValueError("须指定 none 或 fractional，单层理想栅只支持 none")
     groups = group_numbers(bodies, grids)
     unsupported = ()
     if drives is not None:
@@ -170,10 +190,17 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
     node_counts, bore_lines = {}, {}
     origin = np.asarray(origin)
     tol = min(pitch_m) * 1e-9
+    occupied = {}
     for name, electrode, low, high in bodies:
         body = electrode.body
         key = name, body.name
         label = groups[name, electrode.group]
+        # Only same-number solids whose bounding boxes overlap need the finer attribution.
+        shared = surface == "none" and any(
+            other == name and obj is not electrode and obj.group == electrode.group
+            and np.all(lo <= high+tol) and np.all(hi >= low-tol)
+            for other, obj, lo, hi in bodies)
+        runs = {}
         lower = np.ceil((low-origin-tol)/pitch_m).astype(int)
         upper = np.floor((high-origin+tol)/pitch_m).astype(int)
         if window is not None:
@@ -193,7 +220,11 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
             if np.any((target[mask] != 0) & (target[mask] != label)):
                 raise ValueError(f"{name}/{body.name} shares nodes with another voltage group")
             cells += np.count_nonzero(mask)
+            if shared:
+                _extend_boxes(runs, mask, (lower[0], lower[1], start))
             target[mask] = label
+        if runs:
+            occupied[key] = [[x, y, z, u, v, w] for (x, y, u, v), spans in runs.items() for z, w in spans]
         if not cells:
             raise ValueError(f"{name}/{body.name} disappears on the requested grid")
         node_counts[key] = cells
@@ -218,7 +249,18 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         missing = [key for key, i in groups.items() if i not in present]
         if missing:
             raise ValueError(f"局部 PA 缺少独立激励 {missing} 的实体参考点，须扩大求解盒或选整域求解")
-    gem = _node_gem(nodes, pitch_m) + owner_map(bodies, groups, origin, grids)
+    if surface == "fractional":
+        extent = np.multiply(np.subtract(shape, 1), pitch_m)
+        lines = [_grid(extent, pitch_m, surface, shape=shape)]
+        frame = Placement(translation_m=-origin)
+        for name, e, *_ in bodies:
+            if (name, e.body.name) in node_counts:
+                lines.extend(_native_member(name, e, groups[name, e.group], frame, extent, None,
+                                            surface, crop=window is not None))
+        gem = "\n".join(lines)+"\n"
+    else:
+        gem = _node_gem(nodes, pitch_m)
+    gem += owner_map(bodies, groups, origin, grids, occupied=occupied)
     if not drives:
         gem = f"{_GEOMETRY_ONLY_PREFIX}missing drives\n{gem}"
     elif unsupported:
@@ -227,7 +269,7 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
     return GridProjection(gem, tuple(map(float, origin)), pitch_m, immutable(nodes),
                           groups, node_counts, open_bores, drives,
                           grid_counts, ideal_groups, unsupported, grid_problem(geometry, domain, ideal_grids=grids),
-                          window is not None)
+                          window is not None, surface)
 
 
 def _array_spec(projection):
@@ -259,7 +301,7 @@ def verify_geometry(path, projection):
         np.testing.assert_allclose(pitch,np.multiply(pitch_m, 1000),rtol=0,atol=1e-12)
         for z in range(nz):
             data = np.frombuffer(stream.read(nx*ny*8),dtype="<f8").reshape(ny,nx)
-            if isinstance(projection, GridProjection):
+            if isinstance(projection, GridProjection) and projection.surface == "none":
                 expected = projection.nodes[:,:,z].T
                 np.testing.assert_array_equal(data,np.where(expected,expected+2*maximum,0.))
             labels = data[data != 0] - 2*maximum

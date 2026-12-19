@@ -41,19 +41,38 @@ if cfg.parent then
     local coarse=assert(simion.pas:open((cfg.parent.path:gsub('0$',tostring(i)))))
     fine.refinable=true
     fine.refined=false
+    -- potential_vc is a field query, not an interpolant through stored nodal values.
+    local function cell(p,n)
+      local r=math.floor(p+0.5)
+      if math.abs(p-r)<=32*2^-52*n then p=r end
+      assert(0<=p and p<=n-1,'outside parent solution')
+      local a=math.floor(p)
+      return a,math.ceil(p),p-a
+    end
+    local function inherited(x,y,z)
+      local a,b,u=cell((offset[1]+x*fine.dx_mm)/coarse.dx_mm,coarse.nx)
+      local c,d,v=cell((offset[2]+y*fine.dy_mm)/coarse.dy_mm,coarse.ny)
+      local e,f,w=cell((offset[3]+z*fine.dz_mm)/coarse.dz_mm,coarse.nz)
+      local value=0
+      for i=a,b do for j=c,d do for k=e,f do
+        value=value+coarse:potential(i,j,k)*(i==a and 1-u or u)
+                    *(j==c and 1-v or v)*(k==e and 1-w or w)
+      end end end
+      return value
+    end
+    faces(fine,function(x,y,z)
+      if not mask:electrode(x,y,z) then fine:point(x,y,z,inherited(x,y,z),true) end
+    end)
+    fine:refine{convergence=cfg.convergence,resume=false}
+    local error_v=0
     faces(fine,function(x,y,z)
       if mask:electrode(x,y,z) then return end
-      local u=(offset[1]+x*fine.dx_mm)/coarse.dx_mm
-      local v=(offset[2]+y*fine.dy_mm)/coarse.dy_mm
-      local w=(offset[3]+z*fine.dz_mm)/coarse.dz_mm
-      assert(coarse:inside_vc(u,v,w),'outside parent solution')
-      fine:point(x,y,z,coarse:potential_vc(u,v,w),true)
+      fine:electrode(x,y,z,false)
+      error_v=math.max(error_v,math.abs(fine:potential(x,y,z)-inherited(x,y,z)))
     end)
+    print('MSDESIGN_TRANSFER_CHECK',i,error_v)
+    assert(error_v<=cfg.parent.roundoff_v,'parent boundary changed during Refine')
     coarse:close()
-    fine:refine{convergence=cfg.convergence,resume=false}
-    faces(fine,function(x,y,z)
-      if not mask:electrode(x,y,z) then fine:electrode(x,y,z,false) end
-    end)
     fine:save(path)
     fine:close()
     print('MSDESIGN_PARENT_RESPONSE '..i)

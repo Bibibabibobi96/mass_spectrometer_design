@@ -87,8 +87,10 @@ def event_sequence(obs):
 
 
 def require_same_path(observations):
-    """Check observable branches only, without comparing the numerical values of the events."""
+    """Check complete observable branches. Return the matching event rows for each recording."""
     from ..tracing.terminal import StopReason
+
+    orders = []
 
     def path(obs):
         if not obs.covers(obs.planes) or not obs.complete:
@@ -100,9 +102,11 @@ def require_same_path(observations):
                     or end.reason is StopReason.CONTACT and hit is None
                     or hit is not None and hit.target is None):
                 raise ValueError("运动分支或终态归属不明确")
-            ends[end.particle_id] = (end.reason, end.status, end.loss,
+            cutoff = end.stop_s if end.reason is StopReason.DURATION else None
+            ends[end.particle_id] = (end.reason, end.status, end.loss, cutoff,
                                      None if hit is None else (hit.kind, hit.target, hit.reflected))
-        events = event_sequence(obs)[1] if obs.planes else []
+        order, events = event_sequence(obs) if obs.planes else ([], [])
+        orders.append(order)
         return ({p.key: p for p in obs.planes}, set(obs.directions), events, ends)
 
     first, *others = observations
@@ -114,6 +118,29 @@ def require_same_path(observations):
             first.source.require_same_births(other.source.batch(first.source.particle_id))
         if path(other) != expected:
             raise ValueError("观测范围、粒子成员、事件顺序或运动分支已改变")
+    return orders
+
+
+class FlightChanges(NamedTuple):
+    crossing_time_s: np.ndarray
+    stop_time_s: np.ndarray
+    stop_distance_m: np.ndarray
+
+
+def flight_changes(left, right):
+    """Right minus left in left event and birth order. Compare only observed stops."""
+    a, b = require_same_path((left, right))
+    if not a:
+        raise ValueError("没有共同穿面，不能判定过面时差")
+    if any(e.last is None or e.last.time_s != e.stop_s for obs in (left, right) for e in obs.ends):
+        raise ValueError("须在实际停止时刻取得末状态")
+    dt = np.empty(len(a))
+    dt[a] = right.time_s[b] - left.time_s[a]
+    rows = right.source.rows_for(left.source.particle_id, coverage="complete")
+    other = [right.ends[i] for i in rows]
+    stops = [y.stop_s-x.stop_s for x, y in zip(left.ends, other, strict=True)]
+    delta = np.subtract([e.last.position_m for e in other], [e.last.position_m for e in left.ends])
+    return FlightChanges(immutable(dt), immutable(np.asarray(stops)), immutable(np.linalg.norm(delta, axis=1)))
 
 
 class Difference(NamedTuple):

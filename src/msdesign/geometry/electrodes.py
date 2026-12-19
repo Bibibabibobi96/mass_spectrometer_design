@@ -5,7 +5,6 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from ..physics.quantities import vector
 from .placement import Placement
 from .shapes import ObservationPlane, box_faces, cylinder_faces
 from .solids import Box, Cylinder, EllipticCylinder, Frustum, Solid, bore, bounds_m, inside, require_solid
@@ -27,7 +26,10 @@ class Body:
         return bounds_m(self.shape, self.placement)
 
     def contains(self, point_m):
-        return bool(inside(self.shape, *self.placement.local_position(vector(point_m, 3))))
+        """Strict interior of each supplied position. Never infer between samples."""
+        xyz = self.placement.local_position(point_m)
+        mask = inside(self.shape, *np.moveaxis(xyz, -1, 0))
+        return bool(mask) if xyz.ndim == 1 else mask
 
     @property
     def faces(self):

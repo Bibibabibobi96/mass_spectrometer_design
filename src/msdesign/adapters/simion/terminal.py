@@ -44,8 +44,7 @@ class _ContactGrid:
             return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
         if self.nodes is None:
             self._labels()
-        # Query only the touching cells. Shared nodes and overlapping same-group
-        # envelopes remain ambiguous. Never rank candidates by distance.
+        # Query only the touching cells. Never rank candidates by distance.
         q = (point-self.origin)/self.step
         low = np.maximum(0, np.floor(q-1e-8).astype(int))
         high = np.minimum(self.shape, np.ceil(q+1e-8).astype(int)+1)
@@ -55,9 +54,17 @@ class _ContactGrid:
         keys = set()
         for delta in np.argwhere(block > self.maximum):
             label = block[tuple(delta)]-2*self.maximum
-            xyz = (delta+low)*self.pitch
-            matches = {(instance, body, kind) for group, instance, body, kind, a, b in self.config["owners"]
-                       if label == group and np.all(xyz >= a-self.pitch) and np.all(xyz <= b+self.pitch)}
+            node = delta+low
+            xyz = node*self.pitch
+            matches = set()
+            for group, instance, body, kind, a, b, *occupied in self.config["owners"]:
+                if label != group or np.any(xyz < a-self.pitch) or np.any(xyz > b+self.pitch):
+                    continue
+                if occupied:
+                    boxes = np.asarray(occupied[0])
+                    if not np.any(np.all((node >= boxes[:, :3]) & (node <= boxes[:, 3:]), axis=1)):
+                        continue
+                matches.add((instance, body, kind))
             if not matches:
                 return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
             keys.update(matches)
