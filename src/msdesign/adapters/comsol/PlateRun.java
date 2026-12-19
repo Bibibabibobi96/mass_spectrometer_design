@@ -3,7 +3,7 @@ import com.comsol.model.ModelNode;
 import com.comsol.model.NumericalFeature;
 import com.comsol.model.util.ModelUtil;
 
-import java.io.BufferedWriter;
+import java.util.Arrays;
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
@@ -91,6 +91,7 @@ public final class PlateRun {
         elapsed("SOLVE", start);
         start = System.nanoTime();
         model.save(work.resolve("plate.mph").toString());
+        log("MSDESIGN_COMSOL_SAVED=plate.mph");
         elapsed("MODEL_WRITE", start);
         writePlate(work, model);
     }
@@ -144,22 +145,17 @@ public final class PlateRun {
         int elements = component.mesh("mesh1").getNumElem("tet");
         elapsed("EXTRACT", start);
         start = System.nanoTime();
-        try (BufferedWriter writer = Files.newBufferedWriter(work.resolve("plate.csv"), StandardCharsets.UTF_8)) {
-            writer.write("x_m,y_m,z_m,potential_v,ex_v_m,ey_v_m,ez_v_m\n");
-            for (int i = 0; i < points[0].length; i++) {
-                writer.write(points[0][i] + "," + points[1][i] + "," + points[2][i] + ","
-                    + data[0][0][i] + "," + data[1][0][i] + "," + data[2][0][i] + "," + data[3][0][i] + "\n");
-            }
+        double[][] rows = new double[points[0].length][7];
+        for (int i=0; i<rows.length; i++) {
+            for (int j=0; j<3; j++) rows[i][j] = points[j][i];
+            for (int j=0; j<4; j++) rows[i][3+j] = data[j][0][i];
         }
-        try (BufferedWriter writer = Files.newBufferedWriter(work.resolve("plate-info.csv"), StandardCharsets.UTF_8)) {
-            writer.write("length_unit,xmin,xmax,ymin,ymax,zmin,zmax,left_face,right_face,tetrahedra,mesh_level,left_v,right_v\n");
-            writer.write(component.geom(GEOMETRY).lengthUnit() + ",");
-            for (double bound : bounds) {
-                writer.write(bound + ",");
-            }
-            writer.write(left + "," + right + "," + elements + "," + (int) component.mesh("mesh1").autoMeshSize() + ","
-                + model.param().evaluate("leftVoltage") + "," + model.param().evaluate("rightVoltage") + "\n");
-        }
+        Files.writeString(work.resolve("plate.json"),
+            "{\"length_unit\":\""+component.geom(GEOMETRY).lengthUnit()+"\",\"bounds_m\":"+Arrays.toString(bounds)
+            +",\"left_face\":"+left+",\"right_face\":"+right+",\"tetrahedra\":"+elements
+            +",\"mesh_level\":"+(int)component.mesh("mesh1").autoMeshSize()
+            +",\"left_v\":"+model.param().evaluate("leftVoltage")+",\"right_v\":"+model.param().evaluate("rightVoltage")
+            +",\"xyz_m_V_Exyz_V_m\":"+Arrays.deepToString(rows)+"}\n", StandardCharsets.UTF_8);
         elapsed("EXTRACT_WRITE", start);
     }
 }

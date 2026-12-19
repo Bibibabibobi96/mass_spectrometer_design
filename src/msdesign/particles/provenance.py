@@ -5,7 +5,7 @@ from graphlib import TopologicalSorter
 
 import numpy as np
 
-from ..physics.quantities import array64, real64, vector
+from ..physics.quantities import array64, integer, real64, vector
 from .release import ParticleRelease, id64, ids, named_groups
 
 
@@ -130,6 +130,38 @@ def validate_production(releases, events):
     if len(created) != sum(len(g.particle_id) for g in groups.values() if g.state_kind == "secondary"):
         raise ValueError("次级粒子缺失产生依据")
     return created
+
+
+def require_yield(releases, events, *, model, event_counts, product_species, capacity):
+    """Audit one fixed-stoichiometry, single-parent channel against independent counts."""
+    groups = named_groups(releases)
+    events = tuple(events)
+    validate_production(groups.values(), events)
+    slots, species = integer(capacity), tuple(product_species)
+    counts = {_key(parent): integer(n) for parent, n in event_counts.items()}
+    if not species or not counts or slots < 0 or any(n < 0 for n in counts.values()):
+        raise ValueError("须指定逐母事件计数、产物物种顺序及实际容量")
+    parents = {}
+    for name, pid in counts:
+        parents.setdefault(name, []).append(pid)
+    for name, ids in parents.items():
+        if name not in groups:
+            raise ValueError("事件计数引用未知母群")
+        groups[name].rows_for(ids, coverage="complete")
+    needed = sum(counts.values()) * len(species)
+    if needed > slots:
+        raise ValueError(f"产物容量不足，需要 {needed}，实际 {slots}")
+    for e in events:
+        if e.model != model:
+            continue
+        if len(e.parents) != 1 or e.parents[0] not in counts:
+            raise ValueError("产物缺少独立的直接母粒子计数")
+        if tuple(groups[name].species for name, _ in e.products) != species:
+            raise ValueError("实际产物物种或数量与指定反应不符")
+        counts[e.parents[0]] -= 1
+    if any(counts.values()):
+        raise ValueError("实际产生与逐母事件计数不符")
+    return needed
 
 
 def primary_keys(releases, events, *, products):

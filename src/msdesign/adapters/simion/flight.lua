@@ -37,7 +37,7 @@ local function record(kind, splat, instance, vx, vy, vz)
   if not out then return end
   -- In Initialize the integration clock is still zero, even for nonzero TOB.
   local clock = kind == 'birth' and ion_time_of_birth or ion_time_of_flight
-  out:write(string.format('%s,%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d,%d\n',
+  out:write(string.format('["%s",%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d,%d]\n',
       kind,ion_number,clock-ion_time_of_birth,ion_px_mm,ion_py_mm,ion_pz_mm,
       vx or ion_vx_mm,vy or ion_vy_mm,vz or ion_vz_mm,instance,splat))
 end
@@ -94,17 +94,22 @@ function segment.initialize_run()
   -- A reopened workbench may fly interactively without overwriting published evidence.
   local done = io.open(here..'fly_completed','rb')
   if cfg.regional then
-    local regions = dofile(here..'regions.lua')
+    local regions, paths = dofile(here..'regions.lua')
+    for _,r in ipairs(regions) do
+      for _,key in ipairs({'path','boundary'}) do
+        if r[key] then r[key] = paths and assert(paths[r[key]]) or here..r[key] end
+      end
+    end
   -- region settings
     gradient = dofile(here..'regional.lua')(regions, not done and here)
   end
   if done then done:close(); out, terminal = nil, nil; return end
-  local opened = assert(io.open(cfg.started, 'wb'))
+  local opened = assert(io.open(here..'fly_started', 'wb'))
   assert(opened:write('started\n')); assert(opened:close())
   print('MSDESIGN_FLY_STARTED')
   io.stdout:flush()
   if cfg.drive_record then drive_file = assert(io.open(here..'drive.jsonl','wb')) end
-  local samples = assert(io.open(cfg.probe_json,'w'))
+  local samples = assert(io.open(here..'field_samples.json','w'))
   samples:write('{"xyz_m_V_Exyz_V_m":[')
   for i, point in ipairs(cfg.probes) do
     local instance = simion.wb.instances[assert(point[4])]
@@ -133,8 +138,8 @@ function segment.initialize_run()
     p.nx,p.ny,p.nz,p.dx_mm,p.dy_mm,p.dz_mm))
   terminal:write(string.format('"mirror":[%s,%s,%s],"ends":[',
     tostring(p.mirror_x),tostring(p.mirror_y),tostring(p.mirror_z)))
-  out = assert(io.open(cfg.raw_csv,'w'))
-  out:write('kind,ion,tof_us,x_mm,y_mm,z_mm,vx_mm_us,vy_mm_us,vz_mm_us,instance,splat\n')
+  out = assert(io.open(here..'trajectory.jsonl','w'))
+  out:write('["kind","ion","tof_us","x_mm","y_mm","z_mm","vx_mm_us","vy_mm_us","vz_mm_us","instance","splat"]\n')
 end
 function segment.initialize()
   assert(ion_number >= 1 and ion_number <= cfg.particle_count, 'unexpected native particle')
@@ -188,6 +193,42 @@ elseif cfg.drive_record then
     local pa,scale = instance.pa,instance.scale
     drive_row("e",ion_px_mm,ion_py_mm,ion_pz_mm,ion_volts,
       -ion_dvoltsx_gu/(pa.dx_mm*scale),-ion_dvoltsy_gu/(pa.dy_mm*scale),-ion_dvoltsz_gu/(pa.dz_mm*scale))
+  end
+end
+-- A global segment supplies B throughout the workbench, independently of the electric PA.
+if cfg.uniform_b then
+  function segment.mfield_adjust()
+    ion_bfieldx_gu, ion_bfieldy_gu, ion_bfieldz_gu = 1e4*_bx_T, 1e4*_by_T, 1e4*_bz_T
+  end
+elseif cfg.bmap then
+  local m = cfg.bmap
+  local function cell(a,x)
+    local lo,hi = 1,#a
+    assert(x >= a[lo] and x <= a[hi], 'outside magnetic map')
+    while hi-lo > 1 do
+      local mid = math.floor((lo+hi)/2)
+      if a[mid] <= x then lo=mid else hi=mid end
+    end
+    return lo,(x-a[lo])/(a[hi]-a[lo])
+  end
+  local function weight(u,i) return i==0 and 1-u or u end
+  function segment.mfield_adjust()
+    local o,r = m.origin_m,m.rotation
+    local x,y,z = ion_px_mm*.001-o[1], ion_py_mm*.001-o[2], ion_pz_mm*.001-o[3]
+    local function axis(i)
+      return cell(m.axes_m[i],r[1][i]*x+r[2][i]*y+r[3][i]*z)
+    end
+    local a,u = axis(1)
+    local b,v = axis(2)
+    local c,w = axis(3)
+    local bx,by,bz = 0,0,0
+    for i=0,1 do for j=0,1 do for k=0,1 do
+      local h = weight(u,i)*weight(v,j)*weight(w,k)
+      local t = m.local_t[a+i][b+j][c+k]
+      bx,by,bz = bx+h*t[1],by+h*t[2],bz+h*t[3]
+    end end end
+    local function gauss(row) return 1e4*(row[1]*bx+row[2]*by+row[3]*bz) end
+    ion_bfieldx_gu,ion_bfieldy_gu,ion_bfieldz_gu = gauss(r[1]),gauss(r[2]),gauss(r[3])
   end
 end
 function segment.other_actions()
@@ -245,7 +286,7 @@ function segment.terminate_run()
   end
   assert(terminal:write('}'))
   assert(terminal:close())
-  local finished = assert(io.open(cfg.finished, 'wb'))
+  local finished = assert(io.open(here..'fly_completed', 'wb'))
   assert(finished:write('completed\n')); assert(finished:close())
   print('MSDESIGN_FLY_COMPLETED')
 end

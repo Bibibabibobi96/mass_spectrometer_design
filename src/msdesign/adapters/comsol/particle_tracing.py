@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import csv
+import json
 import math
 import re
 from dataclasses import dataclass
@@ -13,7 +13,7 @@ from typing import Iterator
 from ...particles.release import id64, ids
 from ...physics.quantities import boolean, integer, real64
 from ...tracing.terminal import State, StopReason, TrackEnd
-from .batch import Batch, _batch, _info, _run_model
+from .batch import Batch, _batch, _run_model
 
 
 @dataclass(frozen=True)
@@ -72,12 +72,12 @@ def extract_particles(scope, bin_dir, version, input_model, *, solution, dataset
         raise ValueError("粒子提取需要已解模型与非负输出空间估计")
 
     def readback(work):
-        info = _info(work/"particles-info.csv")
+        info = json.loads((work/"particles-info.json").read_bytes())
         _layout(info)
         if int(info["window_samples"]) != window or info.get("id_basis") != (
                 "release_slot" if stored_blocks else "pidx"):
             raise ValueError("原生样本的窗口或编号依据与请求不符")
-        return "particles.csv"
+        return "particles.jsonl"
 
     work, name = _run_model(scope, bin_dir, version, operation=settings["operation"],
                             parameters=settings, build=partial(_batch, settings=settings),
@@ -87,10 +87,10 @@ def extract_particles(scope, bin_dir, version, input_model, *, solution, dataset
 
 
 def _layout(info):
-    count = int(info["time_rows"])
-    slots = int(info["particle_slots"])
-    samples = int(info["window_samples"])
-    if count <= 0 or slots <= 0 or samples < 2:
+    count = integer(info["time_rows"])
+    slots = integer(info["particle_slots"])
+    samples = integer(info["window_samples"])
+    if count <= 0 or slots <= 0 or samples < 2 or info.get("id_basis") not in ("pidx", "release_slot"):
         raise ValueError("粒子结果摘要无效。")
     return count, slots, samples
 
@@ -98,11 +98,11 @@ def _layout(info):
 def read_particles(path: Path | str) -> Iterator[ParticleState]:
     """逐行读取唯一原生样本，校验跨窗重行及原始时序，不推断碰撞实体。"""
     path = Path(path)
-    count, slots, samples = _layout(_info(path.with_name("particles-info.csv")))
-    previous_row: list[list[str]] = []
+    count, slots, samples = _layout(json.loads(path.with_name("particles-info.json").read_bytes()))
+    previous_row = []
     previous_time = -math.inf
     with path.open(newline="", encoding="utf-8") as file:
-        reader = csv.reader(file)
+        reader = map(json.loads, file)
         if next(reader, None) != [
             "window", "solution_index", "time_s", "slot", "particle_id",
             "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s",
@@ -114,27 +114,29 @@ def read_particles(path: Path | str) -> Iterator[ParticleState]:
                 ids: set[int] = set()
                 for slot in range(slots):
                     row = next(reader, [])
-                    if len(row) != 11 or (int(row[0]), int(row[1]), int(row[3])) != (window, index, slot):
+                    if (not isinstance(row, list) or len(row) != 11
+                            or any(type(row[k]) is not int for k in (0, 1, 3))
+                            or (row[0], row[1], row[3]) != (window, index, slot)):
                         raise ValueError("粒子窗口覆盖、原生行号或槽位错误。")
                     frame.append(row[1:])
                     if index < first:
                         if frame[-1] != previous_row[slot]:
                             raise ValueError("跨窗重复的原生粒子样本不一致。")
                         continue
-                    time = float(row[2])
-                    if not math.isfinite(time) or time <= previous_time or row[2] != frame[0][1]:
+                    time = real64(row[2])
+                    if time <= previous_time or row[2] != frame[0][1]:
                         raise ValueError("粒子储存时刻须严格递增，同一快照必须同刻。")
                     identity = None
-                    if row[4] != "NaN":
-                        identity = id64(int(row[4]))
+                    if row[4] is not None:
+                        identity = id64(row[4])
                         if identity < 0 or identity in ids:
                             raise ValueError("粒子 ID 无效或同一时刻重复。")
                         ids.add(identity)
-                    x, y, z, vx, vy, vz = map(float, row[5:])
+                    x, y, z, vx, vy, vz = (math.nan if v is None else real64(v) for v in row[5:])
                     yield ParticleState(index, time, slot, identity, (x, y, z), (vx, vy, vz))
                 previous_row = frame
                 previous_time = float(frame[0][1])
-        if next(reader, None) is not None:
+        if any(True for _ in reader):
             raise ValueError("粒子结果超出声明的样本范围。")
 
 

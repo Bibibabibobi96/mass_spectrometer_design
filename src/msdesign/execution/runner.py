@@ -1,4 +1,5 @@
 """串行原生调用。失败和状态不明均保留原工作目录。"""
+from math import isfinite
 import os
 from pathlib import Path
 import shutil
@@ -10,14 +11,23 @@ from ..store.assets import Inputs, asset, publish, seal, staging_directory
 from ..store.index import attempt, initialize, reserve, update_attempt
 
 
-def check_idle(prefixes):
-    if prefixes and os.name == "nt":
+def check_idle(prefixes, *, pid=None):
+    """Block publication and recovery while a known writer may still be active."""
+    if os.name == "nt" and (prefixes or pid):
         names = tuple(b'"' + name.lower().encode("ascii") for name in prefixes)
         tasks = subprocess.check_output(["tasklist", "/fo", "csv", "/nh"],
                                         creationflags=subprocess.CREATE_NO_WINDOW)
         for line in tasks.lower().splitlines():
+            if pid and line.split(b'","', 2)[1:2] == [str(pid).encode("ascii")]:
+                raise RuntimeError(f"原进程仍在运行 {pid}")
             if line.startswith(names):
                 raise RuntimeError(f"原生程序占用，旧研究优先 {line[:55]!r}")
+    elif pid:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        raise RuntimeError(f"原进程仍在运行 {pid}")
 
 
 def _admit(kind, *, busy, failed, grant, spent):
@@ -48,7 +58,15 @@ def _outcome(op, work, code):
     else:
         state = "finished"
     return state, dict(starts=count, charged_kind=meter, charge=1 if count is None else count,
-                       completed=int(proof.complete))
+                       completed=int(proof.complete)), proof.saved
+
+
+def _saved(op, work, names):
+    """Bind the independent saved state at first failure, never on a later repair."""
+    if not names:
+        return {}
+    op.check_inputs()
+    return {"products": seal(work, names)["products"]}
 
 
 def _collect(op, work):
@@ -82,7 +100,10 @@ def space_preview(space, *, reserved=None, keep_free=None):
 
 
 class Run:
-    def __init__(self, root, *, limits=None, reserved=None, keep_free=None):
+    def __init__(self, root, *, limits=None, reserved=None, keep_free=None, wait_s=None):
+        if wait_s is not None and (type(wait_s) not in (int, float) or not isfinite(wait_s) or wait_s <= 0):
+            raise ValueError("等待时间必须为正有限秒数")
+        self.wait_s = wait_s
         if limits is not None and (set(limits) != {"fly", "solve"} or any(
                 n is not None and (type(n) is not int or n < 0) for n in limits.values())):
             raise ValueError("须逐项明确本批额度，非负整数或已授权的不限次 None")
@@ -145,26 +166,31 @@ class Run:
                 proc = subprocess.Popen(argv, cwd=work, stdout=stream, stderr=subprocess.STDOUT,
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             update_attempt(self.root, ident, status, status, pid=proc.pid)
-            code = proc.wait()
-        except Exception:
+            code = proc.wait(timeout=self.wait_s)
+        except BaseException:
             if proc is None:
                 update_attempt(self.root, ident, status, "not_started", charge=0)
+            else:
+                update_attempt(self.root, ident, status, "unknown", pid=proc.pid)
             raise
         timing = dict(exit_code=code, process_s=perf_counter()-t)
         try:
-            state, facts = _outcome(op, work, code)
+            check_idle(op.exclusive)
+            state, facts, saved = _outcome(op, work, code)
         except Exception:
             update_attempt(self.root, ident, status, "unknown", **timing)
             raise
-        if state == "finished":
-            try:
-                facts.update(_collect(op, work))
-            except Exception:
-                update_attempt(self.root, ident, status, "failed", **timing, **facts)
-                raise
-        update_attempt(self.root, ident, status, state, **timing, **facts)
-        if state != "finished":
-            raise RuntimeError(f"{state} {code} {work}")
+        try:
+            if state != "finished":
+                raise RuntimeError(f"{state} {code} {work}")
+            facts.update(_collect(op, work))
+        except BaseException:
+            if state != "unknown":
+                state = "failed"
+                facts.update(_saved(op, work, saved))
+            raise
+        finally:
+            update_attempt(self.root, ident, status, state, **timing, **facts)
         return publish(self.root, ident)
 
     def reconcile(self, ident, op: Operation, *, started, evidence, complete=False, upstream=None):
@@ -177,7 +203,8 @@ class Run:
         if type(started) is not bool or type(complete) is not bool or not evidence.strip() or (complete and not started):
             raise ValueError("需要原生证据")
         work = staging_directory(self.root, ident)
-        state, facts = _outcome(op, work, row["exit_code"])
+        check_idle(op.exclusive, pid=row["pid"])
+        state, facts, saved = _outcome(op, work, row["exit_code"])
         if ((row["starts"] or 0) > (facts["starts"] or 0)
                 or row["charged_kind"] and row["charged_kind"] != facts["charged_kind"]
                 or row["completed"] and not facts["completed"]
@@ -191,6 +218,8 @@ class Run:
             facts.update(_collect(op, work))
         else:
             state = "failed" if started else "not_started"
+            if started and row["status"] in ("unknown", "running") and facts["starts"] == 1:
+                facts.update(_saved(op, work, saved))
             if not started:
                 facts.update(charge=0, starts=0)
         update_attempt(self.root, ident, row["status"], state, evidence=evidence, **facts)

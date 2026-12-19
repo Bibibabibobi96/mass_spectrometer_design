@@ -9,6 +9,7 @@
 | 轴向边界随时间跳变 | `AxialVoltages(edges_m, drives)` | 从低 z 到高 z，每个实际边界恰给一个静态或矩形驱动。拒绝仅覆盖前几面、叠加另一列场值或把连续波分段当常量 |
 | 理想二维多极场 | [MultipoleField](multipole.py) | 阶次 n 对应 2n 极，需给孔径、轴向区间和模式电压。场内满足横向调和解，不含端部效应。圆形有效域边界不能当作金属表面 |
 | 平行板解析对照 | [Plate.reference](plates.py) | 侧壁绝缘，左端坐标为零，右端为板间距，显式指定正向坐标轴。返回各点电势和同一场矢量 |
+| 外部静态三维矢量图 | [GridDomain](response.py) 直接查询 | 分别用 `fixed_v_m=` 或 `magnetic_t=`。局部 x、y、z 递增节点用 m，末轴为局部三分量。指定实测或计算来源、版本和安装位姿。三线性插值，只用非零权重节点，域外不延拓。位置逆变换，结果向量正向旋转。缺测与有效零场严格分开 |
 | 已知一个或多个三维电场域 | [ResponseBasis](response.py) | 线性静电或逐时刻准静态叠加。指定电压用 `at_voltages`，给定波形用 `driven_by` |
 
 **增加一种场。** [Field](query.py) 只约定 `sample(position_m, time_s)` 和实验时钟上的 `breaks_s`，无切换时给空元组。无需继承。单点输入是实验位置和绝对时刻，返回 `FieldSample`。有效样本给已知的 `electric_v_m` 或 `magnetic_t`，也可同时给出。计算只索取所用的场，所需分量留空按缺测处理。非有效样本只给状态，区分 `OUTSIDE` 域外、`SOLID` 实体和 `MISSING` 缺测。不能补零。电势、梯度等另按需取得。

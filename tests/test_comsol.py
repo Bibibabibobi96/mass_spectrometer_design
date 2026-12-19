@@ -76,9 +76,9 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
             work = tmp_path / "particles"
             op.prepare(work)
             assert "block_frames=3484\n" in (work/"input.properties").read_text()
-            info = work/"particles-info.csv"
-            layout = "time_rows,particle_slots,window_samples,id_basis\n2,1,3484,"
-            (work/"particles.csv").write_bytes(b"data")
+            info = work/"particles-info.json"
+            layout = dict(time_rows=2, particle_slots=1, window_samples=3484)
+            (work/"particles.jsonl").write_bytes(b"data")
             (work/"process.log").write_bytes(b"MSDESIGN_COMSOL_LOAD_NS=32\n")
             assert not op.observe(work, 0).complete
             for duration in (b"", b"?", b"-1"):
@@ -86,11 +86,11 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
                 assert not op.observe(work, 0).complete
             (work/"process.log").write_bytes(b"MSDESIGN_COMSOL_LOAD_NS=32\nMSDESIGN_COMSOL_COMPLETE\n")
             assert op.observe(work, 0).complete
-            info.write_text(layout+"pidx\n")
+            info.write_text(json.dumps(dict(layout, id_basis="pidx")))
             with pytest.raises(ValueError, match="编号依据"):
                 op.collect(work)
-            info.write_text(layout+"release_slot\n")
-            assert "particles-info.csv" in op.collect(work).products
+            info.write_text(json.dumps(dict(layout, id_basis="release_slot")))
+            assert "particles-info.json" in op.collect(work).products
             op.check_inputs()
             solved.write_bytes(b"replaced model")
             with pytest.raises(ValueError, match="已变更"):
@@ -103,7 +103,7 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
         with pytest.raises(PermissionError):
             sample_plate(forbidden, bin_dir, "6.4.0-test", plate=REFERENCE_PLATE, mesh_level=7)
     output = extract_candidate(run, bin_dir, "6.4.0-test", solved)
-    assert output == tmp_path/"particles"/"particles.csv"
+    assert output == tmp_path/"particles"/"particles.jsonl"
 
     run = plate_run(bin_dir, bytecode, tmp_path / "plate", plate=REFERENCE_PLATE, mesh_level=7)
     assert run.model == run.cwd / "plate.mph"
@@ -114,33 +114,55 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     assert reader.model is None
 
 
+def _plate_file(path, left, right):
+    rows = [[x*.01, y*.02, z*.02, left+x*(right-left), (left-right)*100, 0, 0]
+            for x,y,z in ((.2,.3,.7),(.5,.5,.5),(.8,.7,.3))]
+    path.write_text(json.dumps(dict(length_unit="m", bounds_m=[0,.01,0,.02,0,.02], left_face=1,
+        right_face=6, tetrahedra=40, mesh_level=7, left_v=left, right_v=right, xyz_m_V_Exyz_V_m=rows)))
+
+
+def test_coupled_save_only_binds_the_requested_model_after_start(tmp_path):
+    from msdesign.adapters.comsol.batch import _observe, export_model
+    work = tmp_path/"native"
+    work.mkdir()
+    model = work/"coupled.mph"
+    model.write_bytes(b"saved model")
+    log = work/"process.log"
+    log.write_bytes(b"MSDESIGN_COMSOL_LOAD_NS=1\nMSDESIGN_COMSOL_SOLVE_START\nMSDESIGN_COMSOL_SAVED=coupled.mph\n")
+    after_save = _observe(work, 1, operation="coupled-solve")
+    assert not after_save.complete and after_save.starts == 1 and model.name in after_save.saved
+    assert not _observe(work, 1, operation="electrode-solve").saved
+    done = log.read_bytes() + b"MSDESIGN_COMSOL_COMPLETE\n"
+    log.write_bytes(done)
+    assert _observe(work, 0, operation="coupled-solve").complete
+    for invalid in (done.replace(b"MSDESIGN_COMSOL_SAVED=coupled.mph\n", b""),
+                    done + b"MSDESIGN_COMSOL_SAVED=coupled.mph\n", done.split(b"\n", 1)[1]):
+        log.write_bytes(invalid)
+        proof = _observe(work, 0, operation="coupled-solve")
+        assert not proof.saved and not proof.complete
+    moved = export_model(work, tmp_path/"moved.mph")
+    assert not moved.samefile(model) and moved.read_bytes() == model.read_bytes()
+    with pytest.raises(FileExistsError):
+        export_model(work, moved)
+
+
 def test_plate_field_sign_and_reference(tmp_path):
     with pytest.raises(ValueError):
         Plate(.01, .02, True, 0.)
-    path = tmp_path / "plate.csv"
-    (tmp_path / "plate-info.csv").write_text(
-        "length_unit,xmin,xmax,ymin,ymax,zmin,zmax,left_face,right_face,tetrahedra,mesh_level,left_v,right_v\n"
-        "m,0,0.01,0,0.02,0,0.02,1,6,40,7,0,100\n"
-    )
-    header = "x_m,y_m,z_m,potential_v,ex_v_m,ey_v_m,ez_v_m\n"
-    rows = (
-        "0.002,0.006,0.014,20,-10000,0,0\n"
-        "0.005,0.01,0.01,50,-10000,0,0\n"
-        "0.008,0.014,0.006,80,-10000,0,0\n"
-    )
-    path.write_text(header + rows)
+    path = tmp_path / "plate.json"
+    _plate_file(path, 0, 100)
     plate = replace(REFERENCE_PLATE, left_v=0, right_v=100)
     check = verify_plate(read_plate(path, plate), plate)
     assert check.max_field_error_v_m == 0
     assert check.max_potential_error_v == 0
-    path.write_text(header + rows.replace("-10000", "10000"))
+    path.write_text(path.read_text().replace("-10000", "10000"))
     with pytest.raises(ValueError, match="超差"):
         verify_plate(read_plate(path, plate), plate)
 
 
 def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
-    path = tmp_path / "particles.csv"
-    (tmp_path / "particles-info.csv").write_text("time_rows,particle_slots,window_samples\n3,2,2\n")
+    path = tmp_path / "particles.jsonl"
+    (tmp_path / "particles-info.json").write_text(json.dumps(dict(time_rows=3, particle_slots=2, window_samples=2, id_basis="pidx")))
     header = [
         "window", "solution_index", "time_s", "slot", "particle_id",
         "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s",
@@ -150,8 +172,7 @@ def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
         for window, index in ((0, 1), (0, 2), (1, 2), (1, 3))
         for slot, identity in ((0, 2**53), (1, 2**53 + 1))
     ]
-    with path.open("w", newline="") as file:
-        csv.writer(file).writerows([header, *rows])
+    path.write_text("\n".join(map(json.dumps, [header, *rows])))
     observations = list(read_particles(path))
     assert [row.solution_index for row in observations] == [1, 1, 2, 2, 3, 3]
     assert [row.particle_id for row in observations] == [2**53, 2**53 + 1] * 3
@@ -167,9 +188,8 @@ def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
         return read_particle_ends(path, source, native_ids=[2**53+1, 2**53], epoch_s=0.)
 
     assert all(e.complete and e.reason is StopReason.UNKNOWN and e.loss is None for e in ends())
-    rows[-1][7] = "NaN"
-    with path.open("w", newline="") as file:
-        csv.writer(file).writerows([header, *rows])
+    rows[-1][7] = None
+    path.write_text("\n".join(map(json.dumps, [header, *rows])))
     first, second = ends()
     assert first.particle_id == 37 and first.last.time_s == 2e-6 and not first.complete
     assert first.stop_s is first.loss is None and second.complete
@@ -177,15 +197,13 @@ def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
 
     # A finite last frame cannot erase the missing middle frame.
     rows[-1][7] = .003
-    rows[3][7] = rows[5][7] = "NaN"
-    with path.open("w", newline="") as file:
-        csv.writer(file).writerows([header, *rows])
+    rows[3][7] = rows[5][7] = None
+    path.write_text("\n".join(map(json.dumps, [header, *rows])))
     first, second = ends()
     assert first.last.time_s == 3e-6 and not first.complete and second.complete
 
     rows[5][7] = .002
-    with path.open("w", newline="") as file:
-        csv.writer(file).writerows([header, *rows])
+    path.write_text("\n".join(map(json.dumps, [header, *rows])))
     with pytest.raises(ValueError, match="跨窗"):
         list(read_particles(path))
 
@@ -211,14 +229,14 @@ def test_fixed_release_audit(tmp_path, defect):
     events = [[1, "frozen_on_detector", 1, 2.5, 1, 0],
               [2, "frozen_on_detector", 1, 2.5, 2, 0]]
     if defect == "nan":
-        events[0][3] = "NaN"
+        events[0][3] = None
     if defect == "conflict":
         events.append([1, "frozen_on_detector", 1, 4, 1, 0])
     if defect == "unknown":
         events[0][1] = "unknown"
     with (results / "comsol_detector_events_ContractCandidate.csv").open("w", newline="") as stream:
         csv.writer(stream).writerows([["Ion", "Event", "Hit", "TofUs", "XMm", "YMm"], *events])
-    (tmp_path / "particles-info.csv").write_text("time_rows,particle_slots,window_samples\n5,2,5\n")
+    (tmp_path / "particles-info.json").write_text(json.dumps(dict(time_rows=5, particle_slots=2, window_samples=5, id_basis="pidx")))
     data = [["window", "solution_index", "time_s", "slot", "particle_id",
              "x_m", "y_m", "z_m", "vx_m_s", "vy_m_s", "vz_m_s"]]
     for index, (time, z) in enumerate(zip(times, [0.002, 0.0016, 0.0012, 0.001, 0.001]), 1):
@@ -227,13 +245,12 @@ def test_fixed_release_audit(tmp_path, defect):
             if defect == "reorder" and index == 2:
                 particle = 3 - particle
             if defect == "delayed" and index == 1 and slot == 0:
-                particle = "NaN"
+                particle = None
             if defect == "lost" and index == 4 and slot == 0:
                 continue
             data.append([0, index, time, slot, particle, (slot + 1) * 0.001, 0, z, 0, 0, -500])
-    java = tmp_path / "particles.csv"
-    with java.open("w", newline="") as stream:
-        csv.writer(stream).writerows(data)
+    java = tmp_path / "particles.jsonl"
+    java.write_text("\n".join(map(json.dumps, data)))
     if defect is None:
         assert compare.audit(java, tmp_path)["unique_particle_rows"] == 10
     else:
@@ -443,20 +460,12 @@ def test_external_plate_evidence_needs_the_actual_copy(tmp_path, monkeypatch):
     (solve / "plate.mph").write_bytes(model)
     digest = hashlib.sha256(model).hexdigest()
     for path in (solve, reopen):
-        (path / "plate-info.csv").write_text(
-            "length_unit,xmin,xmax,ymin,ymax,zmin,zmax,left_face,right_face,tetrahedra,mesh_level,left_v,right_v\n"
-            "m,0,0.01,0,0.02,0,0.02,1,6,40,7,100,0\n"
-        )
-        (path / "plate.csv").write_text(
-            "x_m,y_m,z_m,potential_v,ex_v_m,ey_v_m,ez_v_m\n"
-            "0.002,0.006,0.014,80,10000,0,0\n"
-            "0.005,0.01,0.01,50,10000,0,0\n"
-            "0.008,0.014,0.006,20,10000,0,0\n"
-        )
+        _plate_file(path/"plate.json", 100, 0)
         mode = "solve" if path == solve else "read"
         evidence = "mesh_level=7" if path == solve else f"input_identity={digest}"
         (path / "input.properties").write_text(f"operation=plate-{mode}\n{evidence}\n")
-        trace = "MSDESIGN_COMSOL_SOLVE_START" if path == solve else "MSDESIGN_COMSOL_LOAD_NS=1"
+        trace = ("MSDESIGN_COMSOL_SOLVE_START\nMSDESIGN_COMSOL_SAVED=plate.mph" if path == solve
+                 else "MSDESIGN_COMSOL_LOAD_NS=1")
         (path / "process.log").write_text(trace + "\nMSDESIGN_COMSOL_COMPLETE\n")
         (path / "batch.log").write_text("<---- Stationary Solver" if path == solve else "")
     with pytest.raises(FileNotFoundError):
@@ -694,6 +703,14 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     args = dict(bounds_m=[[-1]*3, [1]*3], mesh_level=5, probes_m=[[0,0,0]], times_s=[0,1], max_step_s=.25)
     cfg = _inputs(geo, drives, src, **args)
     assert cfg["body0"] == cfg["body1"] and cfg["count"] == 1
+    from msdesign.fields.electric import UniformField
+    from msdesign.fields.query import FieldSample, FieldStatus
+    magnet = UniformField(FieldSample(FieldStatus.VALID, magnetic_t=(-.12,0,.03)))
+    assert _inputs(geo, drives, src, **args, magnetic_field=magnet) == {
+        **cfg, "par.ms_bx_T": -.12, "par.ms_by_T": 0., "par.ms_bz_T": .03}
+    both = replace(magnet, value=replace(magnet.value, electric_v_m=[0,0,1]))
+    with pytest.raises(ValueError, match="磁力"):
+        _inputs(geo, drives, src, **args, magnetic_field=both)
     tight = _inputs(geo, drives, src, **args, max_particle_step_s=.05, axial_half_turn=True)
     assert tight == {**cfg, "step": .05, "half_turn": "z"}
     for step in (0., .3):
@@ -761,7 +778,6 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         read()
 
     # Native numbers follow release nodes, not the input order or the scientific ID.
-    from dataclasses import replace
     src = replace(src, particle_id=[2**53+1, 2**53], time_s=[5.5, 5.], weight=[2., 4.])
     with pytest.raises(ValueError, match="观察终点"):
         _inputs(geo, drives, src, **dict(args, times_s=[0, .5]))

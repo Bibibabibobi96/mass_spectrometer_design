@@ -401,10 +401,10 @@ def test_named_end_electrodes_are_independent_of_observations(tmp_path):
 def test_cutoff_agrees_across_techniques(tmp_path, duration_us, expected):
     (tmp_path/"fly_started").write_bytes(b"started\n")
     (tmp_path/"fly_completed").write_bytes(b"completed\n")
-    (tmp_path/"trajectory.csv").write_text(
-        "kind,ion,tof_us,x_mm,y_mm,z_mm,vx_mm_us,vy_mm_us,vz_mm_us,instance,splat\n"
-        "birth,1,0,0,0,0,0,0,1,1,0\n"
-        f"duration,1,{duration_us},0,0,{duration_us},0,0,1,1,0\n",
+    (tmp_path/"trajectory.jsonl").write_text(
+        '["kind","ion","tof_us","x_mm","y_mm","z_mm","vx_mm_us","vy_mm_us","vz_mm_us","instance","splat"]\n'
+        '["birth",1,0,0,0,0,0,0,1,1,0]\n'
+        f'["duration",1,{duration_us},0,0,{duration_us},0,0,1,1,0]\n',
         encoding="ascii",
     )
     source = release(0., 1000., t=80e-6)

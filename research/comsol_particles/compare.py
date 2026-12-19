@@ -17,7 +17,7 @@ def extract_candidate(run, bin_dir, version, input_model, *, space_bytes=None):
                              output_bytes=2534168224, space_bytes=space_bytes)
 
 
-def audit(java_csv: Path, legacy: Path) -> dict:
+def audit(particle_rows: Path, legacy: Path) -> dict:
     release_path = legacy / "comsol/ContractCandidate_release_from_data_file.txt"
     births = [tuple(map(float, s.split())) for s in release_path.read_text().splitlines() if s.strip()]
     if not births or any(len(row) != 6 or not all(map(math.isfinite, row)) for row in births):
@@ -66,7 +66,7 @@ def audit(java_csv: Path, legacy: Path) -> dict:
     previous = {}
     arrivals = {}
     seen = set()
-    for state in read_particles(java_csv):
+    for state in read_particles(particle_rows):
         count += 1
         i = state.solution_index
         p = state.particle_id
@@ -146,7 +146,7 @@ def audit(java_csv: Path, legacy: Path) -> dict:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("java_csv", type=Path)
+    parser.add_argument("particle_rows", type=Path)
     parser.add_argument("legacy", type=Path)
     arguments = parser.parse_args()
-    print(json.dumps(audit(arguments.java_csv, arguments.legacy), ensure_ascii=False))
+    print(json.dumps(audit(arguments.particle_rows, arguments.legacy), ensure_ascii=False))

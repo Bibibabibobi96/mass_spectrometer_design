@@ -1,5 +1,6 @@
 """These local tools share the research workstation. An existing job takes priority."""
 
+import shutil
 import stat
 from pathlib import Path
 
@@ -12,6 +13,16 @@ def file_stamp(path):
     if not info.st_size or not stat.S_ISREG(info.st_mode):
         raise ValueError(f"原生输入为空或已替换 {path}")
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def desktop_copy(source, destination):
+    """Create an independent editable file. Never link to or overwrite a managed asset."""
+    stamp = file_stamp(source)
+    with source.open("rb") as src, destination.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
+    if file_stamp(source) != stamp or destination.stat().st_size != stamp[2]:
+        raise ValueError(f"交付期间文件已变更 {source.name}")
+    return destination
 
 
 class BoundFiles:

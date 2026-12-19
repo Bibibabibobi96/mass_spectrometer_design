@@ -10,13 +10,13 @@ from .batch import _settings
 from .drive import _drive_inputs, _read_arrays, _run_drive
 
 
-def _solve_inputs(groups, drives, source, width_m, gap_m, times_s, max_step_s):
+def _solve_inputs(groups, drives, source, width_m, gap_m, times_s, max_step_s, magnetic_field=None):
     groups = tuple(groups)
     nodes = {k: f"plate{i}" for i, k in enumerate(groups)}
     width, gap = map(real64, (width_m, gap_m))
     if len(groups) < 2 or len(groups) != len(nodes) or min(width, gap) <= 0 or len(source.time_s) != 1:
         raise ValueError("参考间隙需要有序电极、正尺寸和单个参考离子")
-    return dict(width=width, gap=gap, **_drive_inputs(nodes, drives, source, times_s, max_step_s))
+    return dict(width=width, gap=gap, **_drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field))
 
 
 def _cell(scope, bin_dir, version, settings, model):
@@ -32,9 +32,9 @@ def _cell(scope, bin_dir, version, settings, model):
     return _run_drive(scope, bin_dir, version, settings, model, operation, check)
 
 
-def solve_cell(scope, bin_dir, version, groups, drives, source, *, width_m, gap_m, times_s, max_step_s):
+def solve_cell(scope, bin_dir, version, groups, drives, source, *, width_m, gap_m, times_s, max_step_s, magnetic_field=None):
     """Return local times, V/Ex/Ey/Ez at plates and midpoints, and xyz/vxyz in SI."""
-    inputs = _solve_inputs(groups, drives, source, width_m, gap_m, times_s, max_step_s)
+    inputs = _solve_inputs(groups, drives, source, width_m, gap_m, times_s, max_step_s, magnetic_field)
     return _cell(scope, bin_dir, version, inputs, None)
 
 

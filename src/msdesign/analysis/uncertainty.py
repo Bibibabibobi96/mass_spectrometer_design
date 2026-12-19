@@ -132,17 +132,27 @@ class Refinement(NamedTuple):
     observed_order: float | None
 
 
-def refinement(step_sizes, values):
-    """One positive, decreasing numerical step. A trend alone never certifies convergence."""
+def refinement(step_sizes, values, *, observations=None, resolution=0.):
+    """Compare one step axis. For particle studies supply the full recording at each level."""
     h, x = array64(step_sizes), array64(values)
+    floor = real64(resolution)
+    if floor < 0:
+        raise ValueError("观测分辨限不能为负")
     if h.ndim != 1 or h.shape != x.shape or len(h) < 2 or np.any(h <= 0) or np.any(np.diff(h) >= 0):
         raise ValueError("至少给两档严格递减的正步长及对应结果")
+    if observations is not None:
+        from .comparison import require_same_path
+        records = tuple(observations)
+        if len(records) != len(h):
+            raise ValueError("每档精度须有一份完整观测")
+        require_same_path(records)
     changes = np.diff(x)
     order = None
     if len(h) >= 3:
         a, b = changes[-2:]
         ratio = h[-2]/h[-1]
-        if (np.isclose(h[-3]/h[-2], ratio, rtol=1e-12, atol=0)
-                and np.sign(a) == np.sign(b) and abs(a) > abs(b) > 0):
-            order = log(abs(a/b))/log(ratio)
+        floor = max(floor, 8*np.spacing(np.max(np.abs(x[-3:]))))
+        if (np.isfinite(ratio) and ratio > 1 and np.isclose(h[-3]/h[-2], ratio, rtol=1e-12, atol=0)
+                and np.sign(a) == np.sign(b) and abs(a) > abs(b) > floor):
+            order = (log(abs(a))-log(abs(b)))/log(ratio)
     return Refinement(immutable(changes), order)

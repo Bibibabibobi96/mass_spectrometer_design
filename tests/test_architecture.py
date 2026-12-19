@@ -50,6 +50,9 @@ def _check(source, target, families, where):
         assert owner == {"subprocess": "execution", "sqlite3": "store"}[external], where
     if owner in SCIENCE | DESIGN:
         assert external not in {"pathlib", "pyarrow"}, where
+    if owner == "adapters":
+        # Native processes and managed assets stay behind the request boundary.
+        assert external not in {"multiprocessing", "psutil"}, where
     if external != "msdesign" or owner == "research":
         return
 

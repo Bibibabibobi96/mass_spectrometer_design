@@ -80,14 +80,20 @@ class Inputs:
             return None
         with read_index(self._root) as db:
             if path.parent.parent == self._root:
-                ident = path.parent.name
-                row = db.execute("SELECT products,status FROM attempts WHERE id=?", (ident,)).fetchone()
+                directory = path.parent.name
+                ident = directory.removeprefix("tmp-")
+                row = db.execute("SELECT products,status,starts FROM attempts WHERE id=?", (ident,)).fetchone()
                 if row:
-                    if row["status"] != "published" or not row["products"]:
+                    expected = "failed" if directory != ident else "published"
+                    if row["status"] != expected or not row["products"]:
                         raise ValueError(f"代次未发布或未绑定 {ident}")
-                    if json.loads(row["products"]).get(path.name) != identity(path):
+                    if expected == "failed":
+                        if row["starts"] != 1 or path.name not in json.loads(row["products"]):
+                            raise ValueError(f"缺少独立保存依据 {path}")
+                        _verify(path.parent, row["products"])
+                    elif json.loads(row["products"]).get(path.name) != identity(path):
                         raise ValueError(f"原始结果已变更或角色不符 {path}")
-                    return f"managed:{ident}/{path.name}"
+                    return f"managed:{directory}/{path.name}"
             frozen = db.execute("SELECT digest,stamp FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
         if frozen:
             if json.loads(frozen["stamp"]) != identity(path):
@@ -143,7 +149,9 @@ def verify_copy(source, copy, receipt, *, producer, consumer):
                 or copy.parent.resolve() != copy.parent or copy.is_symlink()
                 or copy.exists() and identity(copy) != record["stamp"]):
             raise ValueError(f"副本未绑定到指定原件或已改变 {copy}")
-        if receipt.startswith("managed:"):
+        if receipt.startswith("managed:tmp-"):
+            saved_output(root, source.parent.name.removeprefix("tmp-"), kind=producer)
+        elif receipt.startswith("managed:"):
             asset(source.parent.parent, source.parent.name, kind=producer)
         expected = Inputs(root).identify(source)
     else:
@@ -197,6 +205,16 @@ def _verify(path, products):
 
 def asset(root, ident, *, kind=None):
     return published_asset(root, ident, kind=kind)[0]
+
+
+def saved_output(root, ident, *, kind):
+    """Verify only the independent files bound before a failed extraction."""
+    row = attempt(root, ident)
+    if row["kind"] != kind or row["status"] != "failed" or row["starts"] != 1:
+        raise ValueError("缺少独立保存依据")
+    work = staging_directory(Path(root), ident)
+    _verify(work, row["products"])
+    return work
 
 
 def published_asset(root, ident, *, kind=None):

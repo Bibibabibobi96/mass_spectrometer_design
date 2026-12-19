@@ -6,7 +6,7 @@
 
 ```text
 python -m research.comsol_particles.plate_evidence COARSE_SOLVE COARSE_READ FINE_SOLVE FINE_READ
-python -m research.comsol_particles.compare JAVA_CSV LEGACY_DIR
+python -m research.comsol_particles.compare PARTICLES_JSONL LEGACY_DIR
 ```
 
 [平板复核](plate_evidence.py) 从[适配器](../../src/msdesign/adapters/comsol/plate.py)取得已核对的网格和采样，再和解析解比较。新算与复用都执行相同的科学判断。原生动作成功后，即使解析对照超差，也保留实际结果与消耗。粒子对照用 [audit](compare.py)，先看固定槽位和时刻覆盖，再看端点误差。`extract_candidate` 会请求原生提取。

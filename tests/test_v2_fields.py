@@ -19,6 +19,27 @@ from msdesign.tracing.boundaries import Limit, PotentialStep, Wall
 from msdesign.tracing.terminal import BoundaryKind, Loss, StopReason
 
 
+def test_static_map_rotates_positions_and_vectors_without_filling_gaps():
+    pose = Placement([[0,-1,0],[1,0,0],[0,0,1]], (.02,-.01,0))
+    axes = ([0.,.002,.005], [-.001,.001], [0.,.01])
+    xyz = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1)
+    values = np.zeros_like(xyz)
+    values[..., 1] = -1.-1000*xyz[..., 0]
+    magnet = GridDomain("measured", axes, magnetic_t=values, placement=pose)
+    p = pose.position((.0005,0,.005))
+    sample = magnet.sample(p, 0)
+    assert sample.electric_v_m is None and sample.magnetic_t == pytest.approx((1.5,0,0))
+    assert magnet.sample(pose.position((.006,0,0)), 0).status is FieldStatus.OUTSIDE
+    values[1, 0, 0, 1] = np.nan
+    gap = replace(magnet, magnetic_t=values)
+    assert gap.sample(p, 0).status is FieldStatus.MISSING
+    assert magnet.sample(p, 0).status is FieldStatus.VALID
+    with pytest.raises(ValueError):
+        ResponseBasis((magnet,))
+    electric = GridDomain("static", axes, xyz, placement=pose)
+    assert electric.sample(p, 0).electric_v_m == pytest.approx((0,.0005,.005))
+
+
 def test_static_response_fixed_once_and_domains():
     from msdesign.geometry.electrodes import Body
     from msdesign.geometry.solids import Box
@@ -215,27 +236,21 @@ def test_rf_probe_translation_checks_coordinates_units_and_interpolation(tmp_pat
 
     xy = np.array([0., .001])
     z = np.array([0., .002])
-    path = tmp_path / "field_samples.csv"
-    header = "x_mm,y_mm,z_mm,potential_v,ex_v_mm,ey_v_mm,ez_v_mm\n"
-    lines = [f"{x},{y},{h},0,{x},{-y},0\n" for x,y,h in product((0,1), (0,1), (0,2))]
-    path.write_text(header + "".join(lines))
-    drive = RFDrive(70., 1e6)
-    points = list(product(xy, xy, z))
-    _, unit = read_field_samples(tmp_path, points)
-    field = _sampled_field(unit, xy, z, drive).driven_by(RODS.group_drives("rf_quad", drive))
-    sample = field.sample([.0005, .00025, .001], .25e-6)
-    assert sample.electric_v_m == pytest.approx((35000., -17500., 0.))
-    path.write_text(header + "".join(reversed(lines)))
-    with pytest.raises(ValueError, match="坐标顺序"):
-        read_field_samples(tmp_path, points)
     raw = [[x, y, h, 0., x*1e6, -y*1e6, 0.] for x, y, h in product(xy, xy, z)]
     path = tmp_path / "field_samples.json"
     path.write_text(json.dumps({"xyz_m_V_Exyz_V_m": raw}))
-    potential, probe = read_field_samples(tmp_path, points)
-    np.testing.assert_array_equal(probe, unit)
-    for array in (potential, probe):
+    drive = RFDrive(70., 1e6)
+    points = list(product(xy, xy, z))
+    potential, unit = read_field_samples(tmp_path, points)
+    for array in (potential, unit):
         with pytest.raises(ValueError):
             array.setflags(write=True)
+    field = _sampled_field(unit, xy, z, drive).driven_by(RODS.group_drives("rf_quad", drive))
+    sample = field.sample([.0005, .00025, .001], .25e-6)
+    assert sample.electric_v_m == pytest.approx((35000., -17500., 0.))
+    path.write_text(json.dumps({"xyz_m_V_Exyz_V_m": raw[::-1]}))
+    with pytest.raises(ValueError, match="坐标顺序"):
+        read_field_samples(tmp_path, points)
     raw[0][4] = np.inf
     path.write_text(json.dumps({"xyz_m_V_Exyz_V_m": raw}))
     with pytest.raises(ValueError):

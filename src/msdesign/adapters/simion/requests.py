@@ -13,15 +13,18 @@ from types import MappingProxyType
 
 import numpy as np
 
+from ...fields.electric import UniformField
+from ...fields.response import GridDomain
 from ...fields.wiring import channel_key
 from ...invocations.operation import Files, InputFiles, Operation
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
-from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, file_stamp
+from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy, file_stamp
 from .evidence import observe, pa_files
 from .geometry import StlProjection, numbered_voltages
 from .gas import HS1
+from .regional import region_paths, stage_regions
 from .voltages import VoltageSettings, voltage_settings
 from .inputs import (_BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
                      _wire, _write, birth_binding, pa_header)
@@ -48,12 +51,7 @@ def native_inputs(seed_iob, carrier_pa, *, regions=(), identify, watch=None):
     if carrier.suffix == ".pa0":
         paths.add(carrier.with_suffix(".json"))
     for region in regions:
-        path = Path(region["path"])
-        paths.add(path)
-        if "boundary" in region:
-            paths.add(Path(region["boundary"]))
-        if path.suffix==".pa0":
-            paths.update(path.with_suffix(f".pa{i}") for i in range(1,len(region["volts"])+1))
+        paths.update(region_paths(region))
     surfaces = {p.with_suffix(".pa-surf") for p in paths if p.suffix in (".pa", ".pa0")}
     inputs = {str(p.resolve()): identify(p) for p in sorted(paths)}
     for path in sorted(surfaces):
@@ -85,6 +83,16 @@ def sweep_inputs(inputs: InputFiles, seed_iob, field, *, executable, executable_
     return dict(seed_iob=seed_iob, carrier_pa=field, executable=executable, executable_identity=executable_identity,
                 dependencies=native_inputs(seed_iob, field, identify=bound.identify, watch=bound.watch),
                 program_ids=programs(), _fixed=bound)
+
+
+def _magnet(field):
+    if type(field) is UniformField and field.value.electric_v_m is None:
+        return dict(uniform_t=field.value.magnetic_t)
+    if (type(field) is GridDomain and field.magnetic_t is not None
+            and not field.solids and np.isfinite(field.magnetic_t).all()):
+        return dict(axes_m=field.axes_m, origin_m=field.placement.translation_m,
+                    rotation=field.placement.rotation, local_t=field.magnetic_t)
+    raise ValueError("须独立指定均匀磁场或无缺测、无内嵌实体的三维磁场图")
 
 
 def _encode(value):
@@ -127,6 +135,8 @@ def flight_key(executable, *, seed_iob, carrier_pa, source, dependencies=None,
                identify, executable_identity=None, program_ids=None, _module=None, **conditions):
     if conditions.get("hs1") is not None:
         conditions["hs1_program"] = _digest(_module or _hs1_program(conditions["hs1"], source))
+    if conditions.get("magnetic_field") is not None:
+        conditions["magnetic_field"] = _magnet(conditions["magnetic_field"])
     if "planes" in conditions:
         raise ValueError("离线观测面只交给提取操作")
     binary = _absolute(executable)
@@ -262,7 +272,7 @@ def _electrodes(carrier, family):
 
 
 def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa, source, duration_s,
-                   _mapping=None, _module=None,
+                   _mapping=None, _module=None, magnetic_field=None,
                    dependencies=None,
                    voltages_v=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
                    max_step_s, probes_m=(), regional=False, regions=(), quality=8,
@@ -279,10 +289,6 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     quality = integer(quality)
     if bool(regions) != regional:
         raise ValueError("分区回调须独立提供")
-    paths = {name: (work / filename).as_posix() for name, filename in
-             (("iob", "run.iob"), ("program", "run.lua"), ("particles", "run.fly2"),
-              ("started", "fly_started"), ("finished", "fly_completed"),
-              ("probe_json", "field_samples.json"), ("raw_csv", "trajectory.csv"))}
     probes = [[*point, 1] for point in 1000. * _probes(probes_m)]
 
     _check_release(source)
@@ -328,7 +334,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
             if not expected:
                 raise ValueError(f"缺少本次请求绑定的载体文件 {part.name}")
         inputs.stage_copy(part, working_pa.with_suffix(part.suffix), expected=expected)
-    cfg = dict(paths, seed=seed.as_posix(), domains=[domain],
+    cfg = dict(domains=[domain],
                particle_count=len(source.particle_id),
                probes=probes, regional=regional, drive_record=drive_record)
     if module is not None:
@@ -337,26 +343,69 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         evidence.update(gas=hs1.bath.channel.target.kind, model=hs1.bath.channel.model,
                         sample_group=hs1.sample_group)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
+    if magnetic_field is not None:
+        config = _magnet(magnetic_field)
+        if "uniform_t" in config:
+            values.update(zip(("bx_T", "by_T", "bz_T"), config["uniform_t"], strict=True))
+            cfg["uniform_b"] = True
+        else:
+            cfg["bmap"] = config
+            evidence["magnetic_source"] = magnetic_field.name
     bounds = _flight_limits(source, workbench_m, max_steps_per_particle)
     if bounds is not None:
         _fit_pa(bounds, domain)
         cfg["bounds"] = bounds
     if max_steps_per_particle is not None:
         values["max_steps_per_particle"] = max_steps_per_particle
+    domain["pa"] = working_pa.name
+    evidence["arrays"] = [working_pa.with_suffix(p.suffix).name for p in family]
     dynamic = program.program if program is not None else ""
     program = files(__package__).joinpath("flight.lua").read_text(encoding="ascii")
     program = program.replace("-- voltage program", dynamic)
     if regional:
-        from .regional import stage_regions
-
-        program = program.replace("-- region settings", stage_regions(work, regions, values))
+        program = program.replace("-- region settings", stage_regions(work, regions, values, evidence))
     knobs = "\n".join(f"adjustable _{key} = {_number(v)}" for key,v in values.items())
     _write(work/"run.lua", program.replace("-- settings", knobs))
     header = birth_binding(source) + "\n-- msdesign terminal " + json.dumps(evidence, allow_nan=False)
     _write(work / "config.lua", header + "\nreturn " + _wire(cfg) + "\n")
     _write(work / "run.fly2", "\n".join(lines) + "\n")
     _resource(work, "launch.lua")
-    return _command(executable, work, "launch.lua", "config.lua")
+    return _command(executable, work, "launch.lua", "config.lua") + [seed.as_posix()]
+
+
+def export_workbench(work, target):
+    """Make an independent, moveable desktop copy from a verified published flight."""
+    work, target = _absolute(work), _absolute(target)
+    if work in target.parents or (work/"fly_completed").read_bytes() != b"completed\n":
+        raise ValueError("须在已完成原件以外独立交付")
+    binding, header, cfg = (work/"config.lua").read_text(encoding="ascii").split("\n", 2)
+    meta = json.loads(header.removeprefix("-- msdesign terminal "))
+    arrays = meta["arrays"]
+    if not arrays or sorted(arrays) != sorted(p.name for p in work.glob("carrier.pa*")):
+        raise ValueError("工作台依赖的 PA 文件组不完整或有歧义")
+    names = ["run.fly2", "run.lua", "fly_completed", *arrays]
+    if "hs1" in meta:
+        names.append("collision_hs1.lua")
+    sources = {name: work/name for name in names}
+    regions = None
+    if "regional_inputs" in meta:
+        sources["regional.lua"] = work/"regional.lua"
+        layout, _ = (work/"regions.lua").read_text(encoding="ascii").split(",\n", 1)
+        regions = layout+"\n"
+        for name, (path, stamp) in meta["regional_inputs"].items():
+            if file_stamp(Path(path)) != stamp or Path(name).name != name:
+                raise ValueError("分区原件已变更或名称无效")
+            sources[name] = Path(path)
+    for path in (*sources.values(), work/"run.iob"):
+        file_stamp(path)
+    target.mkdir()
+    for name, path in sources.items():
+        desktop_copy(path, target/name)
+    if regions:
+        _write(target/"regions.lua", regions)
+    # Keep private provenance (absolute label paths and file identities) in the original only.
+    _write(target/"config.lua", binding+"\n"+cfg)
+    return desktop_copy(work/"run.iob", target/"run.iob")
 
 
 def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable, namespace, executable_identity=None):
@@ -386,7 +435,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
                      exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check), "field.pa0"
 
 
-def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None,
+def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None, magnetic_field=None,
                    executable_identity=None, program_ids=None, drives=None, drive_record=False, _fixed=None, **options):
     """Freeze mutable wire values once for both the key and the command."""
     _validate_modes(options.get("voltages_v"), options.get("rf"), options.get("regional", False), drives is not None)
@@ -396,6 +445,8 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         raise ValueError("须由具名科学驱动生成工作台程序")
     executable = _absolute(executable)
     regions, options = deepcopy((regions, options))
+    if magnetic_field is not None:
+        options["magnetic_field"] = magnetic_field
     _check_release(source)
     for path in ("seed_iob", "carrier_pa"):
         options[path] = _absolute(options[path])
@@ -468,7 +519,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
                               dependencies=current, _mapping=mapping, _module=module, **options)
 
     def collect(work):
-        names = ("process.log", "fly_started", "fly_completed", "trajectory.csv", "terminal.json", "field_samples.json",
+        names = ("process.log", "fly_started", "fly_completed", "trajectory.jsonl", "terminal.json", "field_samples.json",
                  "config.lua", "run.iob", "run.fly2", "run.lua")
         # A regional response is saved only when a particle actually enters its window.
         adjusted = tuple(f"region{i}.pa0" for i, r in enumerate(regions, 1)
@@ -481,6 +532,6 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
             names += ("regions.lua", "regional.lua")
         return Files(names + copied + adjusted, copied + adjusted)
 
-    return Operation(method="simion.driven.v2" if drives is not None else "simion.fly.v2", kind="fly", key=f"{namespace}/{key}",
+    return Operation(method="simion.driven.v3" if drives is not None else "simion.fly.v3", kind="fly", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="fly"), collect=collect,
                      peak_bytes=peak, exclusive=EXCLUSIVE_PROCESSES, check_inputs=check_inputs)

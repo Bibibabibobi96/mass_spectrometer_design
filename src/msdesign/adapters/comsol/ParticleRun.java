@@ -51,18 +51,28 @@ public final class ParticleRun {
 
         int window = Integer.parseInt(inputs.getProperty("window"));
         int particles;
-        try (BufferedWriter writer = Files.newBufferedWriter(work.resolve("particles.csv"), StandardCharsets.UTF_8)) {
-            writer.write("window,solution_index,time_s,slot,particle_id,x_m,y_m,z_m,vx_m_s,vy_m_s,vz_m_s\n");
+        try (BufferedWriter writer = Files.newBufferedWriter(work.resolve("particles.jsonl"), StandardCharsets.UTF_8)) {
+            writer.write("[\"window\",\"solution_index\",\"time_s\",\"slot\",\"particle_id\","
+                +"\"x_m\",\"y_m\",\"z_m\",\"vx_m_s\",\"vy_m_s\",\"vz_m_s\"]\n");
             particles = inputs.containsKey("block_frames")
                 ? storedBlocks(work, model, solution, inputs.getProperty("physics_id"), times, window, writer)
                 : evaluate(model, dataset, inputs.getProperty("physics_id"), times, window, writer);
         }
-        Files.writeString(work.resolve("particles-info.csv"), "time_rows,particle_slots,window_samples,id_basis\n"
-            + times.length + "," + particles + "," + window + ","
-            + (inputs.containsKey("block_frames") ? "release_slot" : "pidx") + "\n", StandardCharsets.UTF_8);
+        Files.writeString(work.resolve("particles-info.json"),
+            "{\"time_rows\":"+times.length+",\"particle_slots\":"+particles+",\"window_samples\":"+window
+            +",\"id_basis\":\""+(inputs.containsKey("block_frames") ? "release_slot" : "pidx")+"\"}\n");
     }
 
-    // Particle evaluation follows the named dataset even with wall auxiliaries and accumulators.
+    private static void state(BufferedWriter writer, String prefix, int slot, String id,
+                              double... values) throws IOException {
+        writer.write("["+prefix+slot+","+id);
+        for (double v : values) {
+            if (Double.isInfinite(v)) throw new IOException("Infinite particle state");
+            writer.write(","+(Double.isNaN(v) ? "null" : Double.toString(v)));
+        }
+        writer.write("]\n");
+    }
+
     private static int evaluate(Model model, String dataset, String pt, double[] times,
                                 int window, BufferedWriter writer) throws IOException {
         model.result().numerical().create("mssamples", "Particle");
@@ -91,9 +101,9 @@ public final class ParticleRun {
                     double id = data[0][slot][i];
                     if (!Double.isNaN(id) && (id < 1 || id >= (1L<<53) || id != (long)id))
                         throw new IllegalStateException("Invalid pidx");
-                    writer.write(prefix + slot + "," + (Double.isNaN(id) ? "NaN" : Long.toString((long)id)));
-                    for (int j=1; j<data.length; j++) writer.write("," + data[j][slot][i]);
-                    writer.write("\n");
+                    state(writer, prefix, slot, Double.isNaN(id) ? "null" : Long.toString((long)id),
+                        data[1][slot][i], data[2][slot][i], data[3][slot][i],
+                        data[4][slot][i], data[5][slot][i], data[6][slot][i]);
                 }
             }
         }
@@ -168,8 +178,8 @@ public final class ParticleRun {
                     for (int slot=0; slot<particles; slot++) {
                         int j = 3*slot;
                         // Release order is verified against the independent source file.
-                        writer.write(prefix + slot + "," + (slot+1) + "," + pos[j] + "," + pos[j+1] + ","
-                            + pos[j+2] + "," + vel[j] + "," + vel[j+1] + "," + vel[j+2] + "\n");
+                        state(writer, prefix, slot, Integer.toString(slot+1),
+                            pos[j], pos[j+1], pos[j+2], vel[j], vel[j+1], vel[j+2]);
                     }
                 }
                 writer.flush();

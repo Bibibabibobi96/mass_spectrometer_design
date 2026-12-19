@@ -37,15 +37,17 @@ def endpoint_weights(baseline, endpoints, voltages_v):
 
 @dataclass(frozen=True, eq=False)
 class GridDomain:
-    """Local SI nodes in x,y,z order. One reference field plus differences per volt."""
+    """Local SI nodes in x,y,z order. Static vector map or electric response basis."""
 
     name: str
     axes_m: tuple[np.ndarray, np.ndarray, np.ndarray]
-    fixed_v_m: np.ndarray
-    per_volt: Mapping[Channel, np.ndarray]
+    fixed_v_m: np.ndarray | None = None
+    per_volt: Mapping[Channel, np.ndarray] = field(default_factory=dict)
     solids: tuple[Body, ...] = ()
     placement: Placement = field(default_factory=Placement)
     reference_v: Mapping[Channel, float] | None = None
+    magnetic_t: np.ndarray | None = None
+    breaks_s = ()
     _cuts: tuple[ObservationPlane, ...] = field(init=False, repr=False)
 
     @classmethod
@@ -97,7 +99,14 @@ class GridDomain:
         object.__setattr__(self, "reference_v", MappingProxyType({k: real64(v) for k, v in reference.items()}))
         object.__setattr__(self, "solids", solids)
         object.__setattr__(self, "axes_m", axes)
-        object.__setattr__(self, "fixed_v_m", snapshot(self.fixed_v_m))
+        if self.magnetic_t is not None:
+            if self.fixed_v_m is not None or responses:
+                raise ValueError("电场与磁场图独立指定覆盖和缺测")
+            object.__setattr__(self, "magnetic_t", snapshot(self.magnetic_t))
+        elif self.fixed_v_m is not None:
+            object.__setattr__(self, "fixed_v_m", snapshot(self.fixed_v_m))
+        else:
+            raise ValueError("场图须指定电场或磁场，未知不能补零")
         object.__setattr__(self, "per_volt", MappingProxyType(responses))
         planes = []
         for i, j in sorted(cuts):
@@ -106,6 +115,20 @@ class GridDomain:
             face = ObservationPlane(f"axis{i}-{j}", point, normal=np.eye(3)[i])
             planes.append(face.placed(self.placement, instance=self.name))
         object.__setattr__(self, "_cuts", tuple(planes))
+
+    def _region(self, drives=None):
+        if drives is None and self.per_volt:
+            raise ValueError("电压响应须先绑定全部驱动")
+        return Region(tuple(box_faces(self.axes_m, self.placement, self.name)),
+                      partial(self._sample, drives=drives),
+                      tuple(s.placed(self.placement) for s in self.solids), self._cuts)
+
+    @cached_property
+    def regions(self):
+        return (self._region(),)
+
+    def sample(self, position_m, time_s):
+        return sample_regions(self.regions, position_m, time_s)
 
     def _sample(self, position_m, time_s, *, drives):
         point = self.placement.local_position(position_m)
@@ -117,8 +140,9 @@ class GridDomain:
         def interpolate(data):
             return sum(weight * data[index] for index, weight in nodes)
 
-        terms = [interpolate(self.fixed_v_m)]
-        for key, voltage in drives.voltages_v(time_s).items():
+        magnetic = self.magnetic_t is not None
+        terms = [interpolate(self.magnetic_t if magnetic else self.fixed_v_m)]
+        for key, voltage in (drives.voltages_v(time_s).items() if drives else ()):
             voltage -= self.reference_v[key]
             if voltage:
                 terms.append(voltage * interpolate(self.per_volt[key]))
@@ -126,7 +150,10 @@ class GridDomain:
         result = tuple(map(fsum, zip(*terms, strict=True)))
         if np.isnan(result).any():
             return FieldSample(FieldStatus.MISSING)
-        return FieldSample(FieldStatus.VALID, self.placement.vector(result))
+        lab = self.placement.vector(result)
+        if magnetic:
+            return FieldSample(FieldStatus.VALID, magnetic_t=lab)
+        return FieldSample(FieldStatus.VALID, electric_v_m=lab)
 
 
 @dataclass(frozen=True)
@@ -138,7 +165,7 @@ class ResponseBasis:
 
     def __post_init__(self):
         domains = tuple(self.domains)
-        if not domains or any(type(d) is not GridDomain for d in domains):
+        if not domains or any(type(d) is not GridDomain or d.fixed_v_m is None for d in domains):
             raise ValueError("响应基须包含独立场域")
         if len({d.name for d in domains}) != len(domains):
             raise ValueError("场域名称重复")
@@ -184,9 +211,7 @@ class SampledField:
 
     @cached_property
     def regions(self):
-        return tuple(Region(tuple(box_faces(d.axes_m, d.placement, d.name)),
-                            partial(d._sample, drives=self._coefficients),
-                            tuple(s.placed(d.placement) for s in d.solids), d._cuts) for d in self.basis.domains)
+        return tuple(d._region(self._coefficients) for d in self.basis.domains)
 
     def sample(self, position_m, time_s):
         return sample_regions(self.regions, position_m, time_s)

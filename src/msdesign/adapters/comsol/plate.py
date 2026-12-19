@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import csv
+import json
 import math
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 
 from ...fields.plates import Plate
-from .batch import Batch, _batch, _info, _observe, _run_model, _settings
+from ...physics.quantities import integer, real64
+from .batch import Batch, _batch, _observe, _run_model, _settings
 
 
 def plate_run(
@@ -56,7 +57,7 @@ def sample_plate(scope, bin_dir, version, *, plate, mesh_level=None, input_model
     settings = _plate_settings(plate, mesh_level, input_model)
 
     def readback(work):
-        data = read_plate(work / "plate.csv", plate)
+        data = read_plate(work / "plate.json", plate)
         if mesh_level is not None and data[0] != mesh_level:
             raise ValueError("原生网格等级与请求不符")
         return data
@@ -66,33 +67,24 @@ def sample_plate(scope, bin_dir, version, *, plate, mesh_level=None, input_model
                       input_model=input_model, space_bytes=space_bytes, source_name="PlateRun")
 
 
-def _rows(path: Path | str) -> tuple[tuple[float, ...], ...]:
-    with Path(path).open(newline="", encoding="utf-8") as file:
-        reader = csv.reader(file)
-        if next(reader, None) != ["x_m", "y_m", "z_m", "potential_v", "ex_v_m", "ey_v_m", "ez_v_m"]:
-            raise ValueError("平行板结果列或量纲错误。")
-        rows = tuple(tuple(map(float, row)) for row in reader)
-    if len(rows) != 3 or any(len(row) != 7 or not all(map(math.isfinite, row)) for row in rows):
-        raise ValueError("平行板结果须有三个有效内点。")
-    return rows
-
-
 def read_plate(path: Path | str, plate: Plate):
     """核对求解设置，返回网格等级、四面体数和有序内点。"""
     path = Path(path)
-    info = _info(path.with_name("plate-info.csv"))
-    bounds = tuple(float(info[key]) for key in ("xmin", "xmax", "ymin", "ymax", "zmin", "zmax"))
+    info = json.loads(path.read_text(encoding="utf-8"))
+    bounds = info["bounds_m"]
     expected_bounds = (0, plate.gap_m, 0, plate.width_m, 0, plate.width_m)
     if info["length_unit"] != "m" or any(
         not math.isclose(got, expected, rel_tol=0, abs_tol=1e-10)
         for got, expected in zip(bounds, expected_bounds, strict=True)
     ):
         raise ValueError("平行板几何或几何单位不相符。")
-    if min(int(info["left_face"]), int(info["right_face"])) <= 0 or info["left_face"] == info["right_face"]:
+    if min(integer(info["left_face"]), integer(info["right_face"])) <= 0 or info["left_face"] == info["right_face"]:
         raise ValueError("正负两端必须使用不同有效边界。")
-    if (float(info["left_v"]), float(info["right_v"])) != (plate.left_v, plate.right_v):
+    if (real64(info["left_v"]), real64(info["right_v"])) != (plate.left_v, plate.right_v):
         raise ValueError("平行板端电压或参考零点不相符。")
-    rows = _rows(path)
+    rows = tuple(tuple(map(real64, row)) for row in info["xyz_m_V_Exyz_V_m"])
+    if len(rows) != 3 or any(len(row) != 7 for row in rows):
+        raise ValueError("平行板结果须有三个有效内点。")
     for (x, y, z, *_), fractions in zip(
         rows, ((0.2, 0.3, 0.7), (0.5, 0.5, 0.5), (0.8, 0.7, 0.3)), strict=True
     ):
@@ -104,10 +96,10 @@ def read_plate(path: Path | str, plate: Plate):
             )
         ):
             raise ValueError("平行板内点位置不相符。")
-    elements = int(info["tetrahedra"])
+    elements = integer(info["tetrahedra"])
     if elements <= 0:
         raise ValueError("平行板四面体网格为空。")
-    mesh_level = int(info["mesh_level"])
+    mesh_level = integer(info["mesh_level"])
     if not 1 <= mesh_level <= 9:
         raise ValueError("原生平行板网格等级无效。")
     return mesh_level, elements, rows
@@ -133,10 +125,9 @@ def read_plate_pair(solve, reopen, plate, *, verify_copy):
 
     model = verify_copy(solve/"plate.mph", reopen/"input.mph", settings.get("input_identity"),
                         producer="solve", consumer="read")
-    if any((solve / name).read_bytes() != (reopen / name).read_bytes()
-           for name in ("plate.csv", "plate-info.csv")):
+    if (solve/"plate.json").read_bytes() != (reopen/"plate.json").read_bytes():
         raise ValueError("重开采样或网格与求解结果不符")
-    data = read_plate(solve / "plate.csv", plate)
+    data = read_plate(solve / "plate.json", plate)
     if data[0] != mesh_level:
         raise ValueError("保存的网格等级与求解输入不符")
     return model, data

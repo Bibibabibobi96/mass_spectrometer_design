@@ -118,6 +118,14 @@ def test_ordered_clock_matching_and_compensating_segment_errors():
         rows.extend((pid, 5., [shift, 0, 2], [0, 0, 1], 1, 1, 1) for pid in src.particle_id[::-1])
         return Observation.from_crossings(src, planes, rows, ends, method="test")
     obs = observe(0.)
+    from msdesign.analysis.uncertainty import refinement
+    coarse, fine = observe(.04), observe(.01)
+    assert refinement([4,2,1], [.04,.01,.0025], observations=(coarse, fine, obs)).observed_order == pytest.approx(2)
+    changed = replace(obs, ends=tuple(replace(e, reason=StopReason.UNKNOWN) for e in obs.ends))
+    with pytest.raises(ValueError, match="分支"):
+        refinement([2,1], [1.,1.], observations=(obs, changed))
+    with pytest.raises(ValueError, match="筛选"):
+        refinement([2,1], [1.,1.], observations=(obs, obs.select(**path[0])))
     segments = segment_times(obs, path, origin_s="birth")
     assert segments.duration_s.tolist() == [[1, 4], [2, 3], [3, 2], [4, 1]]
     budget = error_budget(segments.duration_s, weights=segments.weights, coefficients=[1, 1])
@@ -151,6 +159,8 @@ def test_sampling_units_and_step_trend_are_separate():
     assert refinement([4, 2], [1.2, 1.4]).observed_order is None
     assert refinement([4, 2, 1], [1., 2., 1.5]).observed_order is None
     assert refinement([4, 2, 1], [16., 4., 1.]).observed_order == pytest.approx(2)
+    assert refinement([4, 2, 1], [16., 4., 1.], resolution=3.).observed_order is None
+    assert refinement([4, 2, 1], 1.+np.spacing(1.)*np.array([3,1,0])).observed_order is None
 
 
 def test_hit_train_is_not_a_histogram_or_measured_resolution():

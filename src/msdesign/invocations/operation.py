@@ -20,8 +20,12 @@ class Evidence:
     complete: bool
     meter: str | None = None
     starts: int | None = 0
+    saved: tuple[str, ...] = ()
 
     def __post_init__(self):
+        if isinstance(self.saved, str):
+            raise TypeError("须按文件列出独立保存的原件")
+        object.__setattr__(self, "saved", tuple(self.saved))
         if (type(self.complete) is not bool or self.meter not in (None, "fly", "solve")
                 or self.starts is not None and (type(self.starts) is not int or self.starts < 0)
                 or self.meter is None and self.starts != 0):

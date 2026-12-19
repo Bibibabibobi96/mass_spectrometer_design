@@ -75,10 +75,10 @@ def test_named_tune_recovers_analysis_and_reuses_result(tmp_path, monkeypatch):
             return [sys.executable, "-c", """from pathlib import Path
 Path('fly_started').write_bytes(b'started\\n')
 Path('fly_completed').write_bytes(b'completed\\n')
-Path('trajectory.csv').write_bytes(b'test data')
+Path('trajectory.jsonl').write_bytes(b'test data')
 """]
         return Operation(method="fixture", kind="fly", key=key(pair), prepare=prepare, exclusive=(), check_inputs=lambda: None,
-                         observe=lambda *_: Evidence(True, "fly", 1), collect=lambda _: Files(("trajectory.csv",)))
+                         observe=lambda *_: Evidence(True, "fly", 1), collect=lambda _: Files(("trajectory.jsonl",)))
 
     submit = run.submit
     def interrupt(*args, **kwargs):
@@ -100,7 +100,7 @@ Path('trajectory.csv').write_bytes(b'test data')
     monkeypatch.setattr(run, "submit", submit)
     decision, result = control()
     assert (decision.action, decision.flights, decision.fit_points) == ("qualified", 2, 2)
-    assert (run.root / result["attempt"] / "trajectory.csv").is_file()
+    assert (run.root / result["attempt"] / "trajectory.jsonl").is_file()
     assert [action for action, _ in calls] == ["fly", "analyze", "fly", "analyze"]
     policy = replace(policy, max_flights=7)
     assert control() == (decision, result)
@@ -124,7 +124,7 @@ Path('trajectory.csv').write_bytes(b'test data')
     with transaction(tmp_path) as db:
         db.execute("UPDATE candidates SET request_key=? WHERE attempt=?",
                    (key(decision.voltages_v), result["attempt"]))
-    (run.root / result["attempt"] / "trajectory.csv").write_bytes(b"changed")
+    (run.root / result["attempt"] / "trajectory.jsonl").write_bytes(b"changed")
     with pytest.raises(ValueError, match="原始结果已变更"):
         control()
     assert len(calls) == 5

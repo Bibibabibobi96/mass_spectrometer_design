@@ -234,6 +234,55 @@ public class DriveRun {
         }
     }
 
+    private static void magnetic(ModelNode c, boolean build) {
+        var pt = c.physics("cpt");
+        String[] b = {"ms_bx_T*1[T]", "ms_by_T*1[T]", "ms_bz_T*1[T]"};
+        if (build && get("par.ms_bx_T") != null) {
+            var force = pt.create("mf1","MagneticForce",3);
+            force.selection().all();
+            force.set("B",b);
+            force.set("StudyStep","std1/time");
+        }
+        int count = 0;
+        for (String tag : pt.feature().tags()) {
+            var f = pt.feature(tag);
+            if (!"MagneticForce".equals(f.getType()) || !f.isActive()) continue;
+            count++;
+            if (!"std1/time".equals(f.getString("StudyStep")) || !Arrays.equals(f.getStringArray("B"),b)
+                    || !Arrays.equals(f.selection().entities(),pt.feature("ef1").selection().entities()))
+                throw new IllegalStateException("Magnetic force differs");
+        }
+        if (count != (get("par.ms_bx_T") == null ? 0 : 1))
+            throw new IllegalStateException("Magnetic force count differs");
+    }
+
+    private static void integrator(Model m, boolean build) {
+        // With v cross B the Newtonian system cannot use an explicit mass matrix.
+        var trace = m.sol("sol1").feature("t2");
+        boolean coupled = get("par.ms_bx_T") != null;
+        String method = coupled ? "genalpha" : "dopri5";
+        String type = coupled ? "implicit" : "explicit";
+        if (build) {
+            trace.set("odesolvertype",type);
+            if (coupled) trace.set("timemethod",method);
+            else {
+                trace.set("timemethodexp","rk");
+                trace.set("rkmethod",method);
+            }
+            trace.set("tsteps"+method,"strict");
+            trace.set("maxstepconstraint"+method,"const");
+            trace.set("maxstep"+method,get("step"));
+            trace.set("rtol",RTOL);
+        }
+        if (!type.equals(trace.getString("odesolvertype")) || trace.getDouble("rtol") != RTOL
+                || !method.equals(trace.getString(coupled ? "timemethod" : "rkmethod"))
+                || !coupled && !"rk".equals(trace.getString("timemethodexp"))
+                || !"strict".equals(trace.getString("tsteps"+method))
+                || !"const".equals(trace.getString("maxstepconstraint"+method))
+                || number("step") != Double.parseDouble(trace.getString("maxstep"+method)))
+            throw new IllegalStateException("Particle solver differs");
+    }
+
     private static void build(Model m, int count) throws Exception {
         int n = Integer.parseInt(p.getProperty("bodies","0"));
         if (n==0) gaps(m,count);
@@ -299,6 +348,7 @@ public class DriveRun {
         }
         force.set("StudyStep","std1/time");
         pt.feature("pp1").set("StudyStep","std1/time");
+        magnetic(c,true);
         releases(c,true);
         if (n>0) walls(c,faces,true);
         bath(c,true);
@@ -317,14 +367,7 @@ public class DriveRun {
         time.set("rtol",RTOL);
         time.create("msfc","FullyCoupled");
         time.feature("msfc").set("linsolver","dDef");
-        var trace = m.sol("sol1").feature("t2");
-        trace.set("odesolvertype","explicit");
-        trace.set("timemethodexp","rk");
-        trace.set("rkmethod","dopri5");
-        trace.set("tstepsdopri5","strict");
-        trace.set("maxstepconstraintdopri5","const");
-        trace.set("maxstepdopri5",get("step"));
-        trace.set("rtol",RTOL);
+        integrator(m,true);
         m.result().dataset().create("fdata","Solution");
         m.result().dataset("fdata").label("Electrode fields");
         m.result().dataset("fdata").set("solution","sol2");
@@ -337,6 +380,8 @@ public class DriveRun {
         m.sol("sol1").runAll(false);
         plots(m,true);
         m.save("drive.mph");
+        System.out.println("MSDESIGN_COMSOL_SAVED=drive.mph");
+        System.out.flush();
     }
 
     private static void plots(Model m, boolean create) {
@@ -413,6 +458,7 @@ public class DriveRun {
                 throw new IllegalStateException("Electrode differs: "+tag);
         }
         var pt = c.physics("cpt");
+        magnetic(c,false);
         releases(c,false);
         bath(c,false);
         if (!"Newtonian".equals(pt.prop("Formulation").getString("Formulation"))
@@ -438,20 +484,15 @@ public class DriveRun {
                 || !"1".equals(field.getString("bdforder")) || !"tsteps".equals(field.getString("tout"))
                 || field.getBoolean("storeudot") || field.getDouble("bwinitstepfrac") != 1e-14)
             throw new IllegalStateException("Field integration or storage differs");
-        var trace = m.sol("sol1").feature("t2");
-        if (trace.getDouble("rtol") != RTOL || !"std1/time".equals(pt.feature("ef1").getString("StudyStep"))
+        integrator(m,false);
+        if (!"std1/time".equals(pt.feature("ef1").getString("StudyStep"))
                 || !(get("mass")+"[kg]").equals(pt.feature("pp1").getString("mp"))
                 || !get("charge").equals(pt.feature("pp1").getString("Z"))
                 || !Arrays.equals(electricField(true),pt.feature("ef1").getStringArray("E"))
                 || !"Solution".equals(m.result().dataset("fdata").getType())
                 || !"Particle".equals(m.result().dataset("pdata").getType())
                 || !"sol2".equals(m.result().dataset("fdata").getString("solution"))
-                || !"sol1".equals(m.result().dataset("pdata").getString("solution"))
-                || !"explicit".equals(trace.getString("odesolvertype")) || !"rk".equals(trace.getString("timemethodexp"))
-                || !"dopri5".equals(trace.getString("rkmethod"))
-                || !"strict".equals(trace.getString("tstepsdopri5"))
-                || !"const".equals(trace.getString("maxstepconstraintdopri5"))
-                || number("step") != Double.parseDouble(trace.getString("maxstepdopri5")))
+                || !"sol1".equals(m.result().dataset("pdata").getString("solution")))
             throw new IllegalStateException("Particle force, solver or dataset differs");
         String[] probes = n>0 ? get("probes").split(";") : null;
         double[][] points = new double[3][n>0 ? probes.length : 2*count-1];

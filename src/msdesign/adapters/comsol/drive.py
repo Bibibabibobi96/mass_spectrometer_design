@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ...fields.electric import UniformField
 from ...geometry.electrodes import definition_signature, members, require_axial_half_turn
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, immutable, integer, real64
@@ -99,7 +100,7 @@ def _release_order(source):
     return epoch, order, source.time_s[order]-epoch
 
 
-def _drive_inputs(nodes, drives, source, times_s, max_step_s):
+def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=None):
     times = array64(times_s)
     step = real64(max_step_s)
     if (step <= 0 or times.ndim != 1 or times.size < 2 or times[0] != 0
@@ -121,6 +122,12 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s):
                     charge=round(charge), mass=source.species.mass_kg, birth_digest=source.birth_digest,
                     release_times=",".join(map(str, starts.tolist())), birth="|".join(tables),
                     **plan.potentials)
+    if magnetic_field is not None:
+        if (type(magnetic_field) is not UniformField or magnetic_field.value.magnetic_t is None
+                or magnetic_field.value.electric_v_m is not None):
+            raise ValueError("COMSOL 磁力须独立给出实验坐标下的均匀磁场")
+        for axis, value in zip("xyz", magnetic_field.value.magnetic_t, strict=True):
+            settings["par.ms_b"+axis+"_T"] = float(value)
     settings.update({"label."+tag: json.dumps("/".join(key))[1:-1]
                      for key, tag in nodes.items()})
     settings.update({"var."+name: v for name, v in plan.variables.items()})
@@ -177,7 +184,7 @@ def _gas_profile(settings, profile):
 
 def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
             shape=None, elastic: ElasticBath | None = None, collision_argument=None,
-            record_collision_times=False, max_particle_step_s=None, axial_half_turn=False):
+            record_collision_times=False, max_particle_step_s=None, axial_half_turn=False, magnetic_field=None):
     bodies = members(geometry)
     groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
@@ -187,7 +194,7 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
             or probes.ndim != 2 or not len(probes) or probes.shape[1] != 3):
         raise ValueError("须指定真空域的两角、网格级别和三维场探针")
     lo, hi = bounds
-    settings = _drive_inputs(nodes, drives, source, times_s, max_step_s)
+    settings = _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field)
     if max_particle_step_s is not None:
         step = real64(max_particle_step_s)
         if not 0 < step <= settings["step"]:
@@ -245,13 +252,13 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
                      bounds_m, mesh_level, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None,
                      collision_argument: int | None = None, record_collision_times=False,
-                     max_particle_step_s=None, axial_half_turn=False):
+                     max_particle_step_s=None, axial_half_turn=False, magnetic_field=None):
     """Use one verified geometry, one single-species release and one experiment-clock DriveTable."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
                   shape=_settings(work, "geometry-build"), elastic=elastic, collision_argument=collision_argument,
                   record_collision_times=record_collision_times,
-                  max_particle_step_s=max_particle_step_s, axial_half_turn=axial_half_turn)
+                  max_particle_step_s=max_particle_step_s, axial_half_turn=axial_half_turn, magnetic_field=magnetic_field)
     return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "electrode-solve",
                       lambda w: _result(w, cfg, source))
 

@@ -1,6 +1,6 @@
 """核对 SIMION 原生回调并从留存轨迹提取有向穿面。"""
 
-import csv
+import json
 from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,18 +52,17 @@ def read_trajectories(work, source):
     terminal_us = [None] * len(tracks)
     incidents = [set() for _ in tracks]
     last_step = [None] * len(tracks)
-    with (work / "trajectory.csv").open(newline="", encoding="ascii") as handle:
-        reader = csv.reader(handle)
+    with (work / "trajectory.jsonl").open(newline="", encoding="ascii") as handle:
+        reader = map(json.loads, handle)
         expected_columns = ("kind", "ion", "tof_us", "x_mm", "y_mm", "z_mm",
                             "vx_mm_us", "vy_mm_us", "vz_mm_us", "instance", "splat")
         header = next(reader, ())
-        if tuple(header) not in (expected_columns, (*expected_columns, "rf_voltage_v")):
-            raise ValueError("SIMION trajectory CSV header differs")
-        # Older files included a computed waveform. Check consistency but never report
-        # that column as measured electrode voltage.
-        legacy = [None] * len(tracks)
+        if header != list(expected_columns):
+            raise ValueError("SIMION 轨迹的列或单位不符")
         for record in reader:
-            if len(record) != len(header):
+            if (not isinstance(record, list) or len(record) != len(header)
+                    or any(type(record[k]) is not int for k in (1, 9, 10))
+                    or any(type(v) not in (int, float) for v in record[2:9])):
                 raise ValueError("SIMION 轨迹记录列数不符")
             kind, number = record[:2]
             i = int(number) - 1
@@ -71,12 +70,7 @@ def read_trajectories(work, source):
                 raise ValueError("SIMION ion ordinal differs from the release cohort")
             track = tracks[i]
             state = list(map(float, record[2:9]))
-            if len(record) == 12:
-                v = float(record[11])
-                if not np.isfinite(v) or legacy[i] and legacy[i][0] == state[0] and legacy[i][1] != v:
-                    raise ValueError("历史 RF 波形无效或同一时刻冲突")
-                legacy[i] = state[0], v
-            instance, splat = map(int, record[9:11])
+            instance, splat = record[9:11]
             if endpoints[i] is not None or (not track and kind != "birth"):
                 raise ValueError("SIMION particle callback order differs")
             if len(track)//7-1 in incidents[i] and (kind != "step" or splat or list(track[-7:-3]) != state[:4]):

@@ -1,4 +1,3 @@
-import csv
 import json
 import struct
 from dataclasses import replace
@@ -30,11 +29,12 @@ def write_raw(work, rows):
     (work / "config.lua").write_text(birth_binding(source()) + "\nreturn {}\n")
     (work / "fly_started").write_bytes(b"started\n")
     (work / "fly_completed").write_bytes(b"completed\n")
-    with (work / "trajectory.csv").open("w", newline="") as stream:
-        writer = csv.writer(stream)
-        writer.writerow("kind ion tof_us x_mm y_mm z_mm vx_mm_us vy_mm_us vz_mm_us instance splat".split())
+    with (work / "trajectory.jsonl").open("w", newline="") as stream:
+        def row(values):
+            stream.write(json.dumps(values)+"\n")
+        row("kind ion tof_us x_mm y_mm z_mm vx_mm_us vy_mm_us vz_mm_us instance splat".split())
         for kind, ion, t, x, vx, *splat in rows:
-            writer.writerow([kind, ion, t, x, 0, 0, vx, 0, 0, 1, *(splat or [0])])
+            row([kind, ion, t, x, 0, 0, vx, 0, 0, 1, *(splat or [0])])
 
 
 def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
@@ -151,7 +151,7 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     from msdesign.store.codecs.observations import write_observations
     work = tmp_path / "attempt"
     work.mkdir()
-    for name in ("config.lua", "trajectory.csv", "fly_started", "fly_completed"):
+    for name in ("config.lua", "trajectory.jsonl", "fly_started", "fly_completed"):
         (tmp_path/name).rename(work/name)
     mother = source()
     requested = (ObservationPlane("x", (.0015, 0, 0), normal=(1, 0, 0)),)
@@ -207,13 +207,11 @@ def test_native_rejects_conflicting_same_time_and_missing_completion(tmp_path):
     ])
     with pytest.raises(ValueError, match="同一时刻"):
         simion.read_trajectories(tmp_path, source())
-    path = tmp_path / "trajectory.csv"
-    records = list(csv.reader(path.read_text().splitlines()))
-    records[3][3] = records[2][3]
-    with path.open("w", newline="") as stream:
-        csv.writer(stream).writerows([*row, rf] for row, rf in
-                                      zip(records, ["rf_voltage_v", 0, 1, 2, 0, 0], strict=True))
-    with pytest.raises(ValueError, match="RF"):
+    path = tmp_path / "trajectory.jsonl"
+    records = list(map(json.loads, path.read_text().splitlines()))
+    records[1][1] = 1.5
+    path.write_text("\n".join(map(json.dumps, records)))
+    with pytest.raises(ValueError, match="轨迹"):
         simion.read_trajectories(tmp_path, source())
     (tmp_path / "fly_completed").unlink()
     with pytest.raises(FileNotFoundError):
@@ -290,12 +288,13 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
         flight_request(Inputs(), executable=sys.executable, namespace="test", rf=rf, **settings)
     cmd = simion.flight_command(sys.executable, tmp_path, inputs=Inputs(), **settings)
     assert cmd[1:5] == ["--quiet", "--nogui", "--noprompt", "lua"]
-    assert cmd[-2:] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
+    assert cmd[-3:-1] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
     fly = (tmp_path / "run.fly2").read_text()
     assert fly.count("cwf=1,") == len(mother.particle_id)
     assert "tob=2," in fly and "tob=3," in fly and "velocity=vector(1,0,0)" in fly
     config = (tmp_path / "config.lua").read_text()
     assert config.splitlines()[0] == birth_binding(mother)
+    assert tmp_path.as_posix() not in config and cmd[-1] == settings["seed_iob"].as_posix()
     assert '["births"]' not in config and '["velocities"]' not in config
     program = (tmp_path / "run.lua").read_text()
     assert "ion_cwf == 1" in program and "sim_repulsion == 'none'" in program
@@ -330,6 +329,28 @@ def flight_settings(tmp_path):
     settings = dict(seed_iob=pa.with_suffix(".iob"), carrier_pa=pa, source=source(),
                     max_step_s=1e-8, duration_s=8e-6, voltages_v={("B","g"): 0., ("A","g"): 40.})
     return settings
+
+
+def test_magnetic_map_has_independent_identity_and_no_filled_nodes(tmp_path):
+    from msdesign.fields.response import GridDomain
+    from msdesign.geometry.placement import Placement
+    data = np.ones((2,2,2,3))
+    field = GridDomain("measured", [[-1., 1.]]*3, magnetic_t=data)
+    settings = flight_settings(tmp_path)
+    def request(magnet):
+        return simion.flight_request(Inputs(), executable=sys.executable, namespace="test",
+                                      magnetic_field=magnet, **settings)
+
+    original = request(field)
+    assert request(field).key == original.key
+    assert request(replace(field, placement=Placement(translation_m=[.1,0,0]))).key != original.key
+    data[0,0,0,0] = np.nan
+    with pytest.raises(ValueError, match="无缺测"):
+        request(replace(field, magnetic_t=data))
+    work = tmp_path/"flight"
+    work.mkdir()
+    request(field).prepare(work)
+    assert '["local_t"]' in (work/"config.lua").read_text()
 
 
 def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
@@ -421,9 +442,23 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     assert launch.index("MSDESIGN_LOADING_PA") < launch.index(":load(domain.pa)") < launch.index("MSDESIGN_WORKBENCH_DOMAIN")
     assert launch.index(":fast_adjust(") < launch.index(":save(domain.pa)") < launch.index("wb:save(")
     assert "fast_adjust" not in (work/"run.lua").read_text()
+    (work/"run.iob").write_bytes(b"fixture")
+    (work/"fly_completed").write_bytes(b"completed\n")
+    target = tmp_path/"desktop"
+    assert simion.export_workbench(work, target) == target/"run.iob"
+    assert not (target/"launch.lua").exists() and not (target/"process.log").exists()
+    assert tmp_path.as_posix() not in (target/"config.lua").read_text()
+    with pytest.raises(FileExistsError):
+        simion.export_workbench(work, target)
+    (work/"carrier.pa3").write_bytes(b"unbound")
+    with pytest.raises(ValueError, match="文件组"):
+        simion.export_workbench(work, tmp_path/"wrong")
+    (work/"carrier.pa3").unlink()
     for ext in (".pa0", ".pa1", ".pa2", ".pa-surf"):
         copy = work/("carrier"+ext)
         assert not copy.samefile(pa.with_suffix(ext))
+        assert not copy.samefile(target/copy.name)
+        assert copy.read_bytes() == (target/copy.name).read_bytes()
     key = simion.flight_key(sys.executable, identify=fingerprint, **settings)
     settings["voltages_v"]["A","g"] = 80.
     assert simion.flight_key(sys.executable, identify=fingerprint, **settings) != key
@@ -473,6 +508,12 @@ def test_flight_inputs_follow_all_bytes(tmp_path):
     settings.update(regions=[dict(path=paths[3],volts=[1.,2.],boundary=paths[-1])])
     def key():
         return simion.flight_key(sys.executable, identify=fingerprint, **settings)
+    for missing in ("volts", "boundary"):
+        region = settings["regions"][0]
+        saved = region.pop(missing)
+        with pytest.raises(ValueError, match="响应电压"):
+            key()
+        region[missing] = saved
     settings["origin_m"] = np.array([.123456781, 0., 0.])
     settings["probes_m"] = np.zeros((400,3))
     before = key()
@@ -516,12 +557,11 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path, mode):
         ("step", 1, 2.001, 2, 1, -1), ("terminal", 1, 2, 2, 1, -1),
         ("birth", 2, 0, 0, 0), ("step", 2, 2, -2, -1), ("duration", 2, 2, -2, -1),
     ])
-    raw = tmp_path / "trajectory.csv"
-    rows = list(csv.reader(raw.read_text().splitlines()))
+    raw = tmp_path / "trajectory.jsonl"
+    rows = list(map(json.loads, raw.read_text().splitlines()))
     for r in rows[-2:]:
-        r[9] = "0"
-    with raw.open("w", newline="") as stream:
-        csv.writer(stream).writerows(rows)
+        r[9] = 0
+    raw.write_text("\n".join(map(json.dumps, rows)))
     labels = tmp_path / "field.pa#"
     nodes = np.zeros((3, 3, 10), dtype="<f8")
     nodes[1, 1, 3] = 201.

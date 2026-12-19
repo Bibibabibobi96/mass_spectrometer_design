@@ -1,8 +1,7 @@
-"""COMSOL Java 编译、批处理准备和原生摘要读取。"""
+"""COMSOL Java 编译、批处理准备和原生模型交付。"""
 
 from __future__ import annotations
 
-import csv
 import hashlib
 import json
 from dataclasses import dataclass
@@ -11,7 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from ...invocations.operation import Evidence, Files, Operation, Submission
-from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
+from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy
 
 
 @dataclass(frozen=True)
@@ -78,35 +77,55 @@ def _observe(work, code, *, operation):
     log = work/"process.log"
     lines = log.read_bytes().splitlines() if log.is_file() else []
     start, end = b"MSDESIGN_COMSOL_SOLVE_START", b"MSDESIGN_COMSOL_COMPLETE"
-    count = lines.count(start)
-    solve = operation.endswith("-solve")
-    load = b"MSDESIGN_COMSOL_LOAD_NS="
-    events = [line for line in lines if line in (start, end) or line.startswith(load)]
+    load, save = b"MSDESIGN_COMSOL_LOAD_NS=", b"MSDESIGN_COMSOL_SAVED="
+    events = [line for line in lines if line in (start, end) or line.startswith((load, save))]
+    count = events.count(start)
     if operation == "compile" and not count:
         return Evidence(code == 0 and not events)
     loaded = _loads_model(operation)
-    complete = (not loaded or bool(events) and events[0].removeprefix(load).isdigit())
-    complete &= events[int(loaded):] == ([start, end] if solve else [end])
-    if count or solve:
-        return Evidence(complete, "solve", count or None)
-    return Evidence(complete)
+    valid = not loaded or bool(events) and events[0].removeprefix(load).isdigit()
+    events = events[int(loaded):]
+    if not operation.endswith("-solve"):
+        if count:
+            return Evidence(False, "solve", count)
+        return Evidence(valid and events == [end])
+    model = next(n for (_, action), (_, names) in _RESULTS.items()
+                 if action == operation for n in names if n.endswith(".mph"))
+    expected = [start, save + model.encode("ascii")]
+    saved = ()
+    if valid and events in (expected, [*expected, end]):
+        saved = (model, "input.properties", "process.log")
+    return Evidence(bool(saved) and events[-1] == end, "solve", count or None, saved)
 
 
 # One source of truth for the Java entry, metered action and required result files.
 # The first file is Batch.result. TerminalRun and ParticleRun give different particle reads.
 _RESULTS = {
+    ("CoupledRun", "coupled-solve"): ("solve", ("coupled.json", "coupled.mph")),
+    ("CoupledRun", "coupled-read"): ("read", ("coupled.json",)),
     ("DriveRun", "electrode-solve"): ("solve", ("drive.json", "drive.mph")),
     ("DriveRun", "electrode-read"): ("read", ("drive.json",)),
     ("DriveRun", "drive-solve"): ("solve", ("drive.json", "drive.mph")),
     ("DriveRun", "drive-read"): ("read", ("drive.json",)),
-    ("PlateRun", "plate-solve"): ("solve", ("plate.csv", "plate-info.csv", "plate.mph")),
-    ("PlateRun", "plate-read"): ("read", ("plate.csv", "plate-info.csv")),
-    ("ParticleRun", "particle-read"): ("read", ("particles.csv", "particles-info.csv")),
+    ("PlateRun", "plate-solve"): ("solve", ("plate.json", "plate.mph")),
+    ("PlateRun", "plate-read"): ("read", ("plate.json",)),
+    ("ParticleRun", "particle-read"): ("read", ("particles.jsonl", "particles-info.json")),
     ("GeometryRun", "geometry-build"): ("prepare", ("geometry.json", "geometry.mph")),
     ("GeometryRun", "geometry-read"): ("read", ("geometry.json",)),
     ("TerminalRun", "particle-solve"): ("solve", ("particles.mph",)),
     ("TerminalRun", "particle-read"): ("read", ("terminal.json",)),
 }
+
+
+def export_model(work, target):
+    """Independent desktop copy of saved geometry or solution. No claim of rebuildability."""
+    work, target = Path(work).resolve(), Path(target).resolve()
+    if work in target.parents or target.suffix.lower() != ".mph":
+        raise ValueError("须明确指定原件以外的新 MPH 路径")
+    models = {n for _, names in _RESULTS.values() for n in names if n.endswith(".mph") and (work/n).is_file()}
+    if len(models) != 1:
+        raise ValueError("需要唯一的原生模型产物")
+    return desktop_copy(work/models.pop(), target)
 
 
 def _result_files(source, operation, input_model):
@@ -211,11 +230,3 @@ def _batch(
     )
     model = next((work/name for name in names if name.endswith(".mph")), None)
     return Batch(argv, work, work/names[0], log, model)
-
-
-def _info(path: Path) -> dict[str, str]:
-    with path.open(newline="", encoding="utf-8") as file:
-        rows = list(csv.DictReader(file))
-    if len(rows) != 1:
-        raise ValueError(f"原生结果摘要须恰有一行：{path}")
-    return rows[0]

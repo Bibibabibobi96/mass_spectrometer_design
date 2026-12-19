@@ -76,6 +76,8 @@ public final class TerminalRun {
             }
         }
         if (solve) {
+            m.result().clearStoredPlotData();
+            for (String tag : m.result().table().tags()) m.result().table(tag).clearTableData();
             String study = p.getProperty("study");
             m.study(study).createAutoSequences("sol");
             String sol = p.getProperty("solution");
@@ -85,6 +87,8 @@ public final class TerminalRun {
             System.out.flush();
             m.sol(sol).runAll(true);
             m.save("particles.mph");
+            System.out.println("MSDESIGN_COMSOL_SAVED=particles.mph");
+            System.out.flush();
         } else {
             read(m, p, physics, hits);
         }

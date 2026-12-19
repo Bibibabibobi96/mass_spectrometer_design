@@ -308,7 +308,16 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
                           (("gas/ion", 6),), (("fragment", 6),))
     groups = source, ions, electrons, child
     records = (fragment, *links)
-    validate_production(groups, records)
+    from msdesign.particles.provenance import require_yield
+    args = dict(model=links[0].model, event_counts={("primary",pid):2, ("primary",9):0},
+                product_species=(ions.species,electrons.species), capacity=4)
+    assert require_yield(groups, records, **args) == 4
+    with pytest.raises(ValueError, match="容量不足"):
+        require_yield(groups, records, **dict(args, capacity=3))
+    with pytest.raises(ValueError, match="逐母"):
+        require_yield(groups, records, **dict(args, event_counts={("primary",pid):1,("primary",9):1}))
+    with pytest.raises(ValueError, match="物种"):
+        require_yield(groups, records, **dict(args, product_species=(ions.species,)*2))
     for only_child in (ions, electrons):
         with pytest.raises(ValueError, match="未知母群"):
             validate_production((source, only_child), links)

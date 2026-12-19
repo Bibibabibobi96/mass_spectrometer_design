@@ -364,6 +364,71 @@ def test_changed_input_cannot_be_published_or_erase_a_launch(tmp_path, when, exp
     assert tuple(row) == (expected, starts, None)
 
 
+def test_saved_model_survives_failed_extraction_without_republishing_or_resigning(tmp_path):
+    from msdesign.store.assets import saved_output
+    run = Run(tmp_path, limits={"fly": 0, "solve": 1})
+    op = replace(_op("solve"), observe=lambda *_: Evidence(True, "solve", 1, ("signal.dat",)),
+                 collect=lambda _: Files(("missing.dat",)))
+    with pytest.raises(FileNotFoundError):
+        run.submit(op)
+    work, = tmp_path.glob("tmp-*")
+    ident = work.name[4:]
+    assert saved_output(tmp_path, ident, kind="solve") == work
+    assert run.inputs.identify(work/"signal.dat") == f"managed:tmp-{ident}/signal.dat"
+    with pytest.raises(FileNotFoundError):
+        asset(tmp_path, ident)
+    with pytest.raises(RuntimeError, match="失败试次"):
+        run.submit(op)
+    (work/"signal.dat").write_bytes(b"replaced")
+    run.reconcile(ident, op, started=True, evidence="failed output")
+    with pytest.raises(ValueError, match="已变更"):
+        saved_output(tmp_path, ident, kind="solve")
+    with pytest.raises(ValueError, match="已变更"):
+        run.inputs.identify(work/"signal.dat")
+
+
+def test_wait_limit_keeps_live_writer_and_blocks_early_recovery(tmp_path, monkeypatch):
+    import subprocess
+    with pytest.raises(ValueError):
+        Run(tmp_path, wait_s=float("nan"))
+    run = Run(tmp_path, wait_s=.02)
+    launched = []
+    start = subprocess.Popen
+    def launch(*args, **kwargs):
+        child = start(*args, **kwargs)
+        if kwargs.get("cwd"):
+            launched.append(child)
+        return child
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    program = """
+import pathlib, time
+p = pathlib.Path('signal.dat')
+p.write_bytes(b'partial')
+for _ in range(500):
+    if pathlib.Path('done').exists():
+        break
+    time.sleep(.01)
+p.write_bytes(b'final')
+"""
+    op = replace(_op(), prepare=lambda _: [sys.executable, "-c", program],
+                 observe=lambda w, _: Evidence((w/"signal.dat").exists()))
+    with pytest.raises(subprocess.TimeoutExpired):
+        run.submit(op)
+    work, = tmp_path.glob("tmp-*")
+    ident = work.name[4:]
+    assert attempt(tmp_path, ident)["status"] == "unknown"
+    try:
+        with pytest.raises(RuntimeError, match="原进程"):
+            run.reconcile(ident, op, started=True, evidence="partial", complete=True)
+        with pytest.raises(RuntimeError, match="在途"):
+            run.submit(op, fresh=True)
+    finally:
+        (work/"done").touch()
+        assert launched[0].wait(timeout=10) == 0
+    saved = run.reconcile(ident, op, started=True, evidence="stopped", complete=True)
+    assert (saved/"signal.dat").read_bytes() == b"final" and len(launched) == 1
+
+
 def test_reconcile_requires_matching_request_and_keeps_completion_evidence(tmp_path):
     from msdesign.adapters.comsol.batch import _observe as _observe_solve
     from msdesign.store.index import update_attempt
@@ -379,7 +444,7 @@ def test_reconcile_requires_matching_request_and_keeps_completion_evidence(tmp_p
     log.write_bytes(b"MSDESIGN_COMSOL_SOLVE_START\n")
     with pytest.raises(ValueError, match="完成依据"):
         run.reconcile(ident, op, started=True, evidence="partial", complete=True)
-    log.write_bytes(log.read_bytes()+b"MSDESIGN_COMSOL_COMPLETE\n")
+    log.write_bytes(log.read_bytes()+b"MSDESIGN_COMSOL_SAVED=plate.mph\nMSDESIGN_COMSOL_COMPLETE\n")
     def stale():
         raise ValueError("原生输入已变更")
 

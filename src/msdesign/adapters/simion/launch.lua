@@ -1,5 +1,7 @@
 -- Bind the run-local workbench and invoke exactly one Fly.
 local cfg = dofile(assert(arg[1]))
+local here = assert(arg[1]:match('^(.*[/\\])'))
+local seed = assert(arg[2])
 local function bytes(path)
   local f = assert(io.open(path, 'rb'))
   local data = assert(f:read('*a'))
@@ -19,10 +21,11 @@ local function mark(message)
 end
 simion.pas:close()
 mark('MSDESIGN_LOADING_SEED')
-simion.command(string.format('%q', cfg.seed))
+simion.command(string.format('%q', seed))
 local wb = assert(simion.wb)
 assert(#wb.instances == #cfg.domains, 'workbench slots and domains differ')
 for slot, domain in ipairs(cfg.domains) do
+  domain.pa = here..domain.pa
   local instance = wb.instances[slot]
   mark('MSDESIGN_LOADING_PA '..slot)
   instance.pa:load(domain.pa)
@@ -59,14 +62,14 @@ if cfg.bounds then
     b[hi] = cfg.bounds[hi]
   end
 end
-local program, particles = bytes(cfg.program), bytes(cfg.particles)
-wb:load_particles(cfg.particles)
-wb:save(cfg.iob)
-write(cfg.program, program)
-write(cfg.particles, particles)
+local program, particles = bytes(here..'run.lua'), bytes(here..'run.fly2')
+wb:load_particles(here..'run.fly2')
+wb:save(here..'run.iob')
+write(here..'run.lua', program)
+write(here..'run.fly2', particles)
 mark('MSDESIGN_FLY_REQUESTED')
-simion.command(string.format('fly %q', cfg.iob))
-assert(bytes(cfg.finished) == 'completed\n', 'missing native completion callback')
+simion.command(string.format('fly %q', here..'run.iob'))
+assert(bytes(here..'fly_completed') == 'completed\n', 'missing native completion callback')
 print('MSDESIGN_COMMAND_COMPLETED')
 
 

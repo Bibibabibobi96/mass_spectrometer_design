@@ -23,7 +23,7 @@ def observe(work, code, *, action):
     count = max(int(started), lines.count(_FLY[1]))
     if action == "fly" or count or start.exists() or _FLY[0] in lines:
         if not count:
-            rejected = (code and not start.exists() and not end.exists() and not (work/"trajectory.csv").exists()
+            rejected = (code and not start.exists() and not end.exists() and not (work/"trajectory.jsonl").exists()
                         and any(line.startswith(b"lua: IOB file loading failed:") for line in lines))
             return Evidence(False, "fly", 0 if rejected else None)
         done = (started and end.is_file() and end.read_bytes() == b"completed\n"

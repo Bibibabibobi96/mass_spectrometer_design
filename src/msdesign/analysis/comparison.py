@@ -86,6 +86,36 @@ def event_sequence(obs):
     return indices, [keys[i] for i in indices]
 
 
+def require_same_path(observations):
+    """Check observable branches only, without comparing the numerical values of the events."""
+    from ..tracing.terminal import StopReason
+
+    def path(obs):
+        if not obs.covers(obs.planes) or not obs.complete:
+            raise ValueError("比较运动分支需要完整观测，不能先筛选幸存者")
+        ends = {}
+        for end in obs.ends:
+            hit = end.boundary
+            if (end.reason in (StopReason.UNKNOWN, StopReason.SOLVER_FAILURE)
+                    or end.reason is StopReason.CONTACT and hit is None
+                    or hit is not None and hit.target is None):
+                raise ValueError("运动分支或终态归属不明确")
+            ends[end.particle_id] = (end.reason, end.status, end.loss,
+                                     None if hit is None else (hit.kind, hit.target, hit.reflected))
+        events = event_sequence(obs)[1] if obs.planes else []
+        return ({p.key: p for p in obs.planes}, set(obs.directions), events, ends)
+
+    first, *others = observations
+    expected = path(first)
+    for other in others:
+        if first.source is not other.source:
+            if len(first.source.particle_id) != len(other.source.particle_id):
+                raise ValueError("比较运动分支须保留完整母群")
+            first.source.require_same_births(other.source.batch(first.source.particle_id))
+        if path(other) != expected:
+            raise ValueError("观测范围、粒子成员、事件顺序或运动分支已改变")
+
+
 class Difference(NamedTuple):
     endpoint: tuple
     members: Membership
