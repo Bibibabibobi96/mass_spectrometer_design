@@ -81,6 +81,8 @@ def _check(source, target, families, where):
         assert name == "physics.quantities", where
     if source in {"compute.iteration", "compute.scan"}:
         assert name in {"physics.quantities", "analysis.search", "analysis.selection"}, where
+    if source in {"compute.refinement", "compute.replay"}:
+        assert other in SCIENCE or name == "compute.replay", where
     if other == "fields" and group == "timing":
         # Only scientific owners and orchestration see unresolved controls.
         assert owner in DESIGN | {"fields", "compute"}, where
@@ -93,7 +95,7 @@ def _check(source, target, families, where):
         if other == "physics":
             assert group != "collisions", where
         if other == "fields":
-            if first in {"gas", "grid", "query"}:
+            if first in {"gas", "grid", "query", "accuracy", "coverage"}:
                 assert first == "gas" and group in {"grid", "query"}, where
             if first in {"drive", "wiring", "timing"}:
                 assert group in {"drive", "wiring"}, where

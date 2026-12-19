@@ -65,7 +65,7 @@
 
 | 已确定的访问需求 | 长期保存与入口 | 读取边界 |
 |---|---|---|
-| 稠密网格场，常取局部体积或不同方向截面 | HDF5。默认各分量独立，每轴最多 32 节点分块，shuffle 和 gzip 1。只在已确定反复全读、顺向整面或极分散单点为主时选同一格式的 `layout="contiguous"` | [write_grid 与 read_grid](codecs/grids.py) 支持独立静态 `GridDomain`。指定 `frame`、`basis`，读取时明确 `quantity="fixed_v_m"` 或 `"magnetic_t"`。按局部 xyz 顺序用 `region=np.s_[i:j, k:l, m:n]` 选连续节点，每轴至少两个。保留 SI 坐标、安装位姿和缺测。带实体或电压响应时不得丢掉这些条件转存为静态场 |
+| 稠密网格场，常取局部体积或不同方向截面 | HDF5。默认各分量独立，每轴最多 32 节点分块，shuffle 和 gzip 1。只在已确定反复全读、顺向整面或极分散单点为主时选同一格式的 `layout="contiguous"` | [write_grid 与 read_grid](codecs/grids.py) 支持独立静态 `GridDomain`。指定 `frame`、`basis`，读取时明确 `quantity="fixed_v_m"` 或 `"magnetic_t"`。按局部 xyz 顺序用 `region=np.s_[i:j, k:l, m:n]` 选连续节点，每轴至少两个。保留 SI 坐标、安装位姿、缺测和已有的共同问题版本 `problem`。不从文件名或 `basis` 推断问题版本。带实体或电压响应时不得丢掉这些条件转存为静态场 |
 | 各粒子步数不同，取单粒子、多个粒子或全部步点 | Parquet + Zstd。[write_tracks 与 read_tracks](codecs/tracks.py) 只处理完整母群的 `SampledTrack`。按稳定 ID 排列，短轨迹合组至 8192 行，长轨迹分组，保留粒内序号和同刻作用前后两侧 | 指定原出生、坐标系、来源和原终态。省略 `particle_ids` 按原出生行序返回，指定唯一子集则按请求顺序返回各自完整轨迹。子集不能充当全母群，也不能代替原始软件回调 |
 | 只需若干共同实验时刻的状态 | 使用下文的快照，按时间排列，行组对齐母群 | 选择列和确切时刻。按粒子组织的变步长轨迹不具备高效的跨粒子时间索引。不要为可能的查询预制两份完整数据 |
 

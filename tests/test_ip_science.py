@@ -309,8 +309,9 @@ def test_capture_scan_shares_preflight_keeps_ties_and_replays_distinct_controls(
                 in_capture_region=lambda p: p[..., 0] > 0, required_prefix_keys=[(11, 1.)],
                 position_atol_m=0., velocity_atol_m_s=0.)
     assert capture_scan(source, trace, windows_s=[], **args) == ()
-    rows = capture_scan(source, trace, windows_s=[(2., 4.), (3., 4.), (1., 4.)], **args)
+    rows = capture_scan(source, trace, windows_s=[(2., 4.), (3., 4.), (1., 3.)], **args)
     assert calls == [None, 2., 3.]
+    assert [r.control.trigger.available_s for r in rows] == [4., 4., 3.]
     assert rows[0].peak_times_s.tolist() == [2., 3., 4.]
     assert rows[1].peak_times_s.tolist() == [3., 4.]
     assert rows[0].selected_ids is rows[2].selected_ids

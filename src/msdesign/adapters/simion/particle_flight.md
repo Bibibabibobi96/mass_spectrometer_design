@@ -2,12 +2,12 @@
 
 ## 多路驱动与读回
 
-用 `flight_request(run.inputs, source, ..., drives=table, drive_record=True)` 核对单实例可调 PA0。传入已解析的 `DriveTable`。按载体的组编号绑定，和 `voltages_v`、分区回调互斥。只需运动时省略 `drive_record`。全直流的 `DriveTable` 也可直接配 `probes_m`，用 Fast Adjust 与静态探针核实。含时变项时禁止用静态探针代替回调记录。不要给同一个工作台再追加一套调压或切步回调。
+用 `flight_request(run.inputs, source, ..., drives=table, drive_record=True)` 核对可调 PA0。共同覆盖时按[共同求场](potential_arrays.md)提供完整窗口。传入已解析的 `DriveTable`。按载体的组编号绑定，和 `voltages_v`、分区回调互斥。只需运动时省略 `drive_record`。全直流的 `DriveTable` 也可直接配 `probes_m`，用 Fast Adjust 与静态探针核实。含时变项时禁止用静态探针代替回调记录。不要给同一个工作台再追加一套调压或切步回调。
 
 - 所有运行可调量以下划线开头，确保在 Variables 关闭 Show All 时仍可见。核对 `config.lua` 的输入名和电极组、PA 实例、Fast Adjust 首次出生时的电压与 Variables 中的幅值、频率、相位、时钟、切换时刻和步长。静态组保留面板值。[动态程序](voltages.py)每次按实验时钟求各输入，再按接线写入电极。同一时刻联动的开关、斜坡、扫频与切步共用 `_ms_switchN_us`。原始采样表与接线在 `run.lua` 中可查。改变研究条件须重建请求。
 - 采样保留原始非均匀节点，按绝对 µs 二分定位，不跨粒子缓存游标。按输入选择线性或保持前值。拒绝外推时，在准备前核对从最早出生到最迟停止的有效段。换回 SI 时以原边沿和对应的原生 µs 判定左右，直接乘回秒可能把开关瞬间读成前值。
 - [切步](https://simion.com/info/time_dependent_field.html)同时限制到最大步长、下一个边沿和时限，在边沿两侧加短步，减小跨跳变积分误差。另查每个实际步。8.2.0.11 中零速、初场为零的释放可能首步跳过短脉冲，此时中止，不能用人为初速度替代原条件。
-- `drive_samples(read_trajectories(work, source))` 按原生求值顺序读取。按粒子槽和时刻配对 [Fast Adjust 与场回调](https://simion.com/info/user_programming.html)，返回母群 ID、实验秒、各组 V、位置 m、局部电势 V 和电场 V/m。梯度按网格节距与实例缩放换算并取负。保留积分试探和重复求值，排除截止后的停止步。漏配、无有效配对或母群不符则拒读。运动只看已接受的轨迹，多路电压不能从单频列推断。
+- `drive_samples(read_trajectories(work, source))` 按原生求值顺序读取。按粒子槽和时刻配对 [Fast Adjust 与场回调](https://simion.com/info/user_programming.html)，返回母群 ID、实验秒、各组 V、位置 m、局部电势 V 和电场 V/m。多 PA 还返回实际槽对应的 `field_source`，与记录位置选出的唯一窗口不符即拒读。梯度按网格节距与实例缩放换算并取负。保留积分试探和重复求值，排除截止后的停止步。漏配、无有效配对或母群不符则拒读。运动只看已接受的轨迹，多路电压不能从单频列推断。
 
 ## 出生与 RF
 
@@ -52,7 +52,7 @@
 
 **终止与接触身份。** [终态提取](terminal.py) 将 `terminal.json` 和本次步点按原生编号核对。Terminate 可能读不到 `ion_splat`，保留 Other Actions 的原生值。有效实例中 `-1` 支持接触，不能证明吸收。只在接触时读取该次原始 PA# 的相邻节点，按真实编号、安装位姿和实体包络排除其他候选。同组同压仍须区分实体，未唯一确认时留空。普通外部 PA、分区碰撞载体不自动取得实体名。网格命中不能代替连续曲面的精度证明。比如后极板在 200 mm、网格为 1 mm 时，实测末次接受和 Terminate 都是 199 mm、7.96 µs，报告接触的试步时刻为 8 µs。`last` 保留原生末态，禁止将试步时刻和解析面位置拼成一次实测命中。
 
-**工作台与步数。** `flight_request` 的 `workbench_m=(lower, upper)` 指定工作台两角，按米给出。写入 IOB，重载后逐项核对，再开始记录。不指定则沿用种子。跨软件比较时显式给出，另核对 PA 的原点、间距、尺寸与镜像。可指定每粒子步数预算 `max_steps_per_particle`，上限在 Variables 可查，超限中止整次运行，不发布截短轨迹。它只限制记录步数，不替代时限和积分上限。
+**工作台与步数。** `flight_request` 的 `workbench_m=(lower, upper)` 指定工作台两角，按米给出。写入 IOB，重载后逐项核对，再开始记录。不指定则沿用种子。跨软件比较时显式给出，另核对 PA 的原点、间距、尺寸与镜像。可指定每粒子步数预算 `max_steps_per_particle`，上限在 Variables 可查，超限中止整次运行，不发布截短轨迹。给出步数预算时按预算估算记录量。仅指定最大时间步不能限制记录量，近电极时自适应积分可能产生数百万条记录。核对容量时另计驱动回调和碰撞。
 
 近曲面处自适应积分可能产生大量极小步。保留 T.Qual、实际步长和轨迹。分数表面的场精度不能担保碰撞定位精度。核对几何接触时，按已识别的实体用真实曲面的有符号距离和有效范围检查相邻样本，单列插值误差和未夹住事件的情况。
 

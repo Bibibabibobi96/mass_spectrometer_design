@@ -29,6 +29,8 @@ def write_grid(path, grid, *, frame, basis, layout="blocks"):
         f.attrs.update(version=1, name=grid.name, frame=frame, basis=basis, axes="xyz", quantity=key,
                        unit=_UNITS[key], rotation=grid.placement.rotation,
                        translation_m=grid.placement.translation_m)
+        if grid.problem is not None:
+            f.attrs["problem"] = grid.problem
         for i, axis in enumerate("xyz"):
             f.create_dataset(f"axes_m/{axis}", data=grid.axes_m[i])
             data = f.create_dataset(f"{key}/{axis}", shape, dtype="f8", **options)
@@ -64,4 +66,5 @@ def read_grid(path, *, frame, basis, quantity, region=None):
                 raise ValueError("场图轴或分量与 float64 网格不符")
             data.read_direct(values, source_sel=region, dest_sel=np.s_[..., i])
         return GridDomain(m["name"], local, placement=Placement(m["rotation"], m["translation_m"]),
+                          problem=m.get("problem"),
                           **{quantity: values})

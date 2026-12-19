@@ -20,6 +20,15 @@ local function mark(message)
   io.stdout:flush()
 end
 simion.pas:close()
+if cfg.windows then
+  for i=1,#cfg.windows do
+    local blank = assert(simion.pas:open())
+    blank:size(3,3,3)
+    blank.symmetry='3dplanar'
+    blank:save(here..string.format('iob_seed_placeholder_%02d.pa0',i))
+    blank:close()
+  end
+end
 mark('MSDESIGN_LOADING_SEED')
 simion.command(string.format('%q', seed))
 local wb = assert(simion.wb)
@@ -27,6 +36,9 @@ assert(#wb.instances == #cfg.domains, 'workbench slots and domains differ')
 for slot, domain in ipairs(cfg.domains) do
   domain.pa = here..domain.pa
   local instance = wb.instances[slot]
+  if cfg.windows then
+    assert(instance.pa.nx==3 and instance.pa.ny==3 and instance.pa.nz==3,'nonlocal PA in seed')
+  end
   mark('MSDESIGN_LOADING_PA '..slot)
   instance.pa:load(domain.pa)
   instance.pa.path = domain.pa

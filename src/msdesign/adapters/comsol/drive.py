@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from ...fields.electric import UniformField
+from ...fields.accuracy import FieldAccuracy
+from ...geometry.extent import Extent
 from ...geometry.electrodes import definition_signature, members, require_axial_half_turn
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, immutable, integer, real64
@@ -48,6 +50,7 @@ class ElectrodeResult:
     walls: tuple[WallBinding, ...]
     tracks: tuple[SampledTrack, ...] | None
     collisions: tuple[CollisionSamples, ...] | None = None
+    mesh_edges_m: tuple[tuple[int, float], ...] = ()
 
     def recorded_snapshots(self, time_s, *, velocity=False):
         """Use only saved frames. Neither cross a hidden collision nor extend a frozen tail."""
@@ -79,13 +82,15 @@ def _time_grid(times, events, epoch, step):
             or step <= eps):
         raise ValueError("实验时钟精度不足以分辨驱动边沿、释放、输出时刻或积分步长")
     guard = max(step*1e-4, 2*eps)
-    extra = []
+    # Anchor the integration lattice at birth. A future switch must not stretch
+    # every preceding step, changing the trajectory that determined the switch.
+    extra = np.arange(1, int(np.ceil(end/step)))*step
+    guards = []
     for left, right in zip(grid, grid[1:]):
         if right-left > 2*guard+eps:
-            extra.extend((left+guard, right-guard))
-        extra.extend(np.linspace(left, right, int(np.ceil((right-left)/step))+1)[1:-1])
+            guards.extend((left+guard, right-guard))
     # Discard nearby generated steps, never a requested observation.
-    nodes = np.unique(extra)
+    nodes = np.union1d(extra[extra < end], guards)
     i = np.searchsorted(required, nodes)
     keep = (required[i]-nodes > eps) & (nodes-required[i-1] > eps)
     return np.union1d(required, nodes[keep])
@@ -182,15 +187,36 @@ def _gas_profile(settings, profile):
     settings.update(density="msgasn*1", flow=",".join(f"msgasv{a}*1[m/s]" for a in "xyz"))
 
 
+def _mesh_inputs(domain, accuracy):
+    base, local = accuracy.volume_limits(domain)
+    # One expression prevents a later overlapping Size selection from relaxing a finer one.
+    cell = min([base, *(h for box, h in local)])/2
+    regions, terms = [], []
+    for box, h in local:
+        regions.append(",".join(map(str, (*box.low_m, *box.high_m))))
+        tests = [f"({a-cell}[m]<={axis}&&{axis}<={b+cell}[m])"
+                 for axis, a, b in zip("xyz", box.low_m, box.high_m)]
+        terms.append(f"if({'&&'.join(tests)},{h}[m],{base}[m])")
+    if not terms:
+        terms.append(f"{base}[m]")
+    while len(terms) > 1:
+        terms = [f"min({a},{b})" for a, b in zip(terms[::2], terms[1::2])] + terms[len(terms)//2*2:]
+    return dict(mesh_expr=terms[0], mesh_cell=cell, mesh_regions=";".join(regions))
+
+
 def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
+            accuracy=None,
             shape=None, elastic: ElasticBath | None = None, collision_argument=None,
             record_collision_times=False, max_particle_step_s=None, axial_half_turn=False, magnetic_field=None):
     bodies = members(geometry)
     groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
     bounds, probes = array64(bounds_m), array64(probes_m)
-    level = integer(mesh_level)
-    if (bounds.shape != (2, 3) or np.any(bounds[0] >= bounds[1]) or not 1 <= level <= 9
+    if ((mesh_level is None) == (accuracy is None)
+            or accuracy is not None and type(accuracy) is not FieldAccuracy):
+        raise ValueError("须在软件网格级别与空间精度要求中明确选择一项")
+    level = None if mesh_level is None else integer(mesh_level)
+    if (bounds.shape != (2, 3) or np.any(bounds[0] >= bounds[1]) or level is not None and not 1 <= level <= 9
             or probes.ndim != 2 or not len(probes) or probes.shape[1] != 3):
         raise ValueError("须指定真空域的两角、网格级别和三维场探针")
     lo, hi = bounds
@@ -240,7 +266,8 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     for points in (probes, source.position_m, *boxes):
         if not (np.all(lo < points) and np.all(points < hi)):
             raise ValueError("电极、出生和探针须在计算域内")
-    settings.update(definition=definition, mesh=level, bodies=len(bodies),
+    settings.update(_mesh_inputs(Extent(lo, hi), accuracy) if level is None else {"mesh": level})
+    settings.update(definition=definition, bodies=len(bodies),
                     probes=";".join(",".join(map(str, row)) for row in probes.tolist()),
                     origin=",".join(map(str, lo.tolist())), size=",".join(map(str, (hi-lo).tolist())))
     for i, (inst, e) in enumerate(bodies):
@@ -250,13 +277,13 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
 
 
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
-                     bounds_m, mesh_level, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None,
+                     bounds_m, mesh_level=None, accuracy=None, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None,
                      collision_argument: int | None = None, record_collision_times=False,
                      max_particle_step_s=None, axial_half_turn=False, magnetic_field=None):
     """Use one verified geometry, one single-species release and one experiment-clock DriveTable."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
-                  shape=_settings(work, "geometry-build"), elastic=elastic, collision_argument=collision_argument,
+                  shape=_settings(work, "geometry-build"), accuracy=accuracy, elastic=elastic, collision_argument=collision_argument,
                   record_collision_times=record_collision_times,
                   max_particle_step_s=max_particle_step_s, axial_half_turn=axial_half_turn, magnetic_field=magnetic_field)
     return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "electrode-solve",
@@ -355,5 +382,9 @@ def _result(work, cfg, source):
     field = immutable(field)
     raw = np.moveaxis(field[1:4], 0, -1)
     force = np.moveaxis(field[4:], 0, -1) if "half_turn" in cfg else raw
+    mesh = tuple((integer(n), real64(h)) for n, h in data.get("mesh_edges_m", ()))
+    if "mesh_expr" in cfg and (len(mesh) != 1+len(list(filter(None, cfg["mesh_regions"].split(";"))))
+                               or any(n <= 0 or h <= 0 for n, h in mesh)):
+        raise ValueError("实际网格缺少整体或局部单元证据")
     return ElectrodeResult(source, immutable(t+epoch), immutable(probes), field[0], raw, force, walls,
-                           None if gas else tuple(tracks), tuple(tracks) if gas else None)
+                           None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh)

@@ -49,12 +49,13 @@ class GridDomain:
     placement: Placement = field(default_factory=Placement)
     reference_v: Mapping[Channel, float] | None = None
     magnetic_t: np.ndarray | None = None
+    problem: str | None = None
     breaks_s = ()
     _cuts: tuple[ObservationPlane, ...] = field(init=False, repr=False)
 
     @classmethod
     def from_endpoints(cls, name, axes_m, *, baseline_v, baseline_v_m, endpoints_v, endpoints_v_m,
-                       solids=(), placement=Placement()):
+                       solids=(), placement=Placement(), problem=None):
         """One shared boundary problem and grid. Convert full solves to differences once."""
         if not endpoints_v or set(endpoints_v) != set(endpoints_v_m):
             raise ValueError("端点解须与电压轴一一对应")
@@ -66,9 +67,11 @@ class GridDomain:
                 raise ValueError("完整端点解须与基线共用同一网格")
             increments[key] = (value-base)/step
         reference = {key: baseline_v[key] for key in increments}
-        return cls(name, axes_m, base, increments, solids, placement, reference)
+        return cls(name, axes_m, base, increments, solids, placement, reference, problem=problem)
 
     def __post_init__(self):
+        if self.problem is not None and (type(self.problem) is not str or not self.problem.strip()):
+            raise ValueError("共同物理问题需有确定版本")
         if type(self.name) is not str or not self.name.strip() or type(self.placement) is not Placement:
             raise ValueError("场域须有非空名称和明确的刚体位姿")
         solids = tuple(self.solids)
@@ -185,10 +188,14 @@ class ResponseBasis:
                 raise ValueError("取场区与网格不对应")
             domains = tuple(by_name[w.source] for w in self.coverage.windows)
             for d, w in zip(domains, self.coverage.windows):
+                if d.problem != w.problem:
+                    raise ValueError("场图自身的共同物理问题版本缺失或不符")
                 limits = Extent(*(tuple(axis[i] for axis in d.axes_m) for i in (0, -1)))
+                h = np.array([np.max(np.diff(axis)) for axis in d.axes_m])
+                rotation = np.abs(d.placement.rotation)
+                step = rotation @ h if np.all((rotation == 0) | (rotation == 1)) else np.full(3, max(h))
                 if (not all(limits.contains(p) for p in d.placement.local_position(w.computed.corners_m))
-                        or any(np.max(np.diff(axis)) > h for axis, h in zip(d.axes_m, w.spacing_m))
-                        or (not np.array_equal(d.placement.rotation, np.eye(3)) and len(set(w.spacing_m)) > 1)):
+                        or np.any(step > np.add(w.spacing_m, 4*np.spacing(step)))):
                     raise ValueError("计算范围或声明的分辨率与实际网格不符")
         object.__setattr__(self, "domains", domains)
         if self.wiring is not None:

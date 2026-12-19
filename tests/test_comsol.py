@@ -657,7 +657,12 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
         _time_grid(np.array([0., 1.]), (.3, .1+.2), 5., .1)
     with pytest.raises(ValueError, match="时钟"):
         _time_grid(np.array([0., .3, 1.]), (.1+.2,), 0., .1)
-    # IP observations take precedence over the four-nanosecond linspace grid.
+    # A decision made on the first flight cannot rescale the earlier time lattice.
+    clock = np.linspace(0., 2e-6, 21)
+    before = _time_grid(clock, (), 0., 20e-9)
+    after = _time_grid(clock, (875e-9,), 0., 20e-9)
+    np.testing.assert_array_equal(before[before < 870e-9], after[after < 870e-9])
+    # IP observations take precedence over the four-nanosecond integration grid.
     frames = np.r_[0., np.arange(1, 22)*1e-7, 2.4e-6]
     nodes = _time_grid(frames, (), 0., 4e-9)
     assert np.isin(frames, nodes).all() and np.min(np.diff(nodes)) > 1e-14
@@ -714,6 +719,18 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     args = dict(bounds_m=[[-1]*3, [1]*3], mesh_level=5, probes_m=[[0,0,0]], times_s=[0,1], max_step_s=.25)
     cfg = _inputs(geo, drives, src, **args)
     assert cfg["body0"] == cfg["body1"] and cfg["count"] == 1
+    from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
+    from msdesign.geometry.extent import Extent
+    center = Extent((-.2,)*3, (.2,)*3)
+    target = FieldAccuracy(Resolution.isotropic(.1), (
+        Refinement(("pair","gap"), center, Resolution.isotropic(.02)),
+        Refinement(("pair","beam"), Extent((0.,)*3, (.3,)*3), Resolution.isotropic(.04))))
+    with pytest.raises(ValueError, match="明确选择"):
+        _inputs(geo, drives, src, **args, accuracy=target)
+    sized = _inputs(geo, drives, src, **dict(args, mesh_level=None), accuracy=target)
+    assert sized["mesh_expr"].startswith("min(") and sized["mesh_cell"] == .01
+    assert sized["mesh_regions"].count(";") == 1 and "mesh" not in sized
+    assert "0.02[m]" in sized["mesh_expr"] and "0.04[m]" in sized["mesh_expr"]
     from msdesign.fields.electric import UniformField
     from msdesign.fields.query import FieldSample, FieldStatus
     magnet = UniformField(FieldSample(FieldStatus.VALID, magnetic_t=(-.12,0,.03)))

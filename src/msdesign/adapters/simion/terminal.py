@@ -12,39 +12,18 @@ from ..desktop import file_stamp
 from .inputs import pa_header
 
 
-class TerminalEvidence:
-    def __init__(self, path, header, source):
-        self.config = json.loads(header.removeprefix("-- msdesign terminal "))
-        data = json.loads(path.read_text(encoding="ascii"))
-        if self.config.get("hs1") != data.get("hs1"):
-            raise ValueError("实际 HS1 参数与本次请求不符")
-        count = len(source.particle_id)
-        self.ends = {row[0]: row[1:4] for row in data["ends"]}
-        if (len(data["ends"]) != count or any(type(i) is not int for i in self.ends)
-                or self.ends.keys() != set(range(1, count+1))):
-            raise ValueError("SIMION 终态须覆盖每个原生槽位恰好一次")
-        if self.config.get("native_births"):
-            for i, _, _, _, birth, mass, charge in data["ends"]:
-                expected = (source.time_s[i-1]*1e6, source.species.mass_kg/ATOMIC_MASS_KG,
-                            source.species.charge_c/ELEMENTARY_CHARGE_C)
-                if not np.allclose((birth, mass, charge), expected, atol=0., rtol=2e-14):
-                    raise ValueError("SIMION 实际出生时钟、质量或电荷与母群不同")
+class _ContactGrid:
+    """Resolve contact against the labelled electrodes of the actual native slot."""
+
+    def __init__(self, config, data):
+        self.config = config
         self.shape = np.array(data["shape"], dtype=int)
         self.pitch = np.array(data["pitch_mm"])*1e-3
-        self.step = self.pitch*self.config["scale"]
+        self.step = self.pitch*config.get("scale", 1.)
         self.origin = np.array(self.config["origin_m"])
         if any(x.shape != (3,) for x in (self.shape, self.pitch, self.origin)) or (
                 np.any(self.shape < 2) or not np.all(np.isfinite(self.origin+self.step) & (self.step > 0))):
             raise ValueError("SIMION 需要三维直角坐标阵列")
-        extent = (self.shape-1)*self.step
-        self.upper = self.origin+extent
-        self.lower = self.origin-np.where(data.get("mirror", [False]*3), extent, 0.)
-        self.workbench = None
-        if "workbench_mm" in data:
-            box = np.asarray(data["workbench_mm"], dtype=float)*1e-3
-            if box.shape != (2,3) or not np.isfinite(box).all() or np.any(box[0] >= box[1]):
-                raise ValueError("SIMION 工作台范围无效")
-            self.workbench = box
         self.nodes = None
 
     def _labels(self):
@@ -87,6 +66,43 @@ class TerminalEvidence:
             return BoundaryEvent(time, kind, Attribution.GRID, (instance, body))
         basis = Attribution.AMBIGUOUS if keys else Attribution.UNKNOWN
         return BoundaryEvent(time, BoundaryKind.UNKNOWN, basis)
+
+class TerminalEvidence:
+    def __init__(self, path, header, source):
+        self.config = json.loads(header.removeprefix("-- msdesign terminal "))
+        data = json.loads(path.read_text(encoding="ascii"))
+        if self.config.get("hs1") != data.get("hs1"):
+            raise ValueError("实际 HS1 参数与本次请求不符")
+        count = len(source.particle_id)
+        self.ends = {row[0]: row[1:4] for row in data["ends"]}
+        if (len(data["ends"]) != count or any(type(i) is not int for i in self.ends)
+                or self.ends.keys() != set(range(1, count+1))):
+            raise ValueError("SIMION 终态须覆盖每个原生槽位恰好一次")
+        if self.config.get("native_births"):
+            for i, _, _, _, birth, mass, charge in data["ends"]:
+                expected = (source.time_s[i-1]*1e6, source.species.mass_kg/ATOMIC_MASS_KG,
+                            source.species.charge_c/ELEMENTARY_CHARGE_C)
+                if not np.allclose((birth, mass, charge), expected, atol=0., rtol=2e-14):
+                    raise ValueError("SIMION 实际出生时钟、质量或电荷与母群不同")
+        self.grids = (tuple(_ContactGrid(row, row) for row in self.config["windows"])
+                      if "windows" in self.config else (_ContactGrid(self.config, data),))
+        grid = self.grids[0]
+        extent = (grid.shape-1)*grid.step
+        self.upper = grid.origin+extent
+        self.lower = grid.origin-np.where(data.get("mirror", [False]*3), extent, 0.)
+        self.workbench = None
+        if "workbench_mm" in data:
+            box = np.asarray(data["workbench_mm"], dtype=float)*1e-3
+            if box.shape != (2,3) or not np.isfinite(box).all() or np.any(box[0] >= box[1]):
+                raise ValueError("SIMION 工作台范围无效")
+            self.workbench = box
+            if "windows" in self.config:
+                self.lower, self.upper = box
+
+    def contact(self, instance, time, point):
+        if not 1 <= instance <= len(self.grids):
+            raise ValueError("碰撞缺少实际原生实例")
+        return self.grids[instance-1].contact(time, point)
 
     def workbench_exit(self, time, point, velocity, dt):
         # -3 proves termination. Only identify a side within the last attempted
@@ -137,7 +153,7 @@ def terminal(evidence, i, pid, endpoint, times, points, tof_us, velocity):
                 boundary = evidence.exit(times, points)
     elif splat == -1 and instance > 0:
         reason, status = StopReason.CONTACT, ParticleStatus.STOPPED
-        boundary = (evidence.contact(times[-1], points[-1]) if evidence and instance == 1
+        boundary = (evidence.contact(instance, times[-1], points[-1]) if evidence
                     else BoundaryEvent(times[-1], BoundaryKind.UNKNOWN, Attribution.UNKNOWN))
     elif splat == -3:
         reason, status = StopReason.DOMAIN_EXIT, ParticleStatus.STOPPED

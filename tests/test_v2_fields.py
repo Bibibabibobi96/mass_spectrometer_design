@@ -40,13 +40,14 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
     assert magnet.sample(p, 0).status is FieldStatus.VALID
     with pytest.raises(ValueError):
         ResponseBasis((magnet,))
-    electric = GridDomain("static", axes, xyz, placement=pose)
+    electric = GridDomain("static", axes, xyz, placement=pose, problem="plates:1")
     assert electric.sample(p, 0).electric_v_m == pytest.approx((0,.0005,.005))
     for domain, quantity, layout in ((gap, "magnetic_t", "blocks"), (electric, "fixed_v_m", "contiguous")):
         path = tmp_path / f"{quantity}.h5"
         binding = dict(frame="assembly", basis="measured:7")
         write_grid(path, domain, layout=layout, **binding)
         local = read_grid(path, quantity=quantity, region=np.s_[:2, :, :], **binding)
+        assert local.problem == domain.problem
         assert local.placement == pose and local.sample(p, 0).status == domain.sample(p, 0).status
         np.testing.assert_equal(getattr(local, quantity), getattr(domain, quantity)[:2])
         with pytest.raises(ValueError, match="域内"):
@@ -78,10 +79,10 @@ def test_static_response_fixed_once_and_domains():
     fixed = np.zeros((2, 2, 2, 3))
     fixed[..., 2] = 5000
     unit = {left: fixed/5, right: -fixed/5}
-    gap = GridDomain("gap", axes, fixed, unit)
+    gap = GridDomain("gap", axes, fixed, unit, problem="plates:1")
     mask = Body("wall", Box(.0005, .002, .001))
     guard = GridDomain("guard", (axes[0]*.6, *axes[1:]), fixed*0,
-                       {right: fixed*0, left: fixed*0}, solids=(mask,))
+                       {right: fixed*0, left: fixed*0}, solids=(mask,), problem=gap.problem)
     domain = Extent((0.,)*3, (.001,)*3)
     solved = Extent(domain.low_m, (.0006, .001, .001))
     active = Extent(domain.low_m, (.0005, .001, .001))
@@ -91,6 +92,9 @@ def test_static_response_fixed_once_and_domains():
     with pytest.raises(ValueError, match="共同问题"):
         ResponseBasis((guard, gap))
     basis = ResponseBasis((gap, guard), coverage=coverage)
+    for wrong in (None, "separate-plate:1"):
+        with pytest.raises(ValueError, match="场图自身"):
+            ResponseBasis((gap, replace(guard, problem=wrong)), coverage=coverage)
     assert coverage.source_at((.0005,)*3) == "guard"
     assert coverage == Coverage(domain, (inner, parent))
     with pytest.raises(ValueError, match="拼接"):

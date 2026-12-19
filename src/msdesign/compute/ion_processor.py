@@ -42,7 +42,7 @@ def capture_scan(source, trace, *, basis: ReplayBasis, instance, candidate_times
                  in_capture_region, position_atol_m, velocity_atol_m_s, required_prefix_keys,
                  placement: Placement, preflight: ReplayPass | None = None, time_atol_s=0.,
                  resolve_drives=None):
-    """One preflight and occupancy grid, one replay per distinct complete control."""
+    """One preflight and occupancy grid, one replay per distinct physical action."""
     windows = tuple(vector(w, 2) for w in windows_s)
     if not windows:
         return ()
@@ -65,6 +65,15 @@ def capture_scan(source, trace, *, basis: ReplayBasis, instance, candidate_times
     local = placement.local_position(grid.position_m, allow_absent=True)
     region = occupancy(grid, mask=in_capture_region(local))
     choices = [capture_control(region, window_s=w, instance=instance) for w in windows]
+    representatives = {}
+
+    def effective(control):
+        if control is None:
+            return None
+        first = representatives.setdefault(control.actions, control)
+        if first != control and resolve_drives is not None and resolve_drives((first,)) != resolve_drives((control,)):
+            raise ValueError("同一捕获动作不能因统计窗口改变生效驱动")
+        return first
 
     def measure(control, *, fresh):
         if control is None:
@@ -73,6 +82,6 @@ def capture_scan(source, trace, *, basis: ReplayBasis, instance, candidate_times
         result = replay(trace, preflight, control, basis=basis, check=check, resolve_drives=resolve_drives)
         return selected, result.observation
 
-    return tuple(CaptureReplay(source, times, windows[row.position], row.effective, region.counts,
+    return tuple(CaptureReplay(source, times, windows[row.position], row.requested, region.counts,
                                region.weights, choices[row.position][1], *row.result)
-                 for row in scan((control for control, _ in choices), measure))
+                 for row in scan((control for control, _ in choices), measure, resolve=effective))

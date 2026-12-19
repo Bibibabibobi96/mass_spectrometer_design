@@ -3,6 +3,19 @@ simion.workbench_program()
 -- settings
 local here = assert(debug.getinfo(1,'S').source:sub(2):match('^(.*[/\\])'))
 local cfg = dofile(here..'config.lua')
+if cfg.windows then
+  simion.early_access(8.2)
+  function segment.instance_adjust()
+    for i,b in ipairs(cfg.windows) do
+      if ion_px_mm>=b[1] and ion_px_mm<=b[4] and ion_py_mm>=b[2] and ion_py_mm<=b[5]
+         and ion_pz_mm>=b[3] and ion_pz_mm<=b[6] then
+        if ion_instance~=i then ion_instance=0 end
+        return
+      end
+    end
+    ion_instance=0
+  end
+end
 local out, terminal, separator, stopped, active, last_splat, last_instance
 local drive_file, drive_edges, reset_edges, previous
 local function index_at(x,t)
@@ -26,7 +39,7 @@ local function sample_table(x,y,linear)
   end
 end
 local function drive_row(kind,...)
-  if not drive_file or ion_instance ~= 1 then return end
+  if not drive_file or ion_instance == 0 then return end
   drive_file:write(string.format('["%s",%d,%.17g',kind,ion_number,ion_time_of_flight))
   for i=1,select('#',...) do drive_file:write(string.format(',%.17g',select(i,...))) end
   drive_file:write(']\n')
@@ -81,6 +94,21 @@ function segment.initialize_run()
   sim_segment_global = 1
   active, stopped, last_splat, last_instance = {}, {}, {}, {}
   previous, steps = {}, {}
+  if cfg.windows then
+    assert(#simion.wb.instances==#cfg.domains,'PA slot count changed')
+    for i,d in ipairs(cfg.domains) do
+      local inst=simion.wb.instances[i]
+      local p=inst.pa
+      assert(inst.scale==d.scale and inst.az==0 and inst.el==0 and inst.rt==0
+        and inst.ox==0 and inst.oy==0 and inst.oz==0
+        and p.nx==d.shape[1] and p.ny==d.shape[2] and p.nz==d.shape[3]
+        and p.dx_mm==d.pitch[1] and p.dy_mm==d.pitch[2] and p.dz_mm==d.pitch[3],
+        'loaded PA grid differs in slot '..i)
+      for j,x in ipairs({inst.x,inst.y,inst.z}) do
+        assert(math.abs(x-d.origin[j])<=1e-9,'loaded PA origin differs in slot '..i)
+      end
+    end
+  end
   for key, value in pairs(cfg.bounds or {}) do
     assert(math.abs(simion.wb.bounds[key]-value) <= 1e-9,
            'Workbench bound changed: '..key..'. Reopen without editing Bounds. Check Log for loaded mm.')
@@ -188,11 +216,11 @@ if cfg.regional then
   end
 elseif cfg.drive_record then
   function segment.efield_adjust()
-    if ion_instance ~= 1 then return end
-    local instance = simion.wb.instances[1]
+    if ion_instance == 0 then return end
+    local instance = simion.wb.instances[ion_instance]
     local pa,scale = instance.pa,instance.scale
     drive_row("e",ion_px_mm,ion_py_mm,ion_pz_mm,ion_volts,
-      -ion_dvoltsx_gu/(pa.dx_mm*scale),-ion_dvoltsy_gu/(pa.dy_mm*scale),-ion_dvoltsz_gu/(pa.dz_mm*scale))
+      -ion_dvoltsx_gu/(pa.dx_mm*scale),-ion_dvoltsy_gu/(pa.dy_mm*scale),-ion_dvoltsz_gu/(pa.dz_mm*scale),ion_instance)
   end
 end
 -- A global segment supplies B throughout the workbench, independently of the electric PA.

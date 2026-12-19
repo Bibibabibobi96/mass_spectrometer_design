@@ -89,6 +89,7 @@ class DriveSample(NamedTuple):
     position_m: np.ndarray
     potential_v: float
     field_v_m: np.ndarray
+    field_source: str | None
 
 
 def _clock_s(us, edges_us, edges_s):
@@ -118,15 +119,25 @@ def drive_samples(flight):
         for line in rows:
             v = json.loads(line)
             e = json.loads(next(rows, "null"))
-            if (not e or len(v) != 3+len(keys) or len(e) != 10 or v[0] != "v" or e[0] != "e"
+            if (not e or len(v) != 3+len(keys) or len(e) not in (10, 11) or v[0] != "v" or e[0] != "e"
                     or v[1:3] != e[1:3] or type(v[1]) is not int or not 1 <= v[1] <= len(flight.tracks)
                     or not np.isfinite(v[2:]+e[3:]).all()):
                 raise ValueError("电压与场回调不成对或数值无效")
+            name = None
+            if "windows" in meta:
+                regions = meta["windows"]
+                if len(e) != 11 or type(e[10]) is not int or not 1 <= e[10] <= len(regions):
+                    raise ValueError("缺少实际取场 PA 编号")
+                chosen = next((r for r in regions if all(r["active_mm"][j] <= e[j+3] <= r["active_mm"][j+3]
+                                                          for j in range(3))), None)
+                if chosen is not regions[e[10]-1]:
+                    raise ValueError("实际取场 PA 与规定窗口不一致")
+                name = chosen["source"]
             track = flight.tracks[v[1]-1]
             if track.time_s[0]*1e6 <= v[2] <= np.nextafter(track.time_s[-1]*1e6, np.inf):
                 found = True
                 yield DriveSample(int(flight.source.particle_id[v[1]-1]), _clock_s(v[2], edges_us, edges_s),
                                   MappingProxyType(dict(zip(keys, v[3:]))), immutable(np.array(e[3:6])*1e-3),
-                                  e[6], immutable(np.array(e[7:])*1e3))
+                                  e[6], immutable(np.array(e[7:10])*1e3), name)
         if not found:
             raise ValueError("轨迹时段内没有成对的驱动回调")

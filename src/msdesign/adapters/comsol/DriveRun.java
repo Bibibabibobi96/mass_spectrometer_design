@@ -318,7 +318,24 @@ public class DriveRun {
             bc.set("V0",get(tag));
         }
         c.mesh().create("mesh1");
-        c.mesh("mesh1").autoMeshSize(Integer.parseInt(p.getProperty("mesh","8")));
+        var mesh = c.mesh("mesh1");
+        if (get("mesh_expr")==null) mesh.autoMeshSize(Integer.parseInt(p.getProperty("mesh","8")));
+        else {
+            mesh.automatic(false);
+            // Converting an automatic sequence materializes its own FreeTet. It would
+            // consume every domain before the size expression gets a chance to act.
+            for (String tag: mesh.feature().tags())
+                if ("FreeTet".equals(mesh.feature(tag).getType())) mesh.feature().remove(tag);
+            mesh.create("target","SizeExpression");
+            var size = mesh.feature("target");
+            size.label("Joint volume resolution (m)");
+            size.set("evaltype","grid");
+            size.set("gridtype","cellsize");
+            size.set("cellsize",get("mesh_cell"));
+            size.set("sizeexpr",get("mesh_expr"));
+            mesh.create("volume","FreeTet");
+            checkMesh(c);
+        }
         c.mesh("mesh1").run();
         c.physics().create("cpt","ChargedParticleTracing","geom1");
         var pt = c.physics("cpt");
@@ -424,6 +441,61 @@ public class DriveRun {
         return field;
     }
 
+    private static void checkMesh(ModelNode c) {
+        var mesh = c.mesh("mesh1");
+        var s = mesh.feature("target");
+        if (!Arrays.equals(mesh.feature().tags(),new String[]{"size","target","volume"})
+                || mesh.isAutomatic() || !s.isActive() || !mesh.feature("volume").isActive()
+                || !"grid".equals(s.getString("evaltype")) || !"cellsize".equals(s.getString("gridtype"))
+                || number("mesh_cell")!=Double.parseDouble(s.getString("cellsize"))
+                || !get("mesh_expr").equals(s.getString("sizeexpr")))
+            throw new IllegalStateException("Spatial resolution differs");
+    }
+
+    // Measure actual tetrahedra, grouping by centroid. Do not equate Size with a hard error bound.
+    private static String meshEvidence(ModelNode c) {
+        var mesh = c.mesh("mesh1");
+        if (get("mesh_expr")==null) {
+            if (mesh.autoMeshSize()!=Double.parseDouble(p.getProperty("mesh","8")))
+                throw new IllegalStateException("Mesh level differs");
+            return "[]";
+        }
+        checkMesh(c);
+        double[][] boxes=Arrays.stream(get("mesh_regions").split(";")).filter(x->!x.isEmpty())
+                .map(DriveRun::numbers).toArray(double[][]::new);
+        int[] counts = new int[1+boxes.length];
+        double[] maxima = new double[counts.length];
+        double[][] v=mesh.getVertex();
+        int total=mesh.getNumElem("tet");
+        for (int first=0; first<total; first+=16384) {
+            int[][] tet=mesh.getElem("tet",first,Math.min(16384,total-first));
+            for (int i=0;i<tet[0].length;i++) {
+                double edge=0;
+                double[] center=new double[3];
+                for (int j=0;j<4;j++) {
+                    for (int a=0;a<3;a++) center[a]+=v[a][tet[j][i]]*.25;
+                    for (int k=0;k<j;k++) {
+                        double d2=0;
+                        for (int a=0;a<3;a++) {
+                            double d=v[a][tet[j][i]]-v[a][tet[k][i]];
+                            d2+=d*d;
+                        }
+                        edge=Math.max(edge,d2);
+                    }
+                }
+                for (int b=0;b<counts.length;b++) {
+                    boolean inside=true;
+                    if (b>0) for (int a=0;a<3;a++)
+                        inside &= center[a]>=boxes[b-1][a] && center[a]<=boxes[b-1][a+3];
+                    if (inside) { counts[b]++; maxima[b]=Math.max(maxima[b],edge); }
+                }
+            }
+        }
+        String[] result=new String[counts.length];
+        for (int i=0;i<counts.length;i++) result[i]="["+counts[i]+","+Math.sqrt(maxima[i])+"]";
+        return Arrays.toString(result);
+    }
+
     private static void read(Model m, int count) throws Exception {
         ModelNode c = m.component("comp1");
         for (String key : p.stringPropertyNames()) {
@@ -446,8 +518,7 @@ public class DriveRun {
         }
         int n = Integer.parseInt(p.getProperty("bodies","0"));
         int[][] faces = n>0 ? surfaces(c,n) : null;
-        if (c.mesh("mesh1").autoMeshSize() != Double.parseDouble(p.getProperty("mesh","8")))
-            throw new IllegalStateException("Mesh level differs");
+        String meshData=meshEvidence(c);
         if (n>0) walls(c,faces,false);
         for (int i=0; i<count; i++) {
             String tag = (n>0 ? "group" : "plate")+i;
@@ -550,7 +621,7 @@ public class DriveRun {
         Files.writeString(Path.of("drive.json"),"{\"time_s\":"+Arrays.toString(m.sol("sol1").getPVals())
             +",\"field_time_s\":"+Arrays.toString(m.sol("sol2").getPVals())
             +",\"field\":"+Arrays.deepToString(interp.getData())+",\"faces\":"+Arrays.deepToString(faces)
-            +",\"track\":"+result+"}");
+            +",\"mesh_edges_m\":"+meshData+",\"track\":"+result+"}");
     }
 
     public static void main(String[] args) throws Exception {

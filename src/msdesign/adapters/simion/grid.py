@@ -8,7 +8,8 @@ from operator import index
 import numpy as np
 
 from ...fields.wiring import Channel, DriveTable
-from ...geometry.electrodes import grid_members, members
+from ...geometry.electrodes import definition_signature, grid_members, members
+from ...geometry.extent import Extent
 from ...geometry.solids import bore, inside, local_xyz
 from ...invocations.operation import Operation
 from ...physics.quantities import immutable, real64, vector
@@ -31,6 +32,8 @@ class GridProjection:
     grid_counts: dict
     ideal_groups: tuple
     unsupported_groups: tuple
+    problem: str
+    local: bool
 
     def require_field_support(self):
         """Reject field or flight preparation when active electrical groups are absent."""
@@ -105,8 +108,12 @@ def _place_grid(nodes, boundary, label, origin, step):
     return int(interior.sum())
 
 
+def grid_problem(geometry, domain, *, ideal_grids):
+    return definition_signature((geometry, grid_members(ideal_grids), domain))
+
+
 def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), pitch_m=.0005, padding_m=.002,
-                 max_memory_bytes=None):
+                 max_memory_bytes=None, domain=None, window=None):
     """Report each detected bore. Only explicitly requested passages must be clear."""
     pitch_m = vector(pitch_m, 3) if np.ndim(pitch_m) else (real64(pitch_m),)*3
     padding_m = real64(padding_m)
@@ -132,9 +139,27 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
 
     boxes = [(lo, hi) for _, _, lo, hi in bodies] + [g.bounds_m for g in grids]
     low, high = np.min(boxes, axis=0)[0], np.max(boxes, axis=0)[1]
-    origin = tuple(floor((float(lo)-padding_m)/h)*h for lo,h in zip(low, pitch_m))
-    shape = tuple(ceil((float(hi)+padding_m-lo)/h)+1
-                  for hi, lo, h in zip(high, origin, pitch_m, strict=True))
+    if window is not None:
+        if (domain is None or not domain.encloses(window) or grids
+                or np.any(low <= domain.low_m) or np.any(high >= domain.high_m)):
+            raise ValueError("局部 PA 须给出完整共同边界，暂只支持实体电极")
+        origin = window.low_m
+        steps = np.subtract(window.high_m, origin)/pitch_m
+        if np.any(steps < 2) or not np.allclose(steps, np.rint(steps), atol=1e-10, rtol=0.):
+            raise ValueError("局部 PA 的边界须整格对齐")
+        shape = tuple(int(round(n))+1 for n in steps)
+    elif domain is None:
+        origin = tuple(floor((float(lo)-padding_m)/h)*h for lo,h in zip(low, pitch_m))
+        shape = tuple(ceil((float(hi)+padding_m-lo)/h)+1
+                      for hi, lo, h in zip(high, origin, pitch_m, strict=True))
+        domain = Extent(origin, np.add(origin, np.multiply(np.subtract(shape, 1), pitch_m)))
+    else:
+        origin = domain.low_m
+        steps = (np.subtract(domain.high_m, origin)/pitch_m)
+        if (not np.allclose(steps, np.rint(steps), atol=1e-10, rtol=0.)
+                or np.any(low < np.add(origin, pitch_m)) or np.any(high > np.subtract(domain.high_m, pitch_m))):
+            raise ValueError("共同边界须整格对齐并包住所有电极与至少一层外部节点")
+        shape = tuple(int(round(n))+1 for n in steps)
     count = prod(shape)
     pa_bytes = 56 + 8*count
     memory_bytes = 8*count
@@ -151,6 +176,11 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         label = groups[name, electrode.group]
         lower = np.ceil((low-origin-tol)/pitch_m).astype(int)
         upper = np.floor((high-origin+tol)/pitch_m).astype(int)
+        if window is not None:
+            lower = np.maximum(0, lower)
+            upper = np.minimum(np.subtract(shape, 1), upper)
+            if np.any(lower > upper):
+                continue
         cells = 0
         # Slice the 3-D grid to bound scratch memory for slanted solids.
         for start in range(lower[2], upper[2]+1, 16):
@@ -171,6 +201,8 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         if hole is not None:
             ends = body.placement.position([[0, 0, 0], [0, 0, hole.length_m]])
             ijk = np.rint((ends-origin)/pitch_m).astype(int)
+            if window is not None and (np.any(ijk < 0) or np.any(ijk >= shape)):
+                continue
             count = 1 + np.max(np.abs(ijk[1]-ijk[0]))
             bore_lines[key] = np.rint(np.linspace(*ijk, count)).astype(int)
     open_bores = {key: int(np.count_nonzero(nodes[tuple(line.T)] == 0))
@@ -181,6 +213,11 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
 
     grid_counts = {g.plane.key: _place_grid(nodes, g, groups[g.plane.instance, g.group], origin, pitch_m)
                    for g in grids}
+    if window is not None:
+        present = {groups[name, e.group] for name, e, *_ in bodies if (name, e.body.name) in node_counts}
+        missing = [key for key, i in groups.items() if i not in present]
+        if missing:
+            raise ValueError(f"局部 PA 缺少独立激励 {missing} 的实体参考点，须扩大求解盒或选整域求解")
     gem = _node_gem(nodes, pitch_m) + owner_map(bodies, groups, origin, grids)
     if not drives:
         gem = f"{_GEOMETRY_ONLY_PREFIX}missing drives\n{gem}"
@@ -189,7 +226,8 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         gem = f"{_GEOMETRY_ONLY_PREFIX}{missing}\n{gem}"
     return GridProjection(gem, tuple(map(float, origin)), pitch_m, immutable(nodes),
                           groups, node_counts, open_bores, drives,
-                          grid_counts, ideal_groups, unsupported)
+                          grid_counts, ideal_groups, unsupported, grid_problem(geometry, domain, ideal_grids=grids),
+                          window is not None)
 
 
 def _array_spec(projection):

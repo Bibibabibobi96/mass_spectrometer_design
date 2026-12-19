@@ -16,7 +16,7 @@ from msdesign.tracing.terminal import State, StopReason, TrackEnd
 
 
 def automatic(source, trace, *, basis, instance, placement, candidate_times_s, window_s, in_capture_region, selections,
-              position_atol_m, velocity_atol_m_s, required_prefix_keys):
+              position_atol_m, velocity_atol_m_s, required_prefix_keys, resolve_drives=None):
     """Report an explicitly selected sequence in one continuous observation."""
     path = []
     for selection in selections:
@@ -27,6 +27,7 @@ def automatic(source, trace, *, basis, instance, placement, candidate_times_s, w
     replay = capture_replay(source, trace, basis=basis, instance=instance, placement=placement,
                             candidate_times_s=candidate_times_s, window_s=window_s,
                             in_capture_region=in_capture_region, required_prefix_keys=required_prefix_keys,
+                            resolve_drives=resolve_drives,
                             position_atol_m=position_atol_m, velocity_atol_m_s=velocity_atol_m_s)
     result = {"source_count": len(source.particle_id), "trigger_s": replay.trigger_s,
               "available_s": replay.control.trigger.available_s if replay.control else None,

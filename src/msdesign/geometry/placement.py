@@ -58,6 +58,9 @@ class Placement:
         return (np.array_equal(self.rotation, other.rotation)
                 and np.array_equal(self.translation_m, other.translation_m))
 
+    def __hash__(self):
+        return hash((tuple(self.rotation.flat), tuple(self.translation_m)))
+
     def position(self, values, *, allow_absent=False):
         return xyz(values, allow_absent=allow_absent) @ self.rotation.T + self.translation_m
 

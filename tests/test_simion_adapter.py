@@ -421,6 +421,85 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
         record.write_text(invalid)
         with pytest.raises(ValueError, match="回调"):
             list(drive_samples(fake))
+    binding, header, cfg = limits.split("\n", 2)
+    meta = json.loads(header.removeprefix("-- msdesign terminal "))
+    meta["windows"] = [dict(source=name, active_mm=[-1,-1,-1,1,1,hi])
+                       for name, hi in (("fine", 2), ("whole", 4))]
+    (driven/"config.lua").write_text(binding+"\n-- msdesign terminal "+json.dumps(meta)+"\n"+cfg)
+    for slot in (1, 2):
+        record.write_text(f'["v",2,3,4,0]\n["e",2,3,0,1,2,3,0,0,0.4,{slot}]\n')
+        if slot == 1:
+            assert next(drive_samples(fake)).field_source == "fine"
+        else:
+            with pytest.raises(ValueError, match="实际取场"):
+                list(drive_samples(fake))
+
+
+def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path):
+    from msdesign.adapters.simion.grid import grid_problem, project_grid
+    from msdesign.adapters.simion.windows import native_windows, plan_windows
+    from msdesign.components.rf_multipole import CircularQuadrupole
+    from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
+    from msdesign.geometry.extent import Extent
+    from msdesign.geometry.layout import Instance, Layout
+    from msdesign.geometry.placement import Placement
+
+    q = CircularQuadrupole(.001, .0005, 0., .002)
+    pose = Placement(translation_m=(0., 0., -.001))
+    geo = Layout("test", (Instance("Q", pose, electrodes=q.electrodes),)).electrode_geometry
+    drives = q.group_drives("Q", RFDrive(1., 1e6))
+    domain = Extent((-.003,)*3, (.003,)*3)
+    problem = grid_problem(geo, domain, ideal_grids=())
+    inner = Extent((-.0005,)*3, (.0005,)*3)
+    trusted = Extent((-.001,)*3, (.001,)*3)
+    box = Extent((-.002,)*3, (.002,)*3)
+    h = (.000125, .000125, .00025)
+    accuracy = FieldAccuracy(Resolution.isotropic(.00025), (Refinement(("Q","axis"), inner, Resolution(h)),))
+    joint = plan_windows(problem, domain, accuracy, whole="outer", local={})
+    assert joint.windows[0].spacing_m == h
+    coverage = plan_windows(problem, domain, accuracy, whole="outer", local={"inner":(box, trusted, inner)})
+    options = dict(ideal_grids=(), drives=drives, domain=domain, pitch_m=h)
+    with pytest.raises(ValueError, match="实体参考点"):
+        project_grid(geo, window=inner, **options)
+    local = project_grid(geo, window=box, **options)
+    assert local.problem == problem and local.nodes.shape == (33, 33, 17)
+    with pytest.raises(ValueError, match="父响应"):
+        simion.basis_request(Inputs(), local, drives.voltages_v(0.), 1e-7, executable=sys.executable, namespace="test")
+    arrays = {w.source: tmp_path/(w.source+".pa0") for w in coverage.windows}
+    for w in coverage.windows:
+        pa = arrays[w.source]
+        meta = dict(origin_m=w.computed.low_m, problem=problem, groups=sorted(drives.groups),
+                    owners=[[i, "Q", str(i), "electrode", [0.]*3, [.001]*3] for i in (1, 2)])
+        if w.source == "inner":
+            meta["parent"] = str(arrays["outer"])
+        shape = np.rint(np.subtract(w.computed.high_m, w.computed.low_m)/w.spacing_m).astype(int)+1
+        meta.update(shape=shape.tolist(), pitch_m=w.spacing_m)
+        pa.with_suffix(".json").write_text(json.dumps(meta))
+        pa.write_bytes(struct.pack("<iidiiiiddd", -2, 1, 1e5, *shape, 1600, *np.multiply(w.spacing_m, 1e3)))
+        for ext in (".pa#", ".pa1", ".pa2"):
+            pa.with_suffix(ext).write_bytes(b"fixture")
+    assert [r["source"] for r in native_windows(coverage, arrays, accuracy)] == ["inner", "outer"]
+    seed = tmp_path/"pair.iob"
+    seed.write_bytes(b"fixture")
+    args = dict(executable=sys.executable, namespace="test", drives=drives, source=source(),
+                seed_iob=seed, max_step_s=1e-8, duration_s=8e-6)
+    with pytest.raises(ValueError, match="共同覆盖"):
+        simion.flight_request(Inputs(), carrier_pa=arrays["inner"], **args)
+    op = simion.flight_request(Inputs(), coverage=coverage, accuracy=accuracy, arrays=arrays, **args)
+    work = tmp_path/"work"
+    work.mkdir()
+    op.prepare(work)
+    assert (work/"window2.pa0").read_bytes() == arrays["outer"].read_bytes()
+    header = (work/"config.lua").read_text().splitlines()[1]
+    evidence = json.loads(header.removeprefix("-- msdesign terminal "))
+    assert evidence["problem"] == problem and [w["source"] for w in evidence["windows"]] == ["inner","outer"]
+    arrays["outer"].with_suffix(".pa3").write_bytes(b"extra")
+    with pytest.raises(ValueError, match="已变更"):
+        op.check_inputs()
+    path = arrays["inner"].with_suffix(".json")
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), parent=str(tmp_path/"other.pa0"))))
+    with pytest.raises(ValueError, match="父响应"):
+        native_windows(coverage, arrays, accuracy)
 
 
 def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_path):

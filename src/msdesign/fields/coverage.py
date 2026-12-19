@@ -59,7 +59,8 @@ class Coverage:
         return next((w.source for w in self.windows if w.active.contains(point_m)), None)
 
     def require(self, accuracy):
-        base, local = accuracy.volume_limits(self.domain)
+        base, local = accuracy.cartesian_limits(self.domain)
         for extent, step in ((self.domain, base), *local):
-            if not extent.covered_by(w.active for w in self.windows if max(w.spacing_m) <= step):
+            if not extent.covered_by(w.active for w in self.windows
+                                     if all(x <= y for x, y in zip(w.spacing_m, step))):
                 raise ValueError(f"局部或整体空间分辨率未满足 {step} m")

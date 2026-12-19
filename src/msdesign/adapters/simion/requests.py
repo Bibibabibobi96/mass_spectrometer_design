@@ -23,8 +23,10 @@ from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy, file_stamp
 from .evidence import observe, pa_files
 from .geometry import StlProjection, numbered_voltages
+from .grid import GridProjection
 from .gas import HS1
 from .regional import region_paths, stage_regions
+from .windows import install, native_windows
 from .voltages import VoltageSettings, voltage_settings
 from .inputs import (_BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
                      _wire, _write, birth_binding, pa_header)
@@ -119,9 +121,11 @@ def _digest(values):
 
 
 def preparation_key(executable, gem_text, voltages, convergence, *, identify):
+    problem = ((gem_text.problem, gem_text.origin_m, gem_text.local)
+               if type(gem_text) is GridProjection else None)
     gem_text, keys, voltages, convergence = _basis_inputs(gem_text, voltages, convergence)
     binary = _absolute(executable)
-    return _digest((str(binary), identify(binary), gem_text, keys, voltages, convergence,
+    return _digest((str(binary), identify(binary), gem_text, problem, keys, voltages, convergence,
                     files(__package__).joinpath("prepare.lua").read_text(encoding="ascii")))
 
 
@@ -244,9 +248,10 @@ def _probes(points):
     return xyz
 
 
-def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7):
+def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7, parent=None):
     """准备一次独立原生 Refine。生成编号阵列、可调 PA0 和原生单位响应。"""
     work = _absolute(work)
+    grid = gem_text if type(gem_text) is GridProjection else None
     gem_text, keys, electrode_voltages, convergence = _basis_inputs(gem_text, electrode_voltages, convergence)
     cfg = dict(gem=(work / "geometry.gem").as_posix(), raw=(work / "field.pa#").as_posix(),
                out=(work / "field.pa0").as_posix(), voltages=electrode_voltages,
@@ -256,14 +261,23 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
     tail = gem_text.rstrip().rsplit("\n", 1)[-1]
     metadata = dict(groups=keys,
                     owners=json.loads(tail[len(marker):]) if tail.startswith(marker) else [])
+    if grid is not None:
+        metadata.update(problem=grid.problem, origin_m=grid.origin_m, pitch_m=grid.pitch_m,
+                        shape=grid.nodes.shape)
+        if grid.local != (parent is not None):
+            raise ValueError("局部求解须绑定对应的父响应")
+        if parent:
+            cfg["parent"] = parent
+            metadata["parent"] = parent["path"]
     _write(work/"field.json", json.dumps(metadata, allow_nan=False))
     _write(work / "prepare_config.lua", "return " + _wire(cfg) + "\n")
     _resource(work, "prepare.lua")
     return _command(executable, work, "prepare.lua", "prepare_config.lua")
 
 
-def _electrodes(carrier, family):
-    meta = json.loads(carrier.with_suffix(".json").read_text(encoding="ascii"))
+def _electrodes(carrier, family, meta=None):
+    if meta is None:
+        meta = json.loads(carrier.with_suffix(".json").read_text(encoding="ascii"))
     groups = {channel_key(tuple(key)): i for i, key in enumerate(meta["groups"], 1)}
     if (not groups or len(groups) != len(meta["groups"])
             or set(family) != {carrier.with_suffix(f".pa{i}") for i in range(len(groups)+1)}):
@@ -272,7 +286,7 @@ def _electrodes(carrier, family):
 
 
 def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa, source, duration_s,
-                   _mapping=None, _module=None, magnetic_field=None,
+                   _mapping=None, _module=None, magnetic_field=None, windows=(),
                    dependencies=None,
                    voltages_v=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
                    max_step_s, probes_m=(), regional=False, regions=(), quality=8,
@@ -312,6 +326,8 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     family = _family(carrier)
     if adjustable:
         meta, groups = _mapping or _electrodes(carrier, family)
+        if "parent" in meta and not windows:
+            raise ValueError("局部 PA 必须在已核对的共同覆盖内使用")
         if voltages_v is not None:
             domain["voltages"] = numbered_voltages(groups, voltages_v)
         if program is not None:
@@ -321,7 +337,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
             if program.program:
                 evidence.update(drive_groups=meta["groups"], inputs=sorted(program.inputs.items()),
                                 breaks_s=program.breaks_s)
-        if meta["owners"] and not regional:
+        if meta["owners"] and not regional and not windows:
             labels = carrier.with_suffix(".pa#")
             evidence.update(owners=meta["owners"], labels=labels.as_posix(), stamp=file_stamp(labels))
     sidecar = carrier.with_suffix(".pa-surf")
@@ -359,6 +375,11 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         values["max_steps_per_particle"] = max_steps_per_particle
     domain["pa"] = working_pa.name
     evidence["arrays"] = [working_pa.with_suffix(p.suffix).name for p in family]
+    if windows:
+        install(work, windows, cfg, evidence, inputs, dependencies)
+        local_seed = work/"structure.iob"
+        inputs.stage_copy(seed, local_seed, expected=dependencies[str(seed)])
+        seed = local_seed
     dynamic = program.program if program is not None else ""
     program = files(__package__).joinpath("flight.lua").read_text(encoding="ascii")
     program = program.replace("-- voltage program", dynamic)
@@ -381,7 +402,7 @@ def export_workbench(work, target):
     binding, header, cfg = (work/"config.lua").read_text(encoding="ascii").split("\n", 2)
     meta = json.loads(header.removeprefix("-- msdesign terminal "))
     arrays = meta["arrays"]
-    if not arrays or sorted(arrays) != sorted(p.name for p in work.glob("carrier.pa*")):
+    if not arrays or sorted(arrays) != sorted(p.name for pat in ("carrier.pa*", "window*.pa*") for p in work.glob(pat)):
         raise ValueError("工作台依赖的 PA 文件组不完整或有歧义")
     names = ["run.fly2", "run.lua", "fly_completed", *arrays]
     if "hs1" in meta:
@@ -408,10 +429,29 @@ def export_workbench(work, target):
     return desktop_copy(work/"run.iob", target/"run.iob")
 
 
-def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable, namespace, executable_identity=None):
+def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable, namespace, executable_identity=None,
+                  parent_pa=None):
     executable = _absolute(executable)
     bound = BoundFiles(inputs.identify)
     bound.watch(files(__package__).joinpath("prepare.lua"))
+    parent = None
+    if (type(gem) is GridProjection and gem.local) != (parent_pa is not None):
+        raise ValueError("局部求解须绑定对应的父响应")
+    if parent_pa is not None:
+        path = _absolute(parent_pa)
+        family = _family(path)
+        dependencies = [bound.identify(p) for p in (path.with_suffix(".json"), *family)]
+        meta, groups = _electrodes(path, family)
+        if (meta.get("problem") != gem.problem or groups != gem.groups or "parent" in meta
+                or np.any(np.asarray(gem.pitch_m) > meta["pitch_m"])
+                or bound.watch(path.with_suffix(".pa-surf")) is not None):
+            raise ValueError("父响应与局部几何、激励或尺度不匹配")
+        offset = np.subtract(gem.origin_m, meta["origin_m"])
+        end = offset + np.multiply(np.subtract(gem.nodes.shape, 1), gem.pitch_m)
+        span = np.multiply(np.subtract(meta["shape"], 1), meta["pitch_m"])
+        if np.any(offset < 0) or np.any(end > span+8*np.spacing(span)):
+            raise ValueError("局部求解超出父响应")
+        parent = dict(path=path.as_posix(), offset_mm=offset*1e3)
     if executable_identity is not None and bound.identify(executable) != executable_identity:
         raise ValueError("求场程序已变更")
     if isinstance(gem, StlProjection):
@@ -423,8 +463,11 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
 
     def materialize(work):
         bound.check()
-        return prepare_command(executable, work, gem, electrode_voltages=voltages, convergence=convergence)
+        return prepare_command(executable, work, gem, electrode_voltages=voltages, convergence=convergence,
+                               parent=parent)
     key = preparation_key(executable, gem, voltages, convergence, identify=bound.identify)
+    if parent:
+        key = _digest((key, parent, dependencies))
     text = gem[0] if isinstance(gem, tuple) else gem.gem
     dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
     size = (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)
@@ -436,9 +479,26 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
 
 
 def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None, magnetic_field=None,
-                   executable_identity=None, program_ids=None, drives=None, drive_record=False, _fixed=None, **options):
+                   executable_identity=None, program_ids=None, drives=None, drive_record=False, _fixed=None,
+                   coverage=None, arrays=None, accuracy=None, **options):
     """Freeze mutable wire values once for both the key and the command."""
     _validate_modes(options.get("voltages_v"), options.get("rf"), options.get("regional", False), drives is not None)
+    _check_release(source)
+    if _fixed is not None:
+        _fixed.check()
+    bound = BoundFiles(_fixed.identify if _fixed is not None else inputs.identify)
+    if "windows" in options:
+        raise ValueError("须从共同覆盖生成 PA 窗口")
+    if any(v is not None for v in (coverage, arrays, accuracy)):
+        if (any(v is None for v in (coverage, arrays, accuracy, drives))
+                or {"origin_m", "carrier_pa", "scale"} & options.keys() or regions):
+            raise ValueError("须绑定共同覆盖、精度、各 PA 与统一驱动，位姿从实际网格取得")
+        rows = native_windows(coverage, arrays, accuracy, watch=bound.watch)
+        options.update(windows=rows, carrier_pa=rows[0]["path"], origin_m=coverage.windows[0].computed.low_m)
+        if "workbench_m" not in options:
+            options["workbench_m"] = coverage.domain.low_m, coverage.domain.high_m
+        elif not np.array_equal(options["workbench_m"], (coverage.domain.low_m, coverage.domain.high_m)):
+            raise ValueError("多 PA 工作台须对应完整取场域")
     if boolean(drive_record) and drives is None:
         raise ValueError("电压读回需要具名动态驱动")
     if {"program", "_mapping", "_module"} & options.keys():
@@ -447,7 +507,6 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     regions, options = deepcopy((regions, options))
     if magnetic_field is not None:
         options["magnetic_field"] = magnetic_field
-    _check_release(source)
     for path in ("seed_iob", "carrier_pa"):
         options[path] = _absolute(options[path])
     if bool(regions) != options.get("regional", False):
@@ -458,13 +517,19 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     _probes(options.get("probes_m", ()))
     _flight_limits(source, options.get("workbench_m"), options.get("max_steps_per_particle"))
     carrier = Path(options["carrier_pa"])
-    if _fixed is not None:
-        _fixed.check()
-    bound = BoundFiles(_fixed.identify if _fixed is not None else inputs.identify)
     binary = bound.identify(executable)
     family = _family(carrier)
     current = native_inputs(options["seed_iob"], carrier, regions=regions,
                             identify=bound.identify, watch=bound.watch)
+    extra = {}
+    for i, row in enumerate(options.get("windows", ()), 1):
+        path = row["path"]
+        row["files"] = _family(path)
+        if i > 1:
+            current.update(native_inputs(options["seed_iob"], path, identify=bound.identify, watch=bound.watch))
+            extra.update({f"window{i}"+p.suffix: p for p in row["files"]})
+        if path.with_suffix(".pa-surf").exists():
+            raise ValueError("多 PA 尚未核验分数表面")
     regional = options.get("regional", False)
     scripts = programs(regional, watch=bound.watch)
     hs1 = options.get("hs1")
@@ -475,7 +540,15 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
             or executable_identity is not None and executable_identity != binary
             or program_ids is not None and program_ids != scripts):
         raise ValueError("指定的求场文件、工作台或程序已变更")
-    mapping = _electrodes(carrier, family) if carrier.suffix == ".pa0" else None
+    windows = options.get("windows", ())
+    mapping = None
+    if carrier.suffix == ".pa0":
+        mapping = _electrodes(carrier, family, windows[0]["meta"] if windows else None)
+    if mapping and "parent" in mapping[0] and not windows:
+        raise ValueError("局部 PA 必须在已核对的共同覆盖内使用")
+    for row in windows[1:]:
+        if _electrodes(row["path"], row["files"], row["meta"])[1] != mapping[1]:
+            raise ValueError("响应文件组不一致")
     if options.get("voltages_v") is not None:
         if not mapping:
             raise ValueError("稳态调压须映射到原生 PA0 电极")
@@ -497,15 +570,17 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
 
     def check_inputs():
         bound.check()
-        if _family(carrier) != family:
+        if _family(carrier) != family or any(_family(r["path"]) != r["files"] for r in windows[1:]):
             raise ValueError("原生调压响应文件组已变更")
 
     sidecar = carrier.with_suffix(".pa-surf")
     parts = family + ((sidecar,) if sidecar.exists() else ())
     copied = tuple("carrier"+p.suffix for p in parts)
-    copies = sum(bound.watch(p)[2] for p in parts)
+    copied += tuple(extra)
+    copies = sum(bound.watch(p)[2] for p in (*parts, *extra.values()))
     copies += sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
-    samples = len(source.particle_id) * (2 + ceil(options["duration_s"]/options["max_step_s"]))
+    steps = options.get("max_steps_per_particle") or ceil(options["duration_s"]/options["max_step_s"])
+    samples = len(source.particle_id) * (2 + steps)
     peak = copies + 256*(samples + len(options.get("probes_m", ())))
 
     if options.get("hs1") is not None:

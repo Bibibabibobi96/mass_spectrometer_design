@@ -47,14 +47,17 @@ def refine_flights(source, initial, *, prepare, propose, compare, max_rounds, de
         current = run(())
         if current.ends is None:
             raise ValueError("完整追踪缺少终态")
-        fixed = current if previous is not None and not previous.controls else None
+        fixed = None
         for decide in decisions:
             control = decide(current)
             if control is None:
                 return RefinementResult(spec, current, index, "no_trigger")
             current = replay(trace, current, control, basis=basis, check=check, resolve_drives=resolve_drives)
-            if previous is not None and current.controls == previous.controls:
-                fixed = current
+        if previous is not None and (current.controls == previous.controls or
+                                     current.drives is not None and current.drives == previous.drives):
+            # Re-observed times can differ even when hardware quantization gives the
+            # very same waveform. Keep the actual evidence of the pass we reused.
+            fixed = current
         next_spec, covered = propose(current)
         covered = boolean(covered)
         reason = "unverified"
@@ -77,6 +80,11 @@ def refine_flights(source, initial, *, prepare, propose, compare, max_rounds, de
             return RefinementResult(spec, current, index, reason if covered else "uncovered")
         if type(next_spec) is not FieldAccuracy:
             raise ValueError("须明确下一轮的完整精度要求")
+        if (next_spec.overall.quantity != initial.overall.quantity
+                or next_spec.overall.axes != initial.overall.axes
+                or any(x > y for x, y in zip(next_spec.overall.spacing_m, initial.overall.spacing_m))
+                or not set(initial.refinements).issubset(next_spec.refinements)):
+            raise ValueError("轨迹加密不能替换初始几何依据或放宽整体要求")
         if next_spec in seen:
             return RefinementResult(spec, current, index, "cycle")
         previous, spec = current, next_spec

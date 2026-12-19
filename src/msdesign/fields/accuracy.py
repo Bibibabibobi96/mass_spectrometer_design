@@ -68,16 +68,33 @@ class FieldAccuracy:
             grouped[key] = target
         return tuple(grouped[key] for key in sorted(grouped))
 
-    def volume_limits(self, domain: Extent):
-        """Conservative isotropic realization for volume meshes. Keep the original requests."""
+    def including(self, owner, bounds_m, target):
+        """Add measured spatial support without discarding earlier geometry requirements."""
+        additions = (Refinement(owner, Extent(*box), target) for box in bounds_m)
+        return replace(self, refinements=tuple(dict.fromkeys((*self.refinements, *additions))))
+
+    def cartesian_limits(self, domain: Extent):
+        """Honor signed axis permutations, conservatively isotropize oblique directions."""
         if self.overall.quantity != "volume" or any(r.target.quantity != "volume" for r in self.refinements):
             raise ValueError("体网格不能替代表面离散或求值要求")
-        base = min(self.overall.spacing_m)
+
+        def pitch(target):
+            axes = np.abs(target.axes.rotation)
+            if np.all((axes == 0) | (axes == 1)):
+                return tuple(axes @ target.spacing_m)
+            return (min(target.spacing_m),)*3
+
+        base = pitch(self.overall)
         limits = {}
         for item in self.refinements:
             if not domain.encloses(item.region):
                 raise ValueError(f"{item.owner} 的要求超出求场范围")
-            h = min(item.target.spacing_m)
-            if h < limits.get(item.region, base):
+            h = tuple(np.minimum(pitch(item.target), limits.get(item.region, base)))
+            if h != base:
                 limits[item.region] = h
         return base, tuple(sorted(limits.items()))
+
+    def volume_limits(self, domain: Extent):
+        """Conservative isotropic realization for volume meshes. Keep the original requests."""
+        base, local = self.cartesian_limits(domain)
+        return min(base), tuple((box, min(h)) for box, h in local if min(h) < min(base))

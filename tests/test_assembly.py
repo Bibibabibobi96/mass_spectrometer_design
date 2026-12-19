@@ -61,6 +61,7 @@ def test_joint_windows_coplanar_overlap_and_anisotropy():
     spec = FieldAccuracy(Resolution.isotropic(.1), (req,))
     assert spec.at((0.,)*3) == (Resolution((.05, .1, .1)),)
     c.require(spec)
+    Coverage(domain, (a, replace(cross, spacing_m=(.05, .1, .1)))).require(spec)
     with pytest.raises(ValueError, match="分辨率"):
         coverage.require(spec)
     other = replace(req, target=Resolution.isotropic(.04, quantity="surface"))
@@ -127,7 +128,11 @@ def test_continuous_replay_through_reversed_instances_and_refinement():
                               acceleration_bound_m_s2=1e6, margin_m=.00005, max_cells=128)
         assert support.population.weight == 4 and support.cells >= 24
         assert any(Extent(*bounds).contains((0., 0., 0.)) for bounds in support.bounds_m)
-        return FieldAccuracy(Resolution.isotropic(.001)), True
+        spec = FieldAccuracy(Resolution.isotropic(.001))
+        args = ("pair", "return"), support.bounds_m, Resolution.isotropic(.0005)
+        refined = spec.including(*args)
+        assert refined == refined.including(*args)
+        return refined, True
 
     def compare(previous, fixed, new):
         assert previous.controls == fixed.controls != new.controls
@@ -140,6 +145,21 @@ def test_continuous_replay_through_reversed_instances_and_refinement():
     result = refine_flights(source, initial, max_rounds=2, **args)
     assert result.reason == "cycle"
     assert calls == [(.002, None), (.002, 2e-6), (.001, None), (.001, 2.5e-6), (.001, 2e-6)]
+    # Different observations can still quantize to the same hardware waveform.
+    def rounded(first):
+        chosen = decide(first)
+        available = 4e-6 if first.basis.field_coverage == "0.001" else 3e-6
+        return replace(chosen, trigger=replace(chosen.trigger, available_s=available),
+                       actions=(Action(key, 2e-6, 2e-6),))
+
+    def unchanged(old, fixed, new):
+        assert old.controls != new.controls and old.drives == new.drives and fixed is new
+        return "stable"
+
+    calls.clear()
+    shared = args | dict(decisions=(rounded,), compare=unchanged)
+    assert refine_flights(source, initial, max_rounds=2, **shared).reason == "converged"
+    assert calls == [(.002, None), (.002, 2e-6), (.001, None), (.001, 2e-6)]
     obs = result.flight.observation
     assert passage(obs, plane=("C", "gate"), direction=1, crossing=1) is None
     for plane in planes:
@@ -147,6 +167,9 @@ def test_continuous_replay_through_reversed_instances_and_refinement():
         assert report.passed.weight == 3 and report.pending.weight == 1
         assert passage(obs, plane=plane.key, direction=1, crossing=2).totals().pending.count == 2
     assert refine_flights(source, initial, max_rounds=1, **args).reason == "budget"
+    with pytest.raises(ValueError, match="放宽"):
+        refine_flights(source, initial, max_rounds=2, **(args | dict(
+            propose=lambda f: (FieldAccuracy(Resolution.isotropic(.01)), False))))
     steady = args | dict(decisions=(), compare=lambda a, b, c: "stable")
     assert refine_flights(source, initial, max_rounds=2, **steady).reason == "converged"
     assert refine_flights(source, initial, max_rounds=2, **(steady | dict(
