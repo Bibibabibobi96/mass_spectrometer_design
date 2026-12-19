@@ -64,7 +64,8 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     from research.comsol_particles.compare import extract_candidate
 
     class Run(BatchRun):
-        def submit(self, op):
+        def submit(self, op, *, fresh=False, candidate=None, upstream=None):
+            assert not fresh and candidate is upstream is None
             if op.kind == "compile":
                 return tmp_path
             assert op.kind == "read" and op.peak_bytes >= solved.stat().st_size + 2534168224
@@ -295,7 +296,8 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     from research.comsol_particles import run_geometry as study
 
     class Run(BatchRun):
-        def submit(self, op):
+        def submit(self, op, *, fresh=False, candidate=None, upstream=None):
+            assert not fresh and candidate is upstream is None
             if op.kind == "compile":
                 return bytecode.parent
             assert op.kind == "prepare"
@@ -382,7 +384,8 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
 
     class Run(BatchRun):
 
-        def submit(self, op):
+        def submit(self, op, *, fresh=False, candidate=None, upstream=None):
+            assert not fresh and candidate is upstream is None
             if op.kind == "compile":
                 return bytecode.parent
             work = tmp_path / str(len(calls))

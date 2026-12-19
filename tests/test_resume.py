@@ -235,6 +235,24 @@ def test_read_scope_rejects_other_actions_before_reservation_and_expires_on_fail
             failed.send(_op(kind))
 
 
+def test_scoped_replicate_reuses_compiler_but_binds_only_the_solve(tmp_path):
+    from msdesign.store.index import Candidate
+    from msdesign.store.workpoints import candidate_attempts
+
+    run = Run(tmp_path, limits={"fly": 0, "solve": 2})
+    for i in range(3):
+        scope = run.scope("solve", compile_first=True, candidate=Candidate("plate", 80, i),
+                          upstream="plates", fresh=i == 2)
+        compiled = scope.send(_op("compile"))
+        if i == 0:
+            original = compiled
+        assert compiled == original
+        scope.send(_op("solve"))
+    a, same, check = candidate_attempts(tmp_path, "plate", evaluation="speed")
+    assert a.attempt == same.attempt != check.attempt and same.reused and not check.reused
+    assert all(r.kind == "solve" and r.upstream == "plates" for r in (a, same, check))
+
+
 def test_candidate_binds_exact_request_and_independent_scan_parameters(tmp_path):
     from msdesign.store.index import Candidate
     from msdesign.store.workpoints import candidate_attempts, record_analysis
@@ -398,13 +416,15 @@ def test_no_implicit_new_budget(tmp_path):
 
 
 def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypatch):
-    from msdesign.store.assets import bind_inputs, fingerprint
+    from msdesign.store.assets import bind_inputs, bind_published, fingerprint, verify_copy
     root = tmp_path/"run"
     a, b = tmp_path/"a", tmp_path/"b"
     a.write_bytes(b"one")
     b.write_bytes(b"two")
     expected = {p: fingerprint(p) for p in (a, b)}
     run = Run(root)
+    producer = Run(tmp_path/"earlier")
+    work = producer.submit(_op("prepare"))
     with pytest.raises(ValueError):
         bind_inputs(run.root, {a: expected[a], b: "wrong"})
     with read_index(root) as db:
@@ -417,6 +437,23 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     monkeypatch.setattr("msdesign.store.assets.sha256", lambda: pytest.fail("unnecessary copy hash"))
     new.inputs.stage_copy(a, tmp_path/"copy", expected=expected[a])
     assert (tmp_path/"copy").read_bytes() == a.read_bytes()
+    for kind in (None, "solve"):
+        with pytest.raises(ValueError, match="前置"):
+            bind_published(root, producer.root, work.name, kind=kind)
+    original = bind_published(root, producer.root, work.name, kind="prepare")/"signal.dat"
+    assert bind_published(root, producer.root, work.name, kind="prepare") == work
+    receipt = new.inputs.identify(original)
+
+    def stage(work):
+        new.inputs.stage_copy(original, work/"input.dat", expected=receipt)
+        return _op().prepare(work)
+
+    read = replace(_op(), prepare=stage, collect=lambda _: Files(("signal.dat",), ("input.dat",)))
+    copied = new.submit(read)/"input.dat"
+    assert verify_copy(original, copied, receipt, producer="prepare", consumer="read") == receipt
+    copied.write_bytes(b"edited")
+    with pytest.raises(ValueError, match="副本"):
+        verify_copy(original, copied, receipt, producer="prepare", consumer="read")
     # Another process must not import scientific readers or hash the confirmed input.
     import subprocess
     subprocess.run([sys.executable, "-B", "-c", """
@@ -424,14 +461,18 @@ import sys
 from unittest.mock import patch
 from msdesign.execution import Run
 from msdesign.store.assets import bind_inputs
-root, path, digest = sys.argv[1:]
+root, path, digest, original, receipt = sys.argv[1:]
 with patch("msdesign.store.assets.fingerprint", side_effect=AssertionError):
     run = Run(root)
     bind_inputs(run.root, {path: digest})
     assert run.inputs.identify(path) == digest
+    assert run.inputs.identify(original) == receipt
 assert not any(n.startswith(("msdesign.store.codecs", "msdesign.tracing", "msdesign.adapters",
                              "msdesign.components", "msdesign.compute", "pyarrow")) for n in sys.modules)
-""", str(root), str(a), expected[a]], cwd=tmp_path, check=True)
+""", str(root), str(a), expected[a], str(original), receipt], cwd=tmp_path, check=True)
+    original.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="冻结输入"):
+        new.inputs.identify(original)
     b.write_bytes(b"replaced")
     with pytest.raises(ValueError, match="冻结输入"):
         new.inputs.identify(b)

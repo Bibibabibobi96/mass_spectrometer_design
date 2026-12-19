@@ -95,9 +95,10 @@ class Run:
             if volume["shortfall"]:
                 raise OSError(f"可用空间不足 {volume}")
 
-    def scope(self, kind: str, *, compile_first=False) -> Submission:
+    def scope(self, kind: str, *, compile_first=False, candidate=None, upstream=None, fresh=False) -> Submission:
         """Delegate only the named sequence. Consume each permission before attempting it."""
-        if kind not in KINDS or type(compile_first) is not bool or kind == "compile" and compile_first:
+        if (kind not in KINDS or type(compile_first) is not bool or type(fresh) is not bool
+                or kind == "compile" and compile_first):
             raise ValueError("需要明确的操作范围")
         expected = "compile" if compile_first else kind
 
@@ -106,9 +107,10 @@ class Run:
             if type(op) is not Operation or op.kind != expected:
                 raise PermissionError("请求超出授权动作或已提交")
             expected = None
-            work = self.submit(op)
-            if compile_first and op.kind == "compile":
-                expected = kind
+            if op.kind == kind:
+                return self.submit(op, candidate=candidate, upstream=upstream, fresh=fresh)
+            work = self.submit(op)  # Only the prerequisite compile can reach here.
+            expected = kind
             return work
 
         return Submission(kind, self.inputs, send)

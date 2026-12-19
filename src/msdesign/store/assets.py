@@ -51,11 +51,19 @@ def bind_inputs(root, expected):
             else:
                 pending[path] = digest.lower(), stamp
     if pending:
-        with transaction(root) as db:
-            for path, (digest, stamp) in pending.items():
-                if identity(path) != stamp:
-                    raise ValueError(f"交接期间原件已变更 {path}")
-                db.execute("INSERT INTO frozen_inputs VALUES(?,?,?)", (str(path), digest, json.dumps(stamp)))
+        _register(root, pending)
+
+
+def _register(root, pending):
+    with transaction(root) as db:
+        for path, (reference, stamp) in pending.items():
+            if identity(path) != stamp:
+                raise ValueError(f"交接期间原件已变更 {path}")
+            row = db.execute("SELECT digest,stamp FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
+            if row is None:
+                db.execute("INSERT INTO frozen_inputs VALUES(?,?,?)", (str(path), reference, json.dumps(stamp)))
+            elif row["digest"] != reference or json.loads(row["stamp"]) != stamp:
+                raise ValueError(f"冻结输入已变更 {path}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,12 +120,13 @@ class Inputs:
 def verify_copy(source, copy, receipt, *, producer, consumer):
     """Verify two exact generations or independently check an external digest."""
     if receipt and receipt.startswith("managed:"):
-        root = source.parent.parent
-        if copy.parent.parent != root:
-            raise ValueError("受管原件与副本须属于同一批次")
-        asset(root, source.parent.name, kind=producer)
-        asset(root, copy.parent.name, kind=consumer)
-        expected = Inputs(root).identify(source)
+        root = copy.parent.parent
+        asset(source.parent.parent, source.parent.name, kind=producer)
+        _, row = _published(root, copy.parent.name, consumer)
+        stamp = json.loads(row["copies"] or "{}").get(copy.name) if "copies" in row.keys() else None
+        if not stamp or copy.exists() and identity(copy) != stamp:
+            raise ValueError(f"副本未登记或已改变 {copy}")
+        expected = Inputs(root)._bound(source)
     else:
         expected = fingerprint(source)
         if receipt is None:
@@ -157,6 +166,11 @@ def asset(root, ident, *, kind=None):
 
 def published_asset(root, ident, *, kind=None):
     """Verify one exact attempt and return its path and recorded reconciliation evidence."""
+    path, row = _published(root, ident, kind)
+    return path, row["evidence"]
+
+
+def _published(root, ident, kind):
     row = attempt(root, ident)
     if row["status"] != "published":
         raise FileNotFoundError(ident)
@@ -164,7 +178,18 @@ def published_asset(root, ident, *, kind=None):
         raise ValueError("实际动作与所需前置不符")
     path = root / ident
     _verify(path, row["products"] if "products" in row.keys() else None)
-    return path, row["evidence"]
+    return path, row
+
+
+def bind_published(root, source_root, ident, *, kind):
+    """Use a published generation from another batch. Never inherit its scratch copies or grant."""
+    if not kind:
+        raise ValueError("跨批复用须指定前置动作")
+    path, row = _published(Path(source_root).resolve(), ident, kind)
+    if path.parent != Path(root).resolve():
+        _register(root, {path/name: ("managed:" + (path/name).as_uri(), stamp)
+                         for name, stamp in json.loads(row["products"]).items()})
+    return path
 
 
 def reconciled_inputs(evidence):
