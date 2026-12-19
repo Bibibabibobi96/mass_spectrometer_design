@@ -1,10 +1,19 @@
 """Independent design evaluations and evidence-based comparisons."""
 
+from functools import partial
+
 import numpy as np
 import pytest
 
+from msdesign.analysis.search import bisect, bounded_correction, local_search
+from msdesign.analysis.selection import Assessment, meets_limit, select
+from msdesign.analysis.sensitivity import central_slopes
+from msdesign.analysis.uncertainty import repeatability, scenarios
 from msdesign.components.rf_multipole import CircularQuadrupole
+from msdesign.compute.iteration import iterate
 from msdesign.compute.scan import combinations, levels, scan, stratified
+from msdesign.fields.drive import StaticDrive
+from msdesign.fields.wiring import DriveTable
 
 
 def test_scan_positions_and_independent_geometry():
@@ -41,9 +50,110 @@ def test_scan_positions_and_independent_geometry():
     assert len(calls) == 10
 
 
+def test_same_channel_name_on_two_instances_and_streaming_batches():
+    a, b = ("first", "exit"), ("last", "exit")
+    base = DriveTable({a: StaticDrive(0), b: StaticDrive(0)})
+    requests = ((a, 4.), (b, 4.), (a, 4.))
+
+    def measure(case, *, fresh):
+        key, value = case
+        drives = base.updated({key: StaticDrive(value)})
+        return tuple(drives.voltages_v(0.).items())
+
+    whole = list(scan(requests, measure))
+    split = [*scan(requests[:1], measure), *scan(requests[1:], measure, start=1)]
+    assert [r[:4] for r in whole] == [r[:4] for r in split]
+    assert [dict(r.result) for r in whole] == [{a: 4, b: 0}, {a: 0, b: 4}, {a: 4, b: 0}]
+    assert base.voltages_v(0.) == {a: 0, b: 0}
+
+
 def test_strata_are_paired_and_reproducible():
     def sample():
         return np.array(list(stratified([(1, 2), (1, 2)], 8, seed=524)))
     np.testing.assert_array_equal(sample(), sample())
     np.testing.assert_array_equal(np.sort(((sample()-1)*8).astype(int), axis=0),
                                   np.repeat(np.arange(8)[:, None], 2, axis=1))
+
+
+def test_qualification_precedes_comparison_and_keeps_incomplete_candidates():
+    rows = [Assessment("measured", (r, t), (t >= .5,), fit=True)
+            for r, t in [(100000, .70), (90000, .85), (80000, .60), (120000, .30)]]
+    rows.extend([Assessment("measured", (None, 0), (False,)),
+                 Assessment("unverified", (150000, .98), reason="off-axis branch changed"),
+                 Assessment("failed", reason="not started"),
+                 Assessment("incomplete", reason="missing products"),
+                 Assessment("invalid_design", reason="intersecting rods")])
+    compare = partial(select, rows, directions=("max", "max"))
+    assert compare(mode="pareto") == ((0, 1), (3, 4, 8), (5, 6, 7), (0, 1, 2, 3))
+    assert compare(mode="priority").front == (0,)
+    assert compare(mode="weighted", scales=(1e5, 1), weights=(1, 1)).front == (1,)
+    with pytest.raises(ValueError):
+        compare(mode="weighted")
+    with pytest.raises(ValueError):
+        Assessment("failed", (0,), reason="no trajectory")
+    with pytest.raises(ValueError):
+        Assessment("incomplete", (1,), fit=True, reason="truncated")
+
+    required = partial(meets_limit, direction="min", limit=25000, error=5)
+    assert [required(v) for v in (24990, 25000, 25005)] == [False, None, True]
+    estimates = [Assessment("measured", (v,), errors=(5,)) for v in (20, 20, 28, 31)]
+    minimum = partial(select, mode="single", directions=("min",))
+    assert minimum(estimates).front == (0, 1, 2)
+    assert minimum([Assessment("measured", (0,), (None,))]).pending == (0,)
+    with pytest.raises(ValueError):
+        minimum([estimates[0], Assessment("measured", (0,))])
+
+
+def test_independent_repeats_and_scenarios_are_different_questions():
+    opts = dict(independent_ids=[524, 525], reference=[44, 45], reference_ids=[525, 524])
+    assert repeatability([46, 47], **opts) == pytest.approx((2, 2, np.sqrt(2), 1))
+    for bad in ([524, 524], [524, 526]):
+        with pytest.raises(ValueError):
+            repeatability([46, 47], **(opts | {"independent_ids": bad}))
+    with pytest.raises(ValueError, match="复验"):
+        repeatability([46, 47], used_for_selection=[521, 525], **opts)
+    spread = scenarios([98., 42., 65.], weights=[2, 1, 1], passed=[True, False, True])
+    assert (spread.minimum, spread.maximum, spread.mean, spread.pass_fraction) == (42, 98, 75.75, .75)
+    with pytest.raises(ValueError):
+        scenarios([1, 2], weights=[1, 1], passed=[True, None])
+
+
+def test_joint_response_and_bounded_update():
+    h = np.array([.5, .25])
+    exact = np.array([[2., 1.], [1., -1.]])
+    change = exact*h
+    slope = central_slopes(steps=h, minus=-change, plus=change, half_minus=-change/2, half_plus=change/2)
+    np.testing.assert_array_equal(slope.fine, exact)
+    correction = partial(bounded_correction, residual=[1, -1], lower=[-1, -1], upper=[1, 1],
+                         scales=[1, 1], rank_tolerance=1e-8)
+    assert correction(slope.fine).point == pytest.approx((0, -1))
+    assert correction(np.ones((2, 2))).reason == "rank_deficient"
+
+
+def test_proposals_resume_only_matching_prefix_and_never_fill_missing_feedback():
+    rule = partial(bisect, interval=(0, 2), width=1e-6, residual_tolerance=1e-8)
+    calls = []
+
+    def measure(p):
+        calls.append(p)
+        return Assessment("measured", (p[0]-1,), (p[0] == 1,), fit=True)
+
+    prefix = iterate(rule, use="fit", limit=2, measure=measure)
+    assert prefix.reason == "budget_exhausted" and prefix.pending == (1.,)
+    resume = partial(iterate, rule, use="fit", limit=3, history=prefix.measurements.items())
+    assert resume().reason == "suggested" and len(calls) == 2
+    assert resume(measure=measure).reason == "residual_met" and len(calls) == 3
+    with pytest.raises(ValueError, match="历史"):
+        resume(history=reversed(prefix.measurements.items()))
+    assert rule({(0.,): -1, (1.,): None, (2.,): 1}).reason == "incomplete_bracket"
+    step = partial(bisect, interval=(0, 2), width=.01)
+    assert iterate(step, use="fit", limit=12, measure=measure).reason == "boundary_resolved"
+    local = partial(local_search, start=(1,), bounds=[(0, 2)], steps=[.5], resolution=[.01], direction="min")
+    blocked = iterate(local, use="rank", limit=4, measure=lambda _: Assessment("failed", reason="solver"))
+    assert blocked.reason == "insufficient_feedback" and len(blocked.measurements) == 1
+    poll = partial(local_search, start=(1, 0), bounds=[(0, 2), (-2, 2)], steps=[.5, 1],
+                   resolution=[.25, .25], direction="min")
+    solved = iterate(poll, use="rank", limit=60, measure=lambda p: Assessment(
+        "measured", ((p[0]-.75)**2 + (p[1]+1)**2,)))
+    assert solved.reason == "resolution_reached"
+    assert solved.measurements[.75, -1].values == (0.,)

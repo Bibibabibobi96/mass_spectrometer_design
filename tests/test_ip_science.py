@@ -256,6 +256,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     assert result["selected_ids"] == [11, 23] and stage["not_arrived_ids"] == (23,)
     assert stage["arrived"] == dict(count=1, weight=2.)
     assert stage["cumulative_fraction"] == stage["conditional_fraction"] == 2/7
+    assert result["peak_times_s"] == [2.]
     del options["selections"]
     options["in_capture_region"] = lambda p: p[..., 0] < 0
     empty = capture_replay(release(), trace, instance="ip", **options)
@@ -271,6 +272,34 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
         capture_replay(first.source, trace, instance="ip", preflight=replace(first, basis=replace(basis, clock_phase="rf1")),
                        **options)
     assert not calls
+
+
+def test_capture_scan_shares_preflight_keeps_ties_and_replays_distinct_controls():
+    from msdesign.compute.ion_processor import capture_scan
+    from msdesign.compute.replay import ReplayPass, ReplayBasis
+
+    calls = []
+    source = release()
+    basis = ReplayBasis("clock", "gas-free", "fixed", None)
+    prefix = ((11, State(1., [0.]*3, [0.]*3)),)
+    ends = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=5.) for pid in (11, 23))
+    grid = Snapshots(source, [2., 3., 4.], [11, 23], np.ones((3, 2, 3)), ends)
+
+    def trace(births, *, controls):
+        assert births is source
+        calls.append(controls[0].first_effect_s if controls else None)
+        return ReplayPass(births, basis, controls, prefix, snapshots=grid)
+
+    args = dict(basis=basis, instance="ip", candidate_times_s=grid.time_s,
+                in_capture_region=lambda p: p[..., 0] > 0, required_prefix_keys=[(11, 1.)],
+                position_atol_m=0., velocity_atol_m_s=0.)
+    assert capture_scan(source, trace, windows_s=[], **args) == ()
+    rows = capture_scan(source, trace, windows_s=[(2., 4.), (3., 4.), (1., 4.)], **args)
+    assert calls == [None, 2., 3.]
+    assert rows[0].peak_times_s.tolist() == [2., 3., 4.]
+    assert rows[1].peak_times_s.tolist() == [3., 4.]
+    assert rows[0].selected_ids is rows[2].selected_ids
+    assert rows[0].occupancy_weight is rows[1].occupancy_weight
 
 
 def test_bath_masks_and_random_restart():

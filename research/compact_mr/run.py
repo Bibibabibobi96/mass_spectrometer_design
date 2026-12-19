@@ -330,14 +330,14 @@ def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
             except ValueError as exc:
                 return prism.PrismTrial(pair,field_id,"invalid"), dict(data,valid=False,reason=str(exc))
             trial = prism.PrismTrial(pair,field_id,"valid",state.turn_y_m,state.angle_rad)
-            return trial,dict(data,prism_v=pair,settings_v=response(pair),
-                              angle_error_rad=state.angle_rad-target.angle_rad,**asdict(state))
+            return trial,dict(data,prism_v=pair,settings_v=response(pair),**asdict(state))
         decision,data = tune_prism(target,policy,run=run,field_id=field_id,upstream=parent.ref,
                                    request=request,analyze=analyze)
         if data is None or decision.action not in ("measured","qualified"):
             raise ValueError(f"P2 未取得可用测量 {decision}")
-        data.update(accepted=prism.accepts_handoff(decision,data["angle_rad"]), qualified=True if decision.action=="qualified" else None)
-        return data
+        return dict(data, angle_error_rad=data["angle_rad"]-target.angle_rad,
+                    accepted=prism.accepts_handoff(decision,data["angle_rad"]),
+                    qualified=True if decision.action=="qualified" else None)
 
     field = field_regions(settings)
     flight = trace(source,run=run,tracer=simion,planes=planes,namespace="mr",regions=field,

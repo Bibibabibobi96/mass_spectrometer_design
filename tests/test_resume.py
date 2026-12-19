@@ -268,6 +268,10 @@ def test_candidate_binds_exact_request_and_independent_scan_parameters(tmp_path)
     assert new != path
     assert run.submit(request, candidate=separate, upstream="layout") == new
     a, b, c = candidate_attempts(tmp_path, "alignment", evaluation="area")
+    assert (a.reused, b.reused, c.reused) == (False, True, False)
+    assert a.request_key == b.request_key == c.request_key == request.key
+    assert len({r.attempt for r in (a, b, c)}) == 2
+    assert a.analysis is b.analysis
     assert a.analysis == b.analysis == {"area": 4} and c.analysis is None
     record_analysis(tmp_path, another, path.name, 0, evaluation="loss")
     assert [r.analysis for r in candidate_attempts(tmp_path, "alignment", evaluation="loss")] == [0, 0, None]

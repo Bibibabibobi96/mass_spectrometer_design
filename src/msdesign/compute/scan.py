@@ -50,30 +50,34 @@ class Sample(NamedTuple):
     wall_s: float
 
 
-def scan(requests, measure, *, resolve=None, fresh_at=(), reuse=True):
+def scan(requests, measure, *, resolve=None, fresh_at=(), reuse=True, start=0):
     """Yield every position. measure(effective, fresh=...) owns the actual operation.
 
     resolve maps a request to immutable, hashable inputs within this fixed context.
     Results must be safe to share. Disable local retention for large unique streams.
     A fresh trial bypasses reuse without replacing the original observation.
     """
+    start = integer(start)
+    if start < 0:
+        raise ValueError("扫描起始位置须非负")
     fresh_at = frozenset(map(integer, fresh_at))
     if fresh_at:
         requests = tuple(requests)
-        if min(fresh_at) < 0 or max(fresh_at) >= len(requests):
-            raise ValueError("独立复算位置须在从零开始的扫描范围内")
+        if min(fresh_at) < start or max(fresh_at) >= start + len(requests):
+            raise ValueError("独立复算位置须在本段扫描范围内")
     reuse = boolean(reuse)
     seen = {}
-    for i, requested in enumerate(requests):
+    for i, requested in enumerate(requests, start=start):
         effective = requested if resolve is None else resolve(requested)
         fresh = i in fresh_at
-        if reuse and not fresh and effective in seen:
-            first, value = seen[effective]
+        key = type(effective), effective
+        if reuse and not fresh and key in seen:
+            first, value = seen[key]
             yield Sample(i, requested, effective, value, first, 0.)
             continue
         start = perf_counter()
         value = measure(effective, fresh=fresh)
         elapsed = perf_counter() - start
         if reuse and not fresh:
-            seen[effective] = i, value
+            seen[key] = i, value
         yield Sample(i, requested, effective, value, None, elapsed)

@@ -29,6 +29,7 @@ def automatic(source, trace, *, basis, candidate_times_s, window_s, in_capture_r
     result = {"source_count": len(source.particle_id), "trigger_s": replay.trigger_s,
               "available_s": replay.control.trigger.available_s if replay.control else None,
               "candidate_times_s": replay.candidate_times_s.tolist(), "window_s": replay.window_s,
+              "peak_times_s": replay.peak_times_s.tolist(),
               "selected_ids": replay.selected_ids.tolist(),
               "occupancy_count": replay.occupancy_count.tolist(),
               "occupancy_weight": replay.occupancy_weight.tolist(), "interfaces": None}

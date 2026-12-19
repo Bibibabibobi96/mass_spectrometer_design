@@ -1,20 +1,26 @@
 """Run an idealized continuous experiment, or project the named mechanical examples."""
 
+from functools import partial
 from pathlib import Path
 import json
 
 import numpy as np
 from msdesign.analysis.beam import arrival_totals
 from msdesign.analysis.population import moments
+from msdesign.analysis.search import local_search
+from msdesign.analysis.selection import Assessment, select
 from msdesign.analysis.uncertainty import error_budget
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof.instrument import pulse_intervals
 from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import Instrument, arrival_slope, coaxial_example
 from msdesign.components.orthogonal_accelerator import three_zone
 from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
+from msdesign.compute.iteration import iterate
+from msdesign.compute.scan import scan
 from msdesign.fields.drive import PulseDrive
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
+from msdesign.physics.quantities import real64
 from msdesign.tracing import trace_axial
 
 HISTORICAL = "frozen_3fe1abfe"
@@ -75,6 +81,37 @@ def demonstration(*, source=None, **parameters):
             velocity_m_s=oa_placement.vector([[235., 0., 0.]]*3),
         )
     return instrument, source
+
+
+def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, limit, stop_s):
+    """Retune grid 2 per drift length. Compare common-pulse ranges only on complete single turns."""
+    source.require_population()
+    suggest = partial(local_search, start=(start_v,), bounds=(bounds_v,), steps=(step_v,),
+                      resolution=(resolution_v,), direction="min")
+
+    def tune(drift_m, *, fresh):
+        def measure(point):
+            instrument = coaxial_example(drift_m=drift_m, potentials_v=(100., 70., point[0], 0.))
+            flight = instrument.trace(source, tracer=trace_axial, stop_s=stop_s)
+            arrivals = flight.observation.select(plane=("tof", "detector"), direction=-1, crossing=1)
+            totals = arrival_totals(source, arrivals)
+            if totals.parents.count != totals.population.count:
+                return Assessment("incomplete", reason="missing arrivals in the observation window")
+            if sorted(t.particle_id for t in flight.turns) != sorted(source.particle_id):
+                return Assessment("unverified", reason="different reflection branch")
+            return Assessment("measured", (np.ptp(arrivals.time_s),))
+
+        return iterate(suggest, use="rank", limit=limit, measure=measure)
+
+    rows = tuple(scan(map(real64, drifts_m), tune))
+    best = []
+    for row in rows:
+        inner = row.result
+        if inner.reason != "resolution_reached":
+            best.append(Assessment("incomplete", reason=inner.reason))
+        else:
+            best.append(min(inner.measurements.values(), key=lambda a: a.values))
+    return rows, select(best, mode="single", directions=("min",))
 
 
 def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction=-1, crossing=1,

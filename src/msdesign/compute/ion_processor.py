@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..analysis.population import occupancy
 from ..components.ion_processor.capture import capture_control
 from ..fields.timing import Control
 from ..particles.release import ParticleRelease
@@ -11,6 +12,7 @@ from ..physics.quantities import array64, immutable, vector
 from ..tracing.motion import PrefixCheck
 from ..tracing.observations import Observation
 from .replay import ReplayPass, ReplayBasis, replay
+from .scan import scan
 
 
 @dataclass(frozen=True, eq=False)
@@ -21,6 +23,7 @@ class CaptureReplay:
     control: Control | None
     occupancy_count: np.ndarray
     occupancy_weight: np.ndarray
+    peak_times_s: np.ndarray
     selected_ids: np.ndarray
     observation: Observation | None
 
@@ -29,10 +32,18 @@ class CaptureReplay:
         return None if self.control is None else self.control.trigger.observed_s
 
 
-def capture_replay(source, trace, *, basis: ReplayBasis, instance, candidate_times_s, window_s,
-                   in_capture_region, position_atol_m, velocity_atol_m_s, required_prefix_keys,
-                   preflight: ReplayPass | None = None, time_atol_s=0.):
-    """Select from complete observations, then replay once with a fixed decision."""
+def capture_replay(source, trace, *, window_s, **options):
+    """Evaluate one control window from the original release."""
+    return capture_scan(source, trace, windows_s=(window_s,), **options)[0]
+
+
+def capture_scan(source, trace, *, basis: ReplayBasis, instance, candidate_times_s, windows_s,
+                 in_capture_region, position_atol_m, velocity_atol_m_s, required_prefix_keys,
+                 preflight: ReplayPass | None = None, time_atol_s=0.):
+    """One preflight and occupancy grid, one replay per distinct complete control."""
+    windows = tuple(vector(w, 2) for w in windows_s)
+    if not windows:
+        return ()
     if type(basis) is not ReplayBasis:
         raise ValueError("须在预飞前明确共同运动依据")
     if type(instance) is not str or not instance.strip():
@@ -40,8 +51,7 @@ def capture_replay(source, trace, *, basis: ReplayBasis, instance, candidate_tim
     times = immutable(array64(candidate_times_s))
     if times.ndim != 1 or not times.size or np.any(times[1:] <= times[:-1]):
         raise ValueError("须在预飞前指定严格递增的候选时刻")
-    window = vector(window_s, 2)
-    if not np.any((window[0] <= times) & (times <= window[1])):
+    if any(not np.any((start <= times) & (times <= stop)) for start, stop in windows):
         raise ValueError("占据选择窗口内没有候选时刻")
     check = PrefixCheck(source, required_prefix_keys, position_atol_m, velocity_atol_m_s, time_atol_s)
     if preflight is None:
@@ -50,11 +60,15 @@ def capture_replay(source, trace, *, basis: ReplayBasis, instance, candidate_tim
     if preflight.snapshots is None:
         raise ValueError("缺少预飞采样")
     grid = preflight.snapshots.at_times(times)
-    control, region = capture_control(
-        grid, window_s=window, capture_mask=in_capture_region(grid.position_m), instance=instance)
-    observation = None
-    selected = source.particle_id[:0]
-    if control is not None:
-        selected = region.ids_at(control.trigger.observed_s)
-        observation = replay(trace, preflight, control, basis=basis, check=check).observation
-    return CaptureReplay(source, times, window, control, region.counts, region.weights, immutable(selected), observation)
+    region = occupancy(grid, mask=in_capture_region(grid.position_m))
+    choices = [capture_control(region, window_s=w, instance=instance) for w in windows]
+
+    def measure(control, *, fresh):
+        if control is None:
+            return source.particle_id[:0], None
+        selected = immutable(region.ids_at(control.trigger.observed_s))
+        return selected, replay(trace, preflight, control, basis=basis, check=check).observation
+
+    return tuple(CaptureReplay(source, times, windows[row.position], row.effective, region.counts,
+                               region.weights, choices[row.position][1], *row.result)
+                 for row in scan((control for control, _ in choices), measure))

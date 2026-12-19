@@ -80,6 +80,18 @@ if totals.parents.weight:
 
 [first_difference](comparison.py) 用同一次序的多个穿面，按 ID 对齐，分别给绝对时间、位置和速度分量公差。返回第一处有成员变化或超差的观测面、对应集合及各项超差 ID。没有发现时返回 `None`，不能证明两面之间或两边都未到达的运动相同。
 
+## 扰动与候选评价
+
+先确定同一物理量、母群、分母、时钟、事件和精度要求。不得从幸存粒子的展宽推断传输率。独立扰动、指定联动和扰动后重新调谐得到不同的响应。能用解析解时直接取导数并核对近似范围。有损失、换支路、峰切换或离散结构变化时，保留有限差异和成员变化。只有连续分支才做普通差分。
+
+[central_slopes](sensitivity.py) 按输出行和输入列接收基准两侧 ±h 和 ±h/2 的四张对应矩阵，得到两档中心差分。各输入用相应 SI 步长。专业调用者先核对基准、对应 ID、分支及实际扰动。步长减半后的变化与求解精度、随机波动分开检查，不能自动认定导数准确。统计灵敏度用独立组内的配对差异。
+
+[Assessment](selection.py) 一次只回答一个口径下的问题。几何不合法用 `invalid_design`，执行失败用 `failed`，缺测用 `incomplete`，科学依据不足用 `unverified`。均须给出原因。可靠测量用 `measured`。真实零通过按原母群记 0，此时峰宽无定义。目标按顺序给 `values`，硬条件按相同顺序给 `requirements`，未知项用 `None`。能否拟合由专业判据明确给 `fit`，未达标的测量也可用于拟合。
+
+`select` 的 `directions` 逐项指定 `min` 或 `max`。单目标用 `single`，优先级按列序用 `priority`，加权用 `weighted` 并给非负权重与正尺度，互有取舍用 `pareto`。只在合格候选间比较。返回原行号，分别列出留选、拒绝、待定和可拟合。并列不擅自选第一个。
+
+有可靠绝对误差界时逐项给 `errors`。强制下限和上限分别用 `meets_limit` 的 `min` 和 `max`，区间跨线保留未知。排名时仅在区间允许的所有情况下另一项都更好才淘汰。未给误差界时只比较报告值。差异无法分辨不能据此认定等效。不同工况的最小值、最大值、加权均值、总体标准差和达标权重比例用 `scenarios(values, weights=..., passed=...)`。极值覆盖全部工况，权重有实际概率依据时才解释为概率。
+
 ## 峰宽与分辨率
 
 区分入射、有效命中、响应和信号。已有连续波形可直接使用。离散命中已由专业条件选定时，`pulse_train(time_s, hit_times_s=..., amplitudes=..., lag_s=..., response=...)` 对给定延迟上的响应做线性插值与叠加，支持范围外取零。各次命中幅度含义由探测模型确定。该计算不提供探测效率、死时间、饱和或感应电流的物理模型。
@@ -101,6 +113,6 @@ if totals.parents.weight:
 |---|---|
 | 哪几段相互抵消 | [segment_times](beam.py) 对同一次飞行的有序事件取完成全部选定段的粒子，`origin_s` 明确给共同起点或 `"birth"`。返回逐 ID、逐段时长，另用沿程统计保留损失。传给 `error_budget(values, weights=..., coefficients=...)`，每列一个系数。分段求和用全 1。各项方差和上三角交叉项之和为总方差，直接由配对和求总标准差。非线性误差传播使用局部系数时还须核对线性近似。[NIST 协方差传播](https://www.nist.gov/pml/nist-technical-note-1297/nist-tn-1297-appendix-law-propagation-uncertainty) |
 | 比例的抽样波动 | `wilson_interval(successes=..., independent_trials=..., confidence=...)` 仅限等权独立且成功概率相同的二元试验。须先解决未决和缺测。[Wilson 区间](https://itl.nist.gov/div898/handbook/prc/section2/prc241.htm) |
-| 独立重复差异 | `repeatability(independent_values)` 每次独立重复贡献一个值，给组间样本标准差和均值标准误。配对研究先在每对内取差。重开、复用和相同随机历程的重算只计一次。更改随机参数时先检查实际逐粒子历程，不能仅凭参数名、运行编号或相同总数决定独立性 |
+| 独立重复差异 | `repeatability(independent_values, independent_ids=...)` 每次独立重复贡献一个值，给组间样本标准差和均值标准误。给出 `reference` 和 `reference_ids` 时按完整唯一组号配对后用当前值减对照值。独立复验用 `used_for_selection` 排除已参与选点的组号，重叠时拒绝统计。重开、复用和相同随机历程的重算只计一次。更改随机参数时先检查实际逐粒子历程，不能仅凭参数名、运行编号或相同总数决定独立性 |
 | 同一来源的多次事件 | `cluster_mean_interval(values, weights=..., independent_ids=..., confidence=..., resamples=..., seed=...)` 把同祖先、同脉冲或同批的相关样本赋同一整数编号。按独立组等概率有放回重抽，用加权均值的百分位区间。组数少、组间不独立或未含零事件的组时不能据此推断原总体 |
 | 数值细化变化 | `refinement(step_sizes, values)` 按步长从大到小给出相邻变化。仅在末三档等比细化、变化同号并缩小时估算观察阶。是否进入渐近范围须独立验证。随机波动、积分步长、记录间隔、候选时刻间隔和网格分别检查 |

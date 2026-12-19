@@ -71,9 +71,12 @@ class Measurement:
     analysis: object
     kind: str
     upstream: str | None
+    method: str
+    request_key: str
     charge: int | None
     starts: int | None
     process_s: float | None
+    reused: bool
 
 
 _MATCH = """a.id=c.attempt AND a.method=c.method AND a.kind=c.kind
@@ -85,13 +88,17 @@ def candidate_attempts(root, search, *, evaluation):
     with read_index(root) as db:
         rows = db.execute(f"""
             SELECT c.parameters,c.scenario,a.id,a.status,r.result,c.kind,c.upstream,
-                   a.charge,a.starts,a.process_s
+                   c.method,c.request_key,a.charge,a.starts,a.process_s,c.reused
             FROM candidates c LEFT JOIN attempts a ON {_MATCH}
             LEFT JOIN analyses r ON r.attempt=a.id AND r.evaluation=? AND a.status='published'
             WHERE c.search=? ORDER BY c.rowid""", (encode(evaluation), search)).fetchall()
-    return tuple(Measurement(Candidate(search, json.loads(params), json.loads(case)), ident, status,
-                             decode(data) if data else None, *facts)
-                 for params, case, ident, status, data, *facts in rows)
+    analyses, result = {}, []
+    for params, case, ident, status, data, *facts, reused in rows:
+        if data and ident not in analyses:
+            analyses[ident] = decode(data)
+        candidate = Candidate(search, json.loads(params), json.loads(case))
+        result.append(Measurement(candidate, ident, status, analyses.get(ident), *facts, bool(reused)))
+    return tuple(result)
 
 
 def record_analysis(root, candidate, ident, analysis, *, evaluation):

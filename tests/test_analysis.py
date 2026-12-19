@@ -140,7 +140,7 @@ def test_sampling_units_and_step_trend_are_separate():
     assert wilson_interval(successes=0, independent_trials=10, confidence=.95) == pytest.approx((0, .2775328))
     with pytest.raises(ValueError):
         wilson_interval(successes=8, independent_trials=9.5, confidence=.95)
-    assert repeatability([3., 5.]) == pytest.approx((2, 4., np.sqrt(2), 1.))
+    assert repeatability([3., 5.], independent_ids=[4, 5]) == pytest.approx((2, 4., np.sqrt(2), 1.))
     options = dict(confidence=.95, resamples=200, seed=524)
     a, b = 2**53, 2**53+1
     # Repeated observations of each root stay together in each draw.

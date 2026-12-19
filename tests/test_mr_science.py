@@ -122,6 +122,11 @@ def test_drift_reports_multiple_no_and_incompatible_roots():
     assert multiple.slow_energies_per_charge_v == pytest.approx((1., 3.))
     assert drift.solve_slow_energy(lambda e: 2 + e, nodes, **options).status == "no_root"
     assert drift.solve_slow_energy(lambda e: 1 if e < 2 else 3, nodes, **options).status == "constraint_conflict"
+    partial = drift.solve_slow_energy(lambda e: 1 if e < 2 else 5-e, nodes, **options)
+    assert partial.status == "partial" and partial.slow_energies_per_charge_v == pytest.approx((3.,))
+    assert partial.rejected == ((1.5, 2.5, "unresolved_root"),)
+    with pytest.raises(ValueError, match="bad data"):
+        drift.solve_slow_energy(lambda e: float("bad data"), nodes, **options)
 
 
 def test_stripe_phase_reconstructs_signed_half_cycle_from_track():

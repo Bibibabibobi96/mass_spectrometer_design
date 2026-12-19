@@ -299,6 +299,27 @@ def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
     assert result["stable_ids"] == [2, 3]
     assert result == slope(None)
     assert len(calls) == 9
+    change = arrival_slope(instrument, source, tracer=trace_axial, stop_s=60e-6, delta_vz_m_s=.1)
+    assert change["changed_branch_ids"] == [1, 2, 3] and change["fine"] == {}
+
+
+def test_retune_per_geometry_keeps_incomplete_search_out_of_final_comparison():
+    from research.oa_single_reflection_tof.run import focus_scan
+
+    _, source = demonstration()
+    options = dict(drifts_m=[.1, .105, .1], start_v=30, bounds_v=[10, 70],
+                   step_v=10, resolution_v=.625, stop_s=60e-6)
+    rows, choice = focus_scan(source, limit=30, **options)
+    assert choice.front == (1,) and rows[0].result is rows[2].result
+    for row, expected in zip(rows[:2], (39.375, 19.375)):
+        observed = row.result.measurements
+        assert min(observed, key=lambda p: observed[p].values) == (expected,)
+        instrument, _ = demonstration(drift_m=row.effective, potentials_v=(100., 70., expected, 0.))
+        events = instrument.trace(source, tracer=trace_axial_reference, stop_s=60e-6).observation
+        time = events.select(plane=("tof", "detector"), direction=-1, crossing=1).time_s
+        assert observed[(expected,)].values[0] == pytest.approx(np.ptp(time), abs=1e-12)
+    rows, choice = focus_scan(source, limit=1, **options)
+    assert not choice.front and choice.pending == (0, 1, 2)
 
 
 def test_historical_membership():

@@ -1,15 +1,23 @@
 """Slow drift energy and injection angle at a declared period ratio."""
 from dataclasses import dataclass
+from functools import cache
 from math import atan, isfinite, sqrt
 
 import numpy as np
 from scipy.optimize import brentq
+
+from ...physics.quantities import real64
+
+
+class OutsideBranch(ValueError):
+    """A known physical exclusion, distinct from a broken numerical implementation."""
 
 
 @dataclass(frozen=True)
 class DriftSolution:
     status: str
     slow_energies_per_charge_v: tuple[float, ...]
+    rejected: tuple[tuple[float, float, str], ...]
 
 
 def injection_angle_rad(slow_energy_per_charge_v: float, axial_energy_per_charge_v: float) -> float:
@@ -34,34 +42,44 @@ def solve_slow_energy(period_ratio_at, search_nodes_v, *, target_k: float,
     A pair of adjacent nodes may bracket one sign-changing root. For a known
     turning point or branch boundary include its energy in the search nodes.
     """
-    nodes = tuple(search_nodes_v)
+    nodes = tuple(map(real64, search_nodes_v))
+    target_k, energy_tolerance_v, ratio_tolerance = map(real64, (target_k, energy_tolerance_v, ratio_tolerance))
     if (len(nodes) < 2 or any(b <= a for a, b in zip(nodes, nodes[1:]))
             or not all(isfinite(x) and x > 0 for x in
                        (*nodes, target_k, energy_tolerance_v, ratio_tolerance))):
         raise ValueError("invalid drift root-search specification")
 
+    @cache
     def residual(energy):
-        result = period_ratio_at(energy) - target_k
-        if not isfinite(result):
-            raise ValueError("nonfinite drift constraint")
-        return result
+        return real64(period_ratio_at(energy)) - target_k
 
-    try:
-        values = tuple(residual(node) for node in nodes)
-        roots = [node for node, value in zip(nodes, values) if abs(value) <= ratio_tolerance]
-        for lo, hi, rlo, rhi in zip(nodes, nodes[1:], values, values[1:]):
-            if rlo * rhi < 0 and min(abs(rlo), abs(rhi)) > ratio_tolerance:
-                root = brentq(residual, lo, hi, xtol=energy_tolerance_v)
-                if abs(residual(root)) > ratio_tolerance:
-                    return DriftSolution("constraint_conflict", ())
+    roots, rejected, values = [], [], []
+    for node in nodes:
+        try:
+            value = residual(node)
+        except OutsideBranch as exc:
+            rejected.append((node, node, str(exc)))
+            values.append(None)
+            continue
+        values.append(value)
+        if abs(value) <= ratio_tolerance:
+            roots.append(node)
+    for lo, hi, a, b in zip(nodes, nodes[1:], values, values[1:]):
+        if a is None or b is None or (a < 0) == (b < 0) or min(abs(a), abs(b)) <= ratio_tolerance:
+            continue
+        try:
+            root, info = brentq(residual, lo, hi, xtol=energy_tolerance_v, full_output=True, disp=False)
+            if info.converged and abs(residual(root)) <= ratio_tolerance:
                 roots.append(root)
-    except ValueError:
-        return DriftSolution("constraint_conflict", ())
-    roots.sort()
-    unique = tuple(value for i, value in enumerate(roots)
-                   if i == 0 or value - roots[i - 1] > energy_tolerance_v)
+            else:
+                rejected.append((lo, hi, "unresolved_root"))
+        except OutsideBranch as exc:
+            rejected.append((lo, hi, str(exc)))
+    unique = tuple(sorted(set(roots)))
     status = {0: "no_root", 1: "selected"}.get(len(unique), "selection_required")
-    return DriftSolution(status, unique)
+    if rejected:
+        status = "partial" if unique else "constraint_conflict"
+    return DriftSolution(status, unique, tuple(rejected))
 
 
 @dataclass(frozen=True)
@@ -105,14 +123,14 @@ def stripe_drift(*, axial_energy_v: float, mirror_reduced_period_m_v: float,
     end = widths(turn_m)
     slow_v = (widths(entry_m) - end) @ action_factor / period
     if slow_v <= 0:
-        raise ValueError("declared slow turn does not have positive turning energy")
+        raise OutsideBranch("declared slow turn does not have positive turning energy")
     nodes, weights = roots_legendre(quadrature_order)
     u = (nodes + 1) / 2
     current = np.asarray([widths(turn_m - (turn_m - entry_m) * x * x) for x in u])
     remain = (current - end) @ action_factor / period
     local_period = period + current @ period_factor
     if np.any(remain <= 0) or np.any(local_period <= 0):
-        raise ValueError("fast-period integration left the physical branch")
+        raise OutsideBranch("fast-period integration left the physical branch")
     ratio = abs(turn_m - entry_m) * (weights @ (u / (local_period * np.sqrt(remain))))
     return StripeDrift(float(ratio), float(slow_v), injection_angle_rad(slow_v, energy))
 
@@ -129,6 +147,7 @@ class StripeDriftCandidate:
 class StripeDriftSelection:
     status: str
     candidates: tuple[StripeDriftCandidate, ...]
+    rejected: tuple[tuple[float, float, str], ...]
 
 
 def select_stripe_drift(*, axial_energy_v, mirror_reduced_period_m_v, entry_m, turn_m, widths_m,
@@ -148,10 +167,11 @@ def select_stripe_drift(*, axial_energy_v, mirror_reduced_period_m_v, entry_m, t
     free = sqrt(axial_energy_v)
     seed_offset = -biases / (np.sqrt(axial_energy_v - biases) + free)
 
+    @cache
     def evaluate(slow_energy):
         offset = seed_offset * (slow_energy / seed.slow_energy_per_charge_v)
         if np.any(free + offset <= 0):
-            raise ValueError("stripe action inverse leaves the transmitted branch")
+            raise OutsideBranch("stripe action inverse leaves the transmitted branch")
         proposal = tuple(map(float, -offset * (2 * free + offset)))
         return StripeDriftCandidate(proposal, stripe_drift(**options, biases_v=proposal))
 
@@ -159,4 +179,5 @@ def select_stripe_drift(*, axial_energy_v, mirror_reduced_period_m_v, entry_m, t
                                  slow_search_v, target_k=target_k,
                                  energy_tolerance_v=energy_tolerance_v, ratio_tolerance=ratio_tolerance)
     return StripeDriftSelection(solution.status,
-                                tuple(evaluate(value) for value in solution.slow_energies_per_charge_v))
+                                tuple(evaluate(value) for value in solution.slow_energies_per_charge_v),
+                                solution.rejected)

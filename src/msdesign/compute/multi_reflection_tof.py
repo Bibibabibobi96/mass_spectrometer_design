@@ -140,10 +140,11 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
                     results[pair] = result
                     continue
                 state = "flown"
+            elif state == "not_started" or state == "failed" and row.starts == 0:
+                state = "not_started"
+                blocked_admission = True
             elif state == "failed":
                 state = "invalid"
-            elif state == "not_started":
-                blocked_admission = True
             else:
                 state = "unknown"
             trials.append(PrismTrial(pair, field_id, state))

@@ -8,6 +8,7 @@ from types import MappingProxyType
 import numpy as np
 
 from ...analysis.beam import segment_times
+from ...analysis.sensitivity import central_slopes
 from ...components.orthogonal_accelerator.acceleration import ThreeZone
 from ...components.single_reflection_tof.ion_mirror import Reflectron
 from ...fields.drive import PulseDrive, StaticDrive
@@ -105,7 +106,7 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
     else:
         column_name, delta, variable, unit = "velocity_m_s", delta_vz_m_s, "birth_vz_m_s", "s²/m"
     delta = real64(delta)
-    if delta <= 0 or crossing is None:
+    if delta/2 <= 0 or crossing is None:
         raise ValueError("须指定有限正扰动和唯一过面序号")
     axial_field, options = instrument._axial_inputs()
     by_scale = []
@@ -113,6 +114,11 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
     common_ids = original_ids.copy()
     method = None
     reference = replace(source, role="reference")
+    values = getattr(source, column_name)[:, 2]
+    for sign in (-1, 1):
+        half = values + sign*(delta/2)
+        if np.any((half == values) | (half == values + sign*delta)):
+            raise ValueError("出生量无法分辨两档扰动")
     for step in (0., -delta, delta, -delta/2, delta/2):
         births = reference.shifted(**{column_name: (0., 0., step)}) if step else source
         if step == 0. and base_trace is not None:
@@ -143,10 +149,15 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
     base, minus, plus, half_minus, half_plus = by_scale
     stable = sorted(pid for pid in common_ids if all(branches[pid] == base[1][pid]
                                                     for _, branches in by_scale))
-    coarse = {pid: (plus[0][pid]-minus[0][pid])/(2*delta) for pid in stable}
-    fine = {pid: (half_plus[0][pid]-half_minus[0][pid])/delta for pid in stable}
+    def column(run):
+        return np.array([run[0][pid] for pid in stable], dtype=np.float64)[:, None]
+
+    slopes = central_slopes(steps=[delta], minus=column(minus), plus=column(plus),
+                            half_minus=column(half_minus), half_plus=column(half_plus))
     return {"variable": variable, "derivative_unit": unit,
             "common_ids": sorted(common_ids), "stable_ids": stable,
+            "changed_branch_ids": sorted(common_ids.difference(stable)),
             "arrivals_per_run": [len(arrivals) for arrivals, _ in by_scale],
             "unobserved_ids_per_run": [sorted(original_ids - arrivals.keys()) for arrivals, _ in by_scale],
-            "coarse": coarse, "fine": fine}
+            "coarse": dict(zip(stable, slopes.coarse[:, 0].tolist(), strict=True)),
+            "fine": dict(zip(stable, slopes.fine[:, 0].tolist(), strict=True))}

@@ -11,14 +11,14 @@ from ...physics.quantities import array64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C
 
 
-def capture_control(snapshots, *, window_s, capture_mask, instance):
+def capture_control(region, *, window_s, instance):
     """The retrospective optimum fixes the first quench. Relative actions follow from wiring."""
-    t, region = occupancy_trigger(snapshots, window_s=window_s, capture_mask=capture_mask)
-    control = None
-    if t is not None:
-        last = snapshots.time_s[snapshots.time_s <= window_s[1]][-1]
-        control = Control(Trigger("retrospective", t, last), (Action((instance, "lp_primary"), t, t),))
-    return control, region
+    peaks = region.peak_times_s(window_s)
+    if not len(peaks):
+        return None, peaks
+    t = float(peaks[0])
+    last = region.time_s[region.time_s <= window_s[1]][-1]
+    return Control(Trigger("retrospective", t, last), (Action((instance, "lp_primary"), t, t),)), peaks
 
 
 def occupancy_trigger(snapshots, *, window_s, capture_mask):

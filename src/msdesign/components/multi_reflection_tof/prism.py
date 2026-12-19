@@ -4,8 +4,8 @@ from math import atan2
 from typing import Literal
 
 import numpy as np
-from scipy.optimize import lsq_linear
 
+from ...analysis.search import bounded_correction
 from ...fields.response import endpoint_weights
 from ...physics.quantities import array64, integer, real64, vector
 from ...tracing.crossings import linear_transitions, sampled_crossings
@@ -243,14 +243,12 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
                 probe[axis] = lo[axis] if center[axis] >= 0 else hi[axis]
             expected = unused(probe, center)
         else:
-            singular = np.linalg.svd(jacobian * scale[active], compute_uv=False)
-            if singular[-1] <= singular[0] * policy.rank_tolerance:
-                return decision("stop", center, "rank_deficient")
-            solution = lsq_linear(jacobian, -error, bounds=((lo - center)[active], (hi - center)[active]))
-            if not solution.success:
-                return decision("stop", center, "no_bounded_solution")
+            step = bounded_correction(jacobian, error, lower=(lo-center)[active], upper=(hi-center)[active],
+                                      scales=scale[active], rank_tolerance=policy.rank_tolerance)
+            if step.point is None:
+                return decision("stop", center, step.reason)
             candidate = center.copy()
-            candidate[active] = np.clip(center[active] + solution.x, lo[active], hi[active])
+            candidate[active] = center[active] + step.point
             expected = unused(candidate, center)
         if expected is None or tuple(expected) in {trial.voltages_v for trial in prefix[:cursor]}:
             return decision("stop", center, "no_distinct_voltage")

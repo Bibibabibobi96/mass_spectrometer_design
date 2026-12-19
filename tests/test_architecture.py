@@ -65,6 +65,11 @@ def _check(source, target, families, where):
     if owner == "analysis" and other == "tracing":
         # Consume motion records only. Event extraction and propagation stay in tracing.
         assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
+    if source in {"analysis.search", "analysis.selection", "analysis.sensitivity"}:
+        # Numerical proposals and comparisons take numbers only, including after a future split.
+        assert name == "physics.quantities", where
+    if source in {"compute.iteration", "compute.scan"}:
+        assert name in {"physics.quantities", "analysis.search", "analysis.selection"}, where
     if other == "fields" and group == "timing":
         # Only scientific owners and orchestration see unresolved controls.
         assert owner in DESIGN | {"fields", "compute"}, where

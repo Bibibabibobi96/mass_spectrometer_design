@@ -83,7 +83,8 @@ def initialize(root, limits=None):
     root.mkdir(exist_ok=True, parents=True)
     with transaction(root) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "attempts" in tables and not {"candidates", "analyses"} <= tables:
+        if "attempts" in tables and ("analyses" not in tables or
+                "reused" not in {row[1] for row in db.execute("PRAGMA table_info(candidates)")}):
             raise ValueError("旧批次缺少分工况候选绑定，只读保留原索引，请使用新批次")
         db.execute("""CREATE TABLE IF NOT EXISTS attempts(
             id TEXT PRIMARY KEY, kind TEXT, key TEXT, status TEXT, charge INTEGER,
@@ -97,7 +98,7 @@ def initialize(root, limits=None):
             inputs TEXT, result TEXT, UNIQUE(contract,stage))""")
         db.execute("""CREATE TABLE IF NOT EXISTS candidates(
             search TEXT, parameters TEXT, scenario TEXT, attempt TEXT, method TEXT, kind TEXT,
-            request_key TEXT, upstream TEXT, PRIMARY KEY(search,parameters,scenario))""")
+            request_key TEXT, upstream TEXT, reused INTEGER NOT NULL, PRIMARY KEY(search,parameters,scenario))""")
         db.execute("""CREATE TABLE IF NOT EXISTS analyses(
             attempt TEXT, evaluation TEXT, result TEXT, PRIMARY KEY(attempt,evaluation))""")
         db.execute("""CREATE TABLE IF NOT EXISTS authorization(
@@ -152,7 +153,7 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, candidate: Candi
             db.execute("""INSERT INTO attempts(id,method,kind,key,upstream,status,charge)
                        VALUES(?,?,?,?,?,?,?)""", (ident, *match, status, charge))
         if candidate is not None:
-            db.execute("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?)", (*slot, ident, *match))
+            db.execute("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?)", (*slot, ident, *match, hit is not None))
         return ident, status
 
 

@@ -7,7 +7,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..particles.release import ids
-from ..physics.quantities import array64, immutable, integer, real64
+from ..physics.quantities import array64, boolean, immutable, integer, real64
 from .population import _centered_moments, moments, tally
 
 
@@ -55,15 +55,51 @@ class Repeatability(NamedTuple):
     standard_error: float
 
 
-def repeatability(independent_values):
-    """One equally weighted value per independent experiment, possibly a paired difference."""
+def repeatability(independent_values, *, independent_ids, reference=None, reference_ids=None,
+                  used_for_selection=()):
+    """One value per independent group. Paired mode uses current minus matched reference."""
     x = array64(independent_values)
-    if x.ndim != 1 or len(x) < 2:
+    keys = ids(independent_ids)
+    unique = set(keys)
+    if x.shape != keys.shape or len(x) < 2 or len(unique) != len(keys):
         raise ValueError("至少需要两个独立重复的结果")
+    if not unique.isdisjoint(ids(used_for_selection)):
+        raise ValueError("独立复验不能使用已参与选择的样本组")
+    if (reference is None) != (reference_ids is None):
+        raise ValueError("配对比较须同时指定对照值和组号")
+    if reference is not None:
+        y, other = array64(reference), ids(reference_ids)
+        if y.shape != x.shape or other.shape != keys.shape or unique != set(other):
+            raise ValueError("独立组须完整一一对应")
+        x = x[np.argsort(keys)] - y[np.argsort(other)]
     n = len(x)
     stats = moments(x, weights=np.ones(n))
     sd = float(stats.sigma[0])*sqrt(n/(n-1))
     return Repeatability(n, float(stats.mean[0]), sd, sd/sqrt(n))
+
+
+class ScenarioSummary(NamedTuple):
+    minimum: float
+    maximum: float
+    mean: float
+    sigma: float
+    pass_fraction: float | None
+
+
+def scenarios(values, *, weights, passed=None):
+    """Descriptive range over ALL cases. Fractions use the explicitly supplied distribution."""
+    x, w = array64(values), array64(weights)
+    if x.ndim != 1:
+        raise ValueError("每个工况给出一项指标")
+    stats = moments(x, weights=w)
+    fraction = None
+    if passed is not None:
+        flags = np.asarray(tuple(map(boolean, passed)))
+        if flags.shape != x.shape:
+            raise ValueError("达标状态须逐工况给出")
+        fraction = tally(w[flags]).weight_ratio_to(stats.sample)
+    return ScenarioSummary(float(x.min()), float(x.max()), float(stats.mean[0]),
+                           float(stats.sigma[0]), fraction)
 
 
 def cluster_mean_interval(values, *, weights, independent_ids, confidence, resamples, seed):

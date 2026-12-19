@@ -106,17 +106,28 @@ Path('trajectory.csv').write_bytes(b'test data')
     assert control() == (decision, result)
     assert len(calls) == 4
     from msdesign.store.index import transaction
+    with pytest.raises(TypeError):
+        result["attempt"] = "elsewhere"
+    # A new target can use a previous observation, with no second launch or analysis.
+    changed = replace(target, position_m=.002)
+    revised, previous = tune_prism(changed, policy, run=run, field_id="field", upstream="p1",
+                                   request=request, analyze=analyze)
+    assert revised.action == "qualified" and revised.voltages_v == policy.seed_v
+    assert previous["attempt"] != result["attempt"]
+    assert len(calls) == 5 and calls[-1] == ("fly", policy.seed_v)  # Only the request was built.
     with transaction(tmp_path) as db:
+        assert db.execute("SELECT COUNT(*), SUM(charge) FROM attempts").fetchone()[:] == (2, 2)
+        assert db.execute("SELECT SUM(reused) FROM candidates").fetchone()[0] == 1
         db.execute("UPDATE candidates SET request_key='other' WHERE attempt=?", (result["attempt"],))
     assert control()[0].reason == "execution_unknown"
-    assert len(calls) == 4
+    assert len(calls) == 5
     with transaction(tmp_path) as db:
         db.execute("UPDATE candidates SET request_key=? WHERE attempt=?",
                    (key(decision.voltages_v), result["attempt"]))
     (run.root / result["attempt"] / "trajectory.csv").write_bytes(b"changed")
     with pytest.raises(ValueError, match="原始结果已变更"):
         control()
-    assert len(calls) == 4
+    assert len(calls) == 5
 
 
 def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
