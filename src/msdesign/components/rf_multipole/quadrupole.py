@@ -1,6 +1,6 @@
 """四极圆杆几何与独立的理想双曲四极空间响应。"""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -35,6 +35,16 @@ class CircularQuadrupole:
     def rod_centers_xy_m(self):
         offset = self.inscribed_radius_m + self.rod_radius_m
         return ((offset, 0.0), (-offset, 0.0), (0.0, offset), (0.0, -offset))
+
+    def with_aperture(self, radius_m, *, keep):
+        """Change the aperture at fixed rod radius or fixed rod/aperture ratio."""
+        radius_m = real64(radius_m)
+        if keep not in ("rod_radius", "ratio"):
+            raise ValueError("须明确保持杆半径或半径比")
+        rod = self.rod_radius_m
+        if keep == "ratio":
+            rod *= radius_m / self.inscribed_radius_m
+        return replace(self, inscribed_radius_m=radius_m, rod_radius_m=rod)
 
     @property
     def electrodes(self):

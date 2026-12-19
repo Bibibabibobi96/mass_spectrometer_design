@@ -45,11 +45,16 @@ def snapshot(value):
 class Candidate:
     search: str
     parameters: object
+    case: object = None
 
     def __post_init__(self):
         if not isinstance(self.search, str) or not self.search.strip():
             raise ValueError("候选须绑定明确的搜索")
         object.__setattr__(self, "parameters", snapshot(self.parameters))
+        object.__setattr__(self, "case", snapshot(self.case))
+
+    def key(self):
+        return self.search, encode(self.parameters), encode(self.case)
 
 
 @contextmanager
@@ -78,8 +83,8 @@ def initialize(root, limits=None):
     root.mkdir(exist_ok=True, parents=True)
     with transaction(root) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "attempts" in tables and "candidates" not in tables:
-            raise ValueError("旧批次缺少通用候选绑定，只读保留原索引，请使用新批次")
+        if "attempts" in tables and not {"candidates", "analyses"} <= tables:
+            raise ValueError("旧批次缺少分工况候选绑定，只读保留原索引，请使用新批次")
         db.execute("""CREATE TABLE IF NOT EXISTS attempts(
             id TEXT PRIMARY KEY, kind TEXT, key TEXT, status TEXT, charge INTEGER,
             created TEXT DEFAULT CURRENT_TIMESTAMP, pid INTEGER, exit_code INTEGER,
@@ -91,8 +96,10 @@ def initialize(root, limits=None):
             ref TEXT PRIMARY KEY, contract TEXT, stage TEXT, parent TEXT,
             inputs TEXT, result TEXT, UNIQUE(contract,stage))""")
         db.execute("""CREATE TABLE IF NOT EXISTS candidates(
-            search TEXT, parameters TEXT, attempt TEXT, method TEXT, kind TEXT, request_key TEXT,
-            analysis TEXT, PRIMARY KEY(search,parameters), UNIQUE(search,method,kind,request_key))""")
+            search TEXT, parameters TEXT, scenario TEXT, attempt TEXT, method TEXT, kind TEXT,
+            request_key TEXT, upstream TEXT, PRIMARY KEY(search,parameters,scenario))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS analyses(
+            attempt TEXT, evaluation TEXT, result TEXT, PRIMARY KEY(attempt,evaluation))""")
         db.execute("""CREATE TABLE IF NOT EXISTS authorization(
             root TEXT PRIMARY KEY, fly INTEGER, solve INTEGER)""")
         if limits is not None:
@@ -117,6 +124,16 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, candidate: Candi
     with transaction(root) as db:
         match = (method, kind, key, upstream)
         where = "method=? AND kind=? AND key=? AND upstream IS ?"
+        if candidate is not None:
+            slot = candidate.key()
+            bound = db.execute("""SELECT attempt,method,kind,request_key,upstream FROM candidates
+                                  WHERE search=? AND parameters=? AND scenario=?""", slot).fetchone()
+            if bound:
+                status = db.execute(f"SELECT status FROM attempts WHERE id=? AND {where}",
+                                    (bound["attempt"], *match)).fetchone()
+                if fresh or tuple(bound)[1:] != match or not status or status[0] not in ("published", "finished"):
+                    raise ValueError("候选已绑定其他请求、独立试次或未完成试次")
+                return bound["attempt"], status[0]
         hit = None if fresh else db.execute(f"""SELECT id,status FROM attempts WHERE {where}
             AND status IN ('published','finished') ORDER BY rowid LIMIT 1""", match).fetchone()
         if hit:
@@ -135,13 +152,7 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, candidate: Candi
             db.execute("""INSERT INTO attempts(id,method,kind,key,upstream,status,charge)
                        VALUES(?,?,?,?,?,?,?)""", (ident, *match, status, charge))
         if candidate is not None:
-            params = encode(candidate.parameters)
-            db.execute("INSERT OR IGNORE INTO candidates VALUES(?,?,?,?,?,?,NULL)",
-                       (candidate.search, params, ident, method, kind, key))
-            row = db.execute("SELECT attempt,method,kind,request_key FROM candidates WHERE search=? AND parameters=?",
-                             (candidate.search, params)).fetchone()
-            if not row or tuple(row) != (ident, method, kind, key):
-                raise ValueError("候选与试次不唯一或请求不匹配")
+            db.execute("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?)", (*slot, ident, *match))
         return ident, status
 
 

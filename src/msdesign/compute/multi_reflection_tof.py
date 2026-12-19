@@ -113,6 +113,7 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
     controls = asdict(policy)
     del controls["max_flights"]  # An adjusted limit cannot erase a measured candidate or its cost.
     search = digest([upstream, field_id, asdict(target), controls])
+    evaluation = ("prism-handoff-v1", field_id, upstream)
 
     def check_trial(trial, result, pair, ident):
         if (trial.voltages_v != pair or trial.field_id != field_id
@@ -124,7 +125,11 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
     while True:
         trials, attempts, results = [], {}, {}
         blocked_admission = False
-        for pair, ident, state, analysis in candidate_attempts(run.root, search, upstream, kind="fly"):
+        for row in candidate_attempts(run.root, search, evaluation=evaluation):
+            pair = row.candidate.parameters
+            ident, state, analysis = row.attempt, row.status, row.analysis
+            if row.kind != "fly" or row.upstream != upstream or row.candidate.case is not None:
+                raise ValueError("棱镜试次与请求的阶段不符")
             if state in ("finished", "published"):
                 attempts[pair] = ident, state
                 if analysis is not None:
@@ -156,7 +161,8 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
             trial, result = analyze(pair, work)
             verified.add(ident)
             check_trial(trial, result, pair, ident)
-            record_analysis(run.root, search, pair, ident, [asdict(trial), result])
+            record_analysis(run.root, Candidate(search, pair), ident, [asdict(trial), result],
+                            evaluation=evaluation)
             continue
         if decision.action != "fly":
             return decision, results.get(pair)

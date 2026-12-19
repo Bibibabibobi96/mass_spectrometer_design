@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 from typing import Mapping
 
-from .index import decode, encode, read_index, snapshot, transaction
+from .index import Candidate, decode, encode, read_index, snapshot, transaction
 
 
 def digest(value):
@@ -63,24 +63,45 @@ def record_point(root, contract, stage, parent, inputs, result):
     return Point(ref, stage, parent, inputs, result)
 
 
-def candidate_attempts(root, search, upstream, *, kind):
-    """Keep broken bindings visible. A newer attempt with the same key cannot replace one."""
+@dataclass(frozen=True)
+class Measurement:
+    candidate: Candidate
+    attempt: str | None
+    status: str | None
+    analysis: object
+    kind: str
+    upstream: str | None
+    charge: int | None
+    starts: int | None
+    process_s: float | None
+
+
+_MATCH = """a.id=c.attempt AND a.method=c.method AND a.kind=c.kind
+            AND a.key=c.request_key AND a.upstream IS c.upstream"""
+
+
+def candidate_attempts(root, search, *, evaluation):
+    """Recover in proposal order. A broken binding remains visible with no result."""
     with read_index(root) as db:
-        rows = db.execute("""
-            SELECT c.parameters, a.id, a.status, c.analysis FROM candidates c
-            LEFT JOIN attempts a ON a.id=c.attempt AND a.method=c.method
-            AND a.kind=c.kind AND a.kind=? AND a.key=c.request_key AND a.upstream IS ?
-            WHERE c.search=? ORDER BY c.rowid""", (kind, upstream, search)).fetchall()
-    return [(decode(params), ident, status, json.loads(data) if ident and data else None)
-            for params, ident, status, data in rows]
+        rows = db.execute(f"""
+            SELECT c.parameters,c.scenario,a.id,a.status,r.result,c.kind,c.upstream,
+                   a.charge,a.starts,a.process_s
+            FROM candidates c LEFT JOIN attempts a ON {_MATCH}
+            LEFT JOIN analyses r ON r.attempt=a.id AND r.evaluation=? AND a.status='published'
+            WHERE c.search=? ORDER BY c.rowid""", (encode(evaluation), search)).fetchall()
+    return tuple(Measurement(Candidate(search, json.loads(params), json.loads(case)), ident, status,
+                             decode(data) if data else None, *facts)
+                 for params, case, ident, status, data, *facts in rows)
 
 
-def record_analysis(root, search, parameters, ident, analysis):
+def record_analysis(root, candidate, ident, analysis, *, evaluation):
+    """One immutable interpretation per published attempt and full evaluation identity."""
+    if analysis is None:
+        raise ValueError("缺少分析结果")
     with transaction(root) as db:
-        updated = db.execute("""UPDATE candidates SET analysis=?
-            WHERE search=? AND parameters=? AND attempt=? AND analysis IS NULL
-            AND EXISTS (SELECT 1 FROM attempts a WHERE a.id=candidates.attempt AND a.status='published'
-                        AND a.method=candidates.method AND a.kind=candidates.kind AND a.key=candidates.request_key)""",
-            (encode(analysis), search, encode(parameters), ident))
-        if updated.rowcount != 1:
-            raise ValueError("候选测量无法唯一对应试次")
+        written = db.execute(f"""INSERT OR IGNORE INTO analyses
+            SELECT a.id,?,? FROM candidates c JOIN attempts a ON {_MATCH}
+            WHERE c.search=? AND c.parameters=? AND c.scenario=? AND a.id=? AND a.status='published'""",
+            (encode(evaluation), encode(analysis), *candidate.key(), ident))
+        if written.rowcount != 1:
+            raise ValueError("候选测量无法唯一对应试次或该评价已有结果")

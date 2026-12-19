@@ -254,15 +254,27 @@ def test_candidate_binds_exact_request_and_independent_scan_parameters(tmp_path)
     with transaction(tmp_path) as db:
         db.execute("UPDATE candidates SET method='wrong'")
     with pytest.raises(ValueError, match="唯一对应"):
-        record_analysis(tmp_path, "alignment", candidate.parameters, path.name, {"area": 4})
+        record_analysis(tmp_path, candidate, path.name, {"area": 4}, evaluation="area")
     with transaction(tmp_path) as db:
         db.execute("UPDATE candidates SET method=?", (request.method,))
-    record_analysis(tmp_path, "alignment", candidate.parameters, path.name, {"area": 4})
-    row, = candidate_attempts(tmp_path, "alignment", "layout", kind="prepare")
-    assert row == ({"mesh": 5, "offset_m": (0., .002)}, path.name, "published", {"area": 4})
-    for upstream, kind in (("elsewhere", "prepare"), ("layout", "fly")):
-        wrong, = candidate_attempts(tmp_path, "alignment", upstream, kind=kind)
-        assert wrong[1:] == (None, None, None)
+    record_analysis(tmp_path, candidate, path.name, {"area": 4}, evaluation="area")
+    row, = candidate_attempts(tmp_path, "alignment", evaluation="area")
+    assert row.candidate.parameters == {"mesh": 5, "offset_m": (0., .002)}
+    assert (row.attempt, row.status, row.kind, row.upstream) == (path.name, "published", "prepare", "layout")
+    another = replace(candidate, case={"position": 2})
+    assert run.submit(request, candidate=another, upstream="layout") == path
+    separate = replace(candidate, case={"position": 3, "replica": 1})
+    new = run.submit(request, candidate=separate, fresh=True, upstream="layout")
+    assert new != path
+    assert run.submit(request, candidate=separate, upstream="layout") == new
+    a, b, c = candidate_attempts(tmp_path, "alignment", evaluation="area")
+    assert a.analysis == b.analysis == {"area": 4} and c.analysis is None
+    record_analysis(tmp_path, another, path.name, 0, evaluation="loss")
+    assert [r.analysis for r in candidate_attempts(tmp_path, "alignment", evaluation="loss")] == [0, 0, None]
+    with transaction(tmp_path) as db:
+        db.execute("UPDATE candidates SET upstream='wrong' WHERE attempt=?", (new.name,))
+    wrong = candidate_attempts(tmp_path, "alignment", evaluation="area")[-1]
+    assert wrong.attempt is wrong.status is wrong.analysis is None
 
 
 def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):

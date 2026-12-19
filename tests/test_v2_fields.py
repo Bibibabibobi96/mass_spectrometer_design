@@ -127,6 +127,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     from research.static_response import run as dc
 
     assert rf.run_case(None, None, executable=None, drives=iter(())) == dict(source=None, field=None, results=[])
+    assert dc.run_case(None, None, executable=None, voltages_v=())["basis"] is None
     placed = Instance("rf", Placement(translation_m=(.015, .015, 0.)), electrodes=rf.RODS.electrodes)
     rods = Layout("rods", (placed,))
     gem, groups = native_gem(rods.electrode_geometry, surface="none", pitch_m=.00025, extent_m=(.03, .03, .011))
@@ -162,6 +163,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
         dc.run_case(None, None, executable=None, max_step_s=True)
     a, b, again = rf.run_case(run, seed, executable=tmp_path/"offline.exe", drives=drives)["results"]
     assert a is not again and a["observation"] is again["observation"]
+    assert again["reused_from"] == 0 and again["wall_s"] == 0.
     assert (a["waveform"], b["waveform"]) == ("sine", "cosine")
     assert a["work"] != b["work"]
     assert a["population"] == (2, 4.) and a["arrivals"] == (1, 1.)
@@ -173,6 +175,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
 
     scan = dc.run_case(run, seed, executable=tmp_path/"offline.exe", voltages_v=iter((30., 60., 30.)), planes=iter(dc.PLANES), fresh_a=True)
     assert scan["observations"][0] is scan["observations"][2]
+    assert scan["reused_from"] == [None, None, 0, None]
     assert all(obs.planes == dc.PLANES for obs in scan["observations"])
     assert scan["voltages_v"] == (30., 60., 30., 30.)
     assert scan["work"] == [obs.method for obs in scan["observations"]]

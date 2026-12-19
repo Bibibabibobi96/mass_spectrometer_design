@@ -1,16 +1,15 @@
 """有限长四极圆杆 RF-only 三组实测和离线数值对照。"""
 
 from copy import deepcopy
-from functools import cache
 from itertools import product
 from math import ceil, pi
-from time import perf_counter
 
 import numpy as np
 
 from msdesign.adapters import simion
 from msdesign.adapters.simion.geometry import native_gem
 from msdesign.adapters.simion.probes import read_field_samples
+from msdesign.compute.scan import scan
 from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
 from msdesign.physics.quantities import real64
@@ -174,12 +173,11 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
         xy, z = sample_axes(geometry, pitch_m, center_m)
         probes = np.array(list(product(xy, xy, z)))
 
-    @cache
-    def measure(rf):
+    def measure(rf, *, fresh):
         flight = trace(source, run=run, tracer=simion, planes=planes,
                        namespace=f"{namespace}/fly", upstream=field.parent.name, rf=rf,
                        duration_s=duration_s, max_step_s=max_step_s, probes_m=probes,
-                       with_tracks=compare_reference, **fixed)
+                       with_tracks=compare_reference, fresh=fresh, **fixed)
         result = dict(work=str(flight.work), amplitude_v=rf.amplitude_v, phase_rad=rf.phase_rad, polarity=rf.polarity,
                       frequency_hz=rf.frequency_hz, time_zero_s=rf.time_zero_s, waveform=rf.waveform)
         selected = flight.observation.select(plane=exit_plane, direction=1)
@@ -195,8 +193,8 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
         return flight.observation, result
 
     results = []
-    for rf in drives:
-        started = perf_counter()
-        obs, summary = measure(rf)
-        results.append(dict(deepcopy(summary), observation=obs, wall_s=perf_counter()-started))
+    for row in scan(drives, measure):
+        obs, summary = row.result
+        results.append(dict(deepcopy(summary) if row.reused_from is not None else summary,
+                            observation=obs, wall_s=row.wall_s, reused_from=row.reused_from))
     return dict(source=source, field=str(field), results=results)
