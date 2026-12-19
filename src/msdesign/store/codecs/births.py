@@ -5,7 +5,7 @@ from dataclasses import asdict, fields
 from ...particles.provenance import Production, Resampling, validate_production
 from ...particles.release import ParticleRelease, named_groups
 from ...physics.species import Species
-from .tables import read_particle_table, write_particle_table
+from .tables import particle_columns, read_particle_table, vector_column, write_particle_table
 
 
 def units(release):
@@ -14,12 +14,9 @@ def units(release):
 
 
 def birth_columns(pa, source):
-    def vector(a):
-        return pa.FixedSizeListArray.from_arrays(pa.array(a.reshape(-1)), 3)
-
     return dict(particle_id=pa.array(source.particle_id), weight=pa.array(source.weight),
-                time_s=pa.array(source.time_s), position_m=vector(source.position_m),
-                velocity_m_s=vector(source.velocity_m_s))
+                time_s=pa.array(source.time_s), position_m=vector_column(pa, source.position_m),
+                velocity_m_s=vector_column(pa, source.velocity_m_s))
 
 
 def write_births(path, source, *, frame, basis):
@@ -44,14 +41,7 @@ def write_births(path, source, *, frame, basis):
 def read_births(path, *, original=None):
     """Return (release or Resampling, frame, basis). Resolve statistical copies explicitly."""
     table, m = read_particle_table(path, "births")
-    cols = {}
-    for name in table.column_names:
-        column = table[name]
-        if name in ("position_m", "velocity_m_s"):
-            values = column.combine_chunks().flatten().to_numpy(zero_copy_only=False)
-            cols[name] = values.reshape(len(table), 3)
-        else:
-            cols[name] = column.to_numpy()
+    cols = particle_columns(table)
     parents = cols.pop("original_id", None)
     source = ParticleRelease(Species(**m["species"]), **m["release"], **cols)
     if (m["units"] != units(source.description) or m["digest"] != source.birth_digest

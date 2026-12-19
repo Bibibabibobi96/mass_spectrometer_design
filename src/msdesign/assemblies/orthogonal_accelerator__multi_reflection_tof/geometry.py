@@ -2,9 +2,9 @@
 
 import numpy as np
 
-from ...geometry.placement import Placement
+from ...geometry.placement import Placement, scale_factor
 from ...geometry.shapes import ObservationPlane
-from ...physics.quantities import real64, vector
+from ...physics.quantities import integer, real64, vector
 
 
 _MR_FRAME = "astral.xyz.reflection_z.drift_y.transverse_x.v2"
@@ -49,3 +49,31 @@ def observation_planes(protocol, scale):
                                  normal=row["normal"], radius_m=radius)
         planes[name] = plane.scaled(scale)
     return planes
+
+
+def prism_geometry(protocol, scale, *, reference_id):
+    """Bind the surveyed apertures to the ordered crossing convention before requesting a flight."""
+    planes = observation_planes(protocol, scale)
+    arm = protocol["mirror_turn"]
+    entry = arm["entry_path"]
+    route = [(row["observation_id"], row["direction"]) for row in entry]
+    if (arm["frame_id"] != _MR_FRAME or integer(arm["particle_id"]) != reference_id
+            or arm["arm_observation_id"] != "p2_low_field_reference"
+            or route != [("first_prism_exit", "inward"), ("negative_mirror_entrance", "inward"),
+                         ("negative_mirror_entrance", "outward"), ("second_prism_entry", "outward")]):
+        raise ValueError("棱镜路径、坐标系或参考粒子与装配不符")
+
+    def interval(mm):
+        lo, hi = vector(mm, 2)
+        if lo >= hi:
+            raise ValueError("棱镜孔径和转折区间须递增")
+        return lo*factor, hi*factor
+
+    factor = .001*scale_factor(scale)
+    limits = arm["mirror_regions"]["positive"]
+    return tuple(planes.values()), dict(
+        first_prism_exit=planes["first_prism_exit"], negative_mirror_entrance=planes["negative_mirror_entrance"],
+        second_prism_entry=planes["second_prism_entry"], second_entry_y_m=interval(entry[-1]["y_bounds_mm"]),
+        p2_reference=planes[arm["arm_observation_id"]],
+        p2_aperture_xy_m=tuple(interval(arm["arm_aperture_mm"][key]) for key in ("x_mm", "y_mm")),
+        positive_mirror_bounds_z_m=interval((limits["z_min_mm"], limits["z_max_mm"])))

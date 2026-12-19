@@ -19,7 +19,9 @@ from msdesign.tracing.boundaries import Limit, PotentialStep, Wall
 from msdesign.tracing.terminal import BoundaryKind, Loss, StopReason
 
 
-def test_static_map_rotates_positions_and_vectors_without_filling_gaps():
+def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path):
+    from msdesign.store.codecs.grids import read_grid, write_grid
+
     pose = Placement([[0,-1,0],[1,0,0],[0,0,1]], (.02,-.01,0))
     axes = ([0.,.002,.005], [-.001,.001], [0.,.01])
     xyz = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1)
@@ -38,6 +40,30 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps():
         ResponseBasis((magnet,))
     electric = GridDomain("static", axes, xyz, placement=pose)
     assert electric.sample(p, 0).electric_v_m == pytest.approx((0,.0005,.005))
+    for domain, quantity, layout in ((gap, "magnetic_t", "blocks"), (electric, "fixed_v_m", "contiguous")):
+        path = tmp_path / f"{quantity}.h5"
+        binding = dict(frame="assembly", basis="measured:7")
+        write_grid(path, domain, layout=layout, **binding)
+        local = read_grid(path, quantity=quantity, region=np.s_[:2, :, :], **binding)
+        assert local.placement == pose and local.sample(p, 0).status == domain.sample(p, 0).status
+        np.testing.assert_equal(getattr(local, quantity), getattr(domain, quantity)[:2])
+        with pytest.raises(ValueError, match="域内"):
+            read_grid(path, quantity=quantity, region=np.s_[:4, :, :], **binding)
+        with pytest.raises(ValueError, match="来源"):
+            read_grid(path, quantity=quantity, frame="assembly", basis="other")
+
+
+def test_vacuum_uses_only_dirichlet_faces():
+    from msdesign.fields.grid import harmonic_interior
+
+    x, y, z = np.indices((7, 3, 5), dtype=float)
+    v = x*x-y*y+2*z
+    expected = v[1:-1, 1:-1, 1:-1].copy()
+    v[1:-1, 1:-1, 1:-1] = np.nan
+    np.testing.assert_allclose(harmonic_interior(v), expected, atol=1e-12)
+    v[0, 1, 1] = np.nan
+    with pytest.raises(ValueError, match="缺测"):
+        harmonic_interior(v)
 
 
 def test_static_response_fixed_once_and_domains():

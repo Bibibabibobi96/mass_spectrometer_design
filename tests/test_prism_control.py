@@ -113,6 +113,7 @@ Path('trajectory.jsonl').write_bytes(b'test data')
     revised, previous = tune_prism(changed, policy, run=run, field_id="field", upstream="p1",
                                    request=request, analyze=analyze)
     assert revised.action == "qualified" and revised.voltages_v == policy.seed_v
+    assert (revised.flights, revised.fit_points) == (0, 1)
     assert previous["attempt"] != result["attempt"]
     assert len(calls) == 5 and calls[-1] == ("fly", policy.seed_v)  # Only the request was built.
     with transaction(tmp_path) as db:

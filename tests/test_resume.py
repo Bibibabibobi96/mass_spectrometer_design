@@ -336,6 +336,9 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
             run.submit(pending)
     with read_index(tmp_path) as db:
         ident, = db.execute("SELECT id FROM attempts WHERE status='finished'").fetchone()
+    with pytest.raises(ValueError, match="完成证据"):
+        run.publish_finished(ident, kind="solve")
+    assert attempt(tmp_path, ident)["status"] == "finished"
     work = tmp_path / ("tmp-"+ident)
     published = tmp_path / work.name[4:]
     work.rename(published)

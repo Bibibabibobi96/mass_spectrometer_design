@@ -7,6 +7,8 @@ from pathlib import Path
 
 SCIENCE = {"physics", "geometry", "particles", "fields", "tracing", "analysis"}
 DESIGN = {"components", "assemblies"}
+ATTEMPT_WRITES = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
+                  "msdesign.store.index.reserve", "msdesign.store.index.update_attempt"}
 ALLOWED = {
     "physics": set(),
     "geometry": {"physics"},
@@ -46,10 +48,16 @@ def _check(source, target, families, where):
         assert name.split(".")[0] == first, where
         return
     assert external not in {"tests", "research", "msplatform", "src"} and target != "importlib", where
-    if external in {"subprocess", "sqlite3"}:
-        assert owner == {"subprocess": "execution", "sqlite3": "store"}[external], where
+    if external == "subprocess":
+        assert owner == "execution", where
+    if external == "sqlite3":
+        assert owner == "store" and first != "codecs", where
+    if external in {"pyarrow", "h5py"}:
+        assert owner == "store" and first == "codecs", where
+    if target in ATTEMPT_WRITES:
+        assert owner == "execution", where
     if owner in SCIENCE | DESIGN:
-        assert external not in {"pathlib", "pyarrow"}, where
+        assert external != "pathlib", where
     if owner == "adapters":
         # Native processes and managed assets stay behind the request boundary.
         assert external not in {"multiprocessing", "psutil"}, where
@@ -96,8 +104,10 @@ def _check(source, target, families, where):
         assert group == "quantities", where
     if owner == "tracing" and other == "fields":
         assert group == "query" or (source == "tracing.solvers.axial" and group == "electric"), where
-    if owner == "store" and first != "codecs":
-        assert other == "store" and group != "codecs", where
+    if owner == other == "store":
+        assert (first == "codecs") == (group == "codecs"), where
+    if owner == "store" and other != "store":
+        assert first == "codecs", where
     if owner == "execution" and other == "store":
         assert group != "codecs", where
     if other == "tracing" and (owner == "store" or
@@ -116,7 +126,8 @@ def test_module_dependencies():
     assert modules == ALLOWED.keys()
     files.update({".".join(p.relative_to(project).with_suffix("").parts).removesuffix(".__init__"): p
                   for p in (project / "research").rglob("*.py")})
-    names = {prefix for name in files for prefix in (name, name.rpartition(".")[0])}
+    names = {".".join(name.split(".")[:i]) for name in files for i in range(1, name.count(".")+2)}
+    names.update(ATTEMPT_WRITES)
     families = {owner: {p.name for p in (root / owner).iterdir() if p.is_dir() and p.name != "__pycache__"}
                 for owner in DESIGN | {"adapters"}}
     graph = TopologicalSorter()

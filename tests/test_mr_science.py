@@ -199,7 +199,7 @@ def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity
 
 def test_archived_frame_and_signed_focus_after_oa_rotation():
     from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import (
-        detector_geometry, oa_placement, observation_planes,
+        detector_geometry, oa_placement, observation_planes, prism_geometry,
     )
     from msdesign.components.multi_reflection_tof.detector import detector_focus
     from msdesign.particles import ParticleRelease
@@ -220,6 +220,21 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
     monitor = observation_planes(protocol, .6)["monitor"]
     assert monitor.center_m == pytest.approx([.0006, .0012, .0018])
     assert monitor.normal == (-1., 0., 0.) and monitor.radius_m == pytest.approx(.003)
+    names = ("first_prism_exit", "negative_mirror_entrance", "negative_mirror_entrance", "second_prism_entry")
+    entry = [dict(observation_id=k, direction="inward" if i < 2 else "outward") for i, k in enumerate(names)]
+    entry[-1]["y_bounds_mm"] = [-26., 0.]
+    arm = dict(frame_id=frame, particle_id=17, entry_path=entry, arm_observation_id="p2_low_field_reference",
+               arm_aperture_mm=dict(x_mm=[-2., 2.], y_mm=[-32., 3.]),
+               mirror_regions=dict(positive=dict(z_min_mm=102., z_max_mm=320.)))
+    record = dict(plane_observation_authority=dict.fromkeys((*names, "p2_low_field_reference"), row),
+                  mirror_turn=arm)
+    _, windows = prism_geometry(record, .6, reference_id=17)
+    assert windows["second_entry_y_m"] == pytest.approx((-.0156, 0.))
+    with pytest.raises(ValueError, match="参考粒子"):
+        prism_geometry(record, .6, reference_id=23)
+    entry.reverse()
+    with pytest.raises(ValueError, match="路径"):
+        prism_geometry(record, .6, reference_id=17)
     row["frame_id"] = "other"
     with pytest.raises(ValueError, match="坐标系"):
         observation_planes(protocol, .6)

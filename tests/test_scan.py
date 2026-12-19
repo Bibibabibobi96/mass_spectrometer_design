@@ -49,6 +49,12 @@ def test_scan_positions_and_independent_geometry():
         list(scan(paired, measure, fresh_at=[2]))
     assert len(calls) == 10
 
+    def lazy_requests():
+        yield paired[0]
+        raise AssertionError("不应提前展开后续候选")
+
+    assert next(scan(lazy_requests(), measure, resolve=build, fresh_at=[0])).position == 0
+
 
 def test_same_channel_name_on_two_instances_and_streaming_batches():
     a, b = ("first", "exit"), ("last", "exit")

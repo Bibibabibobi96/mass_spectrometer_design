@@ -1,6 +1,7 @@
 """Finite, independent trials. Only the caller knows which conditions are fixed."""
 
-from itertools import product
+from collections.abc import Sized
+from itertools import chain, islice, product
 from time import perf_counter
 from typing import NamedTuple
 
@@ -62,8 +63,17 @@ def scan(requests, measure, *, resolve=None, fresh_at=(), reuse=True, start=0):
         raise ValueError("扫描起始位置须非负")
     fresh_at = frozenset(map(integer, fresh_at))
     if fresh_at:
-        requests = tuple(requests)
-        if min(fresh_at) < start or max(fresh_at) >= start + len(requests):
+        count = max(fresh_at) - start + 1
+        if min(fresh_at) < start:
+            raise ValueError("独立复算位置须在本段扫描范围内")
+        if isinstance(requests, Sized):
+            available = len(requests)
+        else:
+            tail = iter(requests)
+            prefix = tuple(islice(tail, count))
+            requests = chain(prefix, tail)
+            available = len(prefix)
+        if count > available:
             raise ValueError("独立复算位置须在本段扫描范围内")
     reuse = boolean(reuse)
     seen = {}
@@ -75,9 +85,9 @@ def scan(requests, measure, *, resolve=None, fresh_at=(), reuse=True, start=0):
             first, value = seen[key]
             yield Sample(i, requested, effective, value, first, 0.)
             continue
-        start = perf_counter()
+        started = perf_counter()
         value = measure(effective, fresh=fresh)
-        elapsed = perf_counter() - start
+        elapsed = perf_counter() - started
         if reuse and not fresh:
             seen[key] = i, value
         yield Sample(i, requested, effective, value, None, elapsed)

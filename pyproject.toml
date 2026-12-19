@@ -11,9 +11,9 @@ dependencies = ["numpy>=1.26", "scipy>=1.11"]
 readme = "README.md"
 
 [project.optional-dependencies]
-io = ["pyarrow>=14"]
+io = ["pyarrow>=14", "h5py>=3.10"]
 cad = ["cadquery>=2.6"]
-test = ["pytest>=8", "pyarrow>=14"]
+test = ["pytest>=8", "pyarrow>=14", "h5py>=3.10"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

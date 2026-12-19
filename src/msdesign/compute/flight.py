@@ -51,5 +51,5 @@ def extract(work, source, planes, *, tracer, tracks=None):
     obs = tracer.read_flight(work, source, planes, tracks=tracks)
     if obs.method != method or not obs.covers(planes):
         raise ValueError("新提取的观测与请求方法、观测面或完整覆盖不符")
-    publish_observations(work, source, planes, obs)
+    publish_observations(work, source, obs)
     return obs

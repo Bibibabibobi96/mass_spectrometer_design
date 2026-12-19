@@ -175,7 +175,7 @@ def test_batch_rows_preserve_exact_ids_and_original_denominator():
     assert release.birth_digest != release.batch([low, 0, high]).birth_digest
 
 
-def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path):
+def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path, monkeypatch):
     from msdesign.tracing.motion import SampledTrack
     from msdesign.tracing.crossings import sampled_crossings
     from msdesign.tracing.terminal import State
@@ -196,6 +196,13 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path
                             [2., 1., np.nan, 1., np.nan])
     from msdesign.tracing.snapshots import Snapshots
     group = particles.ParticleRelease(physics.ion(100, 1), [17], [1], [0], [[0]*3], [[0, 0, 2]])
+    from msdesign.store.codecs.tracks import read_tracks, write_tracks
+    # Split exactly between the two states at t=1.
+    monkeypatch.setattr("msdesign.store.codecs.tracks.MOTION_ROWS", 2)
+    path = tmp_path / "jumps.parquet"
+    write_tracks(path, group, (track,), frame="lab", basis="reflection")
+    track, = read_tracks(path, group, frame="lab", basis="reflection", ends=(track.end,), particle_ids=[17])
+    assert track.has_jumps
     for side, expected in (("before", 2.), ("after", -2.)):
         grid = Snapshots.from_tracks(group, [track], [.5, 1., 1.5, 3.], velocity_side=side, max_gap_s=1.)
         np.testing.assert_equal(grid.velocity_m_s[:, 0, 2], [2., expected, -2., np.nan])

@@ -266,9 +266,9 @@ def staging_directory(root, ident):
     return root / ("tmp-" + ident)
 
 
-def publish(root, ident):
+def publish(root, ident, kind):
     with transaction(root) as db:
-        row = db.execute("SELECT status,products FROM attempts WHERE id=?", (ident,)).fetchone()
+        row = db.execute("SELECT status,products FROM attempts WHERE id=? AND kind=?", (ident, kind)).fetchone()
         if not row or row["status"] != "finished":
             raise ValueError("缺少完成证据")
         path, work = root / ident, staging_directory(root, ident)

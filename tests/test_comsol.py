@@ -643,10 +643,11 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
     assert "t/1[s]<=(2.0)" in settings.variables["ms_u2"]
 
 
-def test_drive_grid_resolves_steps_and_does_not_merge_physical_events():
+def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
+    import json
     import numpy as np
     from msdesign.adapters.comsol.drive import _read_arrays, _time_grid
-    from msdesign.adapters.comsol.drive_cell import _solve_inputs
+    from msdesign.adapters.comsol.drive_cell import _solve_inputs, cell_result
     from msdesign.fields.drive import PulseDrive, StaticDrive
     from msdesign.fields.wiring import DriveTable
     from msdesign.particles import ParticleRelease
@@ -681,6 +682,16 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events():
         data[key] = shifted
         with pytest.raises(ValueError, match="时钟"):
             _read_arrays(data, settings, 3)
+
+    # Reuse the retained output on its own. No model or executable present.
+    settings["operation"] = "drive-read"
+    (tmp_path/"input.properties").write_text("".join(f"{k}={v}\n" for k,v in settings.items()))
+    track = np.repeat(np.fromstring(settings["birth"], sep=",")[:, None], len(grid), axis=1)
+    (tmp_path/"drive.json").write_text(json.dumps(dict(time_s=grid.tolist(), field_time_s=grid.tolist(),
+        field=np.zeros((4, len(grid), 3)).tolist(), track=track.tolist())))
+    np.testing.assert_equal(cell_result(tmp_path, source)[0], grid)
+    with pytest.raises(ValueError, match="出生"):
+        cell_result(tmp_path, source.shifted(time_s=1.))
 
 
 def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):

@@ -7,7 +7,7 @@ import numpy as np
 
 from msdesign import physics, particles
 from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import (
-    detector_geometry, oa_placement, observation_planes,
+    detector_geometry, oa_placement, observation_planes, prism_geometry,
 )
 from msdesign.geometry.placement import scale_points
 from msdesign.geometry.shapes import ObservationPlane
@@ -20,6 +20,7 @@ from msdesign.adapters import simion
 from msdesign.adapters.simion.regional import region_files, response_settings_v
 from msdesign.store.assets import input_reader
 from msdesign.store.codecs.parameters import read_parameters as load
+from msdesign.store.codecs.tables import read_archived_columns
 from msdesign.store.workpoints import digest
 
 
@@ -184,9 +185,8 @@ def check_archived_inputs(point, expected):
 
 
 def release(base, scale):
-    import pyarrow.parquet as pq
-
-    table = pq.read_table(base/"0870/initial_states.parquet").to_pydict()
+    table = read_archived_columns(base/"0870/initial_states.parquet",
+        ("particle_id", "weight", "time_s", "position_m", "velocity_m_s", "mass_kg", "charge_state"))
     species = physics.ion(524,1)
     if not np.allclose(table["mass_kg"],species.mass_kg,atol=0,rtol=1e-14) or set(table["charge_state"])!={1}:
         raise ValueError("不匹配的 OA 物种")
@@ -197,9 +197,8 @@ def release(base, scale):
         position_m=scale_points(table["position_m"],factor=scale))
 
 
-def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
-    base, s = Path(inputs["base"]),inputs["scale"]
-    result = dict(valid=True,accepted=True,qualified=None)
+def _analytic(stage, inputs, parent, result):
+    base, s = Path(inputs["base"]), inputs["scale"]
     if stage=="oa_focus":
         source = release(base,s)
         oa = load(base/"run-0855/oa_focus.json")
@@ -209,13 +208,12 @@ def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
         return dict(result,mode="archived_injection",axial_v=energy,source=oa["source_run_id"],
                     entry_m=(np.array(oa["reference_state"]["position_mm"])*.001*s).tolist())
     if stage=="mirror":
-        import pyarrow.parquet as pq
-
         fit = load(base/"run-0858/mirror.json")
         voltage = fit["voltages_v"]
         energy = parent.result["axial_v"]
         np.testing.assert_allclose(energy,fit["energies_per_charge_v"][1],rtol=0,atol=1e-8)
-        table = pq.read_table(base/"mirror.parquet")
+        table = read_archived_columns(base/"mirror.parquet",
+            ["z_mm", *(f"mirror_{letter}_ez_v_per_mm" for letter in "BCDE")])
         z = np.array(table["z_mm"])*.001*s
         field = sum(np.array(table[f"mirror_{letter}_ez_v_per_mm"])*v/10000
                     for letter,v in zip("BCDE",voltage,strict=True))*1000/s
@@ -243,28 +241,42 @@ def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
         return dict(result,mode="hard_boundary",target_k=fit["target_period_ratio"],
                     biases_v=fit["stripe_seed_biases_v"],**asdict(ideal))
 
-    source = release(base,s)
-    if stage == "detector_measurement":
-        plane = ObservationPlane(**inputs["detector_plane"]).scaled(s)
-        offset = inputs["detector_offset_m"] * s
-        ident = parent.result["attempt"]
-        if previous_work is None or previous_work.name != ident:
-            raise ValueError("缺少匹配的已核对条带试次")
-        tracks = recent.get(ident) if recent is not None else None
-        obs = extract(previous_work, source, [plane], tracer=simion, tracks=tracks)
-        arrivals = obs.select(plane=plane,direction=-1)
-        focus = detector.detector_focus(arrivals, offset_m=offset, reference_ids=source.particle_id,
-                                        birth_axis=inputs["birth_axis"])
-        return dict(result,mode="extracted",attempt=ident,field=parent.result["field"],
-                    target_k=parent.result["target_k"],scale=s,
-                    tof_s=arrivals.tof_s()[arrivals.event_rows_in_birth_order()].tolist(),**asdict(focus))
+    raise ValueError(f"未知的解析阶段 {stage}")
 
+
+def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
+    result = dict(valid=True, accepted=True, qualified=None)
+    if stage in NATIVE_STAGES:
+        return _native(stage, inputs, parent, run, recent, result)
+    if stage != "detector_measurement":
+        return _analytic(stage, inputs, parent, result)
+
+    s = inputs["scale"]
+    source = release(Path(inputs["base"]), s)
+    plane = ObservationPlane(**inputs["detector_plane"]).scaled(s)
+    offset = inputs["detector_offset_m"] * s
+    ident = parent.result["attempt"]
+    if previous_work is None or previous_work.name != ident:
+        raise ValueError("缺少匹配的已核对条带试次")
+    tracks = recent.get(ident) if recent is not None else None
+    obs = extract(previous_work, source, [plane], tracer=simion, tracks=tracks)
+    arrivals = obs.select(plane=plane,direction=-1)
+    focus = detector.detector_focus(arrivals, offset_m=offset, reference_ids=source.particle_id,
+                                    birth_axis=inputs["birth_axis"])
+    return dict(result,mode="extracted",attempt=ident,field=parent.result["field"],
+                target_k=parent.result["target_k"],scale=s,
+                tof_s=arrivals.tof_s()[arrivals.event_rows_in_birth_order()].tolist(),**asdict(focus))
+
+
+def _native(stage, inputs, parent, run, recent, result):
+    base, s = Path(inputs["base"]), inputs["scale"]
+    source = release(base, s)
     reference, = source.rows_for([inputs["reference_id"]], coverage="subset")
     protocol = load(base/"0870/tracing_protocol.json")
-    surfaces = observation_planes(protocol, s)
-    arm = protocol["mirror_turn"]
-    aperture = np.asarray([arm["arm_aperture_mm"][k] for k in ("x_mm","y_mm")])*.001*s
-    planes = tuple(surfaces.values())
+    if stage == "stripe_focus":
+        planes = tuple(observation_planes(protocol, s).values())
+    else:
+        planes, handoff = prism_geometry(protocol, s, reference_id=inputs["reference_id"])
     seed = base/"0870/1_instance_seed.iob"
     carrier = base/"world.pa"
     settings = inputs.get("family", {}).get("settings_v")
@@ -287,15 +299,6 @@ def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
                     dependencies=inputs["dependencies"],
                     terminal_counts=[row._asdict() for row in terminal_counts(observation)])
 
-    def handoff(track):
-        limits = arm["mirror_regions"]["positive"]
-        return prism.measure_prism_handoff(track,
-            first_prism_exit=surfaces["first_prism_exit"],negative_mirror_entrance=surfaces["negative_mirror_entrance"],
-            second_prism_entry=surfaces["second_prism_entry"],stage=stage,
-            second_entry_y_m=np.array(arm["entry_path"][-1]["y_bounds_mm"])*.001*s,
-            p2_reference=surfaces["p2_low_field_reference"],p2_aperture_xy_m=aperture,
-            positive_mirror_bounds_z_m=np.array([limits["z_min_mm"],limits["z_max_mm"]])*.001*s)
-
     if stage=="second_prism":
         tuning = inputs["tuning"] or {}
         target = prism.PrismTarget(0,parent.result["target_angle_rad"],
@@ -308,25 +311,23 @@ def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
             **{k: tuning[k] for k in ("max_flights", "active_axes") if k in tuning})
         field_id = digest({k: v for k, v in inputs.items() if k not in ("tuning", "prism_voltages_v")})
         basis = load(base/inputs["field_versions"][stage]/"cache_manifest.json")["identity"]["basis_namespace"]
-        @lru_cache(maxsize=None)
+        @lru_cache(maxsize=1)
         def response(pair):
             weights = prism.prism_response_weights(
                 basis, pair, reference_charge_state=polarity["reference_charge_state_e"])
             return response_settings_v(weights, settings_v=settings if pair == tuple(inputs["prism_v"]) else None)
         response(policy.seed_v)
-        def field_for(pair):
-            return field_regions(response(pair))
 
         def request(pair):
             return simion.flight_request(run.inputs,source,namespace="mr/"+parent.ref,
-                                         regions=field_for(pair),**options)
+                                         regions=field_regions(response(pair)),**options)
 
         def analyze(pair,path):
             tracks = simion.read_trajectories(path,source)
             observation = extract(path,source,planes,tracer=simion,tracks=tracks)
-            data = evidence(path,field_for(pair),observation)
+            data = evidence(path,field_regions(response(pair)),observation)
             try:
-                state = handoff(tracks.tracks[reference])
+                state = prism.measure_prism_handoff(tracks.tracks[reference], stage=stage, **handoff)
             except ValueError as exc:
                 return prism.PrismTrial(pair,field_id,"invalid"), dict(data,valid=False,reason=str(exc))
             trial = prism.PrismTrial(pair,field_id,"valid",state.turn_y_m,state.angle_rad)
@@ -345,7 +346,7 @@ def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
     track = flight.tracks.tracks[reference]
     result = evidence(flight.work,field,flight.observation)
     if stage=="first_prism":
-        return dict(result,target_angle_rad=parent.result["injection_angle_rad"],**asdict(handoff(track)))
+        return dict(result,target_angle_rad=parent.result["injection_angle_rad"],**asdict(prism.measure_prism_handoff(track, stage=stage, **handoff)))
     if stage=="stripe_focus":
         if recent is not None:
             recent.clear()

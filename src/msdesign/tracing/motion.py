@@ -6,7 +6,7 @@ import numpy as np
 
 from ..particles.release import ParticleRelease, id64, numeric
 from ..physics.quantities import array64, immutable, real64
-from .terminal import State, StopReason, TrackEnd
+from .terminal import State, StopReason, TrackEnd, checked_ends
 
 
 @dataclass(frozen=True, eq=False)
@@ -140,39 +140,51 @@ class PrefixCheck:
         before_s = real64(before_s)
         prior = self._stops(ends, before_s)
         required = {(pid, t) for pid, t in self.required_keys if t < before_s
-                    and (pid not in prior or t <= prior[pid][0])}
+                    and (pid not in prior or t <= prior[pid].stop_s)}
         left = _prefix(first, before_s)
         if not required or left.keys() != required:
             raise ValueError("预飞采样与预先规定的非空公共采样不符")
 
         def compare(second, *, ends):
-            if prior != self._stops(ends, before_s):
+            later = self._stops(ends, before_s)
+            if prior.keys() != later.keys():
                 raise ValueError("控制前终止事实不同")
+            for pid, end in prior.items():
+                other = later[pid]
+                if ((end.stop_s, end.outcome, end.boundary) != (other.stop_s, other.outcome, other.boundary)
+                        or (end.last is None) != (other.last is None)):
+                    raise ValueError("控制前终止事实不同")
+                if end.last is not None:
+                    self._compare_state(pid, end.last, other.last)
             right = _prefix(second, before_s)
             if left.keys() != right.keys():
                 raise ValueError("两次追踪的脉冲前公共采样范围不同")
             for key, a in left.items():
-                b = right[key]
-                if (not np.allclose(a.position_m, b.position_m, rtol=0, atol=self.position_atol_m)
-                        or not np.allclose(a.velocity_m_s, b.velocity_m_s, rtol=0, atol=self.velocity_atol_m_s)):
-                    raise ValueError(f"脉冲前公共状态偏差：{key}")
+                self._compare_state(key[0], a, right[key])
 
         return compare
 
+    def _compare_state(self, pid, a, b):
+        if (a.time_s != b.time_s
+                or not np.allclose(a.position_m, b.position_m, rtol=0, atol=self.position_atol_m)
+                or not np.allclose(a.velocity_m_s, b.velocity_m_s, rtol=0, atol=self.velocity_atol_m_s)):
+            raise ValueError(f"脉冲前公共状态偏差，粒子 {pid}，时刻 {a.time_s}")
+
     def _stops(self, ends, before_s):
-        if ends is None or len(ends) != len(self.source.particle_id):
+        if ends is None:
             raise ValueError("缺少控制前终态证据")
+        ends = checked_ends(self.source, ends)
         prior = {}
         for pid, birth, end in zip(self.source.particle_id, self.source.time_s, ends, strict=True):
             if birth >= before_s:
                 continue
-            if (pid != end.particle_id or not end.complete or end.stop_s is None
+            if (not end.complete or end.stop_s is None
                     or end.reason in (StopReason.SOLVER_FAILURE, StopReason.UNKNOWN)):
                 raise ValueError("控制前终态或时间证据不足")
             if end.stop_s < before_s:
                 if end.reason in (StopReason.DURATION, StopReason.PLANE):
                     raise ValueError("追踪窗口未覆盖控制前运动")
-                prior[pid] = end.stop_s, end.outcome, end.boundary
+                prior[pid] = end
         return prior
 
 

@@ -6,18 +6,16 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
-import numpy as np
-
 from ...geometry.shapes import ObservationPlane
 from ...particles.release import ParticleRelease
 from ...physics.species import Species
 from ...tracing.observations import Observation
 from ...tracing.terminal import BoundaryEvent, State, TrackEnd
 from .births import birth_columns, units
+from .tables import particle_columns, vector_column
 
 _FORMAT_VERSION = 5  # Source kind, reference role and weight basis travel with both tables.
 _METADATA = b"msdesign.observations"
-_VECTOR_COLUMNS = ("position_m", "velocity_m_s")
 
 
 class ObservationCoverageMismatch(ValueError):
@@ -37,9 +35,9 @@ def find_observations(work, source, planes, method):
     return None
 
 
-def publish_observations(work, source, planes, obs):
+def publish_observations(work, source, obs):
     """Stage both tables before moving any previous, incomplete observation aside."""
-    path = _location(work, planes, obs.method)
+    path = _location(work, obs.planes, obs.method)
     path.parent.mkdir(exist_ok=True)
     tmp = path.with_name(uuid4().hex)
     write_observations(tmp, source, obs, attempt=work.name)
@@ -102,8 +100,8 @@ def write_observations(path, source, obs, *, attempt=None):
     events = _table(pa, "events", metadata, {
         "particle_id": obs.particle_id,
         "time_s": obs.time_s,
-        "position_m": obs.position_m.tolist(),
-        "velocity_m_s": obs.velocity_m_s.tolist(),
+        "position_m": vector_column(pa, obs.position_m),
+        "velocity_m_s": vector_column(pa, obs.velocity_m_s),
         "plane_index": obs.plane_index,
         "direction": obs.direction,
         "crossing": obs.crossing,
@@ -121,19 +119,16 @@ def write_observations(path, source, obs, *, attempt=None):
 
 
 def _read(pq, file, role):
-    table = pq.ParquetFile(file).read()
-    metadata = json.loads((table.schema.metadata or {}).get(_METADATA, "{}"))
-    release = metadata.get("release", {})
-    if (metadata.pop("role", None) != role or metadata.get("version") != _FORMAT_VERSION
-            or set(release) != {"cohort", "state_kind", "role", "weight_kind", "weight_basis"}
-            or metadata.get("units") != (units(release) | {"stop_s": "s"})
-            or metadata.get("clock") != "experiment"
-            or not metadata.get("result_id")):
-        raise ValueError(f"无法识别观测表的角色、版本、单位或时钟：{file.name}")
-    columns = table.to_pydict()
-    for column in _VECTOR_COLUMNS:
-        columns[column] = np.asarray(columns[column], dtype=np.float64).reshape(-1, 3)
-    return metadata, columns
+    with pq.ParquetFile(file) as reader:
+        metadata = json.loads((reader.schema_arrow.metadata or {}).get(_METADATA, "{}"))
+        release = metadata.get("release", {})
+        if (metadata.pop("role", None) != role or metadata.get("version") != _FORMAT_VERSION
+                or set(release) != {"cohort", "state_kind", "role", "weight_kind", "weight_basis"}
+                or metadata.get("units") != (units(release) | {"stop_s": "s"})
+                or metadata.get("clock") != "experiment"
+                or not metadata.get("result_id")):
+            raise ValueError(f"无法识别观测表的角色、版本、单位或时钟：{file.name}")
+        return metadata, particle_columns(reader.read())
 
 
 def read_observations(path, *, attempt=None, source=None, planes=None, method=None):

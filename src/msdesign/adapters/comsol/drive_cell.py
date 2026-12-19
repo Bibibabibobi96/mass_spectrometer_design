@@ -19,17 +19,26 @@ def _solve_inputs(groups, drives, source, width_m, gap_m, times_s, max_step_s, m
     return dict(width=width, gap=gap, **_drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field))
 
 
+def _result(work, settings):
+    data = json.loads((work/"drive.json").read_text(encoding="ascii"))
+    t, field, track = _read_arrays(data, settings, 2*int(settings["count"])-1)
+    if track.shape != (6, len(t)) or not np.array_equal(track[:, 0], np.fromstring(settings["birth"], sep=",")):
+        raise ValueError("参考粒子与初态不对应")
+    return immutable(t), immutable(field), immutable(track)
+
+
+def cell_result(work, source):
+    """Read retained samples only, without invoking the commercial solver or opening a model."""
+    work = Path(work)
+    cfg = _settings(work, "drive-solve", "drive-read")
+    if len(source.time_s) != 1 or cfg["birth_digest"] != source.birth_digest:
+        raise ValueError("参考间隙与指定出生不符")
+    return _result(work, cfg)
+
+
 def _cell(scope, bin_dir, version, settings, model):
     operation = "drive-solve" if model is None else "drive-read"
-
-    def check(work):
-        data = json.loads((work/"drive.json").read_text(encoding="ascii"))
-        t, field, track = _read_arrays(data, settings, 2*int(settings["count"])-1)
-        if track.shape != (6, len(t)) or not np.array_equal(track[:, 0], np.fromstring(settings["birth"], sep=",")):
-            raise ValueError("参考粒子与初态不对应")
-        return immutable(t), immutable(field), immutable(track)
-
-    return _run_drive(scope, bin_dir, version, settings, model, operation, check)
+    return _run_drive(scope, bin_dir, version, settings, model, operation, lambda work: _result(work, settings))
 
 
 def solve_cell(scope, bin_dir, version, groups, drives, source, *, width_m, gap_m, times_s, max_step_s, magnetic_field=None):

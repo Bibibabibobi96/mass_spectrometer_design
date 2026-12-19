@@ -108,7 +108,6 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
     Bind the candidate and attempt in the same reservation transaction.
     """
     from ..components.multi_reflection_tof.prism import PrismTrial, choose_prism_trial
-    from ..store.assets import publish
 
     controls = asdict(policy)
     del controls["max_flights"]  # An adjusted limit cannot erase a measured candidate or its cost.
@@ -121,11 +120,12 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
                 or result.get("attempt") != ident):
             raise ValueError("候选分析与试次或工况不符")
 
-    verified = set()
+    verified = {}
     while True:
         trials, attempts, results = [], {}, {}
         blocked_admission = False
-        for row in candidate_attempts(run.root, search, evaluation=evaluation):
+        rows = candidate_attempts(run.root, search, evaluation=evaluation)
+        for row in rows:
             pair = row.candidate.parameters
             ident, state, analysis = row.attempt, row.status, row.analysis
             if row.kind != "fly" or row.upstream != upstream or row.candidate.case is not None:
@@ -152,15 +152,16 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
         for pair in results:
             ident, _ = attempts[pair]
             if ident not in verified:
-                asset(run.root, ident, kind="fly")
-                verified.add(ident)
-        decision = choose_prism_trial(target, policy, trials, field_id=field_id)
+                verified[ident] = asset(run.root, ident, kind="fly")
+        decision = choose_prism_trial(target, policy, trials, field_id=field_id,
+                                      reused=sum(row.reused for row in rows))
         pair = decision.voltages_v
         if decision.action == "analyze":
             ident, state = attempts[pair]
-            work = publish(run.root, ident) if state == "finished" else asset(run.root, ident, kind="fly")
-            trial, result = analyze(pair, work)
-            verified.add(ident)
+            if ident not in verified:
+                verified[ident] = (run.publish_finished(ident, kind="fly") if state == "finished"
+                                   else asset(run.root, ident, kind="fly"))
+            trial, result = analyze(pair, verified[ident])
             check_trial(trial, result, pair, ident)
             record_analysis(run.root, Candidate(search, pair), ident, [asdict(trial), result],
                             evaluation=evaluation)
@@ -172,4 +173,5 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
         native_request = request(pair)
         if native_request.kind != "fly":
             raise ValueError("棱镜候选只接受追踪请求")
-        run.submit(native_request, upstream=upstream, candidate=Candidate(search, pair))
+        work = run.submit(native_request, upstream=upstream, candidate=Candidate(search, pair))
+        verified[work.name] = work

@@ -1,5 +1,6 @@
 """Prescribed collision inputs and retained facts. No integration or source sampling."""
 
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import KW_ONLY, dataclass
 
@@ -76,6 +77,28 @@ class CollisionHistory:
     # One unfinished exponential clock per active row at an intentional cutoff.
     pending: Mapping[int, tuple[int, float]]
     conditions: Collisions
+
+    def require_replay(self, stream, ends):
+        """A replay starts at birth. A matching total cannot prove which particle collided."""
+        if (self.conditions.random_stream != stream or self.conditions.record is not True
+                or self.events is None or ends is None):
+            raise ValueError("逐事件重放须有对应的随机依据、完整碰撞记录和终态")
+        previous = {}
+        counts = Counter()
+        models = {c.model for c in self.conditions.for_species(self.source.species)}
+        rows = self.source.rows_for((e.particle_id for e in self.events), coverage="events")
+        for event, row in zip(self.events, rows, strict=True):
+            pid = event.particle_id
+            if event.model not in models:
+                raise ValueError("碰撞粒子或模型与本次追踪不符")
+            birth, stop = self.source.time_s[row], ends[row].stop_s
+            number, time = previous.get(pid, (0, birth))
+            if event.number != number+1 or not time <= event.time_s or stop is None or event.time_s > stop:
+                raise ValueError("碰撞序号或实验时刻与本次追踪不符")
+            previous[pid] = event.number, event.time_s
+            counts[pid, event.model, event.zone] += 1
+        if dict(counts) != self.counts:
+            raise ValueError("逐粒子、模型、气区的碰撞计数不符")
 
     def require_prefix(self, other, before_s, check):
         """Compare realized interactions only through the uncontrolled part of both flights."""

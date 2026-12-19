@@ -175,7 +175,14 @@ def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing(tmp_path):
     write_snapshots(path, grid, **binding)
     restored = read_snapshots(path, source, ends=grid.ends, quantities="position", **binding)
     np.testing.assert_array_equal(restored.status, grid.status)
-    np.testing.assert_equal(restored.at_times([2.5]).position_m[0], grid.position_m[3])
+    subset = read_snapshots(path, source, ends=grid.ends, quantities="position", times_s=[0., 2.5], **binding)
+    np.testing.assert_equal(subset.position_m, grid.at_times([0., 2.5]).position_m)
+    with pytest.raises(ValueError, match="覆盖"):
+        read_snapshots(path, source, ends=grid.ends, quantities="position", times_s=[2.6], **binding)
+    # A different cutoff can leave every recorded status identical.
+    with pytest.raises(ValueError, match="终态"):
+        read_snapshots(path, source, ends=(grid.ends[0], replace(grid.ends[1], stop_s=5.)),
+                       quantities="position", **binding)
     with pytest.raises(ValueError, match="缺少"):
         read_snapshots(path, source, ends=grid.ends, quantities="state", **binding)
     with pytest.raises(ValueError, match="来源"):
@@ -364,6 +371,10 @@ def test_pose_and_common_prefix_counterexamples():
     ends = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=4.) for pid in (11, 23))
     compare = PrefixCheck(release(), [(11, 1)], 0, 0).against(p, before_s=2, ends=ends)
     compare(p, ends=ends)
+    lost = TrackEnd(11, StopReason.CONTACT, complete=True, stop_s=1.5, last=State(1.5, point, [0, 0, 1]))
+    prior = PrefixCheck(release(), [(11, 1)], 0, 0).against(p, before_s=2, ends=(lost, ends[1]))
+    with pytest.raises(ValueError, match="状态偏差"):
+        prior(p, ends=(replace(lost, last=State(1.5, point, [0, 0, -1])), ends[1]))
     with pytest.raises(ValueError, match="预先规定"):
         PrefixCheck(release(), [(11, 1), (11, 1.5)], 0, 0).against(p, before_s=2, ends=ends)
     with pytest.raises(ValueError, match="状态偏差"):

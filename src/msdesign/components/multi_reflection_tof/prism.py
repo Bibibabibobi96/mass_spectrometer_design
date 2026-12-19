@@ -123,16 +123,41 @@ def prism_response_weights(basis, voltages_v, *, reference_charge_state):
     return endpoint_weights(baseline, dict(zip(axes, rows, strict=True)), dict(zip(axes, pair, strict=True)))
 
 
+def _voltage_step(policy, bounds, center, error, active, jacobian, column):
+    """Probe one unresolved axis or solve the measured local response in the same bounds."""
+    magnitude = np.max(np.abs(error))
+    tier = 0 if magnitude > 10 else 1 if magnitude > 2 else 2
+    scale = np.maximum(np.abs(center), 1.0)
+    radius = policy.relative_steps[tier] * scale
+    lo = np.maximum(bounds[:, 0], center - radius)
+    hi = np.minimum(bounds[:, 1], center + radius)
+    candidate = center.copy()
+    if jacobian is None:
+        axis = active[column]
+        outward, inward = (hi, lo) if center[axis] >= 0 else (lo, hi)
+        candidate[axis] = outward[axis] if outward[axis] != center[axis] else inward[axis]
+    else:
+        step = bounded_correction(jacobian, error, lower=(lo-center)[active], upper=(hi-center)[active],
+                                  scales=scale[active], rank_tolerance=policy.rank_tolerance)
+        if step.point is None:
+            return None, step.reason
+        candidate[active] += step.point
+    return candidate, None
+
+
 def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
-                       *, field_id: str) -> PrismDecision:
+                       *, field_id: str, reused=0) -> PrismDecision:
     """Reconstruct the bounded local response from the available flight prefix.
 
-    Earlier generations count and prevent duplicate trials. Their observations
+    Prior measurements prevent duplicate trials. Reused observations cost no new flight. Their observations
     never initialize the response fit. A spent point is avoided by returning
     toward the last eligible anchor along the same voltage chord.
     """
     trials = tuple(trials)
-    flights = sum(trial.status != "not_started" for trial in trials)
+    recorded_count = sum(t.status != "not_started" for t in trials)
+    if not 0 <= integer(reused) <= recorded_count:
+        raise ValueError("复用数超过已有候选数")
+    flights = recorded_count - reused
     fit_points = sum(trial.status == "valid" and trial.field_id == field_id for trial in trials)
     def decision(action, pair, reason):
         return PrismDecision(action, None if pair is None else tuple(map(float, pair)),
@@ -226,37 +251,22 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
     active = list(policy.active_axes)
     columns = []
     jacobian = None
+    seen = {prefix[0].voltages_v}
     cursor = 1
     while True:
         error = (observed - mean) / scales
-        magnitude = np.max(np.abs(error))
-        tier = 0 if magnitude > 10 else 1 if magnitude > 2 else 2
-        scale = np.maximum(np.abs(center), 1.0)
-        radius = policy.relative_steps[tier] * scale
-        lo = np.maximum(bounds[:, 0], center - radius)
-        hi = np.minimum(bounds[:, 1], center + radius)
-        if jacobian is None:
-            axis = active[len(columns)]
-            probe = center.copy()
-            probe[axis] = hi[axis] if center[axis] >= 0 else lo[axis]
-            if probe[axis] == center[axis]:
-                probe[axis] = lo[axis] if center[axis] >= 0 else hi[axis]
-            expected = unused(probe, center)
-        else:
-            step = bounded_correction(jacobian, error, lower=(lo-center)[active], upper=(hi-center)[active],
-                                      scales=scale[active], rank_tolerance=policy.rank_tolerance)
-            if step.point is None:
-                return decision("stop", center, step.reason)
-            candidate = center.copy()
-            candidate[active] = center[active] + step.point
-            expected = unused(candidate, center)
-        if expected is None or tuple(expected) in {trial.voltages_v for trial in prefix[:cursor]}:
+        candidate, reason = _voltage_step(policy, bounds, center, error, active, jacobian, len(columns))
+        if candidate is None:
+            return decision("stop", center, reason)
+        expected = unused(candidate, center)
+        if expected is None or tuple(expected) in seen:
             return decision("stop", center, "no_distinct_voltage")
         if cursor == len(prefix):
             return result_for(expected)
         trial = prefix[cursor]
         if not recorded(expected, trial):
             return decision("stop", expected, "prefix_voltage_diverged")
+        seen.add(trial.voltages_v)
         cursor += 1
         candidate = np.asarray(trial.voltages_v, dtype=np.float64)
         measured = measurements[tuple(candidate)]

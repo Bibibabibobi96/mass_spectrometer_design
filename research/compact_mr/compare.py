@@ -1,41 +1,51 @@
 """独立求解正镜转折区拉普拉斯方程，逐 ID 比较对应的原生过面。"""
 
 import numpy as np
-from scipy.fft import dstn, idstn
+from msdesign.fields.grid import harmonic_interior
+from msdesign.store.codecs.tables import read_archived_columns
 from msdesign.adapters.simion.regional import potential_block, potential_nodes
 from msdesign.analysis.comparison import event_sequence
+from msdesign.particles import ids
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store.codecs.observations import read_observations
 from msdesign.store.codecs.parameters import read_parameters
-from msdesign.particles import ids
 from msdesign.geometry.placement import scale_points
 from msdesign.components.orthogonal_accelerator import focus_distance_m
 
 
 def oa_reference(base):
     """独立 OA 算例减去工作台偏移，再按装配姿态核对入口和出生时钟。"""
-    import pyarrow.parquet as pq
     from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import oa_placement
     oa = read_parameters(base/"run-0855/oa_focus.json")
     placement = oa_placement(oa)
-    births = pq.read_table(base/"0189/initial_states.parquet").to_pylist()
-    def by_id(records):
-        keys = ids(row["particle_id"] for row in records)
-        if len(np.unique(keys)) != len(keys):
-            raise ValueError("历史 OA 对照要求每个 ID 恰有一行")
-        return dict(zip(keys, records, strict=True))
 
-    original = by_id(pq.read_table(base/"0870/initial_states.parquet").to_pylist())
-    exits = by_id([p for p in pq.read_table(base/"0189/events.parquet").to_pylist()
-                   if p["surface_id"]=="oa_focus_exit"])
-    if not exits.keys() == original.keys() == by_id(births).keys():
-        raise ValueError("历史 OA 对照缺少出生或出口记录")
+    def by_id(file, *, surface=None):
+        keys = ["particle_id", "time_s", "position_m", "velocity_m_s",
+                "weight" if surface is None else "surface_id"]
+        data = read_archived_columns(base/file, keys)
+        data["particle_id"] = ids(data["particle_id"])
+        result = {}
+        for record in zip(*(data[k] for k in keys), strict=True):
+            row = dict(zip(keys, record, strict=True))
+            if surface is not None and row["surface_id"] != surface:
+                continue
+            pid = row["particle_id"]
+            if pid in result:
+                raise ValueError("历史 OA 对照要求每个 ID 恰有一行")
+            result[pid] = row
+        return result
+
+    births = by_id("0189/initial_states.parquet")
+    original = by_id("0870/initial_states.parquet")
+    exits = by_id("0189/events.parquet", surface="oa_focus_exit")
+    if not exits.keys() == original.keys() == births.keys() or oa["reference_particle_id"] not in births:
+        raise ValueError("历史 OA 对照缺少出生、参考粒子或出口记录")
     z,t,v = [],[],[]
-    for row in births:
-        pid = row["particle_id"]
+    for pid, row in births.items():
         event = exits[pid]
         start = original[pid]
-        assert row["time_s"]==start["time_s"] and row["weight"]==start["weight"]
+        if row["time_s"] != start["time_s"] or row["weight"] != start["weight"]:
+            raise ValueError("历史 OA 对照的出生时刻或权重不同")
         np.testing.assert_allclose(placement.vector(row["velocity_m_s"]),start["velocity_m_s"],atol=1e-10,rtol=0)
         if pid==oa["reference_particle_id"]:
             displacement = np.subtract(event["position_m"],row["position_m"])
@@ -55,19 +65,9 @@ def local_fields(base, scale):
     result = []
     for stride in (4,2,1):
         h = pitch*stride*scale
-        phi = block[::stride,::stride,::stride].copy()
-        n = len(phi)-2
-        # 六面 Dirichlet 条件进入右端，内部未知量从零重建。
-        rhs = np.zeros((n,n,n))
-        for axis in range(3):
-            b = np.moveaxis(rhs,axis,0)
-            face = np.moveaxis(phi,axis,0)
-            b[0] += face[0,1:-1,1:-1]/h**2
-            b[-1] += face[-1,1:-1,1:-1]/h**2
-        lam = 4*np.sin(np.pi*np.arange(1,n+1)/(2*(n+1)))**2/h**2
-        eig = lam[:,None,None]+lam[None,:,None]+lam[None,None,:]
-        potential = idstn(dstn(rhs,type=1,norm="ortho")/eig,type=1,norm="ortho")
-        mid = n//2
+        phi = block[::stride,::stride,::stride]
+        potential = harmonic_interior(phi)
+        mid = len(potential)//2
         ez = (potential[mid-1,mid,mid]-potential[mid+1,mid,mid])/(2*h)
         result.append(dict(pitch_m=h,ez_v_m=float(ez),center_v=float(potential[mid,mid,mid]),
                            max_difference_v=float(np.max(abs(potential-phi[1:-1,1:-1,1:-1])))))

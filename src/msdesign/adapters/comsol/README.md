@@ -63,7 +63,7 @@ work, result = solve_electrodes(
 
 采样点写入 Global Definitions 的[内嵌插值表](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_definitions.21.067.html)，不重采样。线性直接查表。保持前值由 Variables 的 `if` 选已到达的节点，禁用最近邻替代。周期、末点、区间外置零、比例和参考电压在表达式中落实。拒绝外推时按实验秒传 `window_s`，有效段缺覆盖在启动前拒绝。表的常数外延不能作为允许外推的依据。
 
-[solve_cell](drive_cell.py) 用 `run.scope("solve", compile_first=True)`，依次传安装目录、版本、沿 z 排列的组、驱动表、单个参考离子，显式给 `width_m`、`gap_m`、从零递增的相对 `times_s` 和 `max_step_s`。只用于平行真空间隙，离子须在同一间隙内完成观测。重开用 `read_cell(run.scope("read", compile_first=True), bin_dir, version, work)` 读取副本，不重算。两者都返回工作目录和 `(t, field, track)`。按 SI 读取局部秒、四行 V/Ex/Ey/Ez 和六行 xyz/vxyz。场的末轴交替排列极面中心和间隙中点，比较场取中点，内极面两侧场可不同。
+[solve_cell](drive_cell.py) 用 `run.scope("solve", compile_first=True)`，依次传安装目录、版本、沿 z 排列的组、驱动表、单个参考离子，显式给 `width_m`、`gap_m`、从零递增的相对 `times_s` 和 `max_step_s`。只用于平行真空间隙，离子须在同一间隙内完成观测。已有对应试次的导出，先用 `cell_result(work, source)` 按出生身份读留存数组，无需模型或进程。确需重开模型才用 `read_cell(run.scope("read", compile_first=True), bin_dir, version, work)` 读取副本，不重算。求解与重开返回工作目录和 `(t, field, track)`，离线读取只返回后三项。按 SI 读取局部秒、四行 V/Ex/Ey/Ez 和六行 xyz/vxyz。场的末轴交替排列极面中心和间隙中点，比较场取中点，内极面两侧场可不同。
 
 [DriveRun](DriveRun.java) 在一个研究中先求时变电场，再追踪。核对每组 Electric Potential 的选择和 V0、粒子释放与物种、[Electric Force](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.22.html) 三分量引用的 `sol2` 同时刻场、粒子解 `sol1`。
 

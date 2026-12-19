@@ -1,24 +1,110 @@
 """Common metadata for typed particle tables on the experiment clock."""
 
+from dataclasses import asdict
+from hashlib import sha256
 import json
 from pathlib import Path
 
+import numpy as np
 
-def write_particle_table(path, table, kind, **metadata):
+
+MOTION_ROWS = 8192
+
+
+def vector_column(pa, values):
+    return pa.FixedSizeListArray.from_arrays(pa.array(values.ravel()), 3)
+
+
+def vectors(column):
+    """No Python row objects. NaNs are measured gaps, a null vector has no defined meaning."""
+    import pyarrow as pa
+
+    if column.type != pa.list_(pa.float64(), 3) or column.null_count:
+        raise ValueError("观测矢量须为完整的 float64 三元组")
+    data = column.chunk(0) if column.num_chunks == 1 else column.combine_chunks()
+    values = data.flatten()
+    if values.null_count:
+        raise ValueError("观测分量不能为 null")
+    return values.to_numpy().reshape(-1, 3)
+
+
+def particle_columns(table):
+    import pyarrow as pa
+
+    result = {}
+    for name in table.column_names:
+        column = table[name]
+        if name in ("position_m", "velocity_m_s"):
+            result[name] = vectors(column)
+        elif not column.null_count and column.type in (pa.int64(), pa.float64()):
+            result[name] = column.to_numpy()
+        else:
+            result[name] = column.to_pylist()
+    return result
+
+
+def read_archived_columns(path, columns):
+    """Project a frozen external table. The caller supplies its historical column meanings."""
     import pyarrow.parquet as pq
 
-    header = dict(kind=kind, version=1, clock="experiment", **metadata)
+    columns = list(columns)
+    with pq.ParquetFile(path) as file:
+        if not columns or not set(columns) <= set(file.schema_arrow.names):
+            raise ValueError("历史表缺少指定列")
+        return file.read(columns=columns).to_pydict()
+
+
+def motion_binding(source, ends, frame, basis):
+    if not all(isinstance(s, str) and s.strip() for s in (frame, basis)):
+        raise ValueError("须指定坐标系和来源")
+    signature = None
+    if ends is not None:
+        h = sha256()
+        for end in ends:
+            row = json.dumps(asdict(end), sort_keys=True, separators=(",", ":"), allow_nan=False)
+            h.update(row.encode() + b"\n")
+        signature = h.hexdigest()
+    return dict(source=source.birth_digest, ends=signature, frame=frame, basis=basis,
+                units={"position_m": "m", "velocity_m_s": "m/s", "time_s": "s"})
+
+
+def write_particle_table(path, table, kind, *, version=1, **metadata):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    header = dict(kind=kind, version=version, clock="experiment", **metadata)
+    batches = iter((table,) if isinstance(table, pa.Table) else table)
+    first = next(batches)
+    schema = first.schema.with_metadata({b"msdesign": json.dumps(header).encode()})
     with Path(path).open("xb") as f:
-        pq.write_table(table.replace_schema_metadata({b"msdesign": json.dumps(header).encode()}), f)
+        with pq.ParquetWriter(f, schema, compression="zstd", use_dictionary=["particle_id", "status"]) as writer:
+            writer.write_table(first)
+            for batch in batches:
+                writer.write_table(batch)
 
 
-def read_particle_table(path, kind, *, columns=None):
+def read_particle_table(path, kind, *, version=1, columns=None, expected=None, select=None):
     import pyarrow.parquet as pq
 
-    file = pq.ParquetFile(path)
-    if columns is not None and not set(columns) <= set(file.schema_arrow.names):
-        raise ValueError("粒子表缺少所需观测列")
-    m = json.loads((file.schema_arrow.metadata or {}).get(b"msdesign", "{}"))
-    if m.get("kind") != kind or m.get("version") != 1 or m.get("clock") != "experiment":
-        raise ValueError("粒子数据的角色、版本或时钟不符")
-    return file.read(columns=columns), m
+    with pq.ParquetFile(path, pre_buffer=True) as file:
+        if columns is not None and not set(columns) <= set(file.schema_arrow.names):
+            raise ValueError("粒子表缺少所需观测列")
+        m = json.loads((file.schema_arrow.metadata or {}).get(b"msdesign", "{}"))
+        if m.get("kind") != kind or m.get("version") != version or m.get("clock") != "experiment":
+            raise ValueError("粒子数据的角色、版本或时钟不符")
+        if expected and any(k not in m or m[k] != v for k, v in expected.items()):
+            raise ValueError("坐标系、来源、母群、终态或单位不符")
+        if select is None:
+            return file.read(columns=columns), m
+        # Both motion tables have a sorted, scalar first column. Statistics only prune groups.
+        key, values = select
+        if file.schema.column(0).path != key:
+            raise ValueError("粒子表首列索引不符")
+        groups = []
+        for i in range(file.num_row_groups):
+            stats = file.metadata.row_group(i).column(0).statistics
+            if (not stats or not stats.has_min_max or
+                    np.searchsorted(values, stats.min) < np.searchsorted(values, stats.max, side="right")):
+                groups.append(i)
+        data = file.read_row_groups(groups, columns=columns)
+        return data.filter(np.isin(data[key].to_numpy(), values)), m

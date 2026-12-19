@@ -225,6 +225,10 @@ def test_control_replay_checks_collisions_before_quench_only():
         replace(first, collisions=None)
     event, *rest = first.collisions.events
     assert event.time_s < when
+    with pytest.raises(ValueError, match="碰撞计数"):
+        replace(first, collisions=replace(first.collisions, counts={(2, event.model, event.zone): len(rest)+1}))
+    with pytest.raises(ValueError, match="序号"):
+        replace(first, collisions=replace(first.collisions, events=(replace(event, number=2), *rest)))
     wrong = replace(first.collisions, events=(replace(event, target_m_s=ZERO), *rest))
     with pytest.raises(ValueError, match="碰撞历程"):
         replay(lambda *a, **k: second, replace(first, collisions=wrong), quench, basis=basis, check=check)

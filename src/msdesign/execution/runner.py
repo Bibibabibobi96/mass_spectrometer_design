@@ -137,6 +137,10 @@ class Run:
 
         return Submission(kind, self.inputs, send)
 
+    def publish_finished(self, ident, *, kind):
+        """Finish one recorded operation. No reservation, subprocess or fallback to another attempt."""
+        return publish(self.root, ident, kind)
+
     def submit(self, op: Operation, *, fresh=False, upstream=None, candidate=None, space=None):
         if type(op) is not Operation or type(fresh) is not bool:
             raise TypeError("需要完整原生请求和明确的独立重算选择")
@@ -146,7 +150,7 @@ class Run:
         if status == "published":
             return asset(self.root, ident)
         if status == "finished":
-            return publish(self.root, ident)
+            return self.publish_finished(ident, kind=op.kind)
         work = staging_directory(self.root, ident)
         start = perf_counter()
         proc = None
@@ -191,7 +195,7 @@ class Run:
             raise
         finally:
             update_attempt(self.root, ident, status, state, **timing, **facts)
-        return publish(self.root, ident)
+        return self.publish_finished(ident, kind=op.kind)
 
     def reconcile(self, ident, op: Operation, *, started, evidence, complete=False, upstream=None):
         """人工核查进程与原生证据后补登。复用同一请求的判据，永不启动进程。"""
@@ -224,4 +228,4 @@ class Run:
                 facts.update(charge=0, starts=0)
         update_attempt(self.root, ident, row["status"], state, evidence=evidence, **facts)
         if complete:
-            return publish(self.root, ident)
+            return self.publish_finished(ident, kind=op.kind)
