@@ -5,7 +5,7 @@ import json
 import shutil
 import stat
 from pathlib import Path
-from .index import attempt, read_index, transaction
+from .index import attempt, has_index, read_index, transaction
 
 
 def fingerprint(path):
@@ -98,16 +98,17 @@ class Inputs:
     def stage_copy(self, source, target, *, expected=None):
         """Check a mutable input during the copy. A confirmed immutable input needs only its stamp."""
         source = Path(source).resolve(strict=True)
+        target = Path(target).absolute()
         before = identity(source)
         bound = self._bound(source)
         if bound is not None or expected is None:
             if expected is not None and bound != expected:
                 raise ValueError("工作副本与指定原件不符")
-            with source.open("rb") as incoming, Path(target).open("xb") as staged:
+            with source.open("rb") as incoming, target.open("xb") as staged:
                 shutil.copyfileobj(incoming, staged, 1024 * 1024)
         else:
             digest = sha256()
-            with source.open("rb") as incoming, Path(target).open("xb") as staged:
+            with source.open("rb") as incoming, target.open("xb") as staged:
                 while chunk := incoming.read(1024 * 1024):
                     digest.update(chunk)
                     staged.write(chunk)
@@ -115,22 +116,47 @@ class Inputs:
                 raise ValueError("工作副本与指定原件不符")
         if identity(source) != before:
             raise ValueError("制作工作副本期间原件已变更")
+        # Record origin at the copy, before the native process can change its workspace.
+        work = target.parent
+        if self._root == work.parent and work.name.startswith("tmp-") and expected is not None:
+            ident = work.name.removeprefix("tmp-")
+            with transaction(self._root) as db:
+                row = db.execute("SELECT copies FROM attempts WHERE id=? AND status='reserved'", (ident,)).fetchone()
+                if not row:
+                    raise ValueError("工作副本缺少预留试次")
+                records = json.loads(row["copies"] or "{}")
+                if target.name in records:
+                    raise ValueError("副本已登记")
+                records[target.name] = dict(source=str(source), receipt=expected, stamp=identity(target))
+                db.execute("UPDATE attempts SET copies=? WHERE id=?", (json.dumps(records), ident))
 
 
 def verify_copy(source, copy, receipt, *, producer, consumer):
     """Verify two exact generations or independently check an external digest."""
-    if receipt and receipt.startswith("managed:"):
-        root = copy.parent.parent
-        asset(source.parent.parent, source.parent.name, kind=producer)
+    source, copy = Path(source).absolute(), Path(copy).absolute()
+    root = copy.parent.parent
+    if has_index(root):
         _, row = _published(root, copy.parent.name, consumer)
-        stamp = json.loads(row["copies"] or "{}").get(copy.name) if "copies" in row.keys() else None
-        if not stamp or copy.exists() and identity(copy) != stamp:
-            raise ValueError(f"副本未登记或已改变 {copy}")
-        expected = Inputs(root)._bound(source)
+        record = json.loads(row["copies"] or "{}").get(copy.name)
+        if (not isinstance(record, dict) or record.get("source") != str(source)
+                or not isinstance(receipt, str) or not receipt or record.get("receipt") != receipt
+                or copy.parent.resolve() != copy.parent or copy.is_symlink()
+                or copy.exists() and identity(copy) != record["stamp"]):
+            raise ValueError(f"副本未绑定到指定原件或已改变 {copy}")
+        if receipt.startswith("managed:"):
+            asset(source.parent.parent, source.parent.name, kind=producer)
+        expected = Inputs(root).identify(source)
     else:
+        if receipt and receipt.startswith("managed:"):
+            raise ValueError("受管副本缺少发布记录")
+        if copy.samefile(source):
+            raise ValueError("副本与原件须相互独立")
         expected = fingerprint(source)
+        observed = fingerprint(copy)
+        if observed != expected:
+            raise ValueError("副本与指定原件不符")
         if receipt is None:
-            receipt = fingerprint(copy)
+            receipt = observed
     if receipt != expected:
         raise ValueError("副本与指定原件不符")
     return expected
@@ -144,8 +170,17 @@ def seal(work, products, copies=()):
     if any(not name or Path(name).name != name or name == ".." or ":" in name or "\\" in name for name in names):
         raise ValueError("产物必须是试次目录内的文件名")
     stamps = {name: identity(work/name) for name in names}
-    return dict(products=json.dumps({n: stamps[n] for n in products}),
-                copies=json.dumps({n: stamps[n] for n in copies}))
+    records = {}
+    if copies:
+        staged = json.loads(attempt(work.parent, work.name.removeprefix("tmp-"))["copies"] or "{}")
+        for name in copies:
+            record = staged.get(name)
+            if record and record["stamp"] != stamps[name]:
+                if name not in products:
+                    raise ValueError(f"原样副本在发布前已变化 {name}")
+                record = None  # An adjusted output is no longer an exact copy.
+            records[name] = record or dict(stamp=stamps[name])
+    return dict(products=json.dumps({n: stamps[n] for n in products}), copies=json.dumps(records))
 
 
 def _verify(path, products):
@@ -246,7 +281,8 @@ def preview_copies(root, attempts, *, cache_bytes=None, added_bytes=0, limit_byt
                 continue
             work = root / ident
             products = json.loads(row["products"])
-            for name, stamp in json.loads(row["copies"]).items():
+            for name, record in json.loads(row["copies"]).items():
+                stamp = record["stamp"] if isinstance(record, dict) else record
                 path = work / name
                 if work.resolve().parent != root or not path.is_file() or path.resolve() != path:
                     continue

@@ -17,8 +17,8 @@ from research.comsol_particles.plate_evidence import REFERENCE_PLATE, verify_pla
 def test_compile_reuse_and_read_only_staging(tmp_path):
     bin_dir = tmp_path / "COMSOL bin"
     bin_dir.mkdir()
-    (bin_dir / "comsolcompile.exe").touch()
-    (bin_dir / "comsolbatch.exe").touch()
+    (bin_dir / "comsolcompile.exe").write_bytes(b"fixture")
+    (bin_dir / "comsolbatch.exe").write_bytes(b"fixture")
     op = compile_request(bin_dir, identify=fingerprint, version="6.4.0-test", source_name="PlateRun")
     command = op.prepare(tmp_path)
     bytecode = tmp_path/"PlateRun.class"
@@ -33,6 +33,9 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     assert set(op.collect(tmp_path).products) == {"PlateRun.java", "PlateRun.class"}
     assert compile_request(bin_dir, identify=fingerprint, version="6.4.0-test", source_name="PlateRun").key == op.key
     assert compile_request(bin_dir, identify=fingerprint, version="6.4.1-test", source_name="PlateRun").key != op.key
+    (bin_dir / "comsolcompile.exe").write_bytes(b"new compiler")
+    with pytest.raises(ValueError, match="已变更"):
+        op.check_inputs()
 
     solved = tmp_path / "prior.mph"
     solved.write_bytes(b"original")
@@ -58,6 +61,7 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     drive = _batch(bin_dir, driver, tmp_path/"drive", settings={"operation": "electrode-read"},
                    input_model=solved, inputs=Inputs())
     assert "-nosave" in drive.argv and "-outputfile" not in drive.argv
+    assert "-nosave" in plan.argv and "-outputfile" not in plan.argv
     (plan.cwd / "input.mph").write_bytes(b"modified")
     assert solved.read_bytes() == b"original"
 
@@ -77,11 +81,20 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
             (work/"particles.csv").write_bytes(b"data")
             (work/"process.log").write_bytes(b"MSDESIGN_COMSOL_LOAD_NS=32\n")
             assert not op.observe(work, 0).complete
+            for duration in (b"", b"?", b"-1"):
+                (work/"process.log").write_bytes(b"MSDESIGN_COMSOL_LOAD_NS="+duration+b"\nMSDESIGN_COMSOL_COMPLETE\n")
+                assert not op.observe(work, 0).complete
+            (work/"process.log").write_bytes(b"MSDESIGN_COMSOL_LOAD_NS=32\nMSDESIGN_COMSOL_COMPLETE\n")
+            assert op.observe(work, 0).complete
             info.write_text(layout+"pidx\n")
             with pytest.raises(ValueError, match="编号依据"):
                 op.collect(work)
             info.write_text(layout+"release_slot\n")
             assert "particles-info.csv" in op.collect(work).products
+            op.check_inputs()
+            solved.write_bytes(b"replaced model")
+            with pytest.raises(ValueError, match="已变更"):
+                op.check_inputs()
             return work
 
     run = Run(tmp_path)
@@ -247,13 +260,13 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     assert pair["b2.x"] == .05 and pair["b2.z"] == pytest.approx(.099)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "comsolcompile.exe").touch()
-    (bin_dir / "comsolbatch.exe").touch()
+    (bin_dir / "comsolcompile.exe").write_bytes(b"fixture")
+    (bin_dir / "comsolbatch.exe").write_bytes(b"fixture")
     command = compile_request(bin_dir, identify=fingerprint, version="6.4", source_name="GeometryRun").prepare(tmp_path)
     bytecode = tmp_path/"GeometryRun.class"
     assert Path(command[1]).name == "GeometryRun.java"
     assert ".sol(" not in Path(command[1]).read_text()
-    bytecode.touch()
+    bytecode.write_bytes(b"fixture")
     batch = geometry_batch(bin_dir, bytecode, tmp_path / "build", projected)
     assert "operation=geometry-build" in (batch.cwd / "input.properties").read_text()
     assert batch.model.name == "geometry.mph"
@@ -367,10 +380,10 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
     from research.comsol_particles import run_plate as study
 
     executable = tmp_path / "comsolbatch.exe"
-    executable.touch()
-    (tmp_path / "comsolcompile.exe").touch()
+    executable.write_bytes(b"fixture")
+    (tmp_path / "comsolcompile.exe").write_bytes(b"fixture")
     bytecode = tmp_path / "PlateRun.class"
-    bytecode.touch()
+    bytecode.write_bytes(b"fixture")
     calls = []
     reads = []
 
@@ -417,7 +430,7 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
         plate_run(tmp_path, bytecode, tmp_path / "changed", inputs=Inputs(), input_model=model, input_identity="0" * 64)
 
 
-def test_plate_evidence_accepts_receipt_without_staged_model(tmp_path, monkeypatch):
+def test_external_plate_evidence_needs_the_actual_copy(tmp_path, monkeypatch):
     import hashlib
 
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
@@ -446,6 +459,9 @@ def test_plate_evidence_accepts_receipt_without_staged_model(tmp_path, monkeypat
         trace = "MSDESIGN_COMSOL_SOLVE_START" if path == solve else "MSDESIGN_COMSOL_LOAD_NS=1"
         (path / "process.log").write_text(trace + "\nMSDESIGN_COMSOL_COMPLETE\n")
         (path / "batch.log").write_text("<---- Stationary Solver" if path == solve else "")
+    with pytest.raises(FileNotFoundError):
+        audit_pair(solve, reopen)
+    (reopen / "input.mph").write_bytes(model)
     assert audit_pair(solve, reopen)["solved_model_identity"] == digest
     log = reopen / "process.log"
     original = log.read_text()
@@ -459,7 +475,8 @@ def test_plate_evidence_accepts_receipt_without_staged_model(tmp_path, monkeypat
 
 
 def test_imported_polyhedron_uses_final_vertices_even_when_kernel_box_is_padded(tmp_path):
-    from msdesign.adapters.comsol.geometry import projection, verify_geometry
+    from msdesign.adapters.comsol.geometry import _check_steps, projection, verify_geometry
+    from msdesign.adapters.desktop import BoundFiles
     from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
     from msdesign.geometry.placement import Placement
     from msdesign.geometry.solids import ConvexPolyhedron
@@ -470,6 +487,12 @@ def test_imported_polyhedron_uses_final_vertices_even_when_kernel_box_is_padded(
     tip = Body("tip", hull, Placement(translation_m=[.060,0,0]))
     geometry = ElectrodeSet.local("optics", [Electrode(tip, "v")])
     settings, bounds = projection(geometry, placed_steps={("optics","tip"):step})
+    bound = BoundFiles(fingerprint)
+    assert _check_steps(settings, bound) == {"b0.file": fingerprint(step)}
+    step.write_bytes(b"replacement")
+    for action in (bound.check, lambda: _check_steps(settings)):
+        with pytest.raises(ValueError, match="已变更"):
+            action()
     assert settings["b0.edge_check"] == "on" and bounds == (.060,.064,0,.004,0,.004)
     vertices = tip.placement.position(hull.vertices_m)[::-1].tolist()
     item = dict(name=settings["b0.name"], group=settings["b0.group"], domain=1,
@@ -586,6 +609,8 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
     mode = settings.inputs[b]
     assert settings.potentials["pot1"] == f"({mode})*1[V]"
     assert settings.parameters[mode+"_stop_hz"] == 5
+    with pytest.raises(TypeError):
+        settings.parameters[mode+"_stop_hz"] = 6
     assert "cos(" in settings.variables[mode] and "if(t/1[s]<(1.0)" in settings.variables[settings.inputs[a]]
     with pytest.raises(ValueError):
         voltage_settings(table, {a: "pot1", b: "pot1"}, epoch_s=0.)
@@ -694,13 +719,21 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         return electrode_result(tmp_path, src)
 
     from msdesign.tracing.snapshots import SampleStatus
-    result = read()
+    from msdesign.compute.scan import scan
+    a, b, reused = scan((1, 2, 1), lambda _, fresh: read())
+    result = a.result
+    assert result is reused.result and result is not b.result
+    for points in (result.time_s, result.probes_m, result.potential_v, result.field_v_m):
+        with pytest.raises(ValueError):
+            points.setflags(write=True)
     assert result.force_field_v_m is result.field_v_m
     raw = settings.read_bytes()
     settings.write_bytes(raw + b"half_turn=z\n")
     with pytest.raises(ValueError, match="电场"):
         read()
     projected = read(7)
+    with pytest.raises(ValueError):
+        projected.force_field_v_m.setflags(write=True)
     assert np.all(projected.field_v_m[:, 0, 0] == 50.) and not projected.force_field_v_m.any()
     settings.write_bytes(raw)
     hit, live = result.tracks

@@ -123,7 +123,7 @@ def terminal_request(inputs, bin_dir, bytecode, version, input_model, source, *,
         settings[f"wall{i}"] = ",".join((wall.tag, wall.action, *map(str, wall.faces)))
     return _model_request(inputs, bin_dir, bytecode, version, operation=settings["operation"],
                           parameters=settings, build=partial(_batch, settings=settings),
-                          input_model=input_model, stamp=inputs.identify(input_model), space_bytes=space_bytes)
+                          input_model=input_model, space_bytes=space_bytes)
 
 
 _STATUS = {1: ParticleStatus.ACTIVE, 2: ParticleStatus.FROZEN, 3: ParticleStatus.STUCK,

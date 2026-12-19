@@ -35,4 +35,6 @@ def observe(work, code, *, action):
         return Evidence(len(events) == 2 and events[0].startswith(start) and events[1] == end)
     if action == "gem2pa":
         return Evidence(code == 0 and (work/"geometry.pa#").is_file())
+    if action == "sample":
+        return Evidence(code == 0 and lines.count(b"MSDESIGN_SAMPLE_COMPLETE") == 1)
     raise ValueError("未知 SIMION 动作")

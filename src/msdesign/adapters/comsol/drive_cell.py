@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ...physics.quantities import real64
+from ...physics.quantities import immutable, real64
 from .batch import _settings
 from .drive import _drive_inputs, _read_arrays, _run_drive
 
@@ -27,7 +27,7 @@ def _cell(scope, bin_dir, version, settings, model):
         t, field, track = _read_arrays(data, settings, 2*int(settings["count"])-1)
         if track.shape != (6, len(t)) or not np.array_equal(track[:, 0], np.fromstring(settings["birth"], sep=",")):
             raise ValueError("参考粒子与初态不对应")
-        return t, field, track
+        return immutable(t), immutable(field), immutable(track)
 
     return _run_drive(scope, bin_dir, version, settings, model, operation, check)
 

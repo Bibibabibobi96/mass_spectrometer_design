@@ -232,11 +232,14 @@ class StlProjection:
     groups: Mapping[Channel, int]
     files: tuple
 
-    def require_field_support(self):
+    def require_field_support(self, *, watch=file_stamp):
         if self.gem.startswith(_GEOMETRY_ONLY_PREFIX):
             raise ValueError(self.gem.splitlines()[0])
+        self.check_files(watch)
+
+    def check_files(self, watch):
         for path, state in self.files:
-            if file_stamp(path) != state:
+            if tuple(watch(path) or ()) != state:
                 raise ValueError(f"STL changed after projection: {path}")
 
 
@@ -276,7 +279,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
         state = file_stamp(path)
         if identify(path) != row["sha256"] or file_stamp(path) != state:
             raise ValueError(f"STL content mismatch: {path}")
-        files.append((path, state))
+        files.append((path, tuple(state)))
         shape = e.body.shape
         while isinstance(shape, Moved):
             shape = shape.shape

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ...particles.release import ParticleRelease, numeric
+from ...particles.release import ParticleRelease
 from ...tracing.crossings import observe_tracks
 from ...tracing.motion import SampledTrack, checked_tracks
 from .inputs import birth_binding
@@ -21,7 +21,6 @@ class FlightTracks:
     work: Path
     source: ParticleRelease = field(repr=False)
     tracks: tuple[SampledTrack, ...]
-    rf_voltage_v: tuple[np.ndarray, ...] | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "work", Path(self.work).absolute())
@@ -32,10 +31,6 @@ class FlightTracks:
             if (not np.allclose(track.position_m[0], self.source.position_m[i], atol=1e-12, rtol=0.)
                     or not np.allclose(track.velocity_m_s[0], self.source.velocity_m_s[i], atol=1e-8, rtol=0.)):
                 raise ValueError("原生出生位置或速度与母群不同")
-        if self.rf_voltage_v is not None:
-            series = tuple(numeric(volts, track.time_s.shape)
-                           for volts, track in zip(self.rf_voltage_v, self.tracks, strict=True))
-            object.__setattr__(self, "rf_voltage_v", series)
 
 
 def read_trajectories(work, source):
@@ -57,7 +52,6 @@ def read_trajectories(work, source):
     terminal_us = [None] * len(tracks)
     incidents = [set() for _ in tracks]
     last_step = [None] * len(tracks)
-    voltages = [array("d") for _ in tracks]
     with (work / "trajectory.csv").open(newline="", encoding="ascii") as handle:
         reader = csv.reader(handle)
         expected_columns = ("kind", "ion", "tof_us", "x_mm", "y_mm", "z_mm",
@@ -65,7 +59,9 @@ def read_trajectories(work, source):
         header = next(reader, ())
         if tuple(header) not in (expected_columns, (*expected_columns, "rf_voltage_v")):
             raise ValueError("SIMION trajectory CSV header differs")
-        has_rf = header[11:12] == ["rf_voltage_v"] and not (evidence and "drive_groups" in evidence.config)
+        # Older files included a computed waveform. Check consistency but never report
+        # that column as measured electrode voltage.
+        legacy = [None] * len(tracks)
         for record in reader:
             if len(record) != len(header):
                 raise ValueError("SIMION 轨迹记录列数不符")
@@ -75,6 +71,11 @@ def read_trajectories(work, source):
                 raise ValueError("SIMION ion ordinal differs from the release cohort")
             track = tracks[i]
             state = list(map(float, record[2:9]))
+            if len(record) == 12:
+                v = float(record[11])
+                if not np.isfinite(v) or legacy[i] and legacy[i][0] == state[0] and legacy[i][1] != v:
+                    raise ValueError("历史 RF 波形无效或同一时刻冲突")
+                legacy[i] = state[0], v
             instance, splat = map(int, record[9:11])
             if endpoints[i] is not None or (not track and kind != "birth"):
                 raise ValueError("SIMION particle callback order differs")
@@ -102,8 +103,6 @@ def read_trajectories(work, source):
                             and list(track[-14:-7]) == state)
                 if rollback:
                     del track[-7:]
-                    if has_rf:
-                        voltages[i].pop()
                 track.extend(state)
                 attempted_us = last_step[i][2] if last_step[i] else state[0]
                 endpoints[i] = kind, instance, splat, rollback, attempted_us
@@ -116,10 +115,8 @@ def read_trajectories(work, source):
                     track.extend(state)
             else:
                 raise ValueError("SIMION particle callback kind differs")
-            if has_rf and len(voltages[i]) < len(track)//7:
-                voltages[i].append(float(record[11]))
 
-    result, rf = [], []
+    result = []
     for i, raw in enumerate(tracks):
         if len(raw) < 14 or endpoints[i] is None:
             raise ValueError("SIMION source or termination callback missing")
@@ -144,12 +141,7 @@ def read_trajectories(work, source):
         points = position[keep]
         end = terminal(evidence, i, source.particle_id[i], endpoints[i], time, points, terminal_us[i], velocity[-1])
         result.append(SampledTrack(time, points, velocity[keep], end))
-        if has_rf:
-            voltage = np.asarray(voltages[i])
-            if np.any(voltage[same_time + 1] != voltage[same_time]):
-                raise ValueError("原生同一时刻有冲突的 RF 电压")
-            rf.append(voltage[keep])
-    return FlightTracks(work, source, tuple(result), tuple(rf) if has_rf else None)
+    return FlightTracks(work, source, tuple(result))
 
 
 EXTRACTION_METHOD = "simion_accepted_step_linear_v8"

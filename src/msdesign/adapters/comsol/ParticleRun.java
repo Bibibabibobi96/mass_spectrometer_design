@@ -26,11 +26,7 @@ public final class ParticleRun {
         long start = System.nanoTime();
         Model model = ModelUtil.loadCopy("samples", work.resolve("input.mph").toString());
         System.out.println("MSDESIGN_COMSOL_LOAD_NS=" + (System.nanoTime() - start));
-        try {
-            writeParticles(work, model, inputs);
-        } finally {
-            ModelUtil.remove("samples");
-        }
+        writeParticles(work, model, inputs);
         System.out.println("MSDESIGN_COMSOL_COMPLETE");
     }
 

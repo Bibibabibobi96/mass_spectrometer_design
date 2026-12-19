@@ -3,13 +3,15 @@
 from bisect import bisect_right
 from dataclasses import dataclass
 import json
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import NamedTuple
 
 import numpy as np
 
 from ...fields.drive import StaticDrive
 from ...fields.wiring import Channel
-from ...physics.quantities import real64
+from ...physics.quantities import immutable, real64
 from ..voltages import expressions
 from .geometry import numbered_voltages
 from .inputs import _number, _wire, birth_binding
@@ -17,8 +19,8 @@ from .inputs import _number, _wire, birth_binding
 
 @dataclass(frozen=True)
 class VoltageSettings:
-    fast_adjust_v: dict[int, float]
-    inputs: dict[Channel, str]
+    fast_adjust_v: Mapping[int, float]
+    inputs: Mapping[Channel, str]
     breaks_s: tuple[float, ...]
     program: str
 
@@ -29,10 +31,10 @@ class VoltageSettings:
 
 def voltage_settings(table, groups, *, display_s, window_s=None, record=False):
     """Static groups remain in Fast Adjust. Time is the absolute workbench clock."""
-    panel = numbered_voltages(groups, table.voltages_v(display_s))
+    panel = MappingProxyType(numbered_voltages(groups, table.voltages_v(display_s)))
     dynamic = {key for key, d in table.channels.items() if type(d) is not StaticDrive}
     if not dynamic:
-        return VoltageSettings(panel, {}, (), "")
+        return VoltageSettings(panel, MappingProxyType({}), (), "")
     if table.wiring is not None:
         dynamic = {k for k, row in table.wiring.items() if dynamic.intersection(row.gains)}
 
@@ -77,13 +79,13 @@ def voltage_settings(table, groups, *, display_s, window_s=None, record=False):
     lines.append("end")
     times = ",".join(switches.get(t, _number(t*1e6)) for t in breaks)
     lines.append("reset_edges = function() return {"+times+"} end")
-    return VoltageSettings(panel, names, breaks, "\n".join(lines))
+    return VoltageSettings(panel, MappingProxyType(names), breaks, "\n".join(lines))
 
 
 class DriveSample(NamedTuple):
     particle_id: int
     time_s: float
-    voltages_v: dict[Channel, float]
+    voltages_v: Mapping[Channel, float]
     position_m: np.ndarray
     potential_v: float
     field_v_m: np.ndarray
@@ -124,6 +126,7 @@ def drive_samples(flight):
             if track.time_s[0]*1e6 <= v[2] <= np.nextafter(track.time_s[-1]*1e6, np.inf):
                 found = True
                 yield DriveSample(int(flight.source.particle_id[v[1]-1]), _clock_s(v[2], edges_us, edges_s),
-                                  dict(zip(keys, v[3:])), np.array(e[3:6])*1e-3, e[6], np.array(e[7:])*1e3)
+                                  MappingProxyType(dict(zip(keys, v[3:]))), immutable(np.array(e[3:6])*1e-3),
+                                  e[6], immutable(np.array(e[7:])*1e3))
         if not found:
             raise ValueError("轨迹时段内没有成对的驱动回调")

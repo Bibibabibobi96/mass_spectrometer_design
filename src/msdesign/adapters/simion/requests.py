@@ -13,15 +13,14 @@ from types import MappingProxyType
 
 import numpy as np
 
-from ...fields.drive import RFDrive
 from ...fields.wiring import channel_key
 from ...invocations.operation import Files, InputFiles, Operation
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
-from ..desktop import EXCLUSIVE_PROCESSES, file_stamp
+from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, file_stamp
 from .evidence import observe, pa_files
-from .geometry import numbered_voltages
+from .geometry import StlProjection, numbered_voltages
 from .gas import HS1
 from .voltages import VoltageSettings, voltage_settings
 from .inputs import (_BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
@@ -42,10 +41,10 @@ def _family(carrier):
     return tuple(sorted(carrier.parent.glob(carrier.stem+".pa[0-9]*")))
 
 
-def native_inputs(seed_iob, carrier_pa, *, regions=(), identify):
+def native_inputs(seed_iob, carrier_pa, *, regions=(), identify, watch=None):
     """实际读取的响应分文件、碰撞表面和种子。缺失文件的出现也改变身份。"""
     carrier = Path(carrier_pa)
-    paths = {Path(seed_iob), *_family(carrier)}
+    paths = {Path(seed_iob), carrier, *_family(carrier)}
     if carrier.suffix == ".pa0":
         paths.add(carrier.with_suffix(".json"))
     for region in regions:
@@ -55,24 +54,37 @@ def native_inputs(seed_iob, carrier_pa, *, regions=(), identify):
             paths.add(Path(region["boundary"]))
         if path.suffix==".pa0":
             paths.update(path.with_suffix(f".pa{i}") for i in range(1,len(region["volts"])+1))
-    paths.update(p.with_suffix(".pa-surf") for p in list(paths) if p.suffix in (".pa",".pa0"))
-    inputs = {str(p.resolve()):identify(p) if p.is_file() else None for p in sorted(paths)}
+    surfaces = {p.with_suffix(".pa-surf") for p in paths if p.suffix in (".pa", ".pa0")}
+    inputs = {str(p.resolve()): identify(p) for p in sorted(paths)}
+    for path in sorted(surfaces):
+        if watch:
+            watch(path)
+        inputs[str(path.resolve())] = identify(path) if path.is_file() else None
     if carrier.suffix == ".pa0":
         labels = carrier.with_suffix(".pa#").resolve()
-        inputs[str(labels)] = file_stamp(labels)
+        stamp = watch(labels) if watch else file_stamp(labels)
+        if stamp is None:
+            raise FileNotFoundError(labels)
+        inputs[str(labels)] = stamp
     return inputs
 
 
-def programs(regional=False):
+def programs(regional=False, *, watch=None):
     names = ("flight.lua","launch.lua") + (("regional.lua",) if regional else ())
+    if watch:
+        for name in names:
+            watch(files(__package__).joinpath(name))
     return {name:sha256(files(__package__).joinpath(name).read_bytes()).hexdigest() for name in names}
 
 
 def sweep_inputs(inputs: InputFiles, seed_iob, field, *, executable, executable_identity):
     """Bind the fixed inputs once for a scan on one published response."""
+    bound = BoundFiles(inputs.identify)
+    if bound.identify(executable) != executable_identity:
+        raise ValueError("扫描程序已变更")
     return dict(seed_iob=seed_iob, carrier_pa=field, executable=executable, executable_identity=executable_identity,
-                dependencies=native_inputs(seed_iob, field, identify=inputs.identify),
-                program_ids=programs())
+                dependencies=native_inputs(seed_iob, field, identify=bound.identify, watch=bound.watch),
+                program_ids=programs(), _fixed=bound)
 
 
 def _encode(value):
@@ -112,9 +124,9 @@ def _hs1_program(hs1, source):
 
 
 def flight_key(executable, *, seed_iob, carrier_pa, source, dependencies=None,
-               identify, executable_identity=None, program_ids=None, **conditions):
+               identify, executable_identity=None, program_ids=None, _module=None, **conditions):
     if conditions.get("hs1") is not None:
-        conditions["hs1_program"] = _digest(_hs1_program(conditions["hs1"], source))
+        conditions["hs1_program"] = _digest(_module or _hs1_program(conditions["hs1"], source))
     if "planes" in conditions:
         raise ValueError("离线观测面只交给提取操作")
     binary = _absolute(executable)
@@ -149,12 +161,6 @@ def _basis_inputs(projection, voltages, convergence):
     return gem, sorted(groups, key=groups.get), values, convergence
 
 
-def require_continuous_rf(rf):
-    if (type(rf) is not RFDrive or rf.stop_s is not None or type(rf.frequency_hz) is not float
-            or type(rf.amplitude_v) is not float):
-        raise ValueError("此 SIMION 飞行回调只支持单个连续射频模式")
-
-
 def _validate_modes(voltages, rf, regional, driven=False):
     boolean(regional)
     if voltages is not None:
@@ -164,9 +170,9 @@ def _validate_modes(voltages, rf, regional, driven=False):
             channel_key(key)
             real64(value)
     if rf is not None:
-        require_continuous_rf(rf)
-    if sum((bool(regional), rf is not None, voltages is not None, driven)) > 1:
-        raise ValueError("分区、单频场、稳态调压和具名驱动须独立使用")
+        raise ValueError("射频须通过 drives 映射到实际电极")
+    if sum((bool(regional), voltages is not None, driven)) > 1:
+        raise ValueError("分区、稳态调压和具名驱动须独立使用")
 
 
 def flight_interval(duration_s, max_step_s):
@@ -246,16 +252,26 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
     return _command(executable, work, "prepare.lua", "prepare_config.lua")
 
 
+def _electrodes(carrier, family):
+    meta = json.loads(carrier.with_suffix(".json").read_text(encoding="ascii"))
+    groups = {channel_key(tuple(key)): i for i, key in enumerate(meta["groups"], 1)}
+    if (not groups or len(groups) != len(meta["groups"])
+            or set(family) != {carrier.with_suffix(f".pa{i}") for i in range(len(groups)+1)}):
+        raise ValueError("原生调压响应与电极编号不一一对应")
+    return meta, groups
+
+
 def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa, source, duration_s,
+                   _mapping=None, _module=None,
                    dependencies=None,
-                   voltages_v=None, rf=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
+                   voltages_v=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
                    max_step_s, probes_m=(), regional=False, regions=(), quality=8,
                    workbench_m=None, max_steps_per_particle=None, hs1: HS1 | None = None):
     """准备一次原生 Fly，保留原始逐步回调和请求/完成标记。"""
     work = _absolute(work)
     seed = _absolute(seed_iob)
     carrier = _absolute(carrier_pa)
-    _validate_modes(voltages_v, rf, regional, program is not None)
+    _validate_modes(voltages_v, None, regional, program is not None)
     if not seed.is_file() or not carrier.is_file():
         raise ValueError("需要可读的一实例 IOB 和载体 PA")
     duration_s, max_step_s = flight_interval(duration_s, max_step_s)
@@ -266,11 +282,11 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     paths = {name: (work / filename).as_posix() for name, filename in
              (("iob", "run.iob"), ("program", "run.lua"), ("particles", "run.fly2"),
               ("started", "fly_started"), ("finished", "fly_completed"),
-              ("probe_csv", "field_samples.csv"), ("raw_csv", "trajectory.csv"))}
+              ("probe_json", "field_samples.json"), ("raw_csv", "trajectory.csv"))}
     probes = [[*point, 1] for point in 1000. * _probes(probes_m)]
 
     _check_release(source)
-    module = _hs1_program(hs1, source) if hs1 is not None else None
+    module = _module or (_hs1_program(hs1, source) if hs1 is not None else None)
     charge = _number(source.species.charge_c / ELEMENTARY_CHARGE_C)
     mass = _number(source.species.mass_kg / ATOMIC_MASS_KG)
     lines = ["particles {", " coordinates = 0,"]
@@ -289,16 +305,13 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     domain = dict(pa=working_pa.as_posix(), origin=np.asarray(origin_m)*1e3, scale=scale)
     family = _family(carrier)
     if adjustable:
-        meta = json.loads(carrier.with_suffix(".json").read_text(encoding="ascii"))
-        groups = {tuple(key): i for i, key in enumerate(meta["groups"], 1)}
-        if set(family) != {carrier.with_suffix(f".pa{i}") for i in range(len(groups)+1)}:
-            raise ValueError("原生调压响应与电极编号不一一对应")
+        meta, groups = _mapping or _electrodes(carrier, family)
         if voltages_v is not None:
             domain["voltages"] = numbered_voltages(groups, voltages_v)
         if program is not None:
             if set(program.fast_adjust_v) != set(groups.values()):
                 raise ValueError("驱动表与 PA 编号不符")
-            domain["voltages"] = program.fast_adjust_v
+            domain["voltages"] = dict(program.fast_adjust_v)
             if program.program:
                 evidence.update(drive_groups=meta["groups"], inputs=sorted(program.inputs.items()),
                                 breaks_s=program.breaks_s)
@@ -315,7 +328,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
             if not expected:
                 raise ValueError(f"缺少本次请求绑定的载体文件 {part.name}")
         inputs.stage_copy(part, working_pa.with_suffix(part.suffix), expected=expected)
-    cfg = dict(paths, seed=seed.as_posix(), domains=[domain], rf=rf is not None,
+    cfg = dict(paths, seed=seed.as_posix(), domains=[domain],
                particle_count=len(source.particle_id),
                probes=probes, regional=regional, drive_record=drive_record)
     if module is not None:
@@ -330,9 +343,6 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         cfg["bounds"] = bounds
     if max_steps_per_particle is not None:
         values["max_steps_per_particle"] = max_steps_per_particle
-    if rf is not None:
-        values.update(rf_amplitude_v=rf.polarity*rf.amplitude_v, rf_frequency_hz=rf.frequency_hz,
-                      rf_epoch_us=rf.time_zero_s*1e6, rf_phase_rad=rf.phase_rad, rf_cosine=int(rf.waveform=="cosine"))
     dynamic = program.program if program is not None else ""
     program = files(__package__).joinpath("flight.lua").read_text(encoding="ascii")
     program = program.replace("-- voltage program", dynamic)
@@ -351,14 +361,21 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
 
 def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable, namespace, executable_identity=None):
     executable = _absolute(executable)
-    if isinstance(gem, tuple):
+    bound = BoundFiles(inputs.identify)
+    bound.watch(files(__package__).joinpath("prepare.lua"))
+    if executable_identity is not None and bound.identify(executable) != executable_identity:
+        raise ValueError("求场程序已变更")
+    if isinstance(gem, StlProjection):
+        gem.require_field_support(watch=bound.watch)
+        gem = gem.gem, gem.groups
+    elif isinstance(gem, tuple):
         gem = gem[0], dict(gem[1])
     voltages = dict(voltages)
 
     def materialize(work):
+        bound.check()
         return prepare_command(executable, work, gem, electrode_voltages=voltages, convergence=convergence)
-    key = preparation_key(executable, gem, voltages, convergence,
-                          identify=inputs.identify if executable_identity is None else lambda _: executable_identity)
+    key = preparation_key(executable, gem, voltages, convergence, identify=bound.identify)
     text = gem[0] if isinstance(gem, tuple) else gem.gem
     dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
     size = (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)
@@ -366,16 +383,16 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
     return Operation(method="simion.refine.v2", kind="prepare", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="refine"),
                      collect=lambda w: pa_files(w, "field", names), peak_bytes=size,
-                     exclusive=EXCLUSIVE_PROCESSES), "field.pa0"
+                     exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check), "field.pa0"
 
 
 def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None,
-                   executable_identity=None, program_ids=None, drives=None, drive_record=False, **options):
+                   executable_identity=None, program_ids=None, drives=None, drive_record=False, _fixed=None, **options):
     """Freeze mutable wire values once for both the key and the command."""
     _validate_modes(options.get("voltages_v"), options.get("rf"), options.get("regional", False), drives is not None)
     if boolean(drive_record) and drives is None:
         raise ValueError("电压读回需要具名动态驱动")
-    if "program" in options:
+    if {"program", "_mapping", "_module"} & options.keys():
         raise ValueError("须由具名科学驱动生成工作台程序")
     executable = _absolute(executable)
     regions, options = deepcopy((regions, options))
@@ -390,11 +407,32 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     _probes(options.get("probes_m", ()))
     _flight_limits(source, options.get("workbench_m"), options.get("max_steps_per_particle"))
     carrier = Path(options["carrier_pa"])
+    if _fixed is not None:
+        _fixed.check()
+    bound = BoundFiles(_fixed.identify if _fixed is not None else inputs.identify)
+    binary = bound.identify(executable)
+    family = _family(carrier)
+    current = native_inputs(options["seed_iob"], carrier, regions=regions,
+                            identify=bound.identify, watch=bound.watch)
+    regional = options.get("regional", False)
+    scripts = programs(regional, watch=bound.watch)
+    hs1 = options.get("hs1")
+    if hs1 is not None:
+        bound.watch(hs1.program)
+    module = _hs1_program(hs1, source) if hs1 is not None else None
+    if (dependencies is not None and current != dependencies
+            or executable_identity is not None and executable_identity != binary
+            or program_ids is not None and program_ids != scripts):
+        raise ValueError("指定的求场文件、工作台或程序已变更")
+    mapping = _electrodes(carrier, family) if carrier.suffix == ".pa0" else None
+    if options.get("voltages_v") is not None:
+        if not mapping:
+            raise ValueError("稳态调压须映射到原生 PA0 电极")
+        numbered_voltages(mapping[1], options["voltages_v"])
     if drives is not None:
-        if carrier.suffix != ".pa0":
+        if not mapping:
             raise ValueError("具名驱动须用可调 PA0")
-        keys = json.loads(carrier.with_suffix(".json").read_text(encoding="ascii"))["groups"]
-        groups = {tuple(key): i for i, key in enumerate(keys, 1)}
+        _, groups = mapping
         first = float(min(source.time_s))
         window = first, float(max(source.time_s))+options["duration_s"]
         plan = voltage_settings(drives, groups, display_s=first, window_s=window, record=drive_record)
@@ -403,21 +441,18 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         if drive_record and not plan.program:
             raise ValueError("纯直流电压使用静态场探针")
         options.update(program=plan, drive_record=drive_record)
-    if dependencies is None:
-        dependencies = native_inputs(options["seed_iob"], carrier, regions=regions, identify=inputs.identify)
-    else:
-        dependencies = dict(dependencies)
-    key = flight_key(executable, source=source, regions=regions, dependencies=dependencies,
-                     identify=inputs.identify, executable_identity=executable_identity,
-                     program_ids=program_ids, **options)
+    key = flight_key(executable, source=source, regions=regions, dependencies=current,
+                     identify=bound.identify, executable_identity=binary, program_ids=scripts, _module=module, **options)
 
-    family = _family(carrier)
+    def check_inputs():
+        bound.check()
+        if _family(carrier) != family:
+            raise ValueError("原生调压响应文件组已变更")
+
     sidecar = carrier.with_suffix(".pa-surf")
-    if sidecar.exists():
-        family += (sidecar,)
-    copied = tuple("carrier"+p.suffix for p in family)
-    sizes = {p: file_stamp(p) for p in family}
-    copies = sum(stamp[2] for stamp in sizes.values())
+    parts = family + ((sidecar,) if sidecar.exists() else ())
+    copied = tuple("carrier"+p.suffix for p in parts)
+    copies = sum(bound.watch(p)[2] for p in parts)
     copies += sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
     samples = len(source.particle_id) * (2 + ceil(options["duration_s"]/options["max_step_s"]))
     peak = copies + 256*(samples + len(options.get("probes_m", ())))
@@ -428,13 +463,12 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         peak += int(samples)*(len(groups)+10)*32*10
 
     def materialize(work):
-        if any(file_stamp(p) != stamp for p, stamp in sizes.items()):
-            raise ValueError("Fly 载体在准备期间已变更")
+        check_inputs()
         return flight_command(executable, work, inputs=inputs, source=source, regions=regions,
-                              dependencies=dependencies, **options)
+                              dependencies=current, _mapping=mapping, _module=module, **options)
 
     def collect(work):
-        names = ("process.log", "fly_started", "fly_completed", "trajectory.csv", "terminal.json", "field_samples.csv",
+        names = ("process.log", "fly_started", "fly_completed", "trajectory.csv", "terminal.json", "field_samples.json",
                  "config.lua", "run.iob", "run.fly2", "run.lua")
         # A regional response is saved only when a particle actually enters its window.
         adjusted = tuple(f"region{i}.pa0" for i, r in enumerate(regions, 1)
@@ -449,4 +483,4 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
 
     return Operation(method="simion.driven.v2" if drives is not None else "simion.fly.v2", kind="fly", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="fly"), collect=collect,
-                     peak_bytes=peak, exclusive=EXCLUSIVE_PROCESSES)
+                     peak_bytes=peak, exclusive=EXCLUSIVE_PROCESSES, check_inputs=check_inputs)

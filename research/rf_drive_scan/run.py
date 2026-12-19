@@ -8,7 +8,8 @@ import numpy as np
 
 from msdesign.adapters import simion
 from msdesign.adapters.simion.geometry import native_gem
-from msdesign.adapters.simion.probes import read_field_samples
+from msdesign.adapters.simion.probes import sample_pa
+from msdesign.adapters.simion.voltages import drive_samples
 from msdesign.compute.scan import scan
 from msdesign.geometry.layout import Instance, Layout
 from msdesign.geometry.placement import Placement
@@ -48,41 +49,41 @@ def sample_axes(geometry, pitch_m, center_m):
     return xy, np.linspace(.0005, end, ceil((end-.0005)/(.5*pitch_m))+1)
 
 
-def _sampled_field(work, xy, z, drive, geometry=RODS):
-    _, unit = read_field_samples(work, list(product(xy, xy, z)))
+def _sampled_field(unit, xy, z, drive, geometry=RODS):
     unit = unit.reshape(len(xy), len(xy), len(z), 3)
     table = geometry.group_drives("rf_quad", drive)
     mode, = table.channels
     domain = GridDomain("bore", (xy, xy, z), np.zeros_like(unit), {mode: unit})
-    return ResponseBasis((domain,), table.wiring).driven_by(table)
+    return ResponseBasis((domain,), table.wiring)
 
 
-def _clock_error(tracks, drive, max_step_s):
-    if not tracks.tracks or tracks.rf_voltage_v is None:
-        raise ValueError("缺少逐步 RF 电压记录")
+def _clock_error(samples, drive, max_step_s, ids):
     tolerance = 3e-11
-    error, low, high = 0., np.inf, -np.inf
-    for track, voltage in zip(tracks.tracks, tracks.rf_voltage_v, strict=True):
-        expected = drive.voltage_v(track.time_s)
-        error = max(error, np.max(abs(voltage-expected)))
-        low, high = min(low, voltage.min()), max(high, voltage.max())
+    error, ranges = 0., {}
+    for sample in samples:
+        expected = drive.voltage_v(sample.time_s)
+        x, y = (sample.voltages_v["rf_quad", axis] for axis in "xy")
+        error = max(error, abs(x-expected), abs(y+expected))
+        low, high = ranges.get(sample.particle_id, (np.inf, -np.inf))
+        ranges[sample.particle_id] = min(low, x), max(high, x)
+    if not ranges or ranges.keys() != set(ids):
+        raise ValueError("缺少逐粒子实测电极电压")
     if error > tolerance:
         raise ValueError("实测 RF 与指定时钟或波形不符")
     # A resolved peak must have a sample within half a maximum integration step.
     peak = drive.amplitude_v*np.cos(pi*drive.frequency_hz*max_step_s)
     if drive.amplitude_v and (max_step_s >= drive.period_s/2 or peak <= tolerance
-                              or min(high, -low) < peak-tolerance):
+                              or any(min(high, -low) < peak-tolerance for low, high in ranges.values())):
         raise ValueError("RF 记录不足以核对正负峰值")
     return float(error)
 
 
-def _check_case(work, source, selected, drive, *, tracks=None, geometry=RODS,
+def _check_case(work, source, selected, drive, *, reference, tracks, geometry=RODS,
                 pitch_m=PITCH_M, center_m=CENTER_M, max_step_s=STEP_S, duration_s=DURATION_S):
     xy, z = sample_axes(geometry, pitch_m, center_m)
-    field = _sampled_field(work, xy, z, drive, geometry)
-    tracks = tracks if tracks is not None else simion.read_trajectories(work, source)
+    field = reference.driven_by(geometry.group_drives("rf_quad", drive))
     simion.require_tracks(work, source, tracks)
-    clock = _clock_error(tracks, drive, max_step_s)
+    clock = _clock_error(drive_samples(tracks), drive, max_step_s, source.particle_id)
     peak = pi/2 if drive.waveform == "sine" else 0.
     peak_time = drive.time_zero_s + (peak-drive.phase_rad)/(2*pi*drive.frequency_hz)
     ideal = IdealQuadrupole(geometry.inscribed_radius_m, z[0], z[-1]).driven_by(drive)
@@ -92,7 +93,8 @@ def _check_case(work, source, selected, drive, *, tracks=None, geometry=RODS,
     expected = ideal.electric_v_m(off_axis, peak_time)
     # 独立理想场只判定极性和数量级；有限长度、圆杆和数值侧边界有实质差异。
     ratio = actual[:2]/expected[:2]
-    assert np.all((ratio > .25) & (ratio < 1.75)), (actual, expected)
+    if not np.all((ratio > .25) & (ratio < 1.75)):
+        raise ValueError(f"圆杆与理想场的极性或量级不符 {actual}, {expected}")
 
     exit_plane, _, _ = selected.event_scope()
     times = {track.particle_id: track.time_s for track in tracks.tracks}
@@ -120,9 +122,8 @@ def _check_case(work, source, selected, drive, *, tracks=None, geometry=RODS,
         position_errors.append(np.max(abs(track.position_m[before]-fine.position_m[before])))
         speed_errors.append(np.max(abs(track.velocity_m_s[before]-fine.velocity_m_s[before])))
         step_errors.append(np.max(abs(fine.position_m[before]-rough.position_m[before])))
-    assert max(position_errors) < 10e-6
-    assert max(speed_errors) < 20.0
-    assert max(step_errors) < 0.1e-6
+    if max(position_errors) >= 10e-6 or max(speed_errors) >= 20. or max(step_errors) >= 0.1e-6:
+        raise ValueError(f"单位场追踪对照超差 {position_errors}, {speed_errors}, {step_errors}")
     steps = [float(np.diff(t.time_s).max()) for t in tracks.tracks]
     return dict(clock_error_v=clock, finite_to_ideal_field_ratio=ratio.tolist(),
                 time_error_s=float(max(abs(pairs.delta_time_s))), position_error_m=float(max(position_errors)),
@@ -141,7 +142,9 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
     if not drives:
         return dict(source=source, field=None, results=[])
     for rf in drives:
-        simion.require_continuous_rf(rf)
+        if (type(rf) is not RFDrive or rf.stop_s is not None or type(rf.frequency_hz) is not float
+                or type(rf.amplitude_v) is not float):
+            raise ValueError("此研究只比较恒幅定频连续射频")
     duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     center_m, pitch_m = real64(center_m), real64(pitch_m)
     if center_m <= geometry.inscribed_radius_m + 2 * geometry.rod_radius_m:
@@ -168,15 +171,18 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
     field = prepare_basis(gem, unit, solver=simion, run=run, executable=executable,
                           convergence=CONVERGENCE_V, namespace=f"{namespace}/basis", executable_identity=binary)
     fixed = simion.sweep_inputs(run.inputs, seed_iob, field, executable=executable, executable_identity=binary)
-    probes = ()
+    reference = None
     if compare_reference:
         xy, z = sample_axes(geometry, pitch_m, center_m)
         probes = np.array(list(product(xy, xy, z)))
+        _, response = sample_pa(run.scope("read", upstream=field.parent.name), executable, field, probes)
+        reference = _sampled_field(response, xy, z, drives[0], geometry)
 
     def measure(rf, *, fresh):
         flight = trace(source, run=run, tracer=simion, planes=planes,
-                       namespace=f"{namespace}/fly", upstream=field.parent.name, rf=rf,
-                       duration_s=duration_s, max_step_s=max_step_s, probes_m=probes,
+                       namespace=f"{namespace}/fly", upstream=field.parent.name,
+                       drives=geometry.group_drives("rf_quad", rf), drive_record=compare_reference,
+                       duration_s=duration_s, max_step_s=max_step_s,
                        with_tracks=compare_reference, fresh=fresh, **fixed)
         result = dict(work=str(flight.work), amplitude_v=rf.amplitude_v, phase_rad=rf.phase_rad, polarity=rf.polarity,
                       frequency_hz=rf.frequency_hz, time_zero_s=rf.time_zero_s, waveform=rf.waveform)
@@ -187,7 +193,7 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
             first = selected.select(plane=exit_plane, direction=1, crossing=1)
             beam, phase = exit_statistics(first, placement=pose, rf=rf, min_axial_speed_m_s=0.)
             result.update(exit_covariance=beam.statistics.covariance.tolist(), carrier_phase=phase._asdict())
-            result.update(_check_case(flight.work, source, selected, rf, tracks=flight.tracks,
+            result.update(_check_case(flight.work, source, selected, rf, reference=reference, tracks=flight.tracks,
                           geometry=geometry, center_m=center_m, pitch_m=pitch_m,
                           max_step_s=max_step_s, duration_s=duration_s))
         return flight.observation, result

@@ -32,24 +32,19 @@ local function drive_row(kind,...)
   drive_file:write(']\n')
 end
 -- voltage program
-local function rf_voltage(time_us)
-  if not cfg.rf then return 0 end
-  local angle = 2*math.pi*_rf_frequency_hz*1e-6*((time_us or ion_time_of_flight)-_rf_epoch_us) + _rf_phase_rad
-  return _rf_amplitude_v * (_rf_cosine==1 and math.cos or math.sin)(angle)
-end
-local function record(kind, splat, instance)
+local function record(kind, splat, instance, vx, vy, vz)
   assert(active[ion_number], 'callback has no source row')
   if not out then return end
   -- In Initialize the integration clock is still zero, even for nonzero TOB.
   local clock = kind == 'birth' and ion_time_of_birth or ion_time_of_flight
-  out:write(string.format('%s,%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d,%d,%.17g\n',
+  out:write(string.format('%s,%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d,%d\n',
       kind,ion_number,clock-ion_time_of_birth,ion_px_mm,ion_py_mm,ion_pz_mm,
-      ion_vx_mm,ion_vy_mm,ion_vz_mm,instance,splat,rf_voltage(clock)))
+      vx or ion_vx_mm,vy or ion_vy_mm,vz or ion_vz_mm,instance,splat))
 end
 local hs1, checked
 if cfg.hs1 then
   hs1 = simion.import(here..'collision_hs1.lua')
-  hs1.incident = function() record('incident', 0, ion_instance) end
+  hs1.incident = function(...) record('incident', 0, ion_instance, ...) end
 end
 function segment.load()
   -- View 8.2 can display rounded millimetres and commit them on focus loss.
@@ -109,9 +104,9 @@ function segment.initialize_run()
   print('MSDESIGN_FLY_STARTED')
   io.stdout:flush()
   if cfg.drive_record then drive_file = assert(io.open(here..'drive.jsonl','wb')) end
-  local samples = assert(io.open(cfg.probe_csv,'w'))
-  samples:write('x_mm,y_mm,z_mm,potential_v,ex_v_mm,ey_v_mm,ez_v_mm\n')
-  for _, point in ipairs(cfg.probes) do
+  local samples = assert(io.open(cfg.probe_json,'w'))
+  samples:write('{"xyz_m_V_Exyz_V_m":[')
+  for i, point in ipairs(cfg.probes) do
     local instance = simion.wb.instances[assert(point[4])]
     local v,ex,ey,ez
     if gradient then
@@ -124,9 +119,10 @@ function segment.initialize_run()
       ex,ey,ez = pa:field_vc(x,y,z)
       ex,ey,ez = ex/(pa.dx_mm*scale),ey/(pa.dy_mm*scale),ez/(pa.dz_mm*scale)
     end
-    samples:write(string.format('%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g\n',
-      point[1],point[2],point[3],v,ex,ey,ez))
+    samples:write(string.format('%s[%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g]',
+      i==1 and '' or ',',point[1]*.001,point[2]*.001,point[3]*.001,v,ex*1000,ey*1000,ez*1000))
   end
+  assert(samples:write(']}'))
   assert(samples:close())
   local p = simion.wb.instances[1].pa
   local b = simion.wb.bounds
@@ -138,7 +134,7 @@ function segment.initialize_run()
   terminal:write(string.format('"mirror":[%s,%s,%s],"ends":[',
     tostring(p.mirror_x),tostring(p.mirror_y),tostring(p.mirror_z)))
   out = assert(io.open(cfg.raw_csv,'w'))
-  out:write('kind,ion,tof_us,x_mm,y_mm,z_mm,vx_mm_us,vy_mm_us,vz_mm_us,instance,splat,rf_voltage_v\n')
+  out:write('kind,ion,tof_us,x_mm,y_mm,z_mm,vx_mm_us,vy_mm_us,vz_mm_us,instance,splat\n')
 end
 function segment.initialize()
   assert(ion_number >= 1 and ion_number <= cfg.particle_count, 'unexpected native particle')
@@ -192,13 +188,6 @@ elseif cfg.drive_record then
     local pa,scale = instance.pa,instance.scale
     drive_row("e",ion_px_mm,ion_py_mm,ion_pz_mm,ion_volts,
       -ion_dvoltsx_gu/(pa.dx_mm*scale),-ion_dvoltsy_gu/(pa.dy_mm*scale),-ion_dvoltsz_gu/(pa.dz_mm*scale))
-  end
-elseif cfg.rf then
-  function segment.efield_adjust()
-    local voltage = rf_voltage()
-    ion_dvoltsx_gu = ion_dvoltsx_gu * voltage
-    ion_dvoltsy_gu = ion_dvoltsy_gu * voltage
-    ion_dvoltsz_gu = ion_dvoltsz_gu * voltage
   end
 end
 function segment.other_actions()

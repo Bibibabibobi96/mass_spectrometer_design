@@ -23,22 +23,16 @@ public final class PlateRun {
         try (Reader reader = Files.newBufferedReader(work.resolve("input.properties"))) {
             inputs.load(reader);
         }
-        try {
-            switch (inputs.getProperty("operation")) {
-                case "plate-solve":
-                    solvePlate(work, inputs);
-                    break;
-                case "plate-read":
-                    Model plate = load(work);
-                    writePlate(work, plate);
-                    break;
-                default:
-                    throw new IllegalArgumentException("Unknown MSDesign COMSOL operation.");
-            }
-        } finally {
-            if (Arrays.asList(ModelUtil.tags()).contains(TAG)) {
-                ModelUtil.remove(TAG);
-            }
+        switch (inputs.getProperty("operation")) {
+            case "plate-solve":
+                solvePlate(work, inputs);
+                break;
+            case "plate-read":
+                Model plate = load(work);
+                writePlate(work, plate);
+                break;
+            default:
+                throw new IllegalArgumentException("Unknown MSDesign COMSOL operation.");
         }
         log("MSDESIGN_COMSOL_COMPLETE");
     }

@@ -17,7 +17,7 @@ from ...geometry.solids import (
     Revolve, SolidMeasure, Sweep, bore, half_widths,
 )
 from ...physics.quantities import real64
-from ..desktop import file_stamp
+from ..desktop import BoundFiles, file_stamp
 from .batch import _batch, _run_model
 
 
@@ -196,21 +196,31 @@ def run_geometry(scope, bin_dir, version, *, geometry, ideal_grids=(), sources=N
     action = "build" if input_model is None else "read"
     projected = projection(geometry, ideal_grids=ideal_grids, sources=sources,
                            placed_steps=placed_steps, measurements=measurements, sample_atol_m=sample_atol_m)
-    return _run_model(scope, bin_dir, version, operation=f"geometry-{action}",
-                      parameters=projected[0], build=partial(geometry_batch, projected=projected),
+    bound = BoundFiles(scope.inputs.identify)
+    imports = _check_steps(projected[0], bound) if input_model is None else {}
+    return _run_model(scope, bin_dir, version, operation=f"geometry-{action}", bound=bound,
+                      parameters=(projected[0], imports), build=partial(geometry_batch, projected=projected),
                       readback=lambda work: verify_geometry(work/"geometry.json", projected),
                       input_model=input_model, space_bytes=space_bytes, source_name="GeometryRun")
+
+
+def _check_steps(settings, bound=None):
+    imports = {}
+    for key, value in settings.items():
+        if key.endswith(".file"):
+            path = Path(base64.b64decode(value).decode())
+            if bound is not None:
+                imports[key] = bound.identify(path)
+            if " ".join(map(str, file_stamp(path))) != settings[key+"_stamp"]:
+                raise ValueError(f"STEP 投影后已变更 {path}")
+    return imports
 
 
 def geometry_batch(bin_dir, bytecode, work, projected, *, input_model=None, input_identity=None,
                  inputs=None):
     if input_model is None:
         values, _ = projected
-        for key, value in values.items():
-            if key.endswith(".file"):
-                path = Path(base64.b64decode(value).decode())
-                if " ".join(map(str, file_stamp(path))) != values[key+"_stamp"]:
-                    raise ValueError(f"STEP 投影后已变更 {path}")
+        _check_steps(values)
         settings = dict(values, operation="geometry-build")
     else:
         settings = {k: v for k, v in projected[0].items() if k.endswith((".edge_check", ".vertices_m"))}

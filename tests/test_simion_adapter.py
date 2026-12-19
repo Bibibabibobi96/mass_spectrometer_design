@@ -50,15 +50,23 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     from research.rf_drive_scan.run import _clock_error
 
     def recorded(drive):
-        return replace(tracks, rf_voltage_v=tuple(drive.voltage_v(t.time_s) for t in tracks.tracks))
+        for t in tracks.tracks[0].time_s:
+            v = drive.voltage_v(t)
+            yield SimpleNamespace(particle_id=17, time_s=t, voltages_v={("rf_quad","x"):v, ("rf_quad","y"):-v})
 
     resolved = RFDrive(70., .25e6)
-    assert _clock_error(recorded(resolved), resolved, 1e-6) == 0.
+    assert _clock_error(recorded(resolved), resolved, 1e-6, [17]) == 0.
+    with pytest.raises(ValueError, match="逐粒子"):
+        _clock_error(recorded(resolved), resolved, 1e-6, [17, 83])
+    partial = list(recorded(resolved))
+    partial[0].particle_id = 83
+    with pytest.raises(ValueError, match="正负峰值"):
+        _clock_error(partial, resolved, 1e-6, [17, 83])
     with pytest.raises(ValueError, match="指定时钟"):
-        _clock_error(recorded(resolved), replace(resolved, polarity=-1), 1e-6)
+        _clock_error(recorded(resolved), replace(resolved, polarity=-1), 1e-6, [17])
     zero_crossings = RFDrive(70., 1e6)
     with pytest.raises(ValueError, match="正负峰值"):
-        _clock_error(recorded(zero_crossings), zero_crossings, 1e-9)
+        _clock_error(recorded(zero_crossings), zero_crossings, 1e-9, [17])
     other = replace(mother, particle_id=[2**53, 2**53 + 1])
     with pytest.raises(ValueError, match="槽位"):
         simion.read_trajectories(tmp_path, other)
@@ -161,9 +169,10 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
         keys.append(op.key)
         return work
     run = SimpleNamespace(submit=published, inputs=SimpleNamespace(identify=lambda _: "test"))
+    (tmp_path/"seed.iob").write_bytes(b"fixture")
     (tmp_path/"field.pa").write_bytes(b"fixture")
     fixed = dict(run=run, tracer=simion, executable=sys.executable, namespace="test", seed_iob=tmp_path/"seed.iob",
-                 carrier_pa=tmp_path/"field.pa", dependencies={}, duration_s=2e-6, max_step_s=1e-8)
+                 carrier_pa=tmp_path/"field.pa", duration_s=2e-6, max_step_s=1e-8)
     with pytest.raises(ValueError):
         trace(mother, planes=requested, fresh="false", **fixed)
     assert not keys
@@ -275,20 +284,10 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     rf = RFDrive(70., 1.1e6, .25, .07e-6)
     mother = source()
     settings = dict(seed_iob=seed, carrier_pa=carrier, source=mother, duration_s=1e-5,
-                    max_step_s=2e-9, rf=rf)
-    from msdesign.fields.drive import Ramp, Sweep
+                    max_step_s=2e-9)
     from msdesign.adapters.simion.requests import flight_request
-    for changed in (replace(rf, frequency_hz=Sweep(0, 1, 4e6, 1e6)),
-                    rf.with_amplitude_v(Ramp(0, 1, 0, 70, "cubic"))):
-        with pytest.raises(ValueError, match="连续射频"):
-            flight_request(None, mother, executable=None, namespace="unavailable", rf=changed)
-    stopped = dict(settings, rf=replace(rf, stop_s=5e-6))
-    with pytest.raises(ValueError, match="连续射频"):
-        simion.flight_key(sys.executable, identify=fingerprint, **stopped)
-    with pytest.raises(ValueError, match="连续射频"):
-        simion.flight_command(sys.executable, tmp_path, inputs=Inputs(), **stopped)
-    assert not (tmp_path / "carrier").exists()
-    settings["rf"] = replace(rf, polarity=-1)
+    with pytest.raises(ValueError, match="实际电极"):
+        flight_request(Inputs(), executable=sys.executable, namespace="test", rf=rf, **settings)
     cmd = simion.flight_command(sys.executable, tmp_path, inputs=Inputs(), **settings)
     assert cmd[1:5] == ["--quiet", "--nogui", "--noprompt", "lua"]
     assert cmd[-2:] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
@@ -300,7 +299,7 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     assert '["births"]' not in config and '["velocities"]' not in config
     program = (tmp_path / "run.lua").read_text()
     assert "ion_cwf == 1" in program and "sim_repulsion == 'none'" in program
-    assert "adjustable _rf_amplitude_v = -70" in program and "adjustable _rf_phase_rad = 0.25" in program
+    assert "rf_voltage" not in program and "ion_dvoltsx_gu *" not in program
     assert "sim_trajectory_image_control = 1" in program
     assert "--retain-trajectories" not in (tmp_path / "launch.lua").read_text()
     assert "ion_vz_mm =" not in program and "ion_time_of_flight-ion_time_of_birth" in program
@@ -393,6 +392,10 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     row, = drive_samples(fake)
     assert row.particle_id == 83 and row.voltages_v == {("A","g"): 4, ("B","g"): 0}
     assert row.field_v_m.tolist() == [0,0,400]
+    with pytest.raises(ValueError):
+        row.field_v_m.setflags(write=True)
+    with pytest.raises(TypeError):
+        row.voltages_v['A','g'] = 1.
     for invalid in ("", '["v",2,3,4,0]\n["e",2,4,0,1,2,3,0,0,0.4]\n'):
         record.write_text(invalid)
         with pytest.raises(ValueError, match="回调"):
@@ -426,15 +429,37 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     assert simion.flight_key(sys.executable, identify=fingerprint, **settings) != key
     stored = simion.native_inputs(settings["seed_iob"], pa, identify=fingerprint)
     pa.with_suffix(".pa2").write_bytes(b"replacement")
-    stale = simion.flight_request(inputs, executable=sys.executable, namespace="test",
-                                  dependencies=stored, **settings)
-    staging = tmp_path / "stale"
-    staging.mkdir()
-    with pytest.raises(ValueError, match="工作副本"):
-        stale.prepare(staging)
+    with pytest.raises(ValueError, match="已变更"):
+        simion.flight_request(inputs, executable=sys.executable, namespace="test",
+                              dependencies=stored, **settings)
+    with pytest.raises(ValueError, match="已变更"):
+        op.check_inputs()
     pa.with_suffix(".pa2").unlink()
     with pytest.raises(ValueError, match="电极编号"):
         simion.flight_command(sys.executable, work, inputs=Inputs(), **settings)
+
+
+@pytest.mark.parametrize("ext", [".json", ".iob", ".pa3", ".pa-surf", ".pa#"])
+def test_sweep_rejects_changed_mapping_seed_or_file_set(tmp_path, ext):
+    settings = flight_settings(tmp_path)
+    inputs = Inputs()
+    seed, pa = settings.pop("seed_iob"), settings.pop("carrier_pa")
+    fixed = simion.sweep_inputs(inputs, seed, pa, executable=sys.executable,
+                                executable_identity=inputs.identify(sys.executable))
+    def request():
+        return simion.flight_request(inputs, namespace="test", **fixed, **settings)
+    op = request()
+    assert request().key == op.key
+    path = pa.with_suffix(ext)
+    if ext == ".json":
+        path.write_text(json.dumps({"groups": [["B","g"],["A","g"]], "owners": []}))
+    elif ext == ".pa-surf":
+        path.unlink()
+    else:
+        path.write_bytes(b"new")
+    for action in (op.check_inputs, lambda: op.prepare(tmp_path), request):
+        with pytest.raises(ValueError, match="已变更"):
+            action()
 
 
 def test_flight_inputs_follow_all_bytes(tmp_path):
@@ -579,6 +604,8 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
                        {x: Connection(4, {gate: 1, mode: 1}), y: Connection(4, {mode: -1}), z: Connection(-5, {})})
     plan = voltage_settings(table, groups, display_s=.25e-6)
     assert plan.fast_adjust_v == pytest.approx({1: -66., 2: -5., 3: 74.})
+    with pytest.raises(TypeError):
+        plan.fast_adjust_v[1] = -70.
     assert plan.breaks_us == (1., 2.)
     assert "adj_elect02" not in plan.program and "adj_elect03" in plan.program and "adj_elect01" in plan.program
     assert "local ms_t = ion_time_of_flight*1e-6" in plan.program

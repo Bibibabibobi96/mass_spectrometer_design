@@ -152,6 +152,23 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
     with pytest.raises(ValueError, match="未映射"):
         verify_geometry(path, (header,groups))
 
+    from msdesign.adapters.desktop import file_stamp
+    from msdesign.adapters.simion.geometry import StlProjection
+    from msdesign.adapters.simion.requests import basis_request
+    mesh = tmp_path/"part.stl"
+    mesh.write_bytes(b"original")
+    projection = StlProjection(header, groups, ((mesh, tuple(file_stamp(mesh))),))
+    thin = StlProjection("; MSDesign geometry only: thin wire\n"+header, groups, projection.files)
+    convert = geometry_request(Inputs(), thin, executable=sys.executable)
+    with pytest.raises(ValueError, match="thin wire"):
+        basis_request(Inputs(), thin, dict.fromkeys(groups, 0.), 1e-7, executable=sys.executable, namespace="test")
+    refine, _ = basis_request(Inputs(), projection, dict.fromkeys(groups, 0.), 1e-7,
+                              executable=sys.executable, namespace="test")
+    mesh.write_bytes(b"changed")
+    for op in (convert, refine):
+        with pytest.raises(ValueError, match="已变更"):
+            op.check_inputs()
+
 
 def test_two_electrodes_in_different_groups_cannot_share_nodes():
     overlapping = coaxial_example(detector_z_m=0., detector_center_m=(0., 0.))

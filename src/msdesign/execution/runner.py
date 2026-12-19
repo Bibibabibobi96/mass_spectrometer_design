@@ -52,6 +52,7 @@ def _outcome(op, work, code):
 
 
 def _collect(op, work):
+    op.check_inputs()
     files = op.collect(work)
     if not isinstance(files, Files):
         raise TypeError("缺少原生产物声明")
@@ -118,6 +119,7 @@ class Run:
     def submit(self, op: Operation, *, fresh=False, upstream=None, candidate=None, space=None):
         if type(op) is not Operation or type(fresh) is not bool:
             raise TypeError("需要完整原生请求和明确的独立重算选择")
+        op.check_inputs()
         ident, status = reserve(self.root, op.method, op.kind, op.key, upstream,
                                 fresh=fresh, admit=_admit, candidate=candidate)
         if status == "published":
@@ -134,6 +136,7 @@ class Run:
             work.mkdir()
             argv = list(map(str, op.prepare(work)))
             check_idle(op.exclusive)
+            op.check_inputs()
             update_attempt(self.root, ident, status, "running", command=subprocess.list2cmdline(argv),
                            prepare_s=perf_counter()-start)
             status = "running"

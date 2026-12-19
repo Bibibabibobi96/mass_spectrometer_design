@@ -1,6 +1,8 @@
 """Offline parameter, variable, boundary and exact event inputs for a transient model."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from ...fields.wiring import Channel
 from ...physics.quantities import real64
@@ -9,11 +11,11 @@ from ..voltages import expressions
 
 @dataclass(frozen=True)
 class VoltageSettings:
-    inputs: dict[Channel, str]
-    parameters: dict[str, float]
-    variables: dict[str, str]
-    potentials: dict[str, str]
-    tables: dict[str, tuple[tuple[float, float], ...]]
+    inputs: Mapping[Channel, str]
+    parameters: Mapping[str, float]
+    variables: Mapping[str, str]
+    potentials: Mapping[str, str]
+    tables: Mapping[str, tuple[tuple[float, float], ...]]
     events_s: tuple[float, ...]
 
 
@@ -54,4 +56,5 @@ def voltage_settings(table, nodes, *, epoch_s, window_s=None):
     events = tuple(real64(t-epoch) for t in table.breaks_s)
     if len(set(events)) != len(events):
         raise ValueError("模型时钟无法区分切换边沿")
-    return VoltageSettings(names, parameters, variables, potentials, tables, events)
+    return VoltageSettings(MappingProxyType(names), MappingProxyType(parameters), MappingProxyType(variables),
+                           MappingProxyType(potentials), MappingProxyType(tables), events)

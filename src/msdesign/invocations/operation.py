@@ -51,13 +51,14 @@ class Operation:
     observe: Callable[[Path, int | None], Evidence]
     collect: Callable[[Path], Files]
     exclusive: tuple[str, ...]
+    check_inputs: Callable[[], None]
     peak_bytes: int = 0
 
     def __post_init__(self):
         if (self.kind not in KINDS
                 or any(not isinstance(s, str) or not s.strip() for s in (self.method, self.key))
                 or type(self.peak_bytes) is not int or self.peak_bytes < 0
-                or not all(map(callable, (self.prepare, self.observe, self.collect)))):
+                or not all(map(callable, (self.prepare, self.observe, self.collect, self.check_inputs)))):
             raise ValueError("原生请求须绑定动作、方法、输入、命令、凭据和产物")
         names = tuple(self.exclusive)
         if isinstance(self.exclusive, str) or any(type(name) is not str or not name.strip() for name in names):

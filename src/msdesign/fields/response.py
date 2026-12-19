@@ -58,7 +58,7 @@ class GridDomain:
         increments = {}
         for key, step in _steps(baseline_v, endpoints_v):
             value = array64(endpoints_v_m[key], allow_missing=True)
-            if value.shape != base.shape or np.isinf(value).any():
+            if value.shape != base.shape:
                 raise ValueError("完整端点解须与基线共用同一网格")
             increments[key] = (value-base)/step
         reference = {key: baseline_v[key] for key in increments}
@@ -80,7 +80,7 @@ class GridDomain:
 
         def snapshot(data):
             values = array64(data, allow_missing=True)
-            if values.shape != shape or np.isinf(values).any():
+            if values.shape != shape:
                 raise ValueError("场数据须与 xyz 网格对应，每节点三个分量，缺测用 NaN")
             # A thin invalid stencil can fit entirely between two RK stages.
             if np.isnan(values).any():

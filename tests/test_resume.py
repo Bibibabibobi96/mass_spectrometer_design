@@ -202,7 +202,7 @@ def _op(kind="read", key="fixed"):
             return Evidence(code == 0)
         return Evidence(code == 0, meter, 1 if code == 0 else None)
 
-    return Operation(method="fixture.v1", kind=kind, key=key, exclusive=(),
+    return Operation(method="fixture.v1", kind=kind, key=key, exclusive=(), check_inputs=lambda: None,
                      prepare=lambda _: [sys.executable, "-c", "open('signal.dat','wb').write(b'value')"],
                      observe=observe,
                      collect=lambda _: Files(("signal.dat",)))
@@ -342,6 +342,28 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
     assert Run(tmp_path).submit(pending) == published
 
 
+@pytest.mark.parametrize("when, expected, starts", [("prepare", "not_started", 0), ("running", "failed", 1)])
+def test_changed_input_cannot_be_published_or_erase_a_launch(tmp_path, when, expected, starts):
+    from msdesign.adapters.desktop import BoundFiles
+
+    run = Run(tmp_path, limits={"fly": 1, "solve": 0})
+    source = tmp_path/"seed"
+    source.write_bytes(b"first")
+    files = BoundFiles(run.inputs.identify)
+    key = files.identify(source)
+
+    def prepare(work):
+        if when == "prepare":
+            source.write_bytes(b"replaced")
+        return [sys.executable, "-c", "open('../seed','wb').write(b'changed'); open('signal.dat','wb').write(b'ok')"]
+
+    with pytest.raises(ValueError, match="输入已变更"):
+        run.submit(replace(_op("fly", key), prepare=prepare, check_inputs=files.check))
+    with read_index(tmp_path) as db:
+        row, = db.execute("SELECT status,charge,products FROM attempts")
+    assert tuple(row) == (expected, starts, None)
+
+
 def test_reconcile_requires_matching_request_and_keeps_completion_evidence(tmp_path):
     from msdesign.adapters.comsol.batch import _observe as _observe_solve
     from msdesign.store.index import update_attempt
@@ -358,6 +380,12 @@ def test_reconcile_requires_matching_request_and_keeps_completion_evidence(tmp_p
     with pytest.raises(ValueError, match="完成依据"):
         run.reconcile(ident, op, started=True, evidence="partial", complete=True)
     log.write_bytes(log.read_bytes()+b"MSDESIGN_COMSOL_COMPLETE\n")
+    def stale():
+        raise ValueError("原生输入已变更")
+
+    with pytest.raises(ValueError, match="输入已变更"):
+        run.reconcile(ident, replace(op, check_inputs=stale), started=True, evidence="stopped", complete=True)
+    assert attempt(tmp_path, ident)["status"] == "running"
     path = run.reconcile(ident, op, started=True, evidence="process stopped", complete=True)
     assert run.submit(op) == path
     assert attempt(tmp_path, ident)["charge"] == 1
@@ -451,6 +479,26 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     read = replace(_op(), prepare=stage, collect=lambda _: Files(("signal.dat",), ("input.dat",)))
     copied = new.submit(read)/"input.dat"
     assert verify_copy(original, copied, receipt, producer="prepare", consumer="read") == receipt
+    other = new.submit(_op("prepare", "different"))/"signal.dat"
+    other_id = new.inputs.identify(other)
+    with pytest.raises(ValueError, match="副本"):
+        verify_copy(other, copied, other_id, producer="prepare", consumer="read")
+    def swapped(work):
+        cmd = stage(work)
+        (work/"input.dat").write_bytes(b"unrelated")
+        return cmd
+    with pytest.raises(ValueError, match="发布前"):
+        new.submit(replace(read, key="swapped", prepare=swapped))
+    adjusted = new.submit(replace(read, key="adjusted", prepare=swapped,
+                                  collect=lambda _: Files(("input.dat",), ("input.dat",))))/"input.dat"
+    assert adjusted.read_bytes() == b"unrelated"
+    with pytest.raises(ValueError, match="副本"):
+        verify_copy(original, adjusted, receipt, producer="prepare", consumer="read")
+    removed = new.submit(replace(read, key="independent"))/"input.dat"
+    removed.unlink()
+    assert verify_copy(original, removed, receipt, producer="prepare", consumer="read") == receipt
+    with pytest.raises(ValueError, match="副本"):
+        verify_copy(other, removed, other_id, producer="prepare", consumer="read")
     copied.write_bytes(b"edited")
     with pytest.raises(ValueError, match="副本"):
         verify_copy(original, copied, receipt, producer="prepare", consumer="read")
@@ -490,6 +538,10 @@ def test_only_registered_copies_are_visible_and_required_ones_stay_protected(tmp
     run = Run(tmp_path)
     work = run.submit(op)
     copies = preview_copies(tmp_path, [work.name])["copies"]
+    def changed():
+        raise ValueError("stale input")
+    with pytest.raises(ValueError, match="stale input"):
+        run.submit(replace(op, check_inputs=changed))
     assert [name for name, *_ in copies] == [str(work/"left"), str(work/"right")]
     assert "保护" in copies[0][2] and "工作副本" in copies[1][2]
     (work/"right").unlink()

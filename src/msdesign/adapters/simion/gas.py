@@ -54,24 +54,50 @@ class HS1:
             raise ValueError("未知 HS1 版本，须核对内部参数、种子及碰撞回调")
         text = raw.decode("ascii").replace("\r\n", "\n")
         values = self.settings(source)
-        # A previous ion must not advance the next ion's draws or constrain its first step.
-        text = text.replace("local max_timestep", _streams(source, self.seed, self.sample_group))
-        text = text.replace("max_timestep", "streams[ion_number][3]")
-        text = text.replace("if _random_seed ~= 0 then seed(_random_seed-1) end",
-                            f"assert(_random_seed == {self.seed}, 'HS1 seed differs from prepared streams')")
-        if len(self.bath.states) > 1:
-            text = text.replace("return HS1", _profile(self.bath.gas)+"\nreturn HS1")
+        # Keep the vendor collision and step algorithms intact. Only UI declarations
+        # are configured. Local callbacks below isolate the module's shared state.
+        head, _, body = text.partition("simion.workbench_program()")
+        body, _, tail = body.rpartition("return HS1")
+        if not body or tail.strip():
+            raise ValueError("HS1 模块缺少明确边界")
+        profile = _profile(self.bath.gas) if len(self.bath.states) > 1 else ""
+        text = "\n".join((head+"simion.workbench_program()", _streams(source, self.seed, self.sample_group),
+                          _CALLBACKS.format(seed=self.seed), body, profile, _STEPS))
         for key, value in values.items():
             text, n = re.subn(rf"^adjustable {key}\s*=.*$", f"adjustable {key} = {_number(value)}",
                               text, flags=re.MULTILINE)
             if n != 1:
                 raise ValueError(f"HS1 参数无法唯一对应 {key}")
-        change = "ion_vx_mm, ion_vy_mm, ion_vz_mm = vx, vy, vz"
-        if text.count(change) != 1 or text.count("return HS1") != 1:
-            raise ValueError("HS1 缺少唯一的碰撞或模块出口")
-        text = text.replace(change, "HS1.incident()\n    "+change)
         query = ",".join(f"{key}={key}" for key in values)
-        return text.replace("return HS1", "function HS1.bound() return {"+query+"} end\nreturn HS1")
+        return text + "\nfunction HS1.bound() return {" + query + "} end\nreturn HS1\n"
+
+
+_CALLBACKS = """
+local function seed(n)
+  assert(n == {seed}-1, 'HS1 seed differs from prepared streams')
+end
+local native_mark, collided = mark, false
+local function mark()
+  collided = true
+  native_mark()
+end
+"""
+
+_STEPS = """
+local step, advance = HS1.segment.tstep_adjust, HS1.segment.other_actions
+function HS1.segment.tstep_adjust()
+  max_timestep = streams[ion_number][3]
+  step()
+end
+function HS1.segment.other_actions()
+  local vx,vy,vz = ion_vx_mm,ion_vy_mm,ion_vz_mm
+  max_timestep,collided = nil,false
+  advance()
+  streams[ion_number][3] = max_timestep
+  assert(collided == (vx~=ion_vx_mm or vy~=ion_vy_mm or vz~=ion_vz_mm), 'HS1 mark and velocity disagree')
+  if collided then HS1.incident(vx,vy,vz) end
+end
+"""
 
 
 def _streams(source, seed, sample_group):

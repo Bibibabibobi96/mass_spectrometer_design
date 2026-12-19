@@ -12,7 +12,7 @@ from ...geometry.electrodes import grid_members, members
 from ...geometry.solids import bore, inside, local_xyz
 from ...invocations.operation import Operation
 from ...physics.quantities import immutable, real64, vector
-from ..desktop import EXCLUSIVE_PROCESSES
+from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
 from .evidence import observe, pa_files
 from .geometry import StlProjection, group_numbers, owner_map
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
@@ -242,12 +242,16 @@ def geometry_request(inputs, projection, *, executable):
     from hashlib import sha256
 
     binary = _absolute(executable)
+    bound = BoundFiles(inputs.identify)
+    if isinstance(projection, StlProjection):
+        projection.check_files(bound.watch)
+    elif isinstance(projection, tuple):
+        projection = projection[0], dict(projection[1])
     gem, _, shape, _ = _array_spec(projection)
-    key = sha256((inputs.identify(binary)+gem).encode("ascii")).hexdigest()
+    key = sha256((bound.identify(binary)+gem).encode("ascii")).hexdigest()
 
     def prepare(work):
-        if isinstance(projection, StlProjection):
-            projection.require_field_support()
+        bound.check()
         path = work/"geometry.gem"
         _write(path,gem)
         return [binary, *_BATCH_ARGS, "gem2pa", path, work/"geometry.pa#"]
@@ -258,5 +262,5 @@ def geometry_request(inputs, projection, *, executable):
 
     return Operation(method="simion.gem2pa.v1", kind="prepare", key=key, prepare=prepare,
                      observe=lambda work, code: observe(work, code, action="gem2pa"),
-                     collect=collect, exclusive=EXCLUSIVE_PROCESSES,
+                     collect=collect, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check,
                      peak_bytes=56 + 8*prod(shape) + len(gem))

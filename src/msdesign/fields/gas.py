@@ -55,7 +55,7 @@ class GasField:
         GasSample(FieldStatus.VALID, tuple(Gas(s, 0., 0.) for s in species))
         data = immutable(array64(values, allow_missing=True))
         if (data.shape != (*map(len, axes), len(species), 2+dim)
-                or np.isinf(data).any() or np.any(data[..., :2] < 0)):
+                or np.any(data[..., :2] < 0)):
             raise ValueError("各网格点须按组分给出数密度、温度和流速，缺测用 NaN")
         if dim == 2 and np.any(np.nan_to_num(data[0, ..., 2]) != 0):
             raise ValueError("轴线上径向速度必须为零")

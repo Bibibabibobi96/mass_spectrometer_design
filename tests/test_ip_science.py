@@ -284,6 +284,12 @@ def test_capture_scan_shares_preflight_keeps_ties_and_replays_distinct_controls(
     prefix = ((11, State(1., [0.]*3, [0.]*3)),)
     ends = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=5.) for pid in (11, 23))
     grid = Snapshots(source, [2., 3., 4.], [11, 23], np.ones((3, 2, 3)), ends)
+    for bad in (np.inf, -np.inf):
+        velocity = np.zeros_like(grid.position_m)
+        velocity[1, 0, 0] = bad
+        with pytest.raises(ValueError, match="有限"):
+            Snapshots(source, grid.time_s, grid.particle_ids, grid.position_m, ends,
+                      velocity_m_s=velocity, velocity_side="recorded")
 
     def trace(births, *, controls):
         assert births is source

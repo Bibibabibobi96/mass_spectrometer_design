@@ -1,6 +1,7 @@
 """These local tools share the research workstation. An existing job takes priority."""
 
 import stat
+from pathlib import Path
 
 EXCLUSIVE_PROCESSES = ("simion", "comsol")
 
@@ -11,3 +12,31 @@ def file_stamp(path):
     if not info.st_size or not stat.S_ISREG(info.st_mode):
         raise ValueError(f"原生输入为空或已替换 {path}")
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+class BoundFiles:
+    """Keep the exact file set stable from identification through native consumption."""
+
+    def __init__(self, identify):
+        self._identify = identify
+        self._stamps = {}
+        self._ids = {}
+
+    def watch(self, path):
+        path = Path(path).absolute()
+        current = file_stamp(path) if path.exists() else None
+        if self._stamps.setdefault(path, current) != current:
+            raise ValueError(f"请求绑定的原生输入已变更 {path}")
+        return current
+
+    def identify(self, path):
+        path = Path(path).absolute()
+        if self.watch(path) is None:
+            raise FileNotFoundError(path)
+        if path not in self._ids:
+            self._ids[path] = self._identify(path)
+        return self._ids[path]
+
+    def check(self):
+        for path in self._stamps:
+            self.watch(path)

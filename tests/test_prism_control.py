@@ -77,7 +77,7 @@ Path('fly_started').write_bytes(b'started\\n')
 Path('fly_completed').write_bytes(b'completed\\n')
 Path('trajectory.csv').write_bytes(b'test data')
 """]
-        return Operation(method="fixture", kind="fly", key=key(pair), prepare=prepare, exclusive=(),
+        return Operation(method="fixture", kind="fly", key=key(pair), prepare=prepare, exclusive=(), check_inputs=lambda: None,
                          observe=lambda *_: Evidence(True, "fly", 1), collect=lambda _: Files(("trajectory.csv",)))
 
     submit = run.submit
@@ -145,7 +145,7 @@ def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
         return tune_prism(target,policy,run=run,field_id="field",upstream="p1",
                           request=lambda pair: replace(pending, kind="fly", key=str(pair)), analyze=None)
 
-    pending = Operation(method="fixture", kind="read", key="pending", prepare=prepare, exclusive=(),
+    pending = Operation(method="fixture", kind="read", key="pending", prepare=prepare, exclusive=(), check_inputs=lambda: None,
                         observe=lambda *_: Evidence(False), collect=lambda _: Files(("signal",)))
     ident, _ = reserve(tmp_path, "fixture", "read", "pending", None, fresh=False, admit=_admit)
     with pytest.raises(RuntimeError):

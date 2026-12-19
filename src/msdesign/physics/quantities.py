@@ -57,7 +57,8 @@ def array64(values, *, allow_missing=False) -> np.ndarray:
     """Borrow for a calculation. Preserve missing samples only where explicitly supported."""
     _check_real(values)
     result = np.asarray(values, dtype=np.float64)
-    if not allow_missing and not np.isfinite(result).all():
+    invalid = np.isinf(result) if allow_missing else ~np.isfinite(result)
+    if invalid.any():
         raise ValueError("物理量数组须为有限值")
     return result
 

@@ -16,78 +16,78 @@ public final class TerminalRun {
     public static void main(String[] args) throws Exception {
         Properties p = new Properties();
         try (var reader = Files.newBufferedReader(Path.of("input.properties"))) { p.load(reader); }
+        long start = System.nanoTime();
         Model m = ModelUtil.loadCopy("terminal", "input.mph");
-        try {
-            boolean solve = "particle-solve".equals(p.getProperty("operation"));
-            String physics = p.getProperty("physics_id");
-            ModelNode c = m.component(p.getProperty("component"));
-            var pt = c.physics(physics);
-            int count = Integer.parseInt(p.getProperty("walls"));
-            String[][] hits = new String[count+1][];
-            if (!"NoneParticle".equals(pt.prop("ReuseParticleDegreesOfFreedom").getString("ReuseParticleDegreesOfFreedom")))
-                throw new IllegalStateException("Particle slot reuse invalidates terminal evidence");
-            if (solve) {
-                pt.prop("StoreParticleStatusData").set("StoreParticleStatusData", true);
-                if (count > 0) for (String name : AUX) {
-                    var aux = pt.create(name, "AuxiliaryField", -1);
-                    aux.label(name.equals("mswall") ? "Last wall number" : "Last wall time (s)");
-                    aux.comments(p.getProperty("binding"));
-                    aux.set("fieldVariableName", name);
-                    aux.set("R", "0");
-                    aux.set("Integrate", "WithRespectToTime");
-                    aux.set("StudyStep", p.getProperty("study") + "/" + p.getProperty("step"));
-                }
-            }
-            if (!pt.prop("StoreParticleStatusData").getBoolean("StoreParticleStatusData"))
-                throw new IllegalStateException("Particle status was not stored");
+        System.out.println("MSDESIGN_COMSOL_LOAD_NS=" + (System.nanoTime() - start));
+        boolean solve = "particle-solve".equals(p.getProperty("operation"));
+        String physics = p.getProperty("physics_id");
+        ModelNode c = m.component(p.getProperty("component"));
+        var pt = c.physics(physics);
+        int count = Integer.parseInt(p.getProperty("walls"));
+        String[][] hits = new String[count+1][];
+        if (!"NoneParticle".equals(pt.prop("ReuseParticleDegreesOfFreedom").getString("ReuseParticleDegreesOfFreedom")))
+            throw new IllegalStateException("Particle slot reuse invalidates terminal evidence");
+        if (solve) {
+            pt.prop("StoreParticleStatusData").set("StoreParticleStatusData", true);
             if (count > 0) for (String name : AUX) {
-                var aux = pt.feature(name);
-                if (!aux.isActive() || !name.equals(aux.getString("fieldVariableName"))
-                        || !"0".equals(aux.getString("R")) || !"WithRespectToTime".equals(aux.getString("Integrate"))
-                        || !aux.comments().equals(p.getProperty("binding")))
-                    throw new IllegalStateException("Particle/wall evidence differs "+name);
+                var aux = pt.create(name, "AuxiliaryField", -1);
+                aux.label(name.equals("mswall") ? "Last wall number" : "Last wall time (s)");
+                aux.comments(p.getProperty("binding"));
+                aux.set("fieldVariableName", name);
+                aux.set("R", "0");
+                aux.set("Integrate", "WithRespectToTime");
+                aux.set("StudyStep", p.getProperty("study") + "/" + p.getProperty("step"));
             }
-            for (int i=1; i<=count; i++) {
-                String[] fields = p.getProperty("wall"+i).split(",");
-                var wall = pt.feature(fields[0]);
-                String label = new String(Base64.getDecoder().decode(p.getProperty("label"+i)), StandardCharsets.UTF_8);
-                if (solve) wall.label(label);
-                if (!wall.isActive() || !label.equals(wall.label()))
-                    throw new IllegalStateException("Inactive or mismatched wall " + fields[0]);
-                int[] actual = wall.selection().entities();
-                Arrays.sort(actual);
-                int[] expected = Arrays.stream(fields).skip(2).mapToInt(Integer::parseInt).toArray();
-                if (!"Wall".equals(wall.getType()) || !"NoneCondition".equals(wall.getString("PrimaryParticleCondition"))
-                        || !wall.getString("WallCondition").equals(fields[1]) || !Arrays.equals(actual, expected))
-                    throw new IllegalStateException("Wall selection or action differs " + fields[0]);
-                if (fields[1].equals("Disappear")) {
-                    hits[i] = accumulators(c, p, fields[0], i, solve);
-                    continue;
+        }
+        if (!pt.prop("StoreParticleStatusData").getBoolean("StoreParticleStatusData"))
+            throw new IllegalStateException("Particle status was not stored");
+        if (count > 0) for (String name : AUX) {
+            var aux = pt.feature(name);
+            if (!aux.isActive() || !name.equals(aux.getString("fieldVariableName"))
+                    || !"0".equals(aux.getString("R")) || !"WithRespectToTime".equals(aux.getString("Integrate"))
+                    || !aux.comments().equals(p.getProperty("binding")))
+                throw new IllegalStateException("Particle/wall evidence differs "+name);
+        }
+        for (int i=1; i<=count; i++) {
+            String[] fields = p.getProperty("wall"+i).split(",");
+            var wall = pt.feature(fields[0]);
+            String label = new String(Base64.getDecoder().decode(p.getProperty("label"+i)), StandardCharsets.UTF_8);
+            if (solve) wall.label(label);
+            if (!wall.isActive() || !label.equals(wall.label()))
+                throw new IllegalStateException("Inactive or mismatched wall " + fields[0]);
+            int[] actual = wall.selection().entities();
+            Arrays.sort(actual);
+            int[] expected = Arrays.stream(fields).skip(2).mapToInt(Integer::parseInt).toArray();
+            if (!"Wall".equals(wall.getType()) || !"NoneCondition".equals(wall.getString("PrimaryParticleCondition"))
+                    || !wall.getString("WallCondition").equals(fields[1]) || !Arrays.equals(actual, expected))
+                throw new IllegalStateException("Wall selection or action differs " + fields[0]);
+            if (fields[1].equals("Disappear")) {
+                hits[i] = accumulators(c, p, fields[0], i, solve);
+                continue;
+            }
+            for (String aux : AUX) {
+                String value = aux.equals("mswall") ? Integer.toString(i) : "t/1[s]";
+                if (solve) {
+                    wall.set("caux_"+aux, "1");
+                    wall.set("daux_"+aux, value);
                 }
-                for (String aux : AUX) {
-                    String value = aux.equals("mswall") ? Integer.toString(i) : "t/1[s]";
-                    if (solve) {
-                        wall.set("caux_"+aux, "1");
-                        wall.set("daux_"+aux, value);
-                    }
-                    if (!"1".equals(wall.getString("caux_"+aux)) || !value.equals(wall.getString("daux_"+aux)))
-                        throw new IllegalStateException("Wall evidence differs " + fields[0]);
-                }
+                if (!"1".equals(wall.getString("caux_"+aux)) || !value.equals(wall.getString("daux_"+aux)))
+                    throw new IllegalStateException("Wall evidence differs " + fields[0]);
             }
-            if (solve) {
-                String study = p.getProperty("study");
-                m.study(study).createAutoSequences("sol");
-                String sol = p.getProperty("solution");
-                m.result().dataset().create(p.getProperty("dataset"), "Particle");
-                m.result().dataset(p.getProperty("dataset")).set("solution", sol);
-                System.out.println("MSDESIGN_COMSOL_SOLVE_START");
-                System.out.flush();
-                m.sol(sol).runAll(true);
-                m.save("particles.mph");
-            } else {
-                read(m, p, physics, hits);
-            }
-        } finally { ModelUtil.remove("terminal"); }
+        }
+        if (solve) {
+            String study = p.getProperty("study");
+            m.study(study).createAutoSequences("sol");
+            String sol = p.getProperty("solution");
+            m.result().dataset().create(p.getProperty("dataset"), "Particle");
+            m.result().dataset(p.getProperty("dataset")).set("solution", sol);
+            System.out.println("MSDESIGN_COMSOL_SOLVE_START");
+            System.out.flush();
+            m.sol(sol).runAll(true);
+            m.save("particles.mph");
+        } else {
+            read(m, p, physics, hits);
+        }
         System.out.println("MSDESIGN_COMSOL_COMPLETE");
     }
 

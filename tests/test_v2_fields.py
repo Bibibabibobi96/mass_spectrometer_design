@@ -140,10 +140,16 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
 
     # Use real request keys. Stop before staging files or launching a solver.
     def native(op, *, fresh=False, **kwargs):
-        return tmp_path / op.key / ("fresh" if fresh else "original")
+        work = tmp_path / op.key / ("fresh" if fresh else "original")
+        if op.kind == "prepare":
+            work.mkdir(parents=True, exist_ok=True)
+            groups = '[["rf_quad","x"],["rf_quad","y"]]' if "rf-quad" in op.key else '[["plates","lower"],["plates","upper"]]'
+            (work/"field.json").write_text('{"groups":'+groups+',"owners":[]}')
+            for ext in ("pa0", "pa1", "pa2", "pa#"):
+                (work/("field."+ext)).write_bytes(b"fixture")
+        return work
 
     run = SimpleNamespace(inputs=SimpleNamespace(identify=lambda _: "fixture"), submit=native)
-    monkeypatch.setattr("msdesign.adapters.simion.requests.native_inputs", lambda *a, **kw: {"seed": "fixture"})
     def recorded(work, source, planes, **kwargs):
         ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in source.particle_id)
         rows = [(source.particle_id[0], k*1e-5, planes[0].center_m, planes[0].normal, 0, 1, k)
@@ -151,7 +157,9 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
         return Observation.from_crossings(source, planes, rows, ends, method=str(work))
 
     monkeypatch.setattr(flight, "extract", recorded)
+    (tmp_path/"offline.exe").write_bytes(b"fixture")
     seed = tmp_path / "seed.iob"
+    seed.write_bytes(b"seed")
     drives = (RFDrive(70., 1.1e6, waveform=w) for w in ("sine", "cosine", "sine"))
     with pytest.raises(ValueError, match="连续射频"):
         rf.run_case(None, None, executable=None, drives=[RFDrive(7, 1), RFDrive(7, 1, stop_s=1)])
@@ -200,8 +208,10 @@ def test_native_response_uses_named_channels_and_canonical_volts(tmp_path):
 
 
 def test_rf_probe_translation_checks_coordinates_units_and_interpolation(tmp_path):
+    import json
     from itertools import product
-    from research.rf_drive_scan.run import _sampled_field
+    from msdesign.adapters.simion.probes import read_field_samples
+    from research.rf_drive_scan.run import _sampled_field, RODS
 
     xy = np.array([0., .001])
     z = np.array([0., .002])
@@ -210,12 +220,26 @@ def test_rf_probe_translation_checks_coordinates_units_and_interpolation(tmp_pat
     lines = [f"{x},{y},{h},0,{x},{-y},0\n" for x,y,h in product((0,1), (0,1), (0,2))]
     path.write_text(header + "".join(lines))
     drive = RFDrive(70., 1e6)
-    field = _sampled_field(tmp_path, xy, z, drive)
+    points = list(product(xy, xy, z))
+    _, unit = read_field_samples(tmp_path, points)
+    field = _sampled_field(unit, xy, z, drive).driven_by(RODS.group_drives("rf_quad", drive))
     sample = field.sample([.0005, .00025, .001], .25e-6)
     assert sample.electric_v_m == pytest.approx((35000., -17500., 0.))
     path.write_text(header + "".join(reversed(lines)))
     with pytest.raises(ValueError, match="坐标顺序"):
-        _sampled_field(tmp_path, xy, z, drive)
+        read_field_samples(tmp_path, points)
+    raw = [[x, y, h, 0., x*1e6, -y*1e6, 0.] for x, y, h in product(xy, xy, z)]
+    path = tmp_path / "field_samples.json"
+    path.write_text(json.dumps({"xyz_m_V_Exyz_V_m": raw}))
+    potential, probe = read_field_samples(tmp_path, points)
+    np.testing.assert_array_equal(probe, unit)
+    for array in (potential, probe):
+        with pytest.raises(ValueError):
+            array.setflags(write=True)
+    raw[0][4] = np.inf
+    path.write_text(json.dumps({"xyz_m_V_Exyz_V_m": raw}))
+    with pytest.raises(ValueError):
+        read_field_samples(tmp_path, points)
 
 
 def _beam():

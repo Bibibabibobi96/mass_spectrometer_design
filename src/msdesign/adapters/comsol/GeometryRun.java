@@ -20,27 +20,21 @@ public final class GeometryRun {
         try (Reader reader = Files.newBufferedReader(work.resolve("input.properties"))) {
             inputs.load(reader);
         }
-        try {
-            Model model;
-            switch (inputs.getProperty("operation")) {
-                case "geometry-build":
-                    model = build(inputs);
-                    model.save(work.resolve("geometry.mph").toString());
-                    break;
-                case "geometry-read":
-                    long start = System.nanoTime();
-                    model = ModelUtil.loadCopy(TAG, work.resolve("input.mph").toString());
-                    System.out.println("MSDESIGN_COMSOL_LOAD_NS=" + (System.nanoTime() - start));
-                    break;
-                default:
-                    throw new IllegalArgumentException("Expected a geometry build or a cold read.");
-            }
-            writeGeometry(model, work.resolve("geometry.json"), inputs);
-        } finally {
-            if (Arrays.asList(ModelUtil.tags()).contains(TAG)) {
-                ModelUtil.remove(TAG);
-            }
+        Model model;
+        switch (inputs.getProperty("operation")) {
+            case "geometry-build":
+                model = build(inputs);
+                model.save(work.resolve("geometry.mph").toString());
+                break;
+            case "geometry-read":
+                long start = System.nanoTime();
+                model = ModelUtil.loadCopy(TAG, work.resolve("input.mph").toString());
+                System.out.println("MSDESIGN_COMSOL_LOAD_NS=" + (System.nanoTime() - start));
+                break;
+            default:
+                throw new IllegalArgumentException("Expected a geometry build or a cold read.");
         }
+        writeGeometry(model, work.resolve("geometry.json"), inputs);
         System.out.println("MSDESIGN_COMSOL_COMPLETE");
     }
 

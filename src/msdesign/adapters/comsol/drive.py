@@ -348,7 +348,8 @@ def _result(work, cfg, source):
                                          immutable(np.r_[counts[keep], counts[-1]].astype(np.int64)), end, last)
         else:
             tracks[i] = SampledTrack(stamps, states[:, :3], states[:, 3:], end)
+    field = immutable(field)
     raw = np.moveaxis(field[1:4], 0, -1)
     force = np.moveaxis(field[4:], 0, -1) if "half_turn" in cfg else raw
-    return ElectrodeResult(source, immutable(t+epoch), probes, field[0], raw, force, walls,
+    return ElectrodeResult(source, immutable(t+epoch), immutable(probes), field[0], raw, force, walls,
                            None if gas else tuple(tracks), tuple(tracks) if gas else None)

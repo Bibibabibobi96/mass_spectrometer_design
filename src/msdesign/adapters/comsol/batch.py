@@ -11,7 +11,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from ...invocations.operation import Evidence, Files, Operation, Submission
-from ..desktop import EXCLUSIVE_PROCESSES
+from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,8 @@ def compile_request(bin_dir, *, version, source_name, identify):
     java, bytecode = f"{source_name}.java", f"{source_name}.class"
     source = files(__package__).joinpath(java).read_bytes()
     signature = hashlib.sha256(source)
-    signature.update(f"{version}\n{compiler}\n{identify(compiler)}".encode())
+    bound = BoundFiles(identify)
+    signature.update(f"{version}\n{compiler}\n{bound.identify(compiler)}".encode())
 
     def prepare(work):
         (work/java).write_bytes(source)
@@ -45,7 +46,7 @@ def compile_request(bin_dir, *, version, source_name, identify):
 
     return Operation(method=f"comsol.compile.{source_name}.v1", kind="compile", key=signature.hexdigest(),
                      prepare=prepare, observe=partial(_observe, operation="compile"),
-                     collect=collect, exclusive=EXCLUSIVE_PROCESSES)
+                     collect=collect, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check)
 
 
 def compiled_class(scope: Submission, bin_dir, version, source_name):
@@ -68,18 +69,24 @@ def _settings(work, operation, *alternatives):
     return settings
 
 
-def _observe(work, code, *, operation, terminal=False):
+def _loads_model(operation):
+    return operation not in ("geometry-build", "plate-solve", "drive-solve", "compile")
+
+
+def _observe(work, code, *, operation):
     """Only stdout counts starts. batch.log echoes some of the same messages."""
     log = work/"process.log"
     lines = log.read_bytes().splitlines() if log.is_file() else []
     start, end = b"MSDESIGN_COMSOL_SOLVE_START", b"MSDESIGN_COMSOL_COMPLETE"
     count = lines.count(start)
-    if operation == "compile" and not count:
-        return Evidence(code == 0)
     solve = operation.endswith("-solve")
-    complete = [line for line in lines if line in (start, end)] == ([start, end] if solve else [end])
-    loads = sum(line.startswith(b"MSDESIGN_COMSOL_LOAD_NS=") for line in lines)
-    complete &= loads == int((operation.endswith("-read") and not terminal) or operation == "electrode-solve")
+    load = b"MSDESIGN_COMSOL_LOAD_NS="
+    events = [line for line in lines if line in (start, end) or line.startswith(load)]
+    if operation == "compile" and not count:
+        return Evidence(code == 0 and not events)
+    loaded = _loads_model(operation)
+    complete = (not loaded or bool(events) and events[0].removeprefix(load).isdigit())
+    complete &= events[int(loaded):] == ([start, end] if solve else [end])
     if count or solve:
         return Evidence(complete, "solve", count or None)
     return Evidence(complete)
@@ -104,22 +111,24 @@ _RESULTS = {
 
 def _result_files(source, operation, input_model):
     spec = _RESULTS.get((source, operation))
-    if spec is None or (input_model is None) != (operation in ("geometry-build", "plate-solve", "drive-solve")):
+    if spec is None or (input_model is not None) != _loads_model(operation):
         raise ValueError("COMSOL 入口、动作与输入模型不符")
     return spec
 
 
 def _model_request(inputs, bin_dir, bytecode, version, *, operation, parameters, build,
-                   input_model, stamp, space_bytes, readback=None, output_bytes=0):
+                   input_model, space_bytes, readback=None, output_bytes=0, bound=None):
+    bound = bound or BoundFiles(inputs.identify)
+    stamp = bound.identify(input_model) if input_model is not None else None
     source = Path(bytecode).stem
-    terminal = source == "TerminalRun"
     kind, names = _result_files(source, operation, input_model)
     key = batch_key(bin_dir, bytecode, version, operation, parameters, input_identity=stamp,
-                    identify=inputs.identify)
+                    identify=bound.identify)
     if input_model is not None:
         space_bytes = max(space_bytes or 0, Path(input_model).stat().st_size + output_bytes)
 
     def prepare(work):
+        bound.check()
         batch = build(bin_dir, bytecode, work, input_model=input_model, input_identity=stamp,
                       inputs=inputs)
         _settings(work, operation)
@@ -131,13 +140,15 @@ def _model_request(inputs, bin_dir, bytecode, version, *, operation, parameters,
             readback(work)
         return Files(("input.properties", "process.log", "batch.log", *names), ("input.mph",) if stamp else ())
 
-    return Operation(method=f"comsol.{source}.{operation}.v2", kind=kind, key=key, prepare=prepare,
-                     observe=partial(_observe, operation=operation, terminal=terminal), collect=collect,
-                     peak_bytes=space_bytes or 0, exclusive=EXCLUSIVE_PROCESSES)
+    # Earlier model consumers did not bind the staged MPH to its producer.
+    revision = "v3" if input_model is not None else "v2"
+    return Operation(method=f"comsol.{source}.{operation}.{revision}", kind=kind, key=key, prepare=prepare,
+                     observe=partial(_observe, operation=operation), collect=collect,
+                     peak_bytes=space_bytes or 0, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check)
 
 
 def _run_model(scope: Submission, bin_dir, version, *, operation, parameters, build, readback,
-               input_model, space_bytes, source_name, output_bytes=0):
+               input_model, space_bytes, source_name, output_bytes=0, bound=None):
     """Check one result on first publication or read it once from the selected generation."""
     checked = None
 
@@ -148,11 +159,13 @@ def _run_model(scope: Submission, bin_dir, version, *, operation, parameters, bu
     kind, _ = _result_files(source_name, operation, input_model)
     if type(scope) is not Submission or scope.kind != kind:
         raise PermissionError("COMSOL 动作超出本次提交范围")
-    stamp = scope.inputs.identify(input_model) if input_model is not None else None
+    bound = bound or BoundFiles(scope.inputs.identify)
+    if input_model is not None:
+        bound.identify(input_model)
     bytecode = compiled_class(scope, bin_dir, version, source_name)
     op = _model_request(scope.inputs, bin_dir, bytecode, version, operation=operation,
                         parameters=parameters, build=build, readback=validate, input_model=input_model,
-                        stamp=stamp, space_bytes=space_bytes, output_bytes=output_bytes)
+                        bound=bound, space_bytes=space_bytes, output_bytes=output_bytes)
     work = scope.send(op)
     return work, checked if checked is not None else readback(work)
 
@@ -192,8 +205,8 @@ def _batch(
     argv = (
         str(executable), "-np", "2", "-autosave", "off", "-tmpdir", str(work),
         "-prefsdir", str(preferences), "-migrateprefs", "off", "-inputfile", str(bytecode),
-        # DriveRun writes the requested solution itself. Do not save an extra copy on exit.
-        *(("-nosave",) if bytecode.stem == "DriveRun" else ("-outputfile", str(work / "batch-output.mph"))),
+        # Each one-shot Java process saves only the requested model and owns its lifetime.
+        "-nosave",
         "-batchlog", str(log),
     )
     model = next((work/name for name in names if name.endswith(".mph")), None)
