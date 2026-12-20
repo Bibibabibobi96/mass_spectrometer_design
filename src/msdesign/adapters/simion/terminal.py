@@ -33,7 +33,7 @@ def voltage_nodes(path, meta):
                 result[label] = x+i, y+j, k
                 break
     if set(result) != set(range(1, len(meta["groups"])+1)):
-        raise ValueError("实际编号阵列缺少稳态电压参考节点")
+        raise ValueError("Missing static voltage reference nodes in numbered array")
     return result
 
 
@@ -48,19 +48,19 @@ class _ContactGrid:
         self.origin = np.array(self.config["origin_m"])
         if any(x.shape != (3,) for x in (self.shape, self.pitch, self.origin)) or (
                 np.any(self.shape < 2) or not np.all(np.isfinite(self.origin+self.step) & (self.step > 0))):
-            raise ValueError("SIMION 需要三维直角坐标阵列")
+            raise ValueError("SIMION requires 3D Cartesian array")
         self.nodes = None
 
     def _labels(self):
         path = Path(self.config["labels"])
         if file_stamp(path) != self.config["stamp"]:
-            raise ValueError("原始电极编号阵列已变化")
+            raise ValueError("Original numbered array changed")
         with path.open("rb") as stream:
             sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
             offset = stream.tell()
         if ((sym,nx,ny,nz) != (1,*self.shape) or flags & 7 or not 0 < maximum < np.inf
                 or not np.allclose(pitch, self.pitch*1000, rtol=0, atol=1e-12)):
-            raise ValueError("编号阵列与工作台不符")
+            raise ValueError("Numbered array differs from workbench")
         self.maximum = maximum
         self.nodes = np.memmap(path, dtype="<f8", mode="r", offset=offset, shape=(nx,ny,nz), order="F")
 
@@ -104,18 +104,18 @@ class TerminalEvidence:
         self.config = json.loads(header.removeprefix("-- msdesign terminal "))
         data = json.loads(path.read_text(encoding="ascii"))
         if self.config.get("hs1") != data.get("hs1"):
-            raise ValueError("实际 HS1 参数与本次请求不符")
+            raise ValueError("Actual HS1 parameters differ from request")
         count = len(source.particle_id)
         self.ends = {row[0]: row[1:4] for row in data["ends"]}
         if (len(data["ends"]) != count or any(type(i) is not int for i in self.ends)
                 or self.ends.keys() != set(range(1, count+1))):
-            raise ValueError("SIMION 终态须覆盖每个原生槽位恰好一次")
+            raise ValueError("Expected one SIMION terminal per slot")
         if self.config.get("native_births"):
             for i, _, _, _, birth, mass, charge in data["ends"]:
                 expected = (source.time_s[i-1]*1e6, source.species.mass_kg/ATOMIC_MASS_KG,
                             source.species.charge_c/ELEMENTARY_CHARGE_C)
                 if not np.allclose((birth, mass, charge), expected, atol=0., rtol=2e-14):
-                    raise ValueError("SIMION 实际出生时钟、质量或电荷与母群不同")
+                    raise ValueError("SIMION birth clock, mass or charge differs from population")
         self.grids = (tuple(_ContactGrid(row, row) for row in self.config["windows"])
                       if "windows" in self.config else (_ContactGrid(self.config, data),))
         self.field_slots = len(self.grids)
@@ -128,7 +128,7 @@ class TerminalEvidence:
         if "workbench_mm" in data:
             box = np.asarray(data["workbench_mm"], dtype=float)*1e-3
             if box.shape != (2,3) or not np.isfinite(box).all() or np.any(box[0] >= box[1]):
-                raise ValueError("SIMION 工作台范围无效")
+                raise ValueError("Invalid SIMION workbench bounds")
             self.workbench = box
             if "windows" in self.config:
                 self.lower, self.upper = box
@@ -136,10 +136,10 @@ class TerminalEvidence:
     def occupied_nodes(self, slot, axis, index):
         slot, axis, index = map(integer, (slot, axis, index))
         if not 1 <= slot <= len(self.grids) or not 0 <= axis < 3:
-            raise ValueError("须指定原生 PA 槽号和坐标轴")
+            raise ValueError("Specify native PA slot and axis")
         grid = self.grids[slot-1]
         if "labels" not in grid.config or not 0 <= index < grid.shape[axis]:
-            raise ValueError("该槽没有对应的编号阵列或层号超出范围")
+            raise ValueError("Slot lacks numbered array or layer out of bounds")
         grid._labels()
         plane = np.moveaxis(grid.nodes, axis, 0)[index]
         xyz = np.insert(np.argwhere(plane > grid.maximum), axis, index, axis=1)
@@ -148,10 +148,10 @@ class TerminalEvidence:
 
     def contact(self, instance, time, point):
         if not 1 <= instance <= len(self.grids):
-            raise ValueError("碰撞缺少实际原生实例")
+            raise ValueError("Contact lacks actual native instance")
         if "collision" in self.config:
             if instance <= self.field_slots:
-                raise ValueError("独立碰撞模式下意外命中求场阵列")
+                raise ValueError("Unexpected field array contact in separate mode")
             # The accepted point can straddle a seam when a native trial is rolled back.
             rows = self.config["collision"]
             if selected_window(rows, point*1e3) is not rows[instance-1-self.field_slots]:
@@ -196,21 +196,21 @@ def terminal(evidence, i, pid, endpoint, times, points, tof_us, velocity):
     if evidence:
         t, slot, code = evidence.ends[i+1]
         if t != tof_us or slot != instance or (code is not None and kind == "terminal" and code != splat):
-            raise ValueError("原生终止与逐步回调不符")
+            raise ValueError("Native termination differs from step callback")
     if kind == "controlled":
         hit = evidence.config["ballistic"][i] if evidence and "ballistic" in evidence.config else None
         if (not hit or splat or instance <= 0 or not np.isclose(tof_us*1e-6, hit[0], atol=0, rtol=2e-12)
                 or not np.allclose(points[-1], hit[2], atol=1e-14, rtol=2e-12)):
-            raise ValueError("程序终止未到达预计首次接触")
+            raise ValueError("Program stopped before predicted first contact")
         reason, status = StopReason.CONTACT, ParticleStatus.STOPPED
         boundary = BoundaryEvent(times[-1], BoundaryKind.ELECTRODE, Attribution.CONTROL, hit[1])
     elif kind == "duration":
         if evidence and "ballistic" in evidence.config and evidence.config["ballistic"][i]:
-            raise ValueError("到时仍未执行直线接触控制")
+            raise ValueError("Ballistic contact control missing at deadline")
         reason = StopReason.DURATION
         if evidence and not rollback:
             if splat != 0 or not np.isclose(tof_us*1e-6, evidence.config["duration_s"], atol=0, rtol=2e-12):
-                raise ValueError("原生截止证据不符")
+                raise ValueError("Native cutoff evidence mismatch")
             status = ParticleStatus.ACTIVE
             if instance == 0:
                 boundary = evidence.exit(times, points)

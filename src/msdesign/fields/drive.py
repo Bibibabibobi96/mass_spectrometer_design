@@ -60,14 +60,14 @@ class PulseDrive:
         if self.stop_s is not None:
             _values(self, "stop_s")
             if self.start_s >= self.stop_s:
-                raise ValueError("脉冲起始须早于结束")
+                raise ValueError("Pulse start must precede end")
         if self.count == 1 and self.period_s is None:
             return
         _values(self, "period_s")
         if self.count < 2 or self.stop_s is None or self.period_s <= self.stop_s-self.start_s:
-            raise ValueError("脉冲列须指定重复次数和大于脉宽的周期")
+            raise ValueError("Specify pulse count and period exceeding width")
         if any(b <= a for a, b in zip(self.breaks_s, self.breaks_s[1:])):
-            raise ValueError("实验时钟无法分辨脉冲列边沿")
+            raise ValueError("Experiment clock cannot resolve pulse train edges")
 
     @cached_property
     def breaks_s(self):
@@ -102,7 +102,7 @@ class Ramp:
     def __post_init__(self):
         _values(self, "start_s", "stop_s", "start_v", "stop_v")
         if self.start_s >= self.stop_s or type(self.shape) is not str or self.shape not in ("linear", "cubic"):
-            raise ValueError("须指定递增的过渡区间和 linear 或 cubic 形状")
+            raise ValueError("Specify increasing transition interval and linear or cubic shape")
 
     @property
     def breaks_s(self):
@@ -137,14 +137,14 @@ class SampledDrive:
         if self.scale_v is not None:
             _values(self, "scale_v")
         if t.ndim != 1 or t.size < 2 or t.shape != y.shape or self.periods < 1:
-            raise ValueError("须给成对的采样时刻、电压和正整数周期数")
+            raise ValueError("Specify paired times and voltages and positive integer cycle count")
         if (type(self.interpolation) is not str or self.interpolation not in ("linear", "hold")
                 or type(self.outside) is not str or self.outside not in ("reject", "hold", "zero")):
-            raise ValueError("须明确指定插值和区间外规则")
+            raise ValueError("Specify interpolation and out-of-range policy")
         if not np.all(np.diff(self._knots) > 0) or not np.isfinite(self._knots).all():
-            raise ValueError("实验时钟上的采样时刻须严格递增")
+            raise ValueError("Experiment sample times must increase strictly")
         if not np.isfinite(self._volts).all():
-            raise ValueError("实测电压换算超出范围")
+            raise ValueError("Measured voltage conversion overflow")
 
     @cached_property
     def _volts(self):
@@ -166,7 +166,7 @@ class SampledDrive:
         t, x, y = array64(time_s), self._knots, self._volts
         out = (t < x[0]) | (t > x[-1])
         if self.outside == "reject" and np.any(out):
-            raise ValueError("查询超出实测电压时段")
+            raise ValueError("Query outside measured voltage interval")
         i = np.clip(np.searchsorted(x, t, side="right")-1, 0, len(x)-2)
         j = i % (len(y)-1)
         v = y[j]
@@ -189,7 +189,7 @@ class Sweep:
     def __post_init__(self):
         _values(self, "start_s", "stop_s", "start_hz", "stop_hz")
         if self.start_s >= self.stop_s or min(self.start_hz, self.stop_hz) <= 0:
-            raise ValueError("扫频须有正频率和递增时段")
+            raise ValueError("Sweep requires positive frequencies and increasing interval")
 
     @property
     def breaks_s(self):
@@ -226,7 +226,7 @@ class RFDrive:
         if type(self.frequency_hz) is not Sweep:
             _values(self, "frequency_hz")
             if self.frequency_hz <= 0:
-                raise ValueError("RF 频率须为正")
+                raise ValueError("RF frequency must be positive")
         a = self.amplitude_v
         if type(a) is Ramp:
             low = min(a.start_v, a.stop_v)
@@ -236,20 +236,20 @@ class RFDrive:
             _values(self, "amplitude_v")
             low = self.amplitude_v
         if low < 0 or self.polarity not in (-1, 1):
-            raise ValueError("RF 振幅须非负，极性须为 ±1")
+            raise ValueError("RF amplitude must be nonnegative with polarity ±1")
         if type(self.waveform) is not str or self.waveform not in ("sine", "cosine"):
-            raise ValueError("RF 波形须为 sine 或 cosine")
+            raise ValueError("RF waveform must be sine or cosine")
 
     @classmethod
     def from_peak_to_peak(cls, value_v, frequency_hz, *, measurement, **settings):
         if measurement not in ("single", "opposed_pair"):
-            raise ValueError("须指定单极或对称反相双极峰峰值")
+            raise ValueError("Specify single or symmetric opposite-polarity peak-to-peak voltage")
         return cls(real64(value_v)/(2 if measurement == "single" else 4), frequency_hz, **settings)
 
     @property
     def period_s(self):
         if type(self.frequency_hz) is Sweep:
-            raise ValueError("扫频没有固定周期")
+            raise ValueError("Sweep has no fixed period")
         return 1.0 / self.frequency_hz
 
     @property
@@ -273,7 +273,7 @@ class RFDrive:
         if phase == "continuous" and phase_rad is None:
             phase_rad = self.phase_at(at_s)
         elif phase != "reset" or phase_rad is None:
-            raise ValueError("相位须选择 continuous、reference 或明确给出 reset 相位")
+            raise ValueError("Choose continuous, reference or explicit reset phase")
         return replace(self, frequency_hz=frequency_hz, time_zero_s=at_s, phase_rad=phase_rad, stop_s=None)
 
     def voltage_v(self, time_s):
@@ -307,7 +307,7 @@ class SumDrive:
     def __post_init__(self):
         terms = tuple(self.terms)
         if not terms or any(type(d) not in get_args(Elementary) for d in terms):
-            raise ValueError("电压叠加须使用非空的一层基本波形")
+            raise ValueError("Sum requires one nonempty layer of elementary waveforms")
         object.__setattr__(self, "terms", terms)
 
     @property
@@ -329,9 +329,9 @@ class Segments:
         edges = tuple(map(real64, self.switches_s))
         pieces = tuple(self.pieces)
         if not edges or len(pieces) != len(edges)+1 or tuple(sorted(set(edges))) != edges:
-            raise ValueError("须按递增切换时刻逐段给定波形")
+            raise ValueError("Specify waveforms at increasing switch times")
         if any(type(p) not in get_args(Elementary | SumDrive) for p in pieces):
-            raise ValueError("不允许分段递归")
+            raise ValueError("Recursive segments forbidden")
         object.__setattr__(self, "switches_s", edges)
         object.__setattr__(self, "pieces", pieces)
 

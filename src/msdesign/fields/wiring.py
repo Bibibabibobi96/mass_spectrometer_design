@@ -15,7 +15,7 @@ Channel = tuple[str, str]
 
 def channel_key(key):
     if type(key) is not tuple or len(key) != 2 or any(type(s) is not str or not s.strip() for s in key):
-        raise ValueError("通道须由实例名和局部通道名共同指定")
+        raise ValueError("Channel requires instance and local name")
     return key
 
 
@@ -26,10 +26,10 @@ class Connection:
 
     def __post_init__(self):
         if not isinstance(self.gains, Mapping):
-            raise ValueError("须按独立输入名提供接线系数")
+            raise ValueError("Specify wiring gains by independent input")
         gains = {channel_key(k): real64(v) for k, v in self.gains.items()}
         if not all(gains.values()):
-            raise ValueError("未连接的输入应省略")
+            raise ValueError("Omit disconnected inputs")
         object.__setattr__(self, "offset_v", real64(self.offset_v))
         object.__setattr__(self, "gains", MappingProxyType(gains))
 
@@ -43,20 +43,20 @@ class DriveTable:
 
     def __post_init__(self):
         if not isinstance(self.channels, Mapping):
-            raise ValueError("须按通道名提供驱动")
+            raise ValueError("Specify drives by channel")
         items = {channel_key(k): d for k, d in self.channels.items()}
         if any(type(d) not in get_args(Drive) for d in items.values()):
-            raise ValueError("各通道须显式指定电压波形，接地使用 StaticDrive(0)")
+            raise ValueError("Explicit voltage waveform required, use StaticDrive(0) for ground")
         object.__setattr__(self, "channels", MappingProxyType(items))
         if self.wiring is not None:
             if not isinstance(self.wiring, Mapping):
-                raise ValueError("须按电势组名提供接线")
+                raise ValueError("Specify wiring by potential group")
             rows = {channel_key(k): v for k, v in self.wiring.items()}
             if (any(type(row) is not Connection for row in rows.values())
                     or any(rows[k] != Connection(0., {k: 1.}) for k in rows.keys() & items.keys())):
-                raise ValueError("须显式区分电势组与独立输入")
+                raise ValueError("Distinguish potential groups from independent inputs")
             if {k for row in rows.values() for k in row.gains} != items.keys():
-                raise ValueError("接线引用须完整对应所有独立输入")
+                raise ValueError("Wiring must match all independent inputs")
             object.__setattr__(self, "wiring", MappingProxyType(rows))
 
     @classmethod
@@ -65,21 +65,21 @@ class DriveTable:
         inputs, rows = {}, {}
         for table in tables:
             if inputs.keys() & table.channels.keys() or rows.keys() & table.groups:
-                raise ValueError("安装输入或电极组重复")
+                raise ValueError("Duplicate installed input or group")
             inputs.update(table.channels)
             rows.update(table.wiring if table.wiring is not None else
                         {k: Connection(0., {k: 1.}) for k in table.channels})
         if not rows:
-            raise ValueError("装配缺少驱动")
+            raise ValueError("Assembly lacks drives")
         if not shared:
             return cls(inputs, rows if any(t.wiring is not None for t in tables) else None)
         if (not shared.keys() <= inputs.keys() or not set(shared.values()) <= inputs.keys() - shared.keys()
                 or any(inputs[k] != inputs[v] for k, v in shared.items())):
-            raise ValueError("共用电源须直接指向同一生效波形的独立输入")
+            raise ValueError("Shared supply must point directly to identical effective waveform")
         for group, row in rows.items():
             gains = {shared.get(k, k): gain for k, gain in row.gains.items()}
             if len(gains) != len(row.gains):
-                raise ValueError("同一电极重复接入共用电源，须直接给出合并系数")
+                raise ValueError("Duplicate shared supply connection, combine gains explicitly")
             rows[group] = Connection(row.offset_v, gains)
         return cls({k: d for k, d in inputs.items() if k not in shared}, rows)
 
@@ -90,12 +90,12 @@ class DriveTable:
     def require_channels(self, keys):
         difference = self.groups ^ set(keys)
         if difference:
-            raise ValueError(f"驱动与响应通道不对应 {sorted(difference)}")
+            raise ValueError(f"Drive and response channels differ {sorted(difference)}")
 
     def updated(self, changes):
         changes = dict(changes)
         if not changes.keys() <= self.channels.keys():
-            raise ValueError("只能更改已绑定的通道")
+            raise ValueError("Only bound channels may change")
         return replace(self, channels=self.channels | changes)
 
     @property
@@ -117,7 +117,7 @@ class DriveTable:
     def response_settings(self, reference_v, steps_v):
         """Physical electrode settings for baseline and one changed input per solve."""
         if set(reference_v) != self.channels.keys() or set(steps_v) != self.channels.keys():
-            raise ValueError("须逐输入指定参考电压和非零步长")
+            raise ValueError("Specify reference and nonzero step per input")
         base = {k: real64(v) for k, v in reference_v.items()}
         baseline = self._connect(base)
         endpoints = {}
@@ -125,7 +125,7 @@ class DriveTable:
             value = real64(base[key]+real64(steps_v[key]))
             endpoint = self._connect(base | {key: value})
             if endpoint == baseline:
-                raise ValueError("响应步长未改变电极电压")
+                raise ValueError("Response step did not change electrode voltage")
             endpoints[key] = endpoint
         return baseline, endpoints
 
@@ -142,7 +142,7 @@ class DriveTable:
                     for window in zip(edges, edges):
                         windows.setdefault(window, {})[key] = drive.amplitude_v
             else:
-                raise ValueError("矩形响应分解只支持静态或有限矩形脉冲")
+                raise ValueError("Rectangular basis accepts only static and finite rectangular pulses")
         return self._connect(baseline), {
             edge: self._connect(dict.fromkeys(baseline, 0.) | entries, increment=True)
             for edge, entries in sorted(windows.items())}

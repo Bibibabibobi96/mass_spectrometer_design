@@ -36,7 +36,7 @@ class Segment:
     def state(self, time_s):
         t = real64(time_s)
         if not self.start_s <= t <= self.end_s:
-            raise ValueError("解析段不能向记录范围外推算")
+            raise ValueError("Cannot extrapolate analytical segment")
         if t == self.end_s:
             return self.end
         p, v = ballistic(self.start, self.acceleration_m_s2, t-self.start_s)
@@ -73,12 +73,12 @@ class AxialTrace:
     def snapshots_at(self, time_s, *, velocity_side=None, max_gap_s=None):
         """Use the original constant-acceleration solution on (start, end], including turns."""
         if max_gap_s is not None:
-            raise ValueError("解析段按原解取值，不能指定离散插值间隔")
+            raise ValueError("Analytical segments do not accept interpolation intervals")
         times = array64(time_s)
         if times.ndim != 1 or not times.size or np.any(np.diff(times) <= 0):
-            raise ValueError("须指定严格递增的实验时刻")
+            raise ValueError("Specify strictly increasing experiment times")
         if velocity_side not in (None, "before", "after"):
-            raise ValueError("须选择作用前或作用后")
+            raise ValueError("Select before or after")
         source, ends = self.observation.source, self.observation.ends
         columns = {int(pid): i for i, pid in enumerate(source.particle_id)}
         points = np.full((len(times), len(columns), 3), np.nan)
@@ -108,13 +108,13 @@ class AxialTrace:
         """Compare propagation inputs without replaying any trajectory points."""
         if (self.stop_s != (None if stop_s is None else real64(stop_s))
                 or self.duration_s != (None if duration_s is None else real64(duration_s))):
-            raise ValueError("轴向追踪的实验截止时刻或持续时间不符")
+            raise ValueError("Axial cutoff or duration mismatch")
         if self.field != field:
-            raise ValueError("轴向追踪的场段、电场或电压驱动不符")
+            raise ValueError("Axial segments, fields or drives mismatch")
         planes = tuple(planes)
         if (self.observation.planes != planes or self.end_electrodes != tuple(end_electrodes)
                 or self.stop_key != stop_key(planes, stop_on)):
-            raise ValueError("轴向追踪的观测面、端部电极或停止条件不符")
+            raise ValueError("Axial planes, end electrodes or stop conditions mismatch")
 
 
 def launch_zone(edges, z, vz, acceleration):
@@ -131,7 +131,7 @@ def launch_zone(edges, z, vz, acceleration):
         return right if acceleration(left) > 0 else left
     sign = np.sign(acceleration(left))
     if sign != np.sign(acceleration(right)):
-        raise ValueError("场段交界处轴向静止，两侧加速度方向不一致，无法确定出发方向")
+        raise ValueError("Ambiguous departure at rest between opposing axial accelerations")
     return left if sign < 0 else right
 
 
@@ -147,20 +147,20 @@ def _boundary(state, electrodes, sign):
 def propagate(source, field, planes, stop_s, duration_s, end_electrodes, stop_on, *, advance, method, trial):
     """The two algorithms independently locate the next edge, turn and plane crossings."""
     if type(field) not in (AxialField, AxialVoltages):
-        raise ValueError("轴向追踪须使用时空分段常量场")
+        raise ValueError("Axial tracing requires piecewise constant spacetime field")
     limits = cutoffs(source, stop_s, duration_s)
     events = Crossings(planes, stop_on)
     if any(p.normal != (0., 0., 1.) for p in events.planes):
-        raise ValueError("轴向追踪仅支持法向为正 z 的观测面")
+        raise ValueError("Axial tracing requires positive z plane normals")
     edges, breaks = field.edges_m, field.breaks_s
     z = source.position_m[:, 2]
     if np.any((z < edges[0]) | (z > edges[-1])):
-        raise ValueError("出生位置在轴向场有效域之外")
+        raise ValueError("Birth outside axial field")
     plates = {}
     for plate in end_electrodes:
         if (type(plate) is not ObservationPlane or plate.z_m not in (edges[0], edges[-1])
                 or plate.z_m in plates or any(other.key == plate.key for other in plates.values())):
-            raise ValueError("端部电极须在场域端点，位置与实例实体名分别唯一")
+            raise ValueError("End electrodes require unique domain endpoints and instance/body names")
         plates[plate.z_m] = plate
 
     q_m = source.species.charge_to_mass_c_kg
@@ -197,7 +197,7 @@ def propagate(source, field, planes, stop_s, duration_s, end_electrodes, stop_on
                 dt, point, velocity = arrival
             time = deadline if dt == deadline-t else t + dt
             if not t < time <= deadline:
-                raise ArithmeticError("实验时钟分辨率不足以区分连续事件")
+                raise ArithmeticError("Clock cannot resolve consecutive events")
             end = State(time, point, velocity)
             segments.append(Segment(int(pid), zone, state, end, acceleration))
             state = end

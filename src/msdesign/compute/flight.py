@@ -1,4 +1,4 @@
-"""只在缺少相符分析时，从留存轨迹提取观测。"""
+"""Extract from saved tracks only when matching analysis is absent."""
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -17,7 +17,7 @@ class Flight:
 def prepare_basis(gem, voltages, *, solver, run, convergence, namespace, space=None, **options):
     op, name = solver.basis_request(run.inputs, gem, voltages, convergence, namespace=namespace, **options)
     if op.kind != "prepare":
-        raise ValueError("场准备请求与动作不符")
+        raise ValueError("Field request action mismatch")
     work = run.submit(op, space=space)
     return work / name
 
@@ -29,7 +29,7 @@ def trace(source, *, run, tracer, planes, namespace, fresh=False, upstream=None,
     planes = recording_planes(planes)
     op = tracer.flight_request(run.inputs, source, namespace=namespace, **options)
     if op.kind != "fly":
-        raise ValueError("粒子追踪请求与动作不符")
+        raise ValueError("Tracking request action mismatch")
     work = run.submit(op, fresh=fresh, upstream=upstream, space=space)
     tracks = tracer.read_trajectories(work, source, trial=work.name) if with_tracks else None
     obs = extract(work, source, planes, tracer=tracer, tracks=tracks)
@@ -37,7 +37,7 @@ def trace(source, *, run, tracer, planes, namespace, fresh=False, upstream=None,
 
 
 def extract(work, source, planes, *, tracer, tracks=None):
-    """离线补提取。试次 ID 唯一定位不可改写的原始轨迹，面不影响 Fly。"""
+    """Offline extraction uses immutable tracks by trial ID. Planes do not affect Fly."""
     planes = recording_planes(planes)
     method = tracer.EXTRACTION_METHOD
     try:
@@ -50,6 +50,6 @@ def extract(work, source, planes, *, tracer, tracks=None):
         return existing
     obs = tracer.read_flight(work, source, planes, tracks=tracks, trial=work.name)
     if obs.method != method or not obs.covers(planes):
-        raise ValueError("新提取的观测与请求方法、观测面或完整覆盖不符")
+        raise ValueError("New observations differ in method, plane or coverage")
     publish_observations(work, source, obs)
     return obs

@@ -51,7 +51,7 @@ class Reflectron:
                 object.__setattr__(self, name, real64(getattr(self, name)))
         stages = tuple(map(real64, self.stages_m))
         if len(stages) not in (1, 2) or min(self.drift_m, *stages) <= 0:
-            raise ValueError("须指定正漂移、一级或两级正反射长度")
+            raise ValueError("Specify positive drift and one or two positive stage lengths")
         volts = vector(self.endpoint_voltages_v, len(stages) + 1)
         object.__setattr__(self, "stages_m", stages)
         object.__setattr__(self, "endpoint_voltages_v", volts)
@@ -60,33 +60,33 @@ class Reflectron:
         if self.ring_counts is not None:
             counts = tuple(map(integer, self.ring_counts))
             if len(counts) != len(stages) or min(counts) < 0:
-                raise ValueError("各级须有非负整数环数")
+                raise ValueError("Nonnegative integer ring count required per stage")
             object.__setattr__(self, "ring_counts", counts)
 
         if self.bore_radius_m is not None and self.bore_radius_m <= 0:
-            raise ValueError("孔径须为正")
+            raise ValueError("Aperture must be positive")
         if self.detector_radius_m is not None and self.detector_radius_m <= 0:
-            raise ValueError("探测器半径须为正")
+            raise ValueError("Detector radius must be positive")
         if self.detector_thickness_m is not None and (
             self.detector_radius_m is None or self.detector_thickness_m <= 0
         ):
-            raise ValueError("实体探测器需要正半径和厚度")
+            raise ValueError("Solid detector requires positive radius and thickness")
         radius, thickness = self.ring_radius_m, self.ring_thickness_m
         if radius is not None or thickness is not None or self.ring_counts is not None:
             if (radius is None or thickness is None or self.bore_radius_m is None
                     or radius <= self.bore_radius_m or thickness <= 0):
-                raise ValueError("反射镜实体须指定正厚度和大于孔径的外半径")
+                raise ValueError("Solid mirror requires positive thickness and outer radius beyond aperture")
             for length, count in zip(stages, self.ring_counts or ()):
                 if count and thickness >= length/(count+1):
-                    raise ValueError("环厚度须小于环间距")
+                    raise ValueError("Ring thickness must be below spacing")
         if any(a >= b for a, b in zip(self.edges_m, self.edges_m[1:])):
-            raise ValueError("反射镜轴向坐标须严格递增")
+            raise ValueError("Mirror coordinates must increase strictly")
         shield = (self.shield_radius_m, self.shield_wall_m, self.shield_back_z_m,
                   self.shield_cap_m, self.shield_gap_m)
         if any(value is not None for value in shield):
             if (None in shield or min(self.shield_radius_m, self.shield_wall_m, self.shield_cap_m) <= 0
                     or self.shield_gap_m < 0 or self.shield_back_z_m + self.shield_cap_m >= self._shield_end):
-                raise ValueError("屏蔽须有正半径、壁厚、端盖厚度、轴向跨度及非负间隔")
+                raise ValueError("Specify positive shield radius, wall, cap and span with nonnegative gap")
 
     @property
     def required_bores(self):
@@ -139,7 +139,7 @@ class Reflectron:
     def refinements(self, *, divisions, fringe_m):
         n, margin = integer(divisions), real64(fringe_m)
         if n <= 0 or margin < 0 or self.ring_radius_m is None:
-            raise ValueError("实体镜精度须有实际环尺寸、正分段数和非负余量")
+            raise ValueError("Mirror resolution requires actual rings, positive divisions and nonnegative margin")
         x, y = self.center_m
         r = self.ring_radius_m+margin
         t = self.ring_thickness_m

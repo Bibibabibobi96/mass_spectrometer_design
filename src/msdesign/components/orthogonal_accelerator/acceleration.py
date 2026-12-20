@@ -1,4 +1,4 @@
-"""正交加速器的分段轴向场和独立一阶焦点。"""
+"""Piecewise axial OA fields and independent first-order focus."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -25,16 +25,16 @@ _ZONE_GROUPS = ("repeller", "intermediate_grid_1", "intermediate_grid_2", "exit_
 
 
 def focus_distance_m(birth_z_m, exit_tof_s, outward_speed_m_s):
-    """无场漂移使到达时间对初始 z 的最小二乘斜率为零。负值表示虚焦点。"""
+    """Drift for zero least-squares arrival slope against initial z. Negative denotes virtual focus."""
     z, t, v = map(array64, (birth_z_m, exit_tof_s, outward_speed_m_s))
     if (z.ndim!=1 or z.size<2 or t.shape!=z.shape or v.shape!=z.shape
             or np.any(v<=0) or np.any(t<=0)):
-        raise ValueError("焦点需要同一母群的正向出口速度和飞行时间")
+        raise ValueError("Focus requires forward velocities and times for same population")
     dz = z-z.mean()
     inverse = 1/v
     slope = dz @ (inverse-inverse.mean())
     if slope == 0:
-        raise ValueError("没有唯一的一阶时间焦点")
+        raise ValueError("No unique first-order time focus")
     return float(-(dz @ (t-t.mean())) / slope)
 
 
@@ -43,7 +43,7 @@ def two_zone_field(*, gaps_m, potentials_v, drift_m):
     left, middle, right = vector(potentials_v, 3)
     drift_m = real64(drift_m)
     if min(first, second) <= 0 or drift_m < 0:
-        raise ValueError("电势须有限，加速间距须为正，漂移距离须为非负")
+        raise ValueError("Specify finite potentials, positive gaps and nonnegative drift")
     edges = [0.0, first, first + second]
     volts = [left, middle, right]
     if drift_m > 0:
@@ -65,11 +65,11 @@ class ThreeZone:
         groups = {name: real64(value) for name, value in self.potentials_v.items()}
         if (tuple(p.name for p in planes) != _ZONE_GROUPS
                 or any(p.instance != "oa" or p.normal != (0., 0., 1.) for p in planes)):
-            raise ValueError("三区 OA 需要依次指定四个轴向栅面")
+            raise ValueError("Three-zone OA requires four ordered axial planes")
         if not set(_ZONE_GROUPS).issubset(groups) or any(e.group not in groups for e in electrodes):
-            raise ValueError("须指定所有栅面与实体电势组")
+            raise ValueError("Specify all grid and solid potentials")
         if any(a.z_m >= b.z_m for a, b in zip(planes, planes[1:])):
-            raise ValueError("三区 OA 的轴向坐标须严格递增")
+            raise ValueError("Three-zone OA axial coordinates must increase")
         object.__setattr__(self, "electrodes", electrodes)
         object.__setattr__(self, "planes", planes)
         object.__setattr__(self, "potentials_v", MappingProxyType(groups))
@@ -77,13 +77,13 @@ class ThreeZone:
         names = tuple(self.required_bores)
         holes = {e.body.name for e in electrodes if bore(e.body.shape) is not None}
         if not set(names) <= holes:
-            raise ValueError("声明的束流通孔未对应到实体孔")
+            raise ValueError("Declared beam bore does not match actual hole")
         object.__setattr__(self, "required_bores", names)
 
     def refinements(self, *, divisions, fringe_m):
         n = integer(divisions)
         if n <= 0:
-            raise ValueError("加速间隙分段数须为正")
+            raise ValueError("Gap divisions must be positive")
         return tuple(Refinement(("local", b.name), transition(a, b, margin_m=fringe_m),
                                 Resolution.isotropic((b.z_m-a.z_m)/n))
                      for a, b in zip(self.planes, self.planes[1:]))
@@ -108,7 +108,7 @@ class ThreeZone:
     def pulse(self, off_v, *, start_s, stop_s, period_s=None, count=1):
         """One shared time window. Unlisted groups retain their nominal potentials."""
         if not off_v or not off_v.keys() <= self.potentials_v.keys():
-            raise ValueError("脉冲须指定实际电势组的关断电压")
+            raise ValueError("Specify off voltages for actual potential groups")
         result = {}
         for k, v in off_v.items():
             pulse = PulseDrive(self.potentials_v[k]-real64(v), start_s, stop_s, v, period_s, count)
@@ -121,12 +121,12 @@ class ThreeZone:
         widths = first.half_widths_m or (first.radius_m,)*2
         if (widths[0] is None or first.center_m[:2] != grid.center_m[:2]
                 or first.half_widths_m != grid.half_widths_m or first.radius_m != grid.radius_m):
-            raise ValueError("提取窗口需要同轴、相同的有限第一区孔径")
+            raise ValueError("Extraction requires identical finite coaxial first-zone apertures")
         start, stop = vector(window_s, 2)
         snapshots.source.require_population()
         candidates = np.flatnonzero((snapshots.time_s >= start) & (snapshots.time_s <= stop))
         if not len(candidates) or np.any(snapshots.unresolved[candidates]):
-            raise ValueError("提取窗口无候选时刻或存在缺测")
+            raise ValueError("Empty or incomplete extraction window")
         center = np.add(first.center_m, grid.center_m)/2
         scale = (*widths, (grid.z_m-first.z_m)/2)
         order = np.argsort(snapshots.parent_rows)
@@ -151,7 +151,7 @@ class ThreeZone:
         if not drives.keys() <= self.potentials_v.keys() or any(
             type(d) not in (StaticDrive, PulseDrive) for d in drives.values()
         ):
-            raise ValueError("须为已有 OA 电势组指定静态或脉冲驱动")
+            raise ValueError("Specify static or pulse drives for existing OA groups")
 
     def group_drives(self, drives):
         self.require_drives(drives)
@@ -160,7 +160,7 @@ class ThreeZone:
     def voltage_drives(self, drives):
         unsupported = set(drives) - set(_ZONE_GROUPS)
         if unsupported:
-            raise ValueError(f"三区解析场未绑定 OA 驱动组：{', '.join(sorted(unsupported))}")
+            raise ValueError(f"Unbound axial OA groups {', '.join(sorted(unsupported))}")
         groups = self.group_drives(drives)
         return tuple(groups[k] for k in _ZONE_GROUPS)
 
@@ -174,6 +174,6 @@ def three_zone(*, edges_m, potentials_v, electrodes=(), required_bores=(), cente
     groups = dict(other_potentials_v or {})
     for name, value in zip(_ZONE_GROUPS, potentials_v, strict=True):
         if name in groups and real64(groups[name]) != real64(value):
-            raise ValueError(f"{name} 的电势定义冲突")
+            raise ValueError(f"Conflicting potential for {name}")
         groups[name] = value
     return ThreeZone(electrodes, groups, planes, required_bores)

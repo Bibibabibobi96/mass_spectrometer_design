@@ -25,7 +25,7 @@ def voltage_settings(table, nodes, *, epoch_s, window_s=None):
     table.require_channels(nodes)
     if (not nodes or any(type(tag) is not str or not tag.strip() for tag in nodes.values())
             or len(set(nodes.values())) != len(nodes)):
-        raise ValueError("电势组须逐一对应模型边界节点")
+        raise ValueError("Map each potential group to one boundary node")
 
     def choose(edge, before, after, *, inclusive=False, fixed=False):
         op = "<=" if inclusive else "<"
@@ -55,6 +55,6 @@ def voltage_settings(table, nodes, *, epoch_s, window_s=None):
     potentials = {nodes[k]: f"({value})*1[V]" for k, value in outputs.items()}
     events = tuple(real64(t-epoch) for t in table.breaks_s)
     if len(set(events)) != len(events):
-        raise ValueError("模型时钟无法区分切换边沿")
+        raise ValueError("Model clock cannot resolve switch edges")
     return VoltageSettings(MappingProxyType(names), MappingProxyType(parameters), MappingProxyType(variables),
                            MappingProxyType(potentials), MappingProxyType(tables), events)

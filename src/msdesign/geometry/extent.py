@@ -18,7 +18,7 @@ class Extent:
     def __post_init__(self):
         low, high = vector(self.low_m, 3), vector(self.high_m, 3)
         if any(a >= b for a, b in zip(low, high)):
-            raise ValueError("覆盖盒须有正的三维跨度")
+            raise ValueError("Expected positive 3D span")
         object.__setattr__(self, "low_m", low)
         object.__setattr__(self, "high_m", high)
 
@@ -26,7 +26,7 @@ class Extent:
     def around(cls, points_m, *, margin_m=0.):
         p, margin = xyz(points_m), real64(margin_m)
         if p.ndim != 2 or not len(p) or margin < 0:
-            raise ValueError("须指定非空点列和非负余量")
+            raise ValueError("Specify nonempty points and nonnegative margin")
         return cls(p.min(axis=0)-margin, p.max(axis=0)+margin)
 
     @property
@@ -96,7 +96,7 @@ def transition(first, second, *, margin_m):
             u, v = plane.half_widths_m
             span = u*np.abs(plane.width_axis)+v*np.abs(np.cross(plane.normal, plane.width_axis))
         else:
-            raise ValueError("过渡区需要两个有限孔径")
+            raise ValueError("Transition requires two finite apertures")
         points.extend((plane.center_m-span, plane.center_m+span))
     return Extent.around(points, margin_m=margin_m)
 
@@ -112,16 +112,16 @@ def sections(path, *, first_axis, deflection_m, placement=Placement(), twist_rad
     for origin, delta in zip(points, np.diff(points, axis=0)):
         length = np.linalg.norm(delta)
         if not length:
-            raise ValueError("通道弦长为零，须细分或分支")
+            raise ValueError("Zero chord length, subdivide or branch")
         z = delta/length
         if previous is not None:
             bisector = z+previous
             if np.linalg.norm(bisector) <= 1e-12:
-                raise ValueError("折返尖点须分支，不能推断横轴")
+                raise ValueError("Reversal cusp requires branches for transverse axis")
             u = u-2*(u @ bisector)/(bisector @ bisector)*bisector
         u = u-(u @ z)*z
         if np.linalg.norm(u) <= 1e-12:
-            raise ValueError("第一横轴不能沿通道")
+            raise ValueError("First transverse axis parallel to path")
         u /= np.linalg.norm(u)
         angle = distance*twist
         x = np.cos(angle)*u+np.sin(angle)*np.cross(z, u)
@@ -134,7 +134,7 @@ def corridor(path, *, radius_m, deflection_m, placement=Placement()):
     """Conservative swept circular cover, including the path-to-chord error."""
     radius = real64(radius_m)
     if radius <= 0:
-        raise ValueError("通道半径须为正")
+        raise ValueError("Corridor radius must be positive")
     p = polyline_m(path, deflection_m=deflection_m)
     if p.shape[1] == 2:
         p = np.column_stack((p, np.zeros(len(p))))

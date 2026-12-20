@@ -11,9 +11,9 @@ def exit_statistics(arrivals, *, placement, rf, min_axial_speed_m_s):
     plane, direction, number = arrivals.event_scope()
     if (number is None or direction != 1
             or not np.allclose(placement.local_vector(plane.normal), (0, 0, 1), atol=1e-12, rtol=0)):
-        raise ValueError("须选定沿多极杆局部正轴的出口和穿面序号")
+        raise ValueError("Specify positive local multipole exit and crossing number")
     if rf.stop_s is not None and np.any(arrivals.time_s >= rf.stop_s):
-        raise ValueError("关断后的样本须与射频运行时的相位分析分开")
+        raise ValueError("Separate post-quench samples from RF phase analysis")
     arrivals.source.require_population()
     weights = arrivals.source.weight[arrivals.parent_rows]
     beam = transverse(placement.local_position(arrivals.position_m),

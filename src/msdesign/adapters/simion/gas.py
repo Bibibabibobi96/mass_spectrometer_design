@@ -25,7 +25,7 @@ class HS1:
         if (type(self.bath) is not ElasticBath or not 0 <= integer(self.seed) < 2**31-1
                 or type(self.sample_group) is not str or not self.sample_group.strip()
                 or integer(self.steps_per_mfp) < 1):
-            raise ValueError("须指定气浴、样本组、有效的 HS1 种子和平均自由程细分数")
+            raise ValueError("Specify gas, sample group, valid HS1 seed and mean-free-path subdivisions")
 
     def settings(self, source):
         self.bath.require_projectile(source)
@@ -51,7 +51,7 @@ class HS1:
     def bind(self, source):
         raw = self.program.read_bytes()
         if sha256(raw).hexdigest() != "c8f6ef6ce6ee3252e89af68de6dea31d32685ba5f0165494c63673d8ddb58acb":
-            raise ValueError("未知 HS1 版本，须核对内部参数、种子及碰撞回调")
+            raise ValueError("Unknown HS1 version, check parameters, seeds and collision callbacks")
         text = raw.decode("ascii").replace("\r\n", "\n")
         values = self.settings(source)
         # Keep the vendor collision and step algorithms intact. Only UI declarations
@@ -59,7 +59,7 @@ class HS1:
         head, _, body = text.partition("simion.workbench_program()")
         body, _, tail = body.rpartition("return HS1")
         if not body or tail.strip():
-            raise ValueError("HS1 模块缺少明确边界")
+            raise ValueError("Missing HS1 module boundaries")
         profile = _profile(self.bath.gas) if len(self.bath.states) > 1 else ""
         text = "\n".join((head+"simion.workbench_program()", _streams(source, self.seed, self.sample_group),
                           _CALLBACKS.format(seed=self.seed), body, profile, _STEPS))
@@ -67,7 +67,7 @@ class HS1:
             text, n = re.subn(rf"^adjustable {key}\s*=.*$", f"adjustable {key} = {_number(value)}",
                               text, flags=re.MULTILINE)
             if n != 1:
-                raise ValueError(f"HS1 参数无法唯一对应 {key}")
+                raise ValueError(f"Ambiguous HS1 parameter {key}")
         query = ",".join(f"{key}={key}" for key in values)
         return text + "\nfunction HS1.bound() return {" + query + "} end\nreturn HS1\n"
 

@@ -13,7 +13,7 @@ def trace_cascade(source, field=None, *, collisions: Collisions, stop_s, max_ste
     """Follow all real products to a common absolute time. Never return a truncated population."""
     left = integer(max_products)
     if type(collisions) is not Collisions or source.state_kind == "secondary" or not source.cohort:
-        raise ValueError("级联需要具名原始母群和碰撞条件")
+        raise ValueError("Cascade requires named population and collisions")
     planes, boundaries = tuple(planes), tuple(boundaries)
     queue, results = deque([source]), []
     while queue:

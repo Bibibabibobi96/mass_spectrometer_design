@@ -15,9 +15,9 @@ def particle_rng(seed, particle_id, process, *, sample_group):
 
 def _key(seed, process, sample_group):
     if not isinstance(process, str) or not process.strip():
-        raise ValueError("随机过程须有稳定名称")
+        raise ValueError("Random process needs stable name")
     if not isinstance(sample_group, str) or not sample_group.strip():
-        raise ValueError("随机样本组须为非空名称")
+        raise ValueError("Empty random sample group name")
     return id64(seed), process, sample_group
 
 
@@ -37,7 +37,7 @@ def particle_rngs(seed, particle_ids, process, *, sample_group):
 def shared_rng(seed, process, *, sample_group, scope, index, product=None):
     """Draw once per experiment, pulse or event. A product slot is local to one event."""
     if scope not in ("experiment", "pulse", "event") or (product is not None and scope != "event"):
-        raise ValueError("共同抽样须按实验、束团或事件区分，产物属于事件")
+        raise ValueError("Specify experiment, bunch or event sampling, products belong to events")
     if product is not None and (product := id64(product)) < 0:
-        raise ValueError("产物序号须非负")
+        raise ValueError("Negative product index")
     return _stream([*_key(seed, process, sample_group), scope, id64(index), product])

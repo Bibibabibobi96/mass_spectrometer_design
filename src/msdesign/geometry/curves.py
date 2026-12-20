@@ -24,15 +24,15 @@ class BSplineCurve:
         knots = tuple(map(real64, self.knots))
         points = array64(self.control_points_m)
         if points.ndim != 2 or points.shape[1] not in (2, 3):
-            raise ValueError("控制点须为同维的二维或三维坐标")
+            raise ValueError("Controls require consistent 2D or 3D coordinates")
         if degree < 1 or len(points) <= degree or len(knots) != len(points) + degree + 1:
-            raise ValueError("样条次数、节点数和控制点数不符")
+            raise ValueError("Spline degree, knots and controls mismatch")
         if any(b < a for a, b in zip(knots, knots[1:])):
-            raise ValueError("节点须按非降序排列")
+            raise ValueError("Knots must be nondecreasing")
         counts = [len(list(group)) for _, group in groupby(knots)]
         if (len(counts) < 2 or counts[0] != degree + 1 or counts[-1] != degree + 1
                 or any(count > degree for count in counts[1:-1])):
-            raise ValueError("仅支持端点夹持、内部连续的样条")
+            raise ValueError("Expected clamped internally continuous spline")
         object.__setattr__(self, "degree", degree)
         object.__setattr__(self, "knots", knots)
         object.__setattr__(self, "control_points_m", tuple(map(tuple, points.tolist())))
@@ -50,7 +50,7 @@ class BSplineCurve:
         t = array64(parameter)
         low, high = self.parameter_range
         if np.any((t < low) | (t > high)):
-            raise ValueError("曲线参数超出定义域")
+            raise ValueError("Curve parameter outside domain")
         return self._spline(t)
 
     def scaled(self, factor):
@@ -61,14 +61,14 @@ class BSplineCurve:
 def _point(values):
     point = tuple(map(real64, values))
     if len(point) not in (2, 3):
-        raise ValueError("坐标须为二维或三维")
+        raise ValueError("Expected 2D or 3D coordinates")
     return point
 
 
 def _fraction(value):
     t = array64(value)
     if np.any((t < 0) | (t > 1)):
-        raise ValueError("路径参数须在 [0, 1] 内")
+        raise ValueError("Path parameter outside [0,1]")
     return t
 
 
@@ -81,7 +81,7 @@ class Line:
     def __post_init__(self):
         a, b = _point(self.start_m), _point(self.end_m)
         if len(a) != len(b) or a == b:
-            raise ValueError("线段端点须同维且不同")
+            raise ValueError("Line endpoints must differ and have same dimension")
         object.__setattr__(self, "start_m", a)
         object.__setattr__(self, "end_m", b)
 
@@ -102,7 +102,7 @@ class Arc:
         for key in ("radius_m", "start_rad", "sweep_rad"):
             object.__setattr__(self, key, real64(getattr(self, key)))
         if self.radius_m <= 0 or not 0 < abs(self.sweep_rad) < 2 * np.pi:
-            raise ValueError("圆弧须有正半径，转角绝对值在 0 和一周之间")
+            raise ValueError("Arc requires positive radius and nonzero angle below one turn")
 
     def position_m(self, t):
         angle = self.start_rad + _fraction(t) * self.sweep_rad
@@ -122,7 +122,7 @@ class Helix:
             object.__setattr__(self, key, real64(getattr(self, key)))
         object.__setattr__(self, "handedness", integer(self.handedness))
         if min(self.radius_m, self.pitch_m, self.turns) <= 0 or self.handedness not in (-1, 1):
-            raise ValueError("螺旋尺寸与圈数须为正，旋向为正负一")
+            raise ValueError("Positive helix dimensions and turns with handedness ±1 required")
 
     @property
     def parameter_range(self):
@@ -131,7 +131,7 @@ class Helix:
     def position_m(self, t):
         t = array64(t)
         if np.any((t < 0) | (t > self.turns)):
-            raise ValueError("超出螺旋圈数")
+            raise ValueError("Helix turns exceeded")
         angle = self.handedness * 2 * np.pi * t
         return np.stack((self.radius_m*np.cos(angle), self.radius_m*np.sin(angle), self.pitch_m*t), axis=-1)
 
@@ -143,7 +143,7 @@ class Helix:
         """Circular normal section. Angle zero points radially away from the helix axis."""
         center, phi, r = self.position_m(turns), array64(azimuth_rad), real64(radius_m)
         if phi.shape != center.shape[:-1] or r <= 0 or r*self.curvature_m_inv >= 1:
-            raise ValueError("须按圈数逐点给角度，扫掠半径须为正且小于曲率半径")
+            raise ValueError("Specify angles per turn and positive sweep radius below curvature radius")
         x, y, _ = np.moveaxis(center, -1, 0)
         radial = np.stack((x, y, np.zeros_like(x)), axis=-1)/self.radius_m
         tangent = np.stack((-self.handedness*y, self.handedness*x,
@@ -165,7 +165,7 @@ class Polynomial:
         object.__setattr__(self, "start_m", real64(self.start_m))
         object.__setattr__(self, "stop_m", real64(self.stop_m))
         if self.stop_m <= self.start_m or not self.coefficients:
-            raise ValueError("多项式须有升幂系数和非空区间")
+            raise ValueError("Specify ascending polynomial coefficients and nonempty interval")
 
     @property
     def parameter_range(self):
@@ -174,7 +174,7 @@ class Polynomial:
     def position_m(self, t):
         x = array64(t)
         if np.any((x < self.start_m) | (x > self.stop_m)):
-            raise ValueError("多项式参数超出定义域")
+            raise ValueError("Polynomial parameter outside domain")
         return np.stack((x, np.polynomial.polynomial.polyval(x, self.coefficients)), axis=-1)
 
     def scaled(self, factor):
@@ -200,10 +200,10 @@ class Path:
     def __post_init__(self):
         segments = tuple(self.segments)
         if not segments or any(type(s) not in (Line, Arc, Polynomial, BSplineCurve, Helix) for s in segments):
-            raise ValueError("路径须由已定义的曲线组成")
+            raise ValueError("Path requires defined curves")
         for a, b in zip(segments, segments[1:]):
             if np.linalg.norm(a.position_m(a.parameter_range[1])-b.position_m(b.parameter_range[0])) > 1e-12:
-                raise ValueError("路径段不连续")
+                raise ValueError("Discontinuous path")
         object.__setattr__(self, "segments", segments)
 
     @classmethod
@@ -215,7 +215,7 @@ class Path:
         a = first.position_m(first.parameter_range[0])
         b = last.position_m(last.parameter_range[-1])
         if len(a) != 2 or np.linalg.norm(a-b) > 1e-12:
-            raise ValueError("截面须为二维闭合轮廓")
+            raise ValueError("Expected closed 2D profile")
 
 
 def bezier_spans(curve, *, split_extrema=False):
@@ -225,7 +225,7 @@ def bezier_spans(curve, *, split_extrema=False):
     if type(curve) is Polynomial:
         curve = curve.as_bspline()
     if type(curve) is not BSplineCurve:
-        raise TypeError("需要直线、多项式或非有理夹持样条")
+        raise TypeError("Expected line, polynomial or nonrational clamped spline")
     spline, degree = curve._spline, curve.degree
     knots, counts = np.unique(curve.knots, return_counts=True)
     cuts = dict(zip(knots[1:-1], counts[1:-1]))
@@ -248,7 +248,7 @@ def polyline_m(path, *, deflection_m, max_segments=100000):
     """Bound each arc sagitta or Bézier control hull. Helix height is linear in angle."""
     tol, limit = real64(deflection_m), integer(max_segments)
     if tol <= 0 or limit < 1:
-        raise ValueError("弦偏差与分段上限须为正")
+        raise ValueError("Chord error and segment limit must be positive")
     first = path.segments[0]
     points = [first.position_m(first.parameter_range[0])]
     for segment in path.segments:
@@ -257,14 +257,14 @@ def polyline_m(path, *, deflection_m, max_segments=100000):
             angle = abs(segment.sweep_rad) if isinstance(segment, Arc) else 2*np.pi*turn
             step = 4*np.arcsin(np.sqrt(min(.5, tol/(2*segment.radius_m))))
             if step == 0 or angle > step*(limit+1-len(points)):
-                raise ValueError("圆弧分段上限不足")
+                raise ValueError("Arc segment limit exceeded")
             n = int(np.ceil(angle/step))
             points.extend(segment.position_m(np.linspace(0., turn, n+1)[1:]))
             continue
         stack = list(reversed(bezier_spans(segment)))
         while stack:
             if len(points)+len(stack) > limit+1:
-                raise ValueError("轮廓分段上限不足")
+                raise ValueError("Profile segment limit exceeded")
             p = np.asarray(stack.pop())
             d = p[-1]-p[0]
             q = p-p[0]

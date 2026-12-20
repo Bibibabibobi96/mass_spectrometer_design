@@ -66,7 +66,7 @@ class Attribution(StrEnum):
 def boundary_key(target):
     if (not isinstance(target, (tuple, list)) or len(target) != 2
             or not all(type(v) is str and v.strip() for v in target)):
-        raise ValueError("边界须按实例与实体名定位")
+        raise ValueError("Identify boundary by instance and body")
     return tuple(target)
 
 
@@ -87,13 +87,13 @@ class BoundaryEvent:
         if self.target is not None:
             object.__setattr__(self, "target", boundary_key(self.target))
         if (self.target is None) != (self.basis in (Attribution.UNKNOWN, Attribution.AMBIGUOUS)):
-            raise ValueError("身份未知或有歧义时不能指认具体边界")
+            raise ValueError("Unknown or ambiguous identity cannot specify boundary")
         if self.kind is BoundaryKind.UNKNOWN and self.target is not None:
-            raise ValueError("边界种类未知时不能指认具体实体")
+            raise ValueError("Unknown boundary type cannot identify body")
         if self.basis is Attribution.DOMAIN and self.kind is not BoundaryKind.OUTER:
-            raise ValueError("计算域位置不能证明实体身份")
+            raise ValueError("Domain position does not prove solid identity")
         if self.kind == BoundaryKind.OUTER and self.reflected:
-            raise ValueError("反射不能作为离域事件")
+            raise ValueError("Reflection cannot be a domain exit")
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +113,7 @@ class Contact:
         if (self.incident.time_s != self.event.time_s or self.action not in ("stop", "reflect", "absorb")
                 or self.event.reflected != (self.action == "reflect")
                 or abs(sum(x*x for x in self.normal)-1) > 1e-12):
-            raise ValueError("接触时刻、单位法向或表面作用不一致")
+            raise ValueError("Inconsistent contact time, unit normal or action")
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,35 +136,35 @@ class TrackEnd:
         object.__setattr__(self, "complete", boolean(self.complete))
         object.__setattr__(self, "status", ParticleStatus(self.status))
         if self.last is not None and type(self.last) is not State:
-            raise ValueError("末状态须保留同一时刻的位置和速度")
+            raise ValueError("Final position and velocity must be simultaneous")
         if self.stop_s is not None:
             object.__setattr__(self, "stop_s", real64(self.stop_s))
             if self.last is not None and self.last.time_s > self.stop_s:
-                raise ValueError("末状态不能晚于停止时刻")
+                raise ValueError("Final state after stop")
         if self.loss is not None:
             object.__setattr__(self, "loss", Loss(self.loss))
             expected = StopReason.CONTACT if self.loss is Loss.ABSORBED else StopReason.APERTURE
             if self.reason is not expected:
-                raise ValueError("损失判据与停止原因不相容")
+                raise ValueError("Loss criterion incompatible with stop reason")
         if self.status in (ParticleStatus.FROZEN, ParticleStatus.STUCK, ParticleStatus.DISAPPEARED,
                            ParticleStatus.STOPPED) and self.reason in (StopReason.DURATION, StopReason.PLANE):
-            raise ValueError("已停止的粒子不能报为仍在追踪窗口内运动")
+            raise ValueError("Stopped particle cannot be reported in flight")
         if self.status is ParticleStatus.ACTIVE and (
                 self.reason not in (StopReason.DURATION, StopReason.PLANE) or self.stop_s is None
                 or self.last is None or self.last.time_s != self.stop_s):
-            raise ValueError("在飞状态须有已知截止或主动停止时刻")
+            raise ValueError("In-flight state requires known cutoff or active stop")
         event = self.boundary
         if event is not None:
             if type(event) is not BoundaryEvent or self.stop_s is None or event.time_s > self.stop_s:
-                raise ValueError("边界事件须有依据且不晚于停止时刻")
+                raise ValueError("Boundary event requires evidence at or before stop")
             if event.reflected and self.reason is StopReason.CONTACT:
-                raise ValueError("反射不能作为停止接触或损失依据")
+                raise ValueError("Reflection cannot imply stopping contact or loss")
             if event.kind is BoundaryKind.OUTER and self.reason is StopReason.DURATION:
                 return  # Left the field region but the solver continued in free space.
             if not event.reflected:
                 reason = StopReason.DOMAIN_EXIT if event.kind is BoundaryKind.OUTER else StopReason.CONTACT
                 if event.time_s != self.stop_s or self.reason is not reason:
-                    raise ValueError("终止边界与停止原因或时刻不符")
+                    raise ValueError("Terminal boundary inconsistent with reason or time")
 
     @property
     def outcome(self):
@@ -186,13 +186,13 @@ class TrackEnd:
 def checked_ends(source, ends):
     ends = tuple(ends)
     if len(ends) != len(source.particle_id):
-        raise ValueError("每个母粒子须有一条终态记录")
+        raise ValueError("One terminal record required per parent")
     for end, pid, birth in zip(ends, source.particle_id, source.time_s, strict=True):
         if type(end) is not TrackEnd or end.particle_id != pid:
-            raise ValueError("终态 ID 与出生母群行序不符")
+            raise ValueError("Terminal IDs differ from birth row order")
         if ((end.last is not None and end.last.time_s < birth)
                 or (end.stop_s is not None and end.stop_s < birth)
                 or (end.boundary is not None and end.boundary.time_s < birth)):
-            raise ValueError("终态早于出生")
+            raise ValueError("Termination before birth")
     return ends
 

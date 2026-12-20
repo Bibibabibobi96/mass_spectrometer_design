@@ -9,18 +9,18 @@ from ..terminal import ParticleStatus, StopReason, TrackEnd
 
 def cutoffs(source, stop_s, duration_s):
     if (stop_s is None) == (duration_s is None):
-        raise ValueError("须指定一个实验截止时刻或逐粒子持续时间")
+        raise ValueError("Specify experiment cutoff or per-particle duration")
     if stop_s is not None:
         stop_s = real64(stop_s)
         if np.any(source.time_s > stop_s):
-            raise ValueError("实验截止时刻不能早于出生")
+            raise ValueError("Cutoff before birth")
         return np.full_like(source.time_s, stop_s)
     duration_s = real64(duration_s)
     if duration_s <= 0:
-        raise ValueError("持续时间须为有限正值")
+        raise ValueError("Duration must be finite and positive")
     stop = source.time_s + duration_s
     if not np.isfinite(stop).all() or np.any(stop <= source.time_s):
-        raise ArithmeticError("实验时钟无法表示这段飞行时间")
+        raise ArithmeticError("Clock cannot represent flight duration")
     return stop
 
 
@@ -30,9 +30,9 @@ def stop_key(planes, stop_on):
     plane, direction, *count = stop_on
     direction = integer(direction)
     if direction not in (-1, 1):
-        raise ValueError("停止面方向须取 -1 或 +1")
+        raise ValueError("Stop plane direction must be -1 or +1")
     if len(count) > 1 or (count and integer(count[0]) <= 0):
-        raise ValueError("停止穿面序号须为正整数")
+        raise ValueError("Stop crossing must be positive integer")
     return resolve_plane_index(planes, plane), direction, count[0] if count else 1
 
 
@@ -57,7 +57,7 @@ class Crossings:
                 continue
             time_s = start_s + dt
             if time_s <= start_s:
-                raise ArithmeticError("实验时钟分辨率不足以区分穿面")
+                raise ArithmeticError("Clock cannot resolve crossings")
             key = index, sign
             n = self.counts[key] = self.counts.get(key, 0) + 1
             self.rows.append((pid, time_s, point, velocity, index, sign, n))

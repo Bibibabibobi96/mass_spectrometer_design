@@ -29,7 +29,7 @@ def _advance(start, acceleration, edge, deadline, planes):
                          events=turn if can_turn else None, dense_output=True,
                          rtol=2e-12, atol=(1e-14,)*3+(1e-9,)*3)
     if not solution.success:
-        raise ArithmeticError(f"轴向数值追踪失败 {solution.message}")
+        raise ArithmeticError(f"Axial integration failed {solution.message}")
     dt = solution.t[-1]
     y = solution.y[:, -1]
     eps = 16 * np.finfo(float).eps

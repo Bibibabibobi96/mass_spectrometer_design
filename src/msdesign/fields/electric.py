@@ -20,7 +20,7 @@ class UniformField:
 
     def __post_init__(self):
         if type(self.value) is not FieldSample or self.value.status is not FieldStatus.VALID:
-            raise ValueError("匀强场须显式给出已知分量")
+            raise ValueError("Specify known uniform field components")
 
     def sample(self, position_m, time_s):
         vector(position_m, 3)
@@ -31,7 +31,7 @@ class UniformField:
 def _edges(values):
     edges = array64(values)
     if edges.ndim != 1 or len(edges) < 2 or np.any(np.diff(edges) <= 0):
-        raise ValueError("轴向场需要至少两个严格递增的有限边界")
+        raise ValueError("Axial field needs two increasing finite boundaries")
     return immutable(edges)
 
 
@@ -63,7 +63,7 @@ class AxialField:
         edges = _edges(self.edges_m)
         ez = array64(self.ez_v_m)
         if ez.shape != (len(edges)-1,):
-            raise ValueError("轴向场需要每段一个有限场值")
+            raise ValueError("Specify one finite field per segment")
         object.__setattr__(self, "edges_m", edges)
         object.__setattr__(self, "ez_v_m", immutable(ez))
 
@@ -95,7 +95,7 @@ class AxialVoltages:
         edges = _edges(self.edges_m)
         drives = tuple(self.drives)
         if len(drives) != len(edges) or any(type(d) not in (StaticDrive, PulseDrive) for d in drives):
-            raise ValueError("每个轴向边界都须指定一个静态或矩形脉冲驱动")
+            raise ValueError("Specify static or rectangular drive at every axial boundary")
         object.__setattr__(self, "edges_m", edges)
         object.__setattr__(self, "drives", drives)
 

@@ -1,4 +1,4 @@
-"""比较 COMSOL Java 原始提取与 2026-11-20 MATLAB 留存的独立证据。"""
+"""Compare COMSOL Java samples with independent MATLAB data saved on 2026-11-20."""
 import argparse
 import csv
 import json
@@ -9,7 +9,7 @@ from msdesign.adapters.comsol.particle_tracing import extract_particles, read_pa
 
 
 def extract_candidate(run, bin_dir, version, input_model, *, space_bytes=None):
-    """仅供已确认分块布局的 candidate_n100 只读副本。"""
+    """Read-only candidate_n100 copy with verified block layout only."""
     # The retained candidate_n100 extraction wrote 2,534,168,224 bytes.
     scope = run.scope("read", compile_first=True)
     return extract_particles(scope, bin_dir, version, input_model, solution="sol2", dataset="pdset1",
@@ -21,17 +21,17 @@ def audit(particle_rows: Path, legacy: Path) -> dict:
     release_path = legacy / "comsol/ContractCandidate_release_from_data_file.txt"
     births = [tuple(map(float, s.split())) for s in release_path.read_text().splitlines() if s.strip()]
     if not births or any(len(row) != 6 or not all(map(math.isfinite, row)) for row in births):
-        raise ValueError("旧释放证据须包含有限的六维初态。")
+        raise ValueError("Historical release requires finite 6D states")
     contexts = tuple(legacy.glob("comsol/*.mph.postprocess.json"))
     if len(contexts) != 1:
-        raise ValueError("旧证据须有唯一的后处理摘要。")
+        raise ValueError("Expected one historical postprocessing summary")
     context_path, = contexts
     context = json.loads(context_path.read_text())
     times = context["solution_times_s"]
     plane = float(context["detector_z_mm"]) * 1e-3
     if (len(times) < 2 or not all(map(math.isfinite, (*times, plane)))
             or any(a >= b for a, b in zip(times, times[1:]))):
-        raise ValueError("旧储存时刻或探测器位置无效。")
+        raise ValueError("Invalid historical time or detector position")
     legacy_csv = legacy / "results/comsol_detector_events_ContractCandidate.csv"
     with legacy_csv.open(newline="") as file:
         reader = csv.DictReader(file)
@@ -39,27 +39,27 @@ def audit(particle_rows: Path, legacy: Path) -> dict:
         if not reader.fieldnames or not columns.issubset(reader.fieldnames) or (
             len(reader.fieldnames) != len(set(reader.fieldnames))
         ):
-            raise ValueError("旧事件列无效。")
+            raise ValueError("Invalid historical event columns")
         events = {}
         for row in reader:
             if None in row or any(value is None for value in row.values()):
-                raise ValueError("旧事件样本列数错误。")
+                raise ValueError("Wrong historical event sample width")
             particle = int(row["Ion"])
             if particle in events:
-                raise ValueError("旧事件粒子 ID 重复。")
+                raise ValueError("Duplicate historical event particle ID")
             for name in ("TofUs", "XMm", "YMm"):
                 row[name] = float(row[name])
                 if not math.isfinite(row[name]):
-                    raise ValueError("旧事件含非有限值。")
+                    raise ValueError("Nonfinite historical event")
             events[particle] = row
 
     if len(events) != len(births) or len(births) != context["particle_count"]:
-        raise ValueError("旧证据的释放和事件母群不一致。")
+        raise ValueError("Historical release and event populations differ")
     expected = set(range(1, len(births) + 1))
     if events.keys() != expected or any(
         row["Event"] != "frozen_on_detector" or row["Hit"] != "1" for row in events.values()
     ):
-        raise ValueError("旧证据不是所选 100 粒子同一冻结探测器结果。")
+        raise ValueError("Expected the selected 100-particle frozen detector results")
 
     position_error = velocity_error = time_error = terminal_xy_error = 0.0
     count = 0
@@ -71,30 +71,30 @@ def audit(particle_rows: Path, legacy: Path) -> dict:
         i = state.solution_index
         p = state.particle_id
         if p != state.slot + 1:
-            raise ValueError("原生样本不符合该固定释放序号布局。")
+            raise ValueError("Native samples violate release numbering")
         if not all(map(math.isfinite, (*state.position_m, *state.velocity_m_s))):
-            raise ValueError(f"非有限粒子状态 {i}, {p}")
+            raise ValueError(f"Nonfinite particle state {i}, {p}")
         if state.slot == 0:
             seen.clear()
         if p not in expected or p in seen:
-            raise ValueError(f"原生时刻 {i} 粒子 ID 母群不一致。")
+            raise ValueError(f"Population mismatch at native time {i}")
         seen.add(p)
         if state.slot == len(births) - 1 and seen != expected:
-            raise ValueError(f"原生时刻 {i} 缺少母粒子。")
+            raise ValueError(f"Missing parent at native time {i}")
         if i > len(times):
-            raise ValueError("Java 抽样的时刻数超出旧记录。")
+            raise ValueError("Java sample exceeds recorded time count")
         time_error = max(time_error, abs(state.time_s - times[i - 1]))
         if i == 1:
             birth = births[p - 1]
             differences = [abs(a - b * 1e-3) for a, b in zip(state.position_m, birth[:3])]
             if not all(map(math.isfinite, differences)):
-                raise ValueError("释放位置无法对应。")
+                raise ValueError("Release position mismatch")
             position_error = max(position_error, *differences)
             differences = [abs(a - b) for a, b in zip(state.velocity_m_s, birth[3:])]
             if not all(map(math.isfinite, differences)):
-                raise ValueError("释放速度无法对应。")
+                raise ValueError("Release velocity mismatch")
             velocity_error = max(velocity_error, *differences)
-        # 独立重建旧例的入射段。首个进入 0.5 mm 窗口的下降段外推至检测面。
+        # Extrapolate the first descending segment entering the 0.5 mm window to the detector.
         if i > 1 and p not in arrivals:
             old = previous[p]
             z0, z1 = old.position_m[2], state.position_m[2]
@@ -106,10 +106,10 @@ def audit(particle_rows: Path, legacy: Path) -> dict:
             x, y, z = state.position_m
             if not all(math.isclose(a, b, rel_tol=0, abs_tol=1e-13)
                        for a, b in zip(previous[p].position_m, state.position_m)):
-                raise ValueError(f"粒子 {p} 的末端储存点未形成位置平台。")
+                raise ValueError(f"No final position plateau for particle {p}")
             if abs(z - plane) > 1e-6:
-                raise ValueError(f"粒子 {p} 未在旧检测器平面 1 µm 冻结邻域内。")
-            # 旧 XY 是向探测面外推的事件位置。这里只核与冻结位置的空间一致性。
+                raise ValueError(f"Particle {p} outside 1 µm detector freeze tolerance")
+            # Historical XY was extrapolated. Check only spatial agreement with the frozen position.
             terminal_xy_error = max(
                 terminal_xy_error, abs(x - float(events[p]["XMm"]) * 1e-3),
                 abs(y - float(events[p]["YMm"]) * 1e-3),
@@ -117,10 +117,10 @@ def audit(particle_rows: Path, legacy: Path) -> dict:
         previous[p] = state
 
     if count != len(times) * len(births):
-        raise ValueError("旧时刻数或粒子结果覆盖不全。")
+        raise ValueError("Incomplete historical times or particles")
     if arrivals.keys() != expected:
-        raise ValueError("缺少入射段")
-    # 旧 CSV 以微秒、毫米保留有效数字，容差远小于原生采样间隔及冻结容差。
+        raise ValueError("Missing incident segment")
+    # Historical CSV precision in µs and mm allows tolerances well below sample and freeze limits.
     checks = {
         "extrapolated_tof_error_s": (max(abs(t - float(events[p]["TofUs"])*1e-6)
                                         for p, (t, _, _) in arrivals.items()), 1e-14),
@@ -133,7 +133,7 @@ def audit(particle_rows: Path, legacy: Path) -> dict:
         "terminal_xy_error_m": (terminal_xy_error, 1e-6),
     }
     if any(not math.isfinite(error) or error > tolerance for error, tolerance in checks.values()):
-        raise ValueError(f"旧输出对照超差：{checks}")
+        raise ValueError(f"Historical comparison exceeds tolerance {checks}")
     return {
         "particles": len(births),
         "storage_times": len(times),

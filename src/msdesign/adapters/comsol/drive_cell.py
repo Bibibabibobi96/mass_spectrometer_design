@@ -15,7 +15,7 @@ def _solve_inputs(groups, drives, source, width_m, gap_m, times_s, max_step_s, m
     nodes = {k: f"plate{i}" for i, k in enumerate(groups)}
     width, gap = map(real64, (width_m, gap_m))
     if len(groups) < 2 or len(groups) != len(nodes) or min(width, gap) <= 0 or len(source.time_s) != 1:
-        raise ValueError("参考间隙需要有序电极、正尺寸和单个参考离子")
+        raise ValueError("Reference gap needs ordered electrodes, positive dimensions and one ion")
     return dict(width=width, gap=gap, **_drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field))
 
 
@@ -23,7 +23,7 @@ def _result(work, settings):
     data = json.loads((work/"drive.json").read_text(encoding="ascii"))
     t, field, track = _read_arrays(data, settings, 2*int(settings["count"])-1)
     if track.shape != (6, len(t)) or not np.array_equal(track[:, 0], np.fromstring(settings["birth"], sep=",")):
-        raise ValueError("参考粒子与初态不对应")
+        raise ValueError("Reference particle initial state mismatch")
     return immutable(t), immutable(field), immutable(track)
 
 
@@ -32,7 +32,7 @@ def cell_result(work, source):
     work = Path(work)
     cfg = _settings(work, "drive-solve", "drive-read")
     if len(source.time_s) != 1 or cfg["birth_digest"] != source.birth_digest:
-        raise ValueError("参考间隙与指定出生不符")
+        raise ValueError("Reference gap birth mismatch")
     return _result(work, cfg)
 
 

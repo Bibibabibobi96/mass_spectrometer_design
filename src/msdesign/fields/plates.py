@@ -18,17 +18,17 @@ class Plate:
         for name in ("gap_m", "width_m", "left_v", "right_v"):
             object.__setattr__(self, name, real64(getattr(self, name)))
         if min(self.gap_m, self.width_m) <= 0:
-            raise ValueError("平行板尺寸须为正")
+            raise ValueError("Plate dimensions must be positive")
 
     def reference(self, points_m, *, axis):
         """Left is at coordinate zero, right at gap. Return potential and uniform E."""
         points, axis = array64(points_m), integer(axis)
         if axis not in range(3) or points.shape[-1:] != (3,):
-            raise ValueError("平板须明确给出法向轴与三维坐标")
+            raise ValueError("Specify plate normal axis and 3D coordinates")
         extent = np.full(3, self.width_m)
         extent[axis] = self.gap_m
         if np.any((points < 0) | (points > extent)):
-            raise ValueError("采样点在平板有效域之外")
+            raise ValueError("Sample outside plate domain")
         electric = np.zeros(3)
         electric[axis] = real64((self.left_v-self.right_v)/self.gap_m)
         return self.left_v - points[..., axis]*electric[axis], electric

@@ -24,12 +24,12 @@ def write_births(path, source, *, frame, basis):
     import pyarrow as pa
 
     if any(type(x) is not str or not x.strip() for x in (frame, basis)):
-        raise ValueError("须指定出生坐标系和生成或导入依据")
+        raise ValueError("Specify birth frame and generation or import basis")
     mapping = source if isinstance(source, Resampling) else None
     if mapping is not None:
         source = mapping.sample
     elif source.state_kind == "resample":
-        raise ValueError("重抽样须保存原始行对应")
+        raise ValueError("Resampling requires original row mapping")
     cols = birth_columns(pa, source)
     if mapping is not None:
         cols["original_id"] = mapping.original_ids
@@ -46,10 +46,10 @@ def read_births(path, *, original=None):
     source = ParticleRelease(Species(**m["species"]), **m["release"], **cols)
     if (m["units"] != units(source.description) or m["digest"] != source.birth_digest
             or not m["frame"].strip() or not m["basis"].strip()):
-        raise ValueError("出生记录与说明不对应")
+        raise ValueError("Birth record and description differ")
     if m["original"] is not None or parents is not None or source.state_kind == "resample":
         if original is None or original.birth_digest != m["original"] or parents is None:
-            raise ValueError("缺少重抽样对应的原母群")
+            raise ValueError("Missing original resampling population")
         source = Resampling(original, source, parents)
     return source, m["frame"], m["basis"]
 
@@ -74,7 +74,7 @@ def read_production(path, releases):
     releases = tuple(releases)
     table, m = read_particle_table(path, "production")
     if m["bindings"] != _bindings(releases) or m["units"] != {"time_s": "s", "position_m": "m"}:
-        raise ValueError("产生记录与出生版本或单位不符")
+        raise ValueError("Production version or units differ from birth")
 
     def key(k):
         return k["scope"], k["number"]

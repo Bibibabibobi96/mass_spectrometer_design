@@ -20,16 +20,16 @@ def central_slopes(*, steps, minus, plus, half_minus, half_plus):
     """
     h = array64(steps)
     if h.ndim != 1 or not h.size or np.any(h/2 <= 0):
-        raise ValueError("每个扰动轴须有可分辨的正步长")
+        raise ValueError("Each perturbation needs a resolvable positive step")
 
     def slope(a, b, scale):
         a, b = array64(a), array64(b)
         if a.ndim != 2 or a.shape != b.shape or a.shape[1] != len(h):
-            raise ValueError("差分矩阵须按输出行、输入列对应")
+            raise ValueError("Difference matrix requires output rows and input columns")
         with np.errstate(over="raise", divide="raise", invalid="raise"):
             return immutable((b-a)*scale/h)
 
     coarse, fine = slope(minus, plus, .5), slope(half_minus, half_plus, 1.)
     if coarse.shape != fine.shape:
-        raise ValueError("两档差分输出必须对应")
+        raise ValueError("Both difference levels require matching outputs")
     return Slopes(coarse, fine)

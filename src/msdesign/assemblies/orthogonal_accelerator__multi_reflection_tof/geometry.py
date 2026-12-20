@@ -18,24 +18,24 @@ def oa_placement(record):
     pose = record["oa_pose"]
     if (pose["from_frame_id"] != "orthogonal_accelerator_exit_origin_v1"
             or pose["to_frame_id"] != _MR_FRAME):
-        raise ValueError("OA 安装位姿与装配坐标系不符")
+        raise ValueError("OA placement frame mismatch")
     return Placement(pose["rotation"], _metres(pose["translation_mm"]))
 
 
 def detector_geometry(record):
     face = record["incident_plane"]
     if face["frame_id"] != _MR_FRAME or face["instance_id"] != "mr_entry":
-        raise ValueError("探测面与 MR 实例或坐标系不符")
+        raise ValueError("Detector MR instance or frame mismatch")
     rectangle = face["rectangle"]
     u, v = rectangle["axes"]
     widths = vector(rectangle["half_widths_mm"], 2)
     plane = ObservationPlane(face["surface_id"], _metres(face["center_mm"]), face["instance_id"],
                              normal=face["normal"], width_axis=u, half_widths_m=np.multiply(widths, .001))
     if not np.allclose(np.cross(plane.normal, plane.width_axis), vector(v, 3), rtol=0., atol=1e-12):
-        raise ValueError("历史探测面第二轴与法向和第一轴不符")
+        raise ValueError("Historical detector second axis inconsistent with normal and first axis")
     offset = real64(face["offset_mm"]) * .001
     if offset <= 0:
-        raise ValueError("历史探测面偏移须为正")
+        raise ValueError("Historical detector offset must be positive")
     return plane, offset
 
 
@@ -43,7 +43,7 @@ def observation_planes(protocol, scale):
     planes = {}
     for name, row in protocol["plane_observation_authority"].items():
         if row["frame_id"] != _MR_FRAME:
-            raise ValueError("MR 观测面不属于该装配坐标系")
+            raise ValueError("MR observation plane outside assembly frame")
         radius = real64(row["radius_mm"]) * .001 if "radius_mm" in row else None
         plane = ObservationPlane(name, _metres(row["center_mm"]), "mr_entry",
                                  normal=row["normal"], radius_m=radius)
@@ -61,12 +61,12 @@ def prism_geometry(protocol, scale, *, reference_id):
             or arm["arm_observation_id"] != "p2_low_field_reference"
             or route != [("first_prism_exit", "inward"), ("negative_mirror_entrance", "inward"),
                          ("negative_mirror_entrance", "outward"), ("second_prism_entry", "outward")]):
-        raise ValueError("棱镜路径、坐标系或参考粒子与装配不符")
+        raise ValueError("Prism path, frame or reference particle mismatch")
 
     def interval(mm):
         lo, hi = vector(mm, 2)
         if lo >= hi:
-            raise ValueError("棱镜孔径和转折区间须递增")
+            raise ValueError("Prism aperture and turning intervals must increase")
         return lo*factor, hi*factor
 
     factor = .001*scale_factor(scale)

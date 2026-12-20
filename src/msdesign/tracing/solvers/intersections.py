@@ -64,7 +64,7 @@ def intersections(surfaces, dense, lo, hi):
             dt = hi if a == b else brentq(lambda t: face.signed_distance_m(dense(t)[:3]),
                                          time(a), time(b), xtol=np.nextafter(0., 1.))
             if dt <= lo:
-                raise ArithmeticError("无法区分相邻交点，请细化积分步")
+                raise ArithmeticError("Cannot resolve adjacent intersections, refine integration step")
             y = dense(dt)
             if isinstance(face, RoundSide) and not face.in_aperture(y[:3]):
                 continue
@@ -99,21 +99,21 @@ def ballistic_entries(source, geometry, duration_s):
     """First material entry on each unforced ray. Times are elapsed since release."""
     duration = real64(duration_s)
     if duration <= 0:
-        raise ValueError("须指定正的飞行时间")
+        raise ValueError("Positive flight time required")
     solids = [(name, e.body, tuple(supporting_faces(e.body))) for name, e in members(geometry)]
     result = []
     for p, v in zip(source.position_m, source.velocity_m_s, strict=True):
         hits = []
         for name, body, faces in solids:
             if occupies(body, p, v):
-                raise ValueError("粒子出生于材料中或从表面向内")
+                raise ValueError("Birth inside material or directed inward from surface")
             hit = _first_entry(body, faces, p, v*duration)
             if hit:
                 u, _, point = hit
                 hits.append((u*duration, (name, body.name), point))
         hits.sort()
         if len(hits) > 1 and hits[1][0]-hits[0][0] <= 64*_EPS*duration:
-            raise ValueError("首次进入多个实体，无法唯一归属")
+            raise ValueError("Ambiguous simultaneous first entry into multiple solids")
         result.append(hits[0] if hits else None)
     return tuple(result)
 
@@ -121,10 +121,10 @@ def ballistic_entries(source, geometry, duration_s):
 def first_chord_entry(track, body, *, max_gap_s):
     """First chord crossing, never a proof of contact or clearance of a curved path."""
     if not track.end.complete:
-        raise ValueError("估计首次穿入须提供完整记录")
+        raise ValueError("First entry estimate requires complete record")
     points, t = track.position_m, track.time_s
     if np.any(gap_exceeded(t[:-1], t[1:], max_gap_s)):
-        raise ValueError("存在超出允许间隔的缺测，不能跨越缺口估计首次穿入")
+        raise ValueError("Missing interval exceeds allowed gap for first entry estimate")
     faces = tuple(supporting_faces(body))
     low, high = body.bounds_m
     possible = (np.maximum(points[:-1], points[1:]) >= low) & (np.minimum(points[:-1], points[1:]) <= high)

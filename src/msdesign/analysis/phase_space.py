@@ -52,10 +52,10 @@ def transverse(local_position_m, local_velocity_m_s, *, weights, direction, min_
     p, v = array64(local_position_m), array64(local_velocity_m_s)
     sign, limit = integer(direction), real64(min_axial_speed_m_s)
     if p.ndim != 2 or p.shape != v.shape or p.shape[1] != 3 or sign not in (-1, 1) or limit < 0:
-        raise ValueError("须给对应的局部三维状态、传播方向和非负轴向速率下限")
+        raise ValueError("Specify aligned local 3D states, direction and nonnegative axial speed threshold")
     axial = sign*v[:, 2]
     if np.any(axial <= limit):
-        raise ValueError("反向、转折或接近横掠的样本须单独评价")
+        raise ValueError("Evaluate reverse, turning or grazing samples separately")
     x = np.empty((len(p), 4))
     x[:, ::2] = p[:, :2]
     x[:, 1::2] = v[:, :2]/axial[:, None]
@@ -72,7 +72,7 @@ def circular_mean(phase_rad, *, weights):
     """The first circular moment. A vanishing resultant has no defined mean angle."""
     phase = array64(phase_rad)
     if phase.ndim != 1:
-        raise ValueError("相位须为一维列")
+        raise ValueError("Phase must be one-dimensional")
     c, s = moments(np.column_stack((np.cos(phase), np.sin(phase))), weights=weights).mean
     length = min(1., hypot(c, s))
     return CircularMean(None if length <= 16*np.finfo(float).eps else atan2(s, c), length)

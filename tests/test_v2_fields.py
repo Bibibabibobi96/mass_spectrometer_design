@@ -31,9 +31,9 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
     values[..., 1] = -1.-1000*xyz[..., 0]
     points = xyz.reshape(-1, 3)
     magnet = GridDomain.from_samples("measured", axes, points, magnetic_t=values.reshape(-1, 3), placement=pose)
-    with pytest.raises(ValueError, match="顺序"):
+    with pytest.raises(ValueError, match="(?i)order"):
         GridDomain.from_samples("scrambled", axes, points[::-1], electric_v_m=points)
-    with pytest.raises(ValueError, match="完整"):
+    with pytest.raises(ValueError, match="(?i)complete"):
         GridDomain.from_samples("missing", axes, points[:-1], electric_v_m=points[:-1])
     p = pose.position((.0005,0,.005))
     sample = magnet.sample(p, 0)
@@ -55,9 +55,9 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
         assert local.problem == domain.problem
         assert local.placement == pose and local.sample(p, 0).status == domain.sample(p, 0).status
         np.testing.assert_equal(getattr(local, quantity), getattr(domain, quantity)[:2])
-        with pytest.raises(ValueError, match="域内"):
+        with pytest.raises(ValueError, match="(?i)in-domain"):
             read_grid(path, quantity=quantity, region=np.s_[:4, :, :], **binding)
-        with pytest.raises(ValueError, match="来源"):
+        with pytest.raises(ValueError, match="(?i)source"):
             read_grid(path, quantity=quantity, frame="assembly", basis="other")
 
 
@@ -117,7 +117,7 @@ def test_installed_boundaries_and_stencils_survive_round_trip():
         assert coverage.source_at(p) == key
         assert (installed.sample(p, 0.).status is FieldStatus.VALID) == (key is not None)
     unresolved = GridDomain("tiny", ([0., 1e-18], *axes[1:]), grid[:2], placement=translated)
-    with pytest.raises(ValueError, match="唯一识别"):
+    with pytest.raises(ValueError, match="(?i)distinguish"):
         unresolved.sample(translated.translation_m, 0.)
 
 
@@ -130,7 +130,7 @@ def test_vacuum_uses_only_dirichlet_faces():
     v[1:-1, 1:-1, 1:-1] = np.nan
     np.testing.assert_allclose(harmonic_interior(v), expected, atol=1e-12)
     v[0, 1, 1] = np.nan
-    with pytest.raises(ValueError, match="缺测"):
+    with pytest.raises(ValueError, match="(?i)missing"):
         harmonic_interior(v)
 
 
@@ -154,19 +154,19 @@ def test_static_response_fixed_once_and_domains():
     parent = FieldWindow("plates:1", "gap", domain, domain, domain, (.001,)*3)
     inner = FieldWindow("plates:1", "guard", solved, solved, active, (.0006, .001, .001))
     coverage = Coverage(domain, (parent, inner))
-    with pytest.raises(ValueError, match="共同问题"):
+    with pytest.raises(ValueError, match="(?i)joint problem"):
         ResponseBasis((guard, gap))
     basis = ResponseBasis((gap, guard), coverage=coverage)
     for wrong in (None, "separate-plate:1"):
-        with pytest.raises(ValueError, match="场图自身"):
+        with pytest.raises(ValueError, match="(?i)revision"):
             ResponseBasis((gap, replace(guard, problem=wrong)), coverage=coverage)
     assert coverage.source_at((.0005,)*3) == "guard"
     assert coverage == Coverage(domain, (inner, parent))
-    with pytest.raises(ValueError, match="拼接"):
+    with pytest.raises(ValueError, match="(?i)stitched"):
         Coverage(domain, (parent, replace(inner, problem="different")))
-    with pytest.raises(ValueError, match="重叠"):
+    with pytest.raises(ValueError, match="(?i)overlap"):
         Coverage(domain, (parent, replace(inner, reliable=active)))
-    with pytest.raises(ValueError, match="空洞"):
+    with pytest.raises(ValueError, match="(?i)hole"):
         Coverage(domain, (inner,))
     point = [.00075, .0005, .0005]
     settings = {right: 5., left: 12.}
@@ -219,9 +219,9 @@ def test_installed_quadrupoles_keep_independent_modes_and_rotate_their_fields():
     linked = DriveTable.assemble(a, b, shared={kb: ka}).updated({ka: StaticDrive(3.)})
     assert separate.voltages_v(0.)[("A", "x")] == rf.voltage_v(0.)
     assert linked.voltages_v(0.) == {(name, g): v for name in "AB" for g, v in (("x", 3.), ("y", -3.))}
-    with pytest.raises(ValueError, match="共用电源"):
+    with pytest.raises(ValueError, match="(?i)shared supply"):
         DriveTable.assemble(a, b.updated({kb: StaticDrive(3.)}), shared={kb: ka})
-    with pytest.raises(ValueError, match="重复"):
+    with pytest.raises(ValueError, match="(?i)duplicate"):
         DriveTable.assemble(a, a)
     design = IdealQuadrupole(.002, 0., .01)
     pose = Placement([[0, 0, 1], [1, 0, 0], [0, 1, 0]], [.05, .02, 0.])
@@ -294,7 +294,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     assert groups == {("rf", "x"): 1, ("rf", "y"): 2}
     assert gem.count("e(1)") == gem.count("e(2)") == 2
     assert "cylinder3d(23.592,15,1,23.592,15,9,4.592)" in gem
-    with pytest.raises(ValueError, match="计算区域"):
+    with pytest.raises(ValueError, match="(?i)domain"):
         native_gem(rods.electrode_geometry, surface="none", pitch_m=.00025, extent_m=(.02, .02, .011))
     assert "box3d(0,0,10,4,4,11)" in plate_gem(pitch_m=.00025, width_m=.004, gap_m=.01, backing_m=.001)[0]
 
@@ -321,11 +321,11 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     seed = tmp_path / "seed.iob"
     seed.write_bytes(b"seed")
     drives = (RFDrive(70., 1.1e6, waveform=w) for w in ("sine", "cosine", "sine"))
-    with pytest.raises(ValueError, match="连续射频"):
+    with pytest.raises(ValueError, match="(?i)continuous"):
         rf.run_case(None, None, executable=None, drives=[RFDrive(7, 1), RFDrive(7, 1, stop_s=1)])
     with pytest.raises(ValueError):
         dc.run_case(None, None, executable=None, voltages_v=[True])
-    with pytest.raises(ValueError, match="唯一"):
+    with pytest.raises(ValueError, match="(?i)unique"):
         dc.run_case(None, None, executable=None, planes=(dc.PLANES[0],)*2)
     with pytest.raises(ValueError):
         dc.run_case(None, None, executable=None, max_step_s=True)
@@ -388,7 +388,7 @@ def test_rf_probe_translation_checks_coordinates_units_and_interpolation(tmp_pat
     sample = field.sample([.0005, .00025, .001], .25e-6)
     assert sample.electric_v_m == pytest.approx((35000., -17500., 0.))
     path.write_text(json.dumps({"xyz_m_V_Exyz_V_m": raw[::-1]}))
-    with pytest.raises(ValueError, match="坐标顺序"):
+    with pytest.raises(ValueError, match="(?i)reordered"):
         read_field_samples(tmp_path, points)
     raw[0][4] = np.inf
     path.write_text(json.dumps({"xyz_m_V_Exyz_V_m": raw}))
@@ -507,7 +507,7 @@ def test_simultaneous_observation_and_wall_replaces_later_motion():
         assert end.loss is Loss.ABSORBED and end.boundary.target == wall.key
         assert end.boundary.time_s == end.stop_s == obs.time_s[-1]
     for pair in ((contact, bounce), (bounce, contact)):
-        with pytest.raises(ValueError, match="冲突"):
+        with pytest.raises(ValueError, match="(?i)conflict"):
             tracing.trace_field(_beam(), _uniform(), duration_s=4e-6, boundaries=pair, **opts)
     jump = PotentialStep(probe, .1)
     result = tracing.trace_field(_beam(), _uniform(), duration_s=4e-6, boundaries=(bounce, jump),
@@ -517,7 +517,7 @@ def test_simultaneous_observation_and_wall_replaces_later_motion():
     assert obs.ends[0].boundary.reflected and obs.ends[0].last.velocity_m_s[2] == pytest.approx(-1000.)
     speed = sqrt(1e6 - .2*_beam().species.charge_to_mass_c_kg)
     assert track.velocity_m_s[:, 2] == pytest.approx([1000., 1000., speed, speed, -speed, -speed, -1000., -1000.])
-    with pytest.raises(ValueError, match="动能不足"):
+    with pytest.raises(ValueError, match="(?i)insufficient normal energy"):
         tracing.trace_field(_beam(), _uniform(), duration_s=4e-6,
                             boundaries=(PotentialStep(probe, 2.),), **opts)
 
@@ -621,9 +621,9 @@ def test_finite_bore_entry_inner_wall_and_exterior_in_one_step():
     assert front.scaled(2.).inner_radius_m == .004
     assert inner.signed_distance_m([0, 0, 0]) == .002
     np.testing.assert_array_equal(normal_at(inner, [.002, 0, 0]), [-1., 0., 0.])
-    with pytest.raises(ValueError, match="内半径"):
+    with pytest.raises(ValueError, match="(?i)inner radius"):
         replace(front, inner_radius_m=.008)
-    with pytest.raises(ValueError, match="理想栅"):
+    with pytest.raises(ValueError, match="(?i)ideal grid"):
         IdealGrid(front, "x")
     walls = tuple(Wall(f, BoundaryKind.ELECTRODE, "stop") for f in tube.faces)
     for x, vx, face, us in ((.002023, 0, front, 1.), (.0005, 1000, inner, 1.5),
@@ -655,7 +655,7 @@ def test_installed_material_first_hit_with_two_crossings_and_hole():
     assert hit.normal == pytest.approx((-sqrt(7)/4, .75, 0))
     assert clearance_m(rod, hit.incident.position_m) == pytest.approx(0, abs=1e-17)
     assert not fly(rod, [0, .0005, -.0015], [3000, 0, 0]).contacts  # tangent
-    with pytest.raises(ValueError, match="起点"):
+    with pytest.raises(ValueError, match="(?i)start"):
         fly(rod, [.0015, 0, -.0015], [3000, 0, 0])
     assert not fly(rod, [.001, 0, -.0015], [-3000, 0, 0]).contacts
 
@@ -690,7 +690,7 @@ def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
     frame = Snapshots.from_motion(free, [1e-6], max_gap_s=2e-6)
     assert frame.position_m[0, 0, 2] == pytest.approx(.002)
     assert len(track.segments(1e-6)) == 2
-    with pytest.raises(ValueError, match="缺测"):
+    with pytest.raises(ValueError, match="(?i)missing"):
         first_chord_entry(track, body, max_gap_s=1e-6)
     entry = first_chord_entry(track, body, max_gap_s=2e-6)
     assert entry.bracket_s == (0., 2e-6) and entry.time_s == pytest.approx(1e-6, abs=1e-19)
@@ -708,10 +708,10 @@ def test_standing_on_an_interface_and_unresolved_events():
     exact = tracing.trace_axial(src, f, duration_s=1e-6).observation.ends[0].last
     y = tracing.trace_field(src, f, **opts).observation.ends[0].last
     assert y.velocity_m_s == pytest.approx(exact.velocity_m_s, abs=1e-9)
-    with pytest.raises(ValueError, match="方向不一致"):
+    with pytest.raises(ValueError, match="(?i)opposing"):
         tracing.trace_field(src, replace(f, ez_v_m=[100., -50.]), **opts)
     faces = (ObservationPlane.axial("a", .0015), ObservationPlane.axial("b", .00150001))
-    with pytest.raises(ArithmeticError, match="先后"):
+    with pytest.raises(ArithmeticError, match="(?i)order"):
         tracing.trace_field(_beam(), _uniform(), planes=faces, event_resolution_s=2e-11, **opts)
 
 
@@ -745,7 +745,7 @@ def test_missed_observation_aperture_is_not_a_physical_loss():
     assert obs.ends[0].reason is StopReason.DOMAIN_EXIT and obs.ends[0].loss is None
     assert obs.ends[0].stop_s == pytest.approx(9e-6)
     assert obs.ends[0].boundary.target == ("multipole", "z+")
-    with pytest.raises(ValueError, match="结局未知"):
+    with pytest.raises(ValueError, match="(?i)unknown"):
         final_transmission(source, obs)
 
 
@@ -769,7 +769,7 @@ def test_pulsed_sampled_motion_uses_absolute_edges_not_output_spacing():
     assert first.position_m[-1,2] == pytest.approx(6e-12*a, abs=1e-15)
     assert flight.observation.ends == tracing.trace_field(src, field, **options).observation.ends
     assert not flight.observation.planes
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         tracing.trace_field(src, field, sample_times_s={3: []}, **options)
     missing = replace(domain, fixed_v_m=zero+np.nan)
     with pytest.raises(ValueError, match="missing"):
@@ -785,7 +785,7 @@ def test_magnetic_rotation_crosses_oriented_plane_again_with_original_id():
     period = 2*pi/omega
     options = dict(max_step_s=period/24, planes=(plane,), stop_on=(plane, -1, 2), duration_s=2*period)
     magnet = UniformField(FieldSample(FieldStatus.VALID, magnetic_t=[0.,0.,1.]))
-    with pytest.raises(ValueError, match="电场"):
+    with pytest.raises(ValueError, match="(?i)electric field"):
         tracing.trace_field(src, magnet, **options)
     result = tracing.trace_field(src, magnetic_field=magnet, **options)
     both = tracing.trace_field(src, field, magnetic_field=field, **options)
@@ -822,8 +822,8 @@ def test_electric_drive_and_same_basis():
 
 @pytest.mark.parametrize("amplitude,phase", [(70., 0.), (70., pi / 2), (100., 0.)])
 def test_ideal_rf_with_independent_rk45(amplitude, phase):
-    # 短代表题沿用旧官方四极的半径、频率、物种和 2 eV 名义能量。
-    # 用解析势与独立 RK45 二阶方程对照，圆杆电极仅使用独立的几何输入。
+    # Short benchmark using the original example radius, frequency, species and nominal 2 eV energy.
+    # Compare analytical potential with independent second-order RK45 using separate rod geometry.
     radius, frequency, clock_zero = .004, 1.1e6, .07e-6
     geometry = IdealQuadrupole(radius, 0, .008)
     circular = CircularQuadrupole(radius, radius * 1.148, 0, .008)

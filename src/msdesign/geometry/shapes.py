@@ -24,28 +24,28 @@ class ObservationPlane:
 
     def __post_init__(self):
         if not all(isinstance(value, str) and value.strip() for value in self.key):
-            raise ValueError("观测面须有实例和名称")
+            raise ValueError("Plane requires instance and name")
         object.__setattr__(self, "center_m", vector(self.center_m, 3))
         object.__setattr__(self, "normal", unit_vector(self.normal))
         inner = real64(self.inner_radius_m)
         if inner < 0 or (inner and (self.radius_m is None or inner >= real64(self.radius_m))):
-            raise ValueError("环面的内半径须非负且小于外半径")
+            raise ValueError("Annular inner radius must be nonnegative and below outer radius")
         object.__setattr__(self, "inner_radius_m", inner)
         if self.radius_m is not None:
             object.__setattr__(self, "radius_m", real64(self.radius_m))
             if self.radius_m <= 0:
-                raise ValueError("有效半径须为有限正值")
+                raise ValueError("Effective radius must be finite and positive")
         if self.half_widths_m is not None:
             widths = vector(self.half_widths_m, 2)
             if self.radius_m is not None or min(widths) <= 0 or self.width_axis is None:
-                raise ValueError("矩形须指定两个正半宽和第一轴，不得同时指定半径")
+                raise ValueError("Rectangle requires positive half widths and first axis without radius")
             axis = unit_vector(self.width_axis)
             if abs(np.dot(axis, self.normal)) > 1e-12:
-                raise ValueError("矩形第一轴须与法向正交")
+                raise ValueError("First axis must be orthogonal to normal")
             object.__setattr__(self, "half_widths_m", widths)
             object.__setattr__(self, "width_axis", axis)
         elif self.width_axis is not None:
-            raise ValueError("仅矩形需要第一轴")
+            raise ValueError("Only rectangles accept first axis")
 
     @classmethod
     def axial(cls, name, z_m, instance="default", *, center_xy_m=(0., 0.), radius_m=None,
@@ -61,7 +61,7 @@ class ObservationPlane:
     @property
     def z_m(self):
         if self.normal != (0., 0., 1.):
-            raise ValueError("轴向计算仅支持法向为正 z 的观测面")
+            raise ValueError("Axial calculation requires positive z normal")
         return self.center_m[2]
 
     def placed(self, pose, *, instance):
@@ -117,14 +117,14 @@ class RoundSide:
     def __post_init__(self):
         object.__setattr__(self, "length_m", real64(self.length_m))
         if type(self.inward) is not bool:
-            raise ValueError("须指定侧面的法向")
+            raise ValueError("Specify side normal")
         if self.top_radius_m is not None:
             object.__setattr__(self, "top_radius_m", real64(self.top_radius_m))
             if self.top_radius_m <= 0:
-                raise ValueError("锥台顶端半径须为正")
+                raise ValueError("Top radius must be positive")
         if (type(self.base) is not ObservationPlane or self.base.radius_m is None
                 or self.base.inner_radius_m or self.length_m <= 0):
-            raise ValueError("旋转侧面需要圆形底面和正长度")
+            raise ValueError("Revolved side requires circular base and positive length")
 
     @property
     def key(self):
@@ -223,21 +223,21 @@ def check_connection(upstream, downstream, *, position_tolerance_m, angular_tole
     """Optionally require co-directed first edges and a specified footprint at both apertures."""
     tolerance, angular = real64(position_tolerance_m), real64(angular_tolerance_rad)
     if min(tolerance, angular) < 0:
-        raise ValueError("接口公差须非负")
+        raise ValueError("Interface tolerances must be nonnegative")
     displacement = np.subtract(downstream.center_m, upstream.center_m)
     residual = float(np.linalg.norm(displacement - vector(offset_m, 3)))
     a, b = upstream.normal, downstream.normal
     angle = atan2(np.linalg.norm(np.cross(a, b)), np.dot(a, b))
     if residual > tolerance or angle > angular:
-        raise ValueError("接口中心位移或有向法向不符")
+        raise ValueError("Interface displacement or directed normal mismatch")
     if align_width:
         u, v = upstream.width_axis, downstream.width_axis
         if u is None or v is None or atan2(np.linalg.norm(np.cross(u, v)), np.dot(u, v)) > angular:
-            raise ValueError("接口孔径第一轴不符")
+            raise ValueError("Aperture first axis mismatch")
     if clear_points_m is not None:
         points = xyz(clear_points_m)
         if (points.ndim != 2 or not len(points) or not upstream.in_aperture(points).all()
                 or not downstream.in_aperture(points + offset_m).all()):
-            raise ValueError("指定通光点未通过两端孔径")
+            raise ValueError("Specified rays miss interface apertures")
     return residual, angle
 

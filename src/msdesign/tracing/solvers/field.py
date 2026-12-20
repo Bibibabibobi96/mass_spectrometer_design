@@ -41,7 +41,7 @@ class FieldUnavailable(ValueError):
 
     def __init__(self, pid, last, status, component):
         self.particle_id, self.last, self.status, self.component = pid, last, status, component
-        super().__init__(f"粒子 {pid} 所需{component}不可用 {status}，最后可信状态 {last}")
+        super().__init__(f"Particle {pid} missing {component} with status {status}, last valid state {last}")
 
 
 class _TrialFailed(Exception):
@@ -54,7 +54,7 @@ def _branches(fields, y, t, qm):
 
     def choose(towards):
         interfaces, cuts, samples = [], [], []
-        for regions, component in zip(fields, ("电场", "磁场", "气体"), strict=True):
+        for regions, component in zip(fields, ("electric field", "magnetic field", "gas"), strict=True):
             if not regions:
                 samples.append(None)
                 continue
@@ -81,7 +81,7 @@ def _branches(fields, y, t, qm):
             except _TrialFailed:
                 continue
             if np.sign(qm*_force(*other[0][:2], p, v, t) @ n) != np.sign(a):
-                raise ValueError("场区交界处法向静止，两侧受力方向不一致")
+                raise ValueError("Zero normal velocity with opposing forces at interface")
         if a:
             return choose(n if a > 0 else -n)
     return initial
@@ -90,12 +90,12 @@ def _branches(fields, y, t, qm):
 def _force(electric, magnetic, p, v, t):
     e = electric(p, t) if electric is not None else None
     if e is not None and e.electric_v_m is None:
-        raise _TrialFailed(FieldStatus.MISSING if e.status is FieldStatus.VALID else e.status, "电场")
+        raise _TrialFailed(FieldStatus.MISSING if e.status is FieldStatus.VALID else e.status, "electric field")
     if magnetic is None:
         return e.electric_v_m if e is not None else np.zeros(3)
     b = e if magnetic is electric else magnetic(p, t)
     if b.magnetic_t is None:
-        raise _TrialFailed(FieldStatus.MISSING if b.status is FieldStatus.VALID else b.status, "磁场")
+        raise _TrialFailed(FieldStatus.MISSING if b.status is FieldStatus.VALID else b.status, "magnetic field")
     vxB = np.cross(v, b.magnetic_t)
     return vxB if e is None else e.electric_v_m + vxB
 
@@ -103,9 +103,9 @@ def _force(electric, magnetic, p, v, t):
 def _gas(sample, p, time_s):
     result = sample(p, time_s)
     if type(result) is not GasSample:
-        raise TypeError("气体查询需要 GasSample")
+        raise TypeError("Gas query requires GasSample")
     if result.status is not FieldStatus.VALID:
-        raise _TrialFailed(result.status, "气体")
+        raise _TrialFailed(result.status, "gas")
     return result
 
 
@@ -145,16 +145,16 @@ def _event(pid, events, start, hits, interfaces, boundaries, resolution, previou
             continue
         if due is not None and not pending and abs(dt-due) <= tolerance:
             if actions or limits or change:
-                raise ArithmeticError("碰撞与边界作用先后无法分辨")
+                raise ArithmeticError("Cannot resolve collision and boundary order")
             if dt > due:
                 break
         if previous is not None and start+dt-previous <= max(resolution, 4*abs(np.spacing(previous))):
-            raise ArithmeticError("相邻事件先后无法分辨，请细化精度")
+            raise ArithmeticError("Cannot resolve adjacent event order, refine accuracy")
         if pending:
             break
         previous = start+dt
         if len(actions) > 1 or len(limits) > 1:
-            raise ValueError("同刻边界作用冲突，须明确物理模型")
+            raise ValueError("Conflicting simultaneous boundary actions, specify physical model")
         stop = events.record(pid, start, candidates) is not None
         if actions or limits or change or stop:
             action = actions[0] if actions else None
@@ -194,7 +194,7 @@ def _steps(pid, derivative, start, end, state, surfaces, cuts, max_step, precisi
             error = solver.step()
             if solver.status == "failed":
                 last = State(start+lo, state[:3], state[3:6])
-                raise ArithmeticError(f"粒子 {pid} 数值追踪失败 {error}，最后可信状态 {last}")
+                raise ArithmeticError(f"Particle {pid} integration failed {error}, last valid state {last}")
             dense = solver.dense_output() if surfaces or sample else None
             path = dense if len(state) == 6 else lambda dt: dense(dt)[:6]
             hits = list(intersections(surfaces, path, lo, solver.t))
@@ -265,7 +265,7 @@ def _advance(pid, state, birth, limit, breaks, fields, qm, max_step, precision, 
                     clock.remaining -= curve(dt)[6] if hit else y[6]
                 t = end if dt == end-start else start+dt
                 if dt <= lo or (t <= start+lo and (t != end or hit)):
-                    raise ArithmeticError("实验时钟分辨率不足以区分积分步")
+                    raise ArithmeticError("Clock cannot resolve integration steps")
                 if times is not None:
                     a, b = np.searchsorted(times, (start+lo, t), side="right")
                     if b > a:
@@ -321,15 +321,15 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
     atol = (real64(position_atol_m),)*3 + (real64(velocity_atol_m_s),)*3
     if collisions is not None:
         if type(collisions) is not Collisions:
-            raise TypeError("碰撞须给出明确的 Collisions 条件")
+            raise TypeError("Specify explicit Collisions conditions")
         atol += (1e-12,)
     precision = rtol, atol, real64(event_resolution_s)
     if min(max_step, rtol, *atol) <= 0 or precision[2] < 0:
-        raise ValueError("积分步长和容差须为正，事件分辨时间须非负")
+        raise ValueError("Positive steps and tolerances and nonnegative event resolution required")
     if collisions is None and max_products is not None:
-        raise ValueError("产物上限仅用于有碰撞的追踪")
+        raise ValueError("Product limit requires collisions")
     if field is None and magnetic_field is None and collisions is None:
-        raise ValueError("须指定电场、磁场或气体碰撞")
+        raise ValueError("Specify electric field, magnetic field or gas collisions")
     electric = () if field is None else regions_of(field)
     magnetic = () if magnetic_field is None else (electric if field is magnetic_field else regions_of(magnetic_field))
     gas = None if collisions is None else collisions.gas
@@ -337,7 +337,7 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
     breaks = sorted({real64(t) for f in (field, magnetic_field, gas) if f is not None for t in f.breaks_s})
     boundaries = tuple(boundaries)
     if any(not isinstance(b, (Wall, Limit, PotentialStep)) for b in boundaries):
-        raise ValueError("边界须指定独立的物理作用或停止条件")
+        raise ValueError("Specify independent boundary interaction or stop")
     solids = tuple(dict.fromkeys(b.body for b in boundaries if isinstance(b, Wall) and b.body))
     limits = cutoffs(source, stop_s, duration_s)
     events = Crossings(planes, stop_on)
@@ -349,16 +349,16 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
                 or boundaries != resume._environment[2]
                 or events.planes or resume.observation.planes or stop_s is None
                 or any(e.reason is not StopReason.DURATION for e in resume.observation.ends)):
-            raise ValueError("续算仅支持同场、边界和碰撞条件、无观测面、全体至时限的追踪")
+            raise ValueError("Continuation requires identical fields, boundaries and collisions, no planes and all particles reaching cutoff")
         source.require_same_births(resume.observation.source)
         source.require_same_births(resume.collisions.source)
         if resume.collisions.pending.keys() != set(source.particle_id):
-            raise ValueError("续算缺少未完成的碰撞条件")
+            raise ValueError("Missing pending collisions for continuation")
     tracks, contacts = [], []
     origin = MotionOrigin(source, trial)
     if sample_times_s is not None:
         if not isinstance(sample_times_s, Mapping):
-            raise ValueError("采样时刻须按原粒子 ID 指定")
+            raise ValueError("Specify sampling times by original particle ID")
         source.rows_for(sample_times_s.keys(), coverage="complete")
     qm = source.species.charge_to_mass_c_kg
     rows = zip(source.particle_id, source.position_m, source.velocity_m_s, source.time_s, limits, strict=True)
@@ -368,17 +368,17 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
             last = resume.observation.ends[i].last
             birth, p, v = last.time_s, last.position_m, last.velocity_m_s
             if limit <= birth:
-                raise ValueError("续算截止时刻须晚于已有终点")
+                raise ValueError("Continuation cutoff must follow last endpoint")
             pending = resume.collisions.pending[pid]
             boundary = resume.observation.ends[i].boundary
         clock = Clock(log, pid, pending) if log else None
         times = None if sample_times_s is None else array64(sample_times_s[pid])
         if times is not None and (times.ndim != 1 or np.any(np.diff(times) <= 0) or np.any(times < birth)):
-            raise ValueError("采样须按粒子给出从出生起严格递增的实验时刻")
+            raise ValueError("Specify increasing per-particle experiment times from birth")
         initial = np.concatenate((p, v))
         for body in solids:
             if occupies(body, p, v):
-                raise ValueError(f"粒子 {pid} 起点在材料内或指向材料内部，须明确表面出生条件 {body.name}")
+                raise ValueError(f"Particle {pid} starts in or enters material, specify surface birth conditions for {body.name}")
         samples = [(birth, initial)]
         t, y, reason, loss, boundary = _advance(pid, initial, birth, limit, breaks, fields,
                                               qm, max_step, precision, events, boundaries, times, samples,

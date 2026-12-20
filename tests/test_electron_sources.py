@@ -42,12 +42,12 @@ assert tube.release_radius_m < tube.aperture_radius_m < tube.bore_radius_m
     _, bare = ElectronGun.from_snapshot(read_parameters(models / "geometry.json"))
     _, biased = ElectronGun.from_snapshot(read_parameters(models / "electrostatics.json"))
     _, complete = ElectronGun.from_snapshot(read_parameters(models / "emission.json"))
-    with pytest.raises(ValueError, match="电势"):
+    with pytest.raises(ValueError, match="(?i)potential"):
         bare.snapshot("electrostatics")
-    with pytest.raises(ValueError, match="电势"):
+    with pytest.raises(ValueError, match="(?i)potential"):
         replace(bare, anode_v=83.)
     for incomplete in (bare, biased):
-        with pytest.raises(ValueError, match="温度"):
+        with pytest.raises(ValueError, match="(?i)temperature"):
             incomplete.release([5], seed=2, sample_group="cold")
     assert replace(biased, temperature_k=2400.) == complete
     file = models / "emission.json"
@@ -81,7 +81,7 @@ def test_measured_sweep_bounds_in_native_domains():
     lo = np.array([-.009, -.009, -.001])
     args = (geo, drive, src, (lo, [.009,.009,.017]), 4, [[0,0,.005]], [0,1e-9], 1e-10)
     assert _inputs(*args, shape=shape)["wall0"] == "beam/filament"
-    with pytest.raises(ValueError, match="计算域"):
+    with pytest.raises(ValueError, match="(?i)domain"):
         _inputs(*args, shape=dict(shape, **{"b0.bounds": "-.01 .01 -.01 .01 0 .002"}))
 
 
@@ -153,7 +153,7 @@ def test_gun_release_and_ei_probability_and_counting():
         with pytest.raises(ValueError):
             gun.release([0], seed=998, sample_group="thermal", offset_m=offset)
     close = replace(gun, geometry=replace(g, center_z_m=.001149))
-    with pytest.raises(ValueError, match="杯极"):
+    with pytest.raises(ValueError, match="(?i)cup"):
         close.release([0], seed=998, sample_group="thermal", offset_m=2e-6)
     sample = replace(sample, weight=np.array([2., 4., 1.]))
     collected = gun.utilization(sample, {0: "collected", 1: "timeout", 2: "collected"},
@@ -165,7 +165,7 @@ def test_gun_release_and_ei_probability_and_counting():
                            {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C},
                            usable_energy_window_j=(75 * ELEMENTARY_CHARGE_C, 85 * ELEMENTARY_CHARGE_C)
                            )["usable_fraction"] == pytest.approx(1 / 7)
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         gun.utilization(sample, {0: "collected"}, {0: 70 * ELEMENTARY_CHARGE_C})
     with pytest.raises(ValueError):
         gun.utilization(sample, collected["terminal"], {0: True, 2: 0.})
@@ -203,14 +203,14 @@ def test_gun_release_and_ei_probability_and_counting():
         tube.summarize(incoming, [replace(event, position_m=(0.01, 0, 0.05))], terminal)
     with pytest.raises(ValueError, match="nonzero gas"):
         replace(tube, neutral_density_m3=0).summarize(incoming, [event], terminal)
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         tube.summarize(incoming, [], {})
     assert tube.summarize(gun.release([], seed=0, sample_group="empty"), [], {})["weighted_yield"] is None
 
 
 @pytest.mark.parametrize("model", [ElectronGun(), AperturedTube()])
 def test_source_draws_are_independent_of_splitting_and_order(model):
-    with pytest.raises(ValueError, match="样本组"):
+    with pytest.raises(ValueError, match="(?i)sample group"):
         model.release([], seed=998, sample_group="")
     pids = [2**53 + 1, 0, -5, 2**53, 12]
     original = model.release(pids, seed=998, sample_group="A")
@@ -301,7 +301,7 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
     momentum = mi*vi + me*ve
     np.testing.assert_allclose(momentum[:, :2], 0., atol=1e-38)
     np.testing.assert_allclose(momentum[:,2], np.sqrt(2*me*ev)*(np.sqrt([40,25])-np.sqrt([25,10])))
-    with pytest.raises(ValueError, match="反冲"):
+    with pytest.raises(ValueError, match="(?i)recoil"):
         tube.cold_products(source, [event], **dict(model, threshold_j=15*ev))
     child = replace(ions.batch([6]), cohort="fragment", time_s=[3e-7])
     fragment = Production(("dissociation", 6), "example-v1", 3e-7, (0,0,.06),
@@ -312,14 +312,14 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
     args = dict(model=links[0].model, event_counts={("primary",pid):2, ("primary",9):0},
                 product_species=(ions.species,electrons.species), capacity=4)
     assert require_yield(groups, records, **args) == 4
-    with pytest.raises(ValueError, match="容量不足"):
+    with pytest.raises(ValueError, match="(?i)Insufficient product capacity"):
         require_yield(groups, records, **dict(args, capacity=3))
-    with pytest.raises(ValueError, match="逐母"):
+    with pytest.raises(ValueError, match="(?i)per-parent"):
         require_yield(groups, records, **dict(args, event_counts={("primary",pid):1,("primary",9):1}))
-    with pytest.raises(ValueError, match="物种"):
+    with pytest.raises(ValueError, match="(?i)species"):
         require_yield(groups, records, **dict(args, product_species=(ions.species,)*2))
     for only_child in (ions, electrons):
-        with pytest.raises(ValueError, match="未知母群"):
+        with pytest.raises(ValueError, match="(?i)unknown production population"):
             validate_production((source, only_child), links)
     for wrong in (links, (*records, fragment), (*records, replace(fragment, event=("other",6))),
                   (replace(fragment, parents=(("missing", 6),)), *links)):
@@ -338,5 +338,5 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
     table = tmp_path/"events.parquet"
     write_production(table, groups, records)
     assert read_production(table, [child, restored, electrons, source]) == records
-    with pytest.raises(ValueError, match="出生版本"):
+    with pytest.raises(ValueError, match="(?i)version"):
         read_production(table, [source, ions, electrons.shifted(time_s=.01), child])

@@ -15,7 +15,7 @@ TRANSFER = "nodal-trilinear-v1"
 def collision_windows(masks, field, origin, bound, dependencies):
     """Local (labels, active extent) pairs followed by one complete array. Finest first."""
     if "problem" not in field or not np.array_equal(origin, field["origin_m"]):
-        raise ValueError("碰撞阵列须与已安装的求场几何共用坐标和定义")
+        raise ValueError("Contact array requires matching installed geometry and coordinates")
     rows = []
     end = origin+np.multiply(field["pitch_m"], np.subtract(field["shape"], 1))
     domain = Extent(origin, end)
@@ -24,7 +24,7 @@ def collision_windows(masks, field, origin, bound, dependencies):
         path, active = mask if local else (mask, None)
         path = _absolute(path)
         if path.suffix != ".pa#" or local and type(active) is not Extent:
-            raise ValueError("局部碰撞须给出选用区，最后提供一份整域编号阵列")
+            raise ValueError("Specify local contact windows followed by one global numbered array")
         for p in (path, path.with_suffix(".json")):
             dependencies[str(p)] = bound.identify(p)
         meta = json.loads(path.with_suffix(".json").read_text(encoding="ascii"))
@@ -36,35 +36,35 @@ def collision_windows(masks, field, origin, bound, dependencies):
                 or not meta["owners"] or min(nx, ny, nz) < 3 or min(pitch) <= 0
                 or meta["local"] is not local or [nx, ny, nz] != meta["shape"]
                 or not np.allclose(pitch, np.multiply(meta["pitch_m"], 1e3), rtol=2e-15, atol=0)):
-            raise ValueError("碰撞阵列来源、不可求解属性或格距不符")
+            raise ValueError("Contact array source, non-refinable flag or pitch mismatch")
         low = np.array(meta["origin_m"])
         h = np.array(meta["pitch_m"])
         high = low+h*(np.array(meta["shape"])-1)
         if local:
             if not domain.encloses(active) or np.any(active.low_m < low+h) or np.any(active.high_m > high-h):
-                raise ValueError("局部碰撞选用区不能使用裁切边缘")
+                raise ValueError("Contact window touches cropped edge")
         else:
             if not np.array_equal(low, origin) or not np.allclose(high, end, rtol=0, atol=8*np.spacing(max(high-low))):
-                raise ValueError("碰撞阵列须覆盖共同域")
+                raise ValueError("Contact array must cover joint domain")
             active = domain
         rows.append(dict(labels=path.as_posix(), stamp=file_stamp(path), origin_m=meta["origin_m"],
                          pitch_mm=pitch, shape=meta["shape"], owners=meta["owners"],
                          active_mm=(np.r_[active.low_m, active.high_m]*1000).tolist()))
     if not rows:
-        raise ValueError("缺少整域碰撞阵列")
+        raise ValueError("Missing global contact array")
     whole = rows[-1]
     rows.sort(key=lambda r: (r["pitch_mm"], r["active_mm"]))
     if rows[-1] is not whole:
-        raise ValueError("局部碰撞精度不能低于整域")
+        raise ValueError("Local contact resolution coarser than global")
     boxes = []
     for row in rows:
         coords = row["active_mm"]
         box = Extent(coords[:3], coords[3:])
         for other, pitch in boxes:
             if box.intersects(other) and (row["pitch_mm"] == pitch or np.any(np.less(row["pitch_mm"], pitch))):
-                raise ValueError("相交碰撞区须有唯一更细的网格，同格距应合并")
+                raise ValueError("Overlapping contact regions require one finer grid, merge equal pitches")
         if boxes and box.covered_by(b for b, _ in boxes):
-            raise ValueError("碰撞区被完全遮挡")
+            raise ValueError("Fully occluded contact region")
         boxes.append((box, row["pitch_mm"]))
     return rows
 
@@ -121,36 +121,36 @@ def plan_windows(problem, domain, accuracy, *, whole, local):
 def grid_header(path, meta, watch):
     """A cropped response must retain both its transfer method and its actual PA family."""
     if not {"problem", "origin_m", "shape", "pitch_m"} <= meta.keys():
-        raise ValueError("物理 PA 缺少共同几何与实际网格依据")
+        raise ValueError("Physical PA lacks joint geometry or grid evidence")
     if "parent" in meta and meta.get("transfer") != TRANSFER:
-        raise ValueError("局部 PA 缺少可信的父响应节点传递依据")
+        raise ValueError("Missing verified parent response node transfer")
     side = path.with_suffix(".pa-surf")
     if watch:
         watch(side)
     size = side.stat().st_size if side.is_file() else 0
     expected = meta.get("surface_bytes") if meta.get("surface") == "fractional" else 0
     if size != expected:
-        raise ValueError("实际分数表面与求解时的伴随文件不符")
+        raise ValueError("Fractional surface differs from solve companion")
     with path.open("rb") as stream:
         sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
     if (path.suffix != ".pa0" or sym != 1 or flags & 7 or not 0 < maximum < np.inf
             or min(nx, ny, nz) < 3 or [nx, ny, nz] != meta["shape"]
             or not np.allclose(np.multiply(pitch, .001), meta["pitch_m"], atol=0., rtol=2e-15)):
-        raise ValueError("实际 PA 网格与声明不符")
+        raise ValueError("Actual PA grid differs from declaration")
     return (side if size else None), maximum, pitch
 
 
 def native_windows(coverage, arrays, accuracy, *, watch=None):
     """Match physical definitions and actual SI grids before allocating a workbench slot."""
     if type(coverage) is not Coverage or set(arrays) != {w.source for w in coverage.windows}:
-        raise ValueError("实际 PA 与取场窗口须一一对应")
+        raise ValueError("Map each PA to its field window")
     coverage.require(accuracy)
     by_path, parents = {}, {}
     result = []
     for w in coverage.windows:
         path = _absolute(arrays[w.source])
         if path in by_path and w.reliable != by_path[path].reliable:
-            raise ValueError("共用同一 PA 的多个取场盒须声明相同的可信区")
+            raise ValueError("Windows sharing a PA require identical trusted extent")
         by_path[path] = w
         if watch:
             watch(path)
@@ -165,20 +165,20 @@ def native_windows(coverage, arrays, accuracy, *, watch=None):
                 or not np.allclose(step, w.spacing_m, atol=0., rtol=2e-15)
                 or not np.array_equal(origin, w.computed.low_m)
                 or not np.allclose(origin+size, w.computed.high_m, atol=8*np.spacing(size), rtol=0.)):
-            raise ValueError(f"{w.source} 的共同边界、位姿或实际 PA 网格不符")
+            raise ValueError(f"{w.source} joint boundary, placement or PA grid mismatch")
         if not coverage.domain.encloses(w.computed):
-            raise ValueError("须使用共同边界内的原生可调 PA0")
+            raise ValueError("Use native adjustable PA0 within joint boundary")
         if "parent" in meta:
             parents[path] = _absolute(meta["parent"])
             present = {row[0] for row in meta["owners"] if np.all(np.asarray(row[4]) <= size)
                        and np.all(np.asarray(row[5]) >= 0)}
             if not set(range(1, len(meta["groups"])+1)) <= present:
-                raise ValueError("局部响应缺少实际参考电极")
+                raise ValueError("Missing actual local reference electrode")
             if (np.any(np.less_equal(w.reliable.low_m, w.computed.low_m))
                     or np.any(np.greater_equal(w.reliable.high_m, w.computed.high_m))):
-                raise ValueError("局部可信区须避开转移边界的六个面")
+                raise ValueError("Trusted local region must avoid all six transfer faces")
         elif w.computed != coverage.domain:
-            raise ValueError("独立局部解缺少共同物理边界")
+            raise ValueError("Independent local solution lacks common physical boundary")
         entry = dict(source=w.source, path=path, surface=surface, origin=tuple(origin*1e3),
                      active=tuple(np.multiply((*w.active.low_m, *w.active.high_m), 1e3)),
                      pitch=pitch, shape=(nx, ny, nz), meta=meta,
@@ -187,11 +187,11 @@ def native_windows(coverage, arrays, accuracy, *, watch=None):
     # Each link strictly shrinks inside a cropped parent. A cycle cannot satisfy this.
     for path, parent in parents.items():
         if parent not in by_path:
-            raise ValueError("覆盖中缺少生成局部解的父响应")
+            raise ValueError("Coverage lacks parent response used by local solution")
         outer, child = by_path[parent], by_path[path]
         if (not outer.reliable.encloses(child.computed)
                 or any(x > y for x, y in zip(child.spacing_m, outer.spacing_m))):
-            raise ValueError("子域须从足够精细的直接父响应可信区取得全部边界")
+            raise ValueError("Obtain all child boundaries from sufficiently fine trusted direct parent")
     return tuple(result)
 
 
@@ -222,4 +222,4 @@ def install(work, rows, cfg, evidence, inputs, dependencies):
         point[3] = next((i for i, box in enumerate(cfg["windows"], 1)
                          if all(box[j] <= point[j] <= box[j+3] for j in range(3))), None)
         if point[3] is None:
-            raise ValueError("探针超出共同取场范围")
+            raise ValueError("Probe outside joint coverage")

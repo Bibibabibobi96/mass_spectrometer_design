@@ -1,4 +1,4 @@
-"""以 CODATA 2018 的固定值定义统一的 SI 物性常量。"""
+"""SI physical constants fixed to CODATA 2018."""
 
 from dataclasses import dataclass
 
@@ -18,11 +18,11 @@ class Species:
 
     def __post_init__(self):
         if type(self.kind) is not str or not self.kind.strip():
-            raise ValueError("物种类别须为非空字符串")
+            raise ValueError("Empty species kind")
         object.__setattr__(self, "mass_kg", real64(self.mass_kg))
         object.__setattr__(self, "charge_c", real64(self.charge_c))
         if self.mass_kg <= 0:
-            raise ValueError("质量须为有限正值，电荷须为有限值")
+            raise ValueError("Expected finite positive mass and finite charge")
 
     @property
     def charge_to_mass_c_kg(self) -> float:
@@ -32,7 +32,7 @@ class Species:
 def ion(mass_u: float, charge_state: int) -> Species:
     charge_state = integer(charge_state)
     if charge_state == 0:
-        raise ValueError("离子电荷态须为非零整数")
+        raise ValueError("Ion charge state must be nonzero integer")
     return Species("ion", real64(mass_u) * ATOMIC_MASS_KG, charge_state * ELEMENTARY_CHARGE_C)
 
 

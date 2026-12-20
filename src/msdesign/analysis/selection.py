@@ -12,7 +12,7 @@ def meets_limit(value, *, direction, limit, error):
     """Inclusive minimum/maximum, with an established absolute error bound."""
     x, limit, error = map(real64, (value, limit, error))
     if direction not in ("min", "max") or error < 0:
-        raise ValueError("须指定下限 min 或上限 max 及非负误差界")
+        raise ValueError("Specify min or max with nonnegative error bound")
     margin = x - limit if direction == "min" else limit - x
     return True if margin >= error else False if margin < -error else None
 
@@ -29,19 +29,19 @@ class Assessment:
 
     def __post_init__(self):
         if self.evidence not in ("measured", "invalid_design", "failed", "incomplete", "unverified"):
-            raise ValueError("未知的观测依据")
+            raise ValueError("Unknown observation basis")
         values = tuple(None if x is None else real64(x) for x in self.values)
         tests = tuple(None if x is None else boolean(x) for x in self.requirements)
         fit = boolean(self.fit)
         errors = tuple(map(real64, self.errors))
         if errors and (len(errors) != len(values) or min(errors) < 0):
-            raise ValueError("每个目标须有对应的非负绝对误差界")
+            raise ValueError("Each objective requires a nonnegative absolute error bound")
         if not isinstance(self.reason, str) or self.evidence != "measured" and (fit or not self.reason.strip()):
-            raise ValueError("证据不足须说明原因且不能用于拟合")
+            raise ValueError("Insufficient evidence requires a reason and precludes fitting")
         if fit and (not values or None in values):
-            raise ValueError("拟合量须全部可用")
+            raise ValueError("All fit quantities must be available")
         if self.evidence in ("invalid_design", "failed") and values:
-            raise ValueError("没有测量时不能填写目标值")
+            raise ValueError("Cannot set objectives without measurements")
         object.__setattr__(self, "values", values)
         object.__setattr__(self, "requirements", tests)
         object.__setattr__(self, "fit", fit)
@@ -76,28 +76,28 @@ def select(rows, *, directions, mode, weights=None, scales=None):
     rows, directions = tuple(rows), tuple(directions)
     n = len(directions)
     if not n or any(d not in ("min", "max") for d in directions):
-        raise ValueError("逐项目标指定 min 或 max")
+        raise ValueError("Specify min or max per objective")
     if mode not in ("single", "priority", "weighted", "pareto") or mode == "single" and n != 1:
-        raise ValueError("选择方式和目标数量不符")
+        raise ValueError("Selection method incompatible with objective count")
     signs = np.array([1. if d == "max" else -1. for d in directions])
     if mode == "weighted":
         w, s = vector(weights, n), vector(scales, n)
         if min(w) < 0 or not any(w) or min(s) <= 0:
-            raise ValueError("须明确非负且不全零的权重和各目标正尺度")
+            raise ValueError("Specify nonnegative weights with positive sum and positive scales")
         factors = np.divide(w, s)
     elif weights is not None or scales is not None:
-        raise ValueError("仅加权选择接受权重和尺度")
+        raise ValueError("Only weighted selection accepts weights and scales")
 
     groups = {True: [], False: [], None: []}
     for i, row in enumerate(rows):
         if row.values and len(row.values) != n:
-            raise ValueError("目标数量不符")
+            raise ValueError("Objective count mismatch")
         groups[row.eligible].append(i)
     active = groups[True]
     if len({len(r.requirements) for r in rows if r.evidence == "measured"}) > 1:
-        raise ValueError("各项测量须使用相同的强制条件，缺项标记为 None")
+        raise ValueError("Use identical required constraints with None for missing values")
     if len({bool(rows[i].errors) for i in active}) > 1:
-        raise ValueError("同次比较不能混用有误差界和无误差依据的目标")
+        raise ValueError("Cannot mix bounded and unsupported objective errors")
     fit = tuple(i for i, row in enumerate(rows) if row.fit)
     selected = []
     if active:
@@ -107,7 +107,7 @@ def select(rows, *, directions, mode, weights=None, scales=None):
             values, errors = (values @ factors)[:, None], (errors @ factors)[:, None]
         lo, hi = values - errors, values + errors
         if not (np.isfinite(lo).all() and np.isfinite(hi).all()):
-            raise ValueError("目标换算或误差区间超出数值范围")
+            raise ValueError("Objective conversion or interval overflow")
         if lo.shape[1] == 1 or mode == "priority":
             best_lower = max(map(tuple, lo))
             selected = [i for i, upper in zip(active, hi, strict=True) if tuple(upper) >= best_lower]

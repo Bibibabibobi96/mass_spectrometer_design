@@ -95,8 +95,8 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     assert scene.isosurface(mesh, quantity="V", levels=[10.]).n_cells > 0
     missing = scene.grid(axes, np.ma.masked_array(values, mask=True), quantity="V", association="point")
     assert scene.isosurface(missing, quantity="V", levels=[10.]).n_cells == 0
-    face = scene.surface(("电极组", "rod"), np.eye(3), [[0,1,2]])
-    assert face.copy(deep=False).user_dict["instance"] == "电极组"
+    face = scene.surface(("electrode group", "rod"), np.eye(3), [[0,1,2]])
+    assert face.copy(deep=False).user_dict["instance"] == "electrode group"
     with pytest.raises(ValueError):
         scene.grid(axes, values, quantity="V", association="cell")
     mesh.point_data["V"][0] = 7.
@@ -107,7 +107,7 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     np.testing.assert_array_equal(motion.verts, [1,4])
     np.testing.assert_array_equal(motion.lines, [2,0,1,2,2,3])
     assert scene.pick_sample(motion, 2, rows) == rows.pick(2)
-    stale = trajectories([replace(track, origin=MotionOrigin(source, "试次-α"))], max_gap_s=1.)
+    stale = trajectories([replace(track, origin=MotionOrigin(source, "trial-α"))], max_gap_s=1.)
     partial = trajectories([replace(track, end=replace(track.end, complete=False))], max_gap_s=4.)
     cloud = scene.trajectory_mesh(partial)
     assert not cloud.n_lines and cloud.n_verts == len(track.time_s)
@@ -153,9 +153,9 @@ def test_linked_selection_is_by_trial_birth_and_id_even_when_a_frame_is_empty(ra
     assert not sparse.paths and list(sparse.sample) == [0,1,2,3,4]
     with pytest.raises(ValueError, match="producer"):
         trajectories([replace(track, origin=None)], max_gap_s=1.)
-    with pytest.raises(ValueError, match="试次"):
+    with pytest.raises(ValueError, match="(?i)trial"):
         trajectories([track, replace(track, origin=frames.origin)], max_gap_s=1.)
-    with pytest.raises(ValueError, match="出生母群"):
+    with pytest.raises(ValueError, match="(?i)birth population"):
         Snapshots.from_tracks(source.shifted(position_m=(.001, 0., 0.)), [track], [1.])
 
 

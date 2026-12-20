@@ -21,7 +21,7 @@ from .batch import _batch, _model_request
 
 def _tag(value):
     if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", value):
-        raise ValueError("COMSOL 标记无效")
+        raise ValueError("Invalid COMSOL tag")
     return value
 
 
@@ -46,18 +46,18 @@ class WallBinding:
         _tag(self.tag)
         faces = tuple(sorted(map(integer, self.faces)))
         if not faces or faces[0] <= 0 or len(set(faces)) != len(faces):
-            raise ValueError("壁面编号须唯一且为正")
+            raise ValueError("Wall IDs must be unique and positive")
         object.__setattr__(self, "faces", faces)
         object.__setattr__(self, "kind", BoundaryKind(self.kind))
         if self.action not in ("Freeze", "Stick", "Disappear", "Bounce"):
-            raise ValueError("未支持的壁面条件")
+            raise ValueError("Unsupported wall condition")
         if self.kind is BoundaryKind.OUTER and self.action == "Bounce":
-            raise ValueError("反射边界不能声明为出口")
+            raise ValueError("Reflecting boundary cannot be an exit")
         object.__setattr__(self, "absorbing", boolean(self.absorbing))
         if self.absorbing and (self.kind is BoundaryKind.OUTER or self.action == "Bounce"):
-            raise ValueError("出口或反射不能声明吸收")
+            raise ValueError("Exit or reflection cannot imply absorption")
         if self.kind is BoundaryKind.UNKNOWN:
-            raise ValueError("具名壁面须指定边界种类")
+            raise ValueError("Specify boundary type for named wall")
         object.__setattr__(self, "target", boundary_key(self.target))
 
 
@@ -65,12 +65,12 @@ def _binding(source, native_ids, epoch_s, walls):
     numbers = ids(native_ids).tolist()
     if (len(numbers) != len(source.particle_id) or not numbers or len(set(numbers)) != len(numbers)
             or min(numbers) < 1 or max(numbers) >= 2**53):
-        raise ValueError("须给出出生行对应的唯一、可精确读回的原生 pidx")
+        raise ValueError("Specify unique exactly representable pidx for each birth")
     if np.any(source.time_s != source.time_s[0]):
-        raise ValueError("当前终态提取仅支持同刻出生的固定母群")
+        raise ValueError("Terminal extraction requires a fixed simultaneous population")
     faces = [f for w in walls for f in w.faces]
     if len(set(faces)) != len(faces) or len({w.tag for w in walls}) != len(walls):
-        raise ValueError("壁面节点和边界编号不可重复绑定")
+        raise ValueError("Duplicate wall node or boundary binding")
     payload = (source.birth_digest, numbers, real64(epoch_s), [asdict(w) for w in walls])
     return numbers, sha256(json.dumps(payload, allow_nan=False).encode()).hexdigest()
 
@@ -88,13 +88,13 @@ def _disappearances(cells, numbers, walls):
                 or walls[wall-1].action != "Disappear" or type(face) is not int
                 or face not in walls[wall-1].faces or type(count) is not int
                 or not slots or count != len(slots)):
-            raise ValueError("COMSOL 消失壁面或命中计数不符")
+            raise ValueError("COMSOL disappearance wall or hit count mismatch")
         for slot in slots:
             if type(slot) is not int or slot in hits:
-                raise ValueError("消失粒子编号无效或重复命中")
+                raise ValueError("Invalid disappearing particle ID or duplicate hit")
             hits[slot] = wall
     if hits.keys() - set(numbers):
-        raise ValueError("壁面含母群外的 pidx")
+        raise ValueError("Wall pidx outside population")
     return hits
 
 
@@ -105,7 +105,7 @@ def terminal_request(inputs, bin_dir, bytecode, version, input_model, source, *,
     walls = tuple(walls)
     numbers, binding = _binding(source, native_ids, epoch_s, walls)
     if operation not in ("solve", "read") or Path(bytecode).stem != "TerminalRun":
-        raise ValueError("须显式选择 TerminalRun 的 solve 或 read")
+        raise ValueError("Select solve or read for TerminalRun")
     settings = dict(operation="particle-"+operation, binding=binding, walls=len(walls),
                     component=_tag(component), physics_id=_tag(physics_id),
                     solution=_tag(solution), dataset=_tag(dataset))
@@ -134,11 +134,11 @@ _ACTION = {"Freeze": 2, "Stick": 3, "Disappear": 4}
 def _end(pid, row, walls, epoch, first, final, disappeared_at, *, complete=False):
     fs, st = row[7:9]
     if fs not in _STATUS:
-        raise ValueError("COMSOL 终态编号缺失或母粒子尚未释放")
+        raise ValueError("Missing COMSOL terminal ID or unreleased parent")
     status = _STATUS[fs]
     stop = final if fs == 1 else real64(st)
     if not first <= stop <= final:
-        raise ValueError("停止时刻在求解区间之外")
+        raise ValueError("Stop time outside solution interval")
     # A stuck particle can move with the wall. Its final position need not be the point of impact.
     last = State(epoch+stop, row[1:4], row[4:7]) if fs in (1, 2) else None
     reason = StopReason.DURATION if fs == 1 else StopReason.UNKNOWN
@@ -147,23 +147,23 @@ def _end(pid, row, walls, epoch, first, final, disappeared_at, *, complete=False
         index, hit = row[11:]
         if disappeared_at is not None:
             if fs != 4 or (index, hit) not in ((None, None), (disappeared_at, stop)):
-                raise ValueError("消失壁面与原生终态冲突")
+                raise ValueError("Disappearance wall conflicts with terminal state")
             index, hit = disappeared_at, stop
         if index not in (0, None):
             if index != int(index) or not 1 <= index <= len(walls):
-                raise ValueError("未知壁面编号")
+                raise ValueError("Unknown wall ID")
             wall = walls[int(index)-1]
             hit = real64(hit)
             reflected = wall.action == "Bounce"
             if not first <= hit <= stop or (not reflected and (fs != _ACTION[wall.action] or hit != stop)):
-                raise ValueError("壁面事件与原生状态或时刻冲突")
+                raise ValueError("Wall event conflicts with native state or time")
             boundary = BoundaryEvent(epoch+hit, wall.kind, Attribution.SELECTION, wall.target, reflected)
             if not reflected:
                 reason = StopReason.DOMAIN_EXIT if wall.kind is BoundaryKind.OUTER else StopReason.CONTACT
                 if wall.absorbing:
                     loss = Loss.ABSORBED
         elif (index, hit) not in ((0, 0), (None, None)):
-            raise ValueError("壁面事件编号与时刻不成对")
+            raise ValueError("Unpaired wall event ID and time")
     return TrackEnd(pid, reason, complete=complete, status=status, stop_s=epoch+stop,
                     last=last, boundary=boundary, loss=loss)
 
@@ -171,13 +171,13 @@ def _end(pid, row, walls, epoch, first, final, disappeared_at, *, complete=False
 def _check_birth(born, source):
     species = source.species.mass_kg, source.species.charge_c/ELEMENTARY_CHARGE_C
     if not np.allclose(np.array([r[9:11] for r in born], dtype=float), species, rtol=2e-14, atol=0):
-        raise ValueError("COMSOL 出生质量或电荷与母群不符，请核对原生粒子属性与单位")
+        raise ValueError("COMSOL birth mass or charge mismatch, check native properties and units")
     for lo, hi, values, tol in ((1, 4, source.position_m, 1e-12), (4, 7, source.velocity_m_s, 1e-8)):
         observed = np.array([r[lo:hi] for r in born], dtype=float)
         mismatch = ~np.isclose(observed, values, atol=tol, rtol=0).all(axis=1)
         if mismatch.any():
             i = int(np.flatnonzero(mismatch)[0])
-            raise ValueError(f"COMSOL 出生状态与母群不符，首个异常 ID {source.particle_id[i]}")
+            raise ValueError(f"COMSOL birth state mismatch at ID {source.particle_id[i]}")
 
 
 def read_terminal(path, source, *, native_ids, epoch_s, walls):
@@ -188,13 +188,13 @@ def read_terminal(path, source, *, native_ids, epoch_s, walls):
     first, final = real64(data["first_s"]), real64(data["last_s"])
     if (binding != data["binding"] or epoch+first != source.time_s[0]
             or not epoch+first < epoch+final):
-        raise ValueError("终态与原母群、壁面或时钟不符")
+        raise ValueError("Termination inconsistent with population, wall or clock")
 
     def ordered(frame):
         by_id = {row[0]: row for row in frame}
         if (len(by_id) != len(frame) or by_id.keys() != set(numbers)
                 or any(len(row) != (13 if walls else 11) for row in frame)):
-            raise ValueError("原生 pidx 或列覆盖不符")
+            raise ValueError("Native pidx or column coverage mismatch")
         return [by_id[i] for i in numbers]
 
     born, end = map(ordered, data["frames"])

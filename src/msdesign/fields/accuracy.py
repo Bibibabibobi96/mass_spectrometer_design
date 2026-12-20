@@ -18,9 +18,9 @@ class Resolution:
     def __post_init__(self):
         h = vector(self.spacing_m, 3)
         if min(h) <= 0 or self.quantity not in ("volume", "surface", "evaluation"):
-            raise ValueError("须指定体、表面或求值的三个正尺度")
+            raise ValueError("Specify three positive volume, surface or evaluation scales")
         if type(self.axes) is not Placement or np.any(self.axes.translation_m):
-            raise ValueError("尺度方向只取旋转")
+            raise ValueError("Use rotation only for scale direction")
         object.__setattr__(self, "spacing_m", h)
 
     @classmethod
@@ -38,7 +38,7 @@ class Refinement:
         if (type(self.owner) is not tuple or len(self.owner) != 2 or
                 any(type(v) is not str or not v.strip() for v in self.owner)
                 or type(self.region) is not Extent or type(self.target) is not Resolution):
-            raise ValueError("局部要求须给出所属实例或装配、特征、区域和尺度")
+            raise ValueError("Specify owner, feature, region and local scale")
 
     def placed(self, pose, *, instance):
         axes = Placement(pose.rotation @ self.target.axes.rotation)
@@ -53,7 +53,7 @@ class FieldAccuracy:
     def __post_init__(self):
         items = tuple(self.refinements)
         if type(self.overall) is not Resolution or any(type(r) is not Refinement for r in items):
-            raise ValueError("必须明确整体要求，未知的局部需求不能记为空")
+            raise ValueError("Specify global requirements and distinguish missing from absent local requirements")
         object.__setattr__(self, "refinements", items)
 
     def at(self, point_m):
@@ -76,7 +76,7 @@ class FieldAccuracy:
     def cartesian_limits(self, domain: Extent):
         """Honor signed axis permutations, conservatively isotropize oblique directions."""
         if self.overall.quantity != "volume" or any(r.target.quantity != "volume" for r in self.refinements):
-            raise ValueError("体网格不能替代表面离散或求值要求")
+            raise ValueError("Volume mesh cannot replace surface or evaluation requirements")
 
         def pitch(target):
             axes = np.abs(target.axes.rotation)
@@ -88,7 +88,7 @@ class FieldAccuracy:
         limits = {}
         for item in self.refinements:
             if not domain.encloses(item.region):
-                raise ValueError(f"{item.owner} 的要求超出求场范围")
+                raise ValueError(f"{item.owner} requirements outside field domain")
             h = tuple(np.minimum(pitch(item.target), limits.get(item.region, base)))
             if h != base:
                 limits[item.region] = h

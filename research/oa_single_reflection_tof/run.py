@@ -121,12 +121,12 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     source.require_population()
     pulse = instrument.drives["repeller"]
     if type(pulse) is not PulseDrive or pulse.count != 1:
-        raise ValueError("按脉冲计时须指定唯一的引出脉冲")
+        raise ValueError("Pulse timing requires a unique extraction pulse")
     result = instrument.trace(source, tracer=tracer, stop_s=stop_s)
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
     totals = arrival_totals(source, arrival)
     if totals.parents.count != totals.events.count:
-        raise ValueError("束斑与时间展宽须选定每粒子一次穿面")
+        raise ValueError("Spot and time spreads require one crossing per particle")
     print(instrument.name)
     birth_tof = arrival.tof_s()
     pulse_tof = arrival.time_s - pulse.start_s

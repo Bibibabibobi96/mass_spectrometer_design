@@ -71,12 +71,12 @@ def build_bodies(bodies, *, sources=None):
     @cache
     def load(source_id, version):
         if not sources or (source_id, version) not in sources:
-            raise ValueError(f"缺少精确来源 {source_id} {version}")
+            raise ValueError(f"Missing exact source {source_id} {version}")
         tree = cq.Assembly.importStep(str(sources[source_id, version]))
         parts = {}
         for shape, label, loc, _ in tree:
             if label in parts:
-                raise ValueError(f"精确来源成员重名 {label}")
+                raise ValueError(f"Duplicate exact member {label}")
             parts[label] = shape.moved(loc)
         return parts
 
@@ -124,8 +124,8 @@ def build_bodies(bodies, *, sources=None):
         if isinstance(s, ExactSolid):
             parts = load(s.source_id, s.version)
             if s.member not in parts:
-                raise ValueError(f"精确来源 {s.source_id} {s.version} 缺少成员 {s.member}")
+                raise ValueError(f"Source {s.source_id} {s.version} lacks member {s.member}")
             return parts[s.member]
-        raise TypeError("不支持的 CAD 形体")
+        raise TypeError("Unsupported CAD shape")
 
     return {key: build(body.shape).moved(_location(body.placement)) for key, body in bodies.items()}

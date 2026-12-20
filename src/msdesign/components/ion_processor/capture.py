@@ -1,4 +1,4 @@
-"""占据触发、捕获与引出判据。"""
+"""Occupancy trigger and capture and extraction criteria."""
 
 from typing import NamedTuple
 
@@ -59,10 +59,10 @@ def outcomes(source, *, captured_ids, extracted_ids, capture_axial_m=None, hp_in
         captured = source.rows_for(captured_ids, coverage="subset")
         axial = array64(capture_axial_m)
         if axial.shape != captured.shape or hp_interval_m is None:
-            raise ValueError("HP 捕获需要相应的有限轴坐标和边界")
+            raise ValueError("HP capture requires finite axial coordinates and bounds")
         start, end = vector(hp_interval_m, 2)
         if start >= end:
-            raise ValueError("HP 轴向边界无效")
+            raise ValueError("Invalid HP axial bounds")
         captured_ids = source.particle_id[captured[(start <= axial) & (axial <= end)]]
     groups = compare_members(source, left_ids=captured_ids, right_ids=extracted_ids)
     return CaptureOutcomes(groups.population, groups.left, groups.right, tally(groups.weights))
@@ -74,15 +74,15 @@ def functional_checks(metrics, acceptance, *, hp_mean_energy_j, axial_sigma_m, e
     hp_mean_energy_j, axial_sigma_m, extraction_energy_j = (
         None if v is None else real64(v) for v in (hp_mean_energy_j, axial_sigma_m, extraction_energy_j))
     if any(v is not None and v < 0 for v in (hp_mean_energy_j, axial_sigma_m, extraction_energy_j)):
-        raise ValueError("动能和标准差须有限且非负")
+        raise ValueError("Energy and standard deviation must be finite and nonnegative")
     lp_occupation = None
     if pre_extraction_axial_m is not None:
         axial = array64(pre_extraction_axial_m)
         if axial.ndim != 1 or lp_interval_m is None:
-            raise ValueError("LP 占据需要有限局部轴坐标和边界")
+            raise ValueError("LP occupancy requires finite local axial coordinates and bounds")
         start, end = vector(lp_interval_m, 2)
         if start >= end:
-            raise ValueError("LP 轴向边界无效")
+            raise ValueError("Invalid LP axial bounds")
         lp_occupation = bool(axial.size and np.all((start < axial) & (axial < end)))
     capture, extraction = metrics.capture_fraction, metrics.extraction_fraction
     return {

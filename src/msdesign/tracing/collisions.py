@@ -28,12 +28,12 @@ class Collisions:
         regions_of(self.gas)
         channels = tuple(self.channels)
         if not channels or any(type(c) is not Channel for c in channels):
-            raise ValueError("须明确指定分项碰撞模型")
+            raise ValueError("Specify individual collision models")
         if (len({c.model for c in channels}) != len(channels)
                 or len({(c.projectile, c.target, c.process, c.threshold_j) for c in channels}) != len(channels)):
-            raise ValueError("模型名或碰撞通道重复")
+            raise ValueError("Duplicate model name or collision channel")
         if not isinstance(self.sample_group, str) or not self.sample_group.strip():
-            raise ValueError("碰撞随机样本组不能为空")
+            raise ValueError("Empty collision sample group")
         object.__setattr__(self, "seed", id64(self.seed))
         object.__setattr__(self, "channels", tuple(sorted(channels, key=lambda c: c.model)))
         keep = self.record
@@ -50,7 +50,7 @@ class Collisions:
     def for_species(self, species):
         selected = tuple(c for c in self.channels if c.projectile == species)
         if not selected:
-            raise ValueError(f"未指定物种 {species.kind} 的碰撞模型")
+            raise ValueError(f"Missing collision model for {species.kind}")
         return selected
 
 
@@ -82,7 +82,7 @@ class CollisionHistory:
         """A replay starts at birth. A matching total cannot prove which particle collided."""
         if (self.conditions.random_stream != stream or self.conditions.record is not True
                 or self.events is None or ends is None):
-            raise ValueError("逐事件重放须有对应的随机依据、完整碰撞记录和终态")
+            raise ValueError("Event replay requires matching random basis, complete collisions and termination")
         previous = {}
         counts = Counter()
         models = {c.model for c in self.conditions.for_species(self.source.species)}
@@ -90,26 +90,26 @@ class CollisionHistory:
         for event, row in zip(self.events, rows, strict=True):
             pid = event.particle_id
             if event.model not in models:
-                raise ValueError("碰撞粒子或模型与本次追踪不符")
+                raise ValueError("Collision particle or model differs from flight")
             birth, stop = self.source.time_s[row], ends[row].stop_s
             number, time = previous.get(pid, (0, birth))
             if event.number != number+1 or not time <= event.time_s or stop is None or event.time_s > stop:
-                raise ValueError("碰撞序号或实验时刻与本次追踪不符")
+                raise ValueError("Collision index or time differs from flight")
             previous[pid] = event.number, event.time_s
             counts[pid, event.model, event.zone] += 1
         if dict(counts) != self.counts:
-            raise ValueError("逐粒子、模型、气区的碰撞计数不符")
+            raise ValueError("Collision count mismatch by particle, model or gas zone")
 
     def require_prefix(self, other, before_s, check):
         """Compare realized interactions only through the uncontrolled part of both flights."""
         self.source.require_same_births(other.source)
         if self.conditions.record is not True or self.events is None or other.events is None:
-            raise ValueError("比较共同历程需要完整的实际碰撞记录")
+            raise ValueError("Common history requires full collision records")
         if self.conditions != other.conditions:
-            raise ValueError("共同历程的气体、模型或随机输入不同")
+            raise ValueError("Common history gas, model or random input mismatch")
         left, right = ([e for e in h.events if e.time_s < before_s] for h in (self, other))
         if len(left) != len(right):
-            raise ValueError("控制前碰撞次数不同")
+            raise ValueError("Different pre-control collision counts")
 
         def signature(e):
             return e.particle_id, e.number, e.model, e.zone, tuple(s for s, _ in e.result.products)
@@ -122,4 +122,4 @@ class CollisionHistory:
             if (signature(a) != signature(b) or abs(a.time_s-b.time_s) > check.time_atol_s
                     or not np.allclose(a.position_m, b.position_m, rtol=0, atol=check.position_atol_m)
                     or not np.allclose(velocities(a), velocities(b), rtol=0, atol=check.velocity_atol_m_s)):
-                raise ValueError(f"控制前碰撞历程不同，粒子 {a.particle_id} 事件 {a.number}")
+                raise ValueError(f"Different pre-control collision history for particle {a.particle_id} event {a.number}")

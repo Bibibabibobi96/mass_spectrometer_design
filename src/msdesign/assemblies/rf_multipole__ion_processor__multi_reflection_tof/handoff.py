@@ -1,4 +1,4 @@
-"""IP 局部坐标系在联合研究中的安装位姿。"""
+"""Install the local IP frame for joint studies."""
 
 from ...geometry.placement import Placement
 

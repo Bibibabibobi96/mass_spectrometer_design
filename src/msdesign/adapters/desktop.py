@@ -11,7 +11,7 @@ def file_stamp(path):
     """Short-lived evidence for a file referenced directly by a native tool, never a reuse key."""
     info = path.stat(follow_symlinks=False)
     if not info.st_size or not stat.S_ISREG(info.st_mode):
-        raise ValueError(f"原生输入为空或已替换 {path}")
+        raise ValueError(f"Empty or replaced native input {path}")
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
@@ -21,7 +21,7 @@ def desktop_copy(source, destination):
     with source.open("rb") as src, destination.open("xb") as dst:
         shutil.copyfileobj(src, dst)
     if file_stamp(source) != stamp or destination.stat().st_size != stamp[2]:
-        raise ValueError(f"交付期间文件已变更 {source.name}")
+        raise ValueError(f"File changed during delivery {source.name}")
     return destination
 
 
@@ -37,7 +37,7 @@ class BoundFiles:
         path = Path(path).absolute()
         current = file_stamp(path) if path.exists() else None
         if self._stamps.setdefault(path, current) != current:
-            raise ValueError(f"请求绑定的原生输入已变更 {path}")
+            raise ValueError(f"Bound native input changed {path}")
         return current
 
     def identify(self, path):

@@ -10,7 +10,7 @@ def pa_files(work, stem, names):
     surface = work / (stem + ".pa-surf")
     if surface.exists():
         if not surface.is_file() or not surface.stat().st_size:
-            raise ValueError("原生分数表面文件无效")
+            raise ValueError("Invalid native fractional surface file")
         names += (surface.name,)
     return Files(names)
 
@@ -37,4 +37,4 @@ def observe(work, code, *, action):
         return Evidence(code == 0 and (work/"geometry.pa#").is_file())
     if action == "sample":
         return Evidence(code == 0 and lines.count(b"MSDESIGN_SAMPLE_COMPLETE") == 1)
-    raise ValueError("未知 SIMION 动作")
+    raise ValueError("Unknown SIMION action")

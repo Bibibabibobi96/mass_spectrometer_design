@@ -20,7 +20,7 @@ def measure_solid(shape):
     """Use only known surface types to certify that edges carry all coordinate extrema."""
     faces = shape.Faces()
     if not faces or len(shape.Solids()) != 1:
-        raise ValueError("逐件参考须来自一个实体")
+        raise ValueError("Part reference requires one solid")
     ruled = all(face.geomType() in {"PLANE", "CYLINDER", "CONE", "EXTRUSION"} for face in faces)
     return SolidMeasure(bounds_m(shape), shape.Volume(tol=1e-8)*1e-9, ruled)
 
@@ -32,7 +32,7 @@ def _mm(point):
 def _tolerance(tolerance_m):
     tol = real64(tolerance_m)
     if tol < 0:
-        raise ValueError("空间容差须非负")
+        raise ValueError("Spatial tolerance must be nonnegative")
     return tol*1000
 
 
@@ -63,5 +63,5 @@ def face_at(shape, point_m, *, tolerance_m=1e-9):
     tol = _tolerance(tolerance_m)
     faces = [f for f in shape.Faces() if f.distance(point) <= tol]
     if len(faces) != 1:
-        raise ValueError("表面定位点必须唯一命中一个面")
+        raise ValueError("Surface probe must identify one face")
     return faces[0]

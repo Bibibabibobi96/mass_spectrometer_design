@@ -44,7 +44,7 @@ def _index(name, groups, split):
             row["file"] = f"parts/{labels[1]}/{labels[2]}.step"
         members.append(row)
     if split and len({row["file"].casefold() for row in members}) != len(members):
-        raise ValueError("分件文件名在不区分大小写的系统上冲突")
+        raise ValueError("Case-insensitive part filename collision")
     return dict(model=name, unit="mm", coordinates="as_placed", assembly="assembly.step",
                 scope="solid_electrodes_only", members=members)
 
@@ -55,11 +55,11 @@ def write_step(path, name, solids, groups, *, mode):
     if path.exists():
         raise FileExistsError(path)
     if mode not in ("assembly", "package", "parts"):
-        raise ValueError("STEP 输出须选择 assembly、package 或 parts")
+        raise ValueError("Select assembly, package or parts for STEP")
     if mode == "assembly" and path.suffix.lower() not in (".step", ".stp"):
-        raise ValueError("装配文件须使用 .step 或 .stp")
+        raise ValueError("Expected .step or .stp assembly")
     if not solids or solids.keys() != groups.keys() or not all(groups.values()):
-        raise ValueError("STEP 每个电极实体须有唯一归属和电势组")
+        raise ValueError("Each STEP electrode needs a unique owner and potential group")
     with TemporaryDirectory(dir=path.parent) as tmp:
         target = Path(tmp) / "exchange"
         target.mkdir()
@@ -85,29 +85,29 @@ def verify_stl(path, *, expected_bounds_m, deflection_m):
     """Validate binary STL and return its digest without a second file read."""
     tolerance = real64(deflection_m)
     if tolerance <= 0:
-        raise ValueError("STL 线偏差须为正")
+        raise ValueError("STL deflection must be positive")
     path = Path(path)
     with path.open("rb") as stream:
         header = stream.read(84)
         count = int.from_bytes(header[80:], "little")
         if not count or path.stat().st_size != 84+50*count:
-            raise ValueError("二进制 STL 长度不符")
+            raise ValueError("Binary STL length mismatch")
         faces = np.fromfile(stream, [("n", "<3f4"), ("v", "<3f4", 3), ("attr", "<u2")])
     v = faces["v"].astype(float)*.001
     a, b, c = v.transpose(1, 0, 2)
     if not np.isfinite(v).all() or np.any(np.linalg.norm(np.cross(b-a, c-a), axis=1) == 0):
-        raise ValueError("STL 含非有限坐标或退化三角形")
+        raise ValueError("Nonfinite STL coordinate or degenerate triangle")
     limits = np.array([v.min(axis=(0, 1)), v.max(axis=(0, 1))])
     if not np.allclose(limits, expected_bounds_m, atol=tolerance, rtol=0):
-        raise ValueError("STL 包络超出请求精度")
+        raise ValueError("STL bounds exceed tolerance")
     _, indices = np.unique(v.reshape(-1, 3), axis=0, return_inverse=True)
     ids = indices.reshape(-1, 3)
     edges = np.stack((ids, np.roll(ids, 1, axis=1)), axis=2).reshape(-1, 2)
     pairs, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
     if np.any(counts != 2) or len(np.unique(edges, axis=0)) != 2*len(pairs):
-        raise ValueError("STL 边未闭合或三角形朝向不一致")
+        raise ValueError("Open STL edge or inconsistent triangle orientation")
     if np.einsum("ij,ij->", a-a[0], np.cross(b-a, c-a)) <= 0:
-        raise ValueError("STL 封闭体的有向体积须为正")
+        raise ValueError("Closed STL volume must be positive")
     digest = sha256(header)
     digest.update(faces)
     return digest.hexdigest()
@@ -116,7 +116,7 @@ def verify_stl(path, *, expected_bounds_m, deflection_m):
 def _mesh_limits(deflection_m, angle_rad):
     distance, angle = real64(deflection_m), real64(angle_rad)
     if distance <= 0 or not 0 < angle < np.pi:
-        raise ValueError("表面网格线偏差须为正，角偏差须在 0 与 π 之间")
+        raise ValueError("Expected positive deflection and angle between 0 and π")
     return distance, angle
 
 
@@ -136,14 +136,14 @@ def surface_meshes(solids, *, deflection_m, angle_rad):
             part = shape.copy(mesh=False)
             mesh = BRepMesh_IncrementalMesh(part.wrapped, limit_mm/divisions, False, angle)
             if not mesh.IsDone():
-                raise ValueError(f"表面离散失败 {key}")
+                raise ValueError(f"Surface meshing failed {key}")
             if BRepTools.Triangulation_s(part.wrapped, limit_mm):
                 break
         else:
-            raise ValueError(f"表面离散不完整或偏差超出要求 {key}")
+            raise ValueError(f"Incomplete or inaccurate surface mesh {key}")
         points, cells = part.tessellate(limit_mm, angle)
         if not cells:
-            raise ValueError(f"实体没有可用表面 {key}")
+            raise ValueError(f"No usable surface {key}")
         yield key, np.array([v.toTuple() for v in points])*1e-3, np.asarray(cells, dtype=np.int64)
 
 
@@ -162,7 +162,7 @@ def write_meshes(directory, geometry, solids, *, deflection_m, angle_rad):
             part = target / f"electrode-{i}.stl"
             if not shape.exportStl(str(part), tolerance=distance*1000, angularTolerance=angle,
                                    relative=False, ascii=False):
-                raise ValueError(f"STL 导出失败 {key}")
+                raise ValueError(f"STL export failed {key}")
             box = bounds_m(shape)
             digest = verify_stl(part, expected_bounds_m=box, deflection_m=distance)
             members.append(dict(instance=key[0], body=key[1], group=bodies[key].group,
@@ -182,7 +182,7 @@ def _read(path, name, solids, atol_m, atol_m3):
     matched = {}
     for item, label, location, _ in cq.Assembly.importStep(str(path)):
         if label not in expected:
-            raise ValueError(f"STEP 出现未声明或重复的实体 {label}")
+            raise ValueError(f"Undeclared or duplicate STEP body {label}")
         key = expected.pop(label)
         shape = solids[key]
         body = item.moved(location)
@@ -191,10 +191,10 @@ def _read(path, name, solids, atol_m, atol_m3):
                 # Adaptive integration avoids false differences after STEP reorders trimmed faces.
                 or abs(shape.Volume(tol=1e-9)-body.Volume(tol=1e-9))*1e-9 > atol_m3
                 or (shape.cut(body).Volume()+body.cut(shape).Volume())*1e-9 > atol_m3):
-            raise ValueError(f"STEP 实体的形状、位置或体积不符 {key}")
+            raise ValueError(f"STEP shape, placement or volume mismatch {key}")
         matched[key] = body
     if expected:
-        raise ValueError(f"STEP 缺少实体 {next(iter(expected))}")
+        raise ValueError(f"Missing STEP body {next(iter(expected))}")
     return matched
 
 
@@ -202,7 +202,7 @@ def read_step(path, name, solids, groups, *, atol_m=1e-8, atol_m3=1e-12):
     """Match by full member path, then verify every delivered shape in its exchange frame."""
     atol_m, atol_m3 = real64(atol_m), real64(atol_m3)
     if min(atol_m, atol_m3) < 0:
-        raise ValueError("重读容差须非负")
+        raise ValueError("Readback tolerance must be nonnegative")
     path = Path(path)
     if path.is_file():
         return _read(path, name, solids, atol_m, atol_m3)
@@ -210,11 +210,11 @@ def read_step(path, name, solids, groups, *, atol_m=1e-8, atol_m3=1e-12):
     split = (path / "parts").is_dir()
     expected = _index(name, groups, split)
     if index != expected:
-        raise ValueError("STEP 交付索引与装配、电势组或分件文件不符")
+        raise ValueError("STEP index does not match assembly, groups or files")
     if split:
         files = {path / row["file"] for row in expected["members"]}
         if files != {p for p in (path / "parts").rglob("*") if p.is_file()}:
-            raise ValueError("STEP 分件文件缺失或多余")
+            raise ValueError("Missing or extra STEP files")
         for row in expected["members"]:
             key = row["instance"], row["body"]
             _read(path / row["file"], name, {key: solids[key]}, atol_m, atol_m3)

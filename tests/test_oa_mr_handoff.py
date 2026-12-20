@@ -26,7 +26,7 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     oa_obs = trace.observation.select(plane=plane, direction=1)
     placement = Placement([[1, 0, 0], [0, 0, 1], [0, -1, 0]], [.1, -.02, .03])
     launch = injection_from_oa(source, oa_obs, placement)
-    with pytest.raises(ValueError, match="第一次"):
+    with pytest.raises(ValueError, match="(?i)first"):
         injection_from_oa(source, oa_obs.select(plane=plane, direction=1, crossing=2), placement)
     x, y, z = oa_obs.position_m[0]
     vx, vy, vz = oa_obs.velocity_m_s[0]
@@ -37,7 +37,7 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     assert launch.entrance.velocity_m_s[0] == pytest.approx([vx, vz, -vy])
     assert launch.entrance.particle_id.tolist() == [17]
     assert launch.entrance.weight.tolist() == [2.5]
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         replace(oa_obs, source=launch.entrance)
     from msdesign.fields.electric import UniformField
     from msdesign.fields.query import FieldSample, FieldStatus
@@ -48,10 +48,10 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     mr_obs = tracing.trace_field(launch.entrance, drift, planes=(probe,), duration_s=5e-6,
                                  max_step_s=5e-6).observation
     assert mr_obs.particle_id.tolist() == [17]
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         launch.tof_s(oa_obs)
     assert launch.tof_s(mr_obs) == pytest.approx(4e-6 + oa_obs.tof_s())
-    with pytest.raises(ValueError, match="覆盖不足"):
+    with pytest.raises(ValueError, match="(?i)Insufficient observation coverage"):
         injection_from_oa(source, replace(oa_obs, ends=(replace(oa_obs.ends[0], complete=False),)), placement)
 
 
@@ -74,7 +74,7 @@ def test_seam_fields_use_only_shared_crossings_and_selected_pa_nodes(tmp_path, m
                            TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=1e-6), origin=origin)
               for pid in source.particle_id]
     obs = observe_tracks(source, tracks, seam_planes(.5), method="linear")
-    with pytest.raises(ValueError, match="缩尺"):
+    with pytest.raises(ValueError, match="(?i)scal"):
         list(seam_errors(tmp_path, obs, 1.))
     (tmp_path/"0876").mkdir()
     header = struct.pack("<iidiiiiddd", -2, 1, 100000, *region[2], 1601, *region[1])
@@ -86,7 +86,7 @@ def test_seam_fields_use_only_shared_crossings_and_selected_pa_nodes(tmp_path, m
 
     declared = dict(path=tmp_path/"0876"/"1.pa", size=region[2], pitch=region[1])
     validate_region_grids([declared])
-    with pytest.raises(ValueError, match="网格"):
+    with pytest.raises(ValueError, match="(?i)grid"):
         validate_region_grids([dict(declared, pitch=(.5, .5, .5))])
     report, = seam_errors(tmp_path, obs, .5)
     assert report == pytest.approx(dict(z_mm=.5, crossings=3, delta_v=1.375, delta_ez_v_m=4000.))
@@ -108,7 +108,7 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
                       [[0, 1, 0]], [0], [1], [1],
                       [TrackEnd(10, StopReason.PLANE, complete=True),
                        TrackEnd(11, StopReason.CONTACT, complete=True)], method="fixture", source=source)
-    with pytest.raises(ValueError, match="有效面"):
+    with pytest.raises(ValueError, match="(?i)outside aperture"):
         replace(obs, position_m=[[.625, .125, .375]])
     assert transmission(source, obs) == 0.25
     write_observations(tmp_path / "detector", source, obs)
@@ -121,32 +121,32 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
     write_observations(tmp_path / "scaled", source, scaled)
     assert compare(tmp_path / "detector", tmp_path / "scaled")["max_ratio_error"] == pytest.approx(0.)
     write_observations(tmp_path / "instant", source, replace(obs, time_s=[0.]))
-    with pytest.raises(ValueError, match="正飞行时间"):
+    with pytest.raises(ValueError, match="(?i)positive flight"):
         compare(tmp_path / "instant", tmp_path / "scaled")
     extra = replace(scaled, particle_id=[11])
     write_observations(tmp_path / "other_id", source, extra)
-    with pytest.raises(ValueError, match="次序"):
+    with pytest.raises(ValueError, match="(?i)order"):
         compare(tmp_path / "detector", tmp_path / "other_id")
     from msdesign.tracing.terminal import BoundaryEvent
     identified = replace(scaled.ends[1], stop_s=1e-6,
                          boundary=BoundaryEvent(1e-6, "electrode", "grid", ("A","rod")))
     write_observations(tmp_path/"other_hit", source, replace(scaled, ends=(scaled.ends[0], identified)))
-    with pytest.raises(ValueError, match="边界归属"):
+    with pytest.raises(ValueError, match="(?i)boundary"):
         compare(tmp_path/"detector", tmp_path/"other_hit")
     reversed_source = source.batch([11, 10])
     reordered = replace(scaled, source=reversed_source, ends=scaled.ends[::-1])
     write_observations(tmp_path / "reordered", reversed_source, reordered)
     assert compare(tmp_path / "detector", tmp_path / "reordered")["max_ratio_error"] == pytest.approx(0.)
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         transmission(reversed_source, scaled)
 
     wider = replace(scaled, planes=(replace(compact, half_widths_m=(.1, .1)),))
     write_observations(tmp_path / "wider", source, wider)
-    with pytest.raises(ValueError, match="孔径"):
+    with pytest.raises(ValueError, match="(?i)aperture"):
         compare(tmp_path / "detector", tmp_path / "wider")
     for name, data in (("a", obs), ("b", scaled)):
         write_observations(tmp_path / name, source, replace(data, ends=(data.ends[0], replace(data.ends[1], complete=False))))
-    with pytest.raises(ValueError, match="缺测"):
+    with pytest.raises(ValueError, match="(?i)missing"):
         compare(tmp_path / "a", tmp_path / "b")
 
 

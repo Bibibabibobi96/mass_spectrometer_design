@@ -11,7 +11,7 @@ def uniforms(particle_ids, dimensions, *, seed, sample_group, process):
     """Rows follow IDs. Columns of the same row may drive several correlated quantities."""
     n = integer(dimensions)
     if n < 1:
-        raise ValueError("抽样维数须为正")
+        raise ValueError("Positive sampling dimension required")
     particle_ids = ids(particle_ids)
     samples = np.empty((len(particle_ids), n))
     for row, rng in zip(samples, particle_rngs(seed, particle_ids, process, sample_group=sample_group), strict=True):
@@ -25,12 +25,12 @@ def sequence(indices, dimensions, *, method, scramble_seed=None):
 
     slots, n = ids(indices), integer(dimensions)
     if method not in ("halton", "sobol") or n < 1 or np.any(slots < 0):
-        raise ValueError("须指定 halton 或 sobol、正维数和非负原序号")
+        raise ValueError("Specify halton or sobol, positive dimension and nonnegative index")
     seed = None if scramble_seed is None else id64(scramble_seed)
     if seed is not None and seed < 0:
-        raise ValueError("序列扰乱种子须非负")
+        raise ValueError("Negative scrambling seed")
     if method == "sobol" and np.any(slots >= 2**30):
-        raise ValueError("超出 30 位 Sobol 序列")
+        raise ValueError("Exceeded 30-bit Sobol sequence")
     make = qmc.Halton if method == "halton" else qmc.Sobol
     seq = make(n, scramble=seed is not None, seed=seed)
     out = np.empty((len(slots), n))
@@ -39,7 +39,7 @@ def sequence(indices, dimensions, *, method, scramble_seed=None):
     order = np.argsort(slots)
     ordered = slots[order]
     if np.any(ordered[1:] == ordered[:-1]):
-        raise ValueError("抽样序号重复")
+        raise ValueError("Duplicate sample index")
     for block in np.split(order, np.flatnonzero(np.diff(ordered) != 1)+1):
         gap = int(slots[block[0]]) - seq.num_generated
         # Halton.fast_forward draws the skipped points in memory.

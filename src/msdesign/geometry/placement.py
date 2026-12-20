@@ -1,4 +1,4 @@
-"""以右手正交旋转及平移定义实例刚体位姿。"""
+"""Rigid placement by right-handed rotation and translation."""
 
 from dataclasses import dataclass, field
 
@@ -11,9 +11,9 @@ def xyz(values, *, allow_absent=False):
     """One or more Cartesian triples. Only an explicit absent sample can be all NaN."""
     points = array64(values, allow_missing=allow_absent)
     if points.shape[-1:] != (3,):
-        raise ValueError("坐标或向量末维须有三个分量")
+        raise ValueError("Last dimension must have three components")
     if allow_absent and not np.all(np.isfinite(points).all(axis=-1) | np.isnan(points).all(axis=-1)):
-        raise ValueError("缺位只能用完整 NaN 三元组表示")
+        raise ValueError("Missing state requires a full NaN triple")
     return points
 
 
@@ -26,7 +26,7 @@ def projection_roundoff(values, axes, origin=0.):
 def scale_factor(value):
     ratio = real64(value)
     if ratio <= 0:
-        raise ValueError("缩放比例须为正")
+        raise ValueError("Scale must be positive")
     return ratio
 
 
@@ -38,7 +38,7 @@ def scale_points(positions_m, *, factor, origin_m=(0., 0., 0.)):
 def unit_vector(values):
     direction = vector(values, 3)
     if not np.isclose(np.linalg.norm(direction), 1., atol=1e-12, rtol=0.):
-        raise ValueError("方向须为单位向量")
+        raise ValueError("Expected unit direction")
     return direction
 
 
@@ -54,7 +54,7 @@ class Placement:
         if (rotation.shape != (3, 3) or translation.shape != (3,)
                 or not np.allclose(rotation @ rotation.T, np.eye(3), rtol=0, atol=1e-12)
                 or not np.isclose(np.linalg.det(rotation), 1, rtol=0, atol=1e-12)):
-            raise ValueError("位姿须由右手正交旋转和有限平移组成")
+            raise ValueError("Pose requires right-handed orthogonal rotation and finite translation")
         object.__setattr__(self, "rotation", immutable(rotation))
         object.__setattr__(self, "translation_m", immutable(translation))
 
@@ -88,6 +88,6 @@ class Placement:
 
     def require_translation(self):
         if not np.array_equal(self.rotation, np.eye(3)):
-            raise ValueError("该投影只支持平移，不能忽略实例旋转")
+            raise ValueError("Translation only, instance rotation cannot be ignored")
         return self.translation_m
 

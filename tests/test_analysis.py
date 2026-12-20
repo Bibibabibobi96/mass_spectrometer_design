@@ -65,7 +65,7 @@ def test_geometric_emittance_drift_rotation_reversal_and_zero_area():
     np.testing.assert_allclose(reverse.angles_rad, -first.angles_rad)
     for speed in [0, -1, 1]:
         v[0, 2] = speed
-        with pytest.raises(ValueError, match="横掠"):
+        with pytest.raises(ValueError, match="(?i)grazing"):
             transverse(p, v, **options)
     assert moments([3, 5], weights=[1, 1]).rms[0] == pytest.approx(np.sqrt(17))
     assert circular_mean([-.1, .1+2*np.pi], weights=[1, 1]).angle_rad == pytest.approx(0, abs=1e-14)
@@ -87,7 +87,7 @@ def test_conditional_acceptance_distinguishes_measure_beam_and_unresolved_outcom
     assert grid.counts.tolist() == [2, 2] and grid.sample_cells.tolist() == [0, 1, 0, 1]
     assert grid.lower.tolist() == [0., .5] and grid.upper.tolist() == [1., .5]
     assert grid.integral(cell_measures=[1, 2]) == (1., 2.)
-    with pytest.raises(ValueError, match="覆盖"):
+    with pytest.raises(ValueError, match="(?i)cover all samples"):
         acceptance_map(task, [4, 1, 0, .5], **options)
     sparse = acceptance_map(task, [[0, 0], [0, 0], [1, 2], [1, 2]],
                             **dict(options, edges=[[0, 1, 2], [0, 1, 2]]))
@@ -96,7 +96,7 @@ def test_conditional_acceptance_distinguishes_measure_beam_and_unresolved_outcom
     certain = acceptance_map(full, [0]*4, particle_ids=[a, b, c, d], edges=[[-1, 1]],
                              sample_weights=[1e16, 1, 1, 1])
     assert certain.lower[0] == certain.upper[0] == 1.
-    with pytest.raises(ValueError, match="覆盖"):
+    with pytest.raises(ValueError, match="(?i)full grid"):
         sparse.integral(cell_measures=[1, 1])
 
 
@@ -122,11 +122,11 @@ def test_ordered_clock_matching_and_compensating_segment_errors():
     coarse, fine = observe(.04), observe(.01)
     assert refinement([4,2,1], [.04,.01,.0025], observations=(coarse, fine, obs)).observed_order == pytest.approx(2)
     changed = replace(obs, ends=tuple(replace(e, reason=StopReason.UNKNOWN) for e in obs.ends))
-    with pytest.raises(ValueError, match="分支"):
+    with pytest.raises(ValueError, match="(?i)branch"):
         refinement([2,1], [1.,1.], observations=(obs, changed))
-    with pytest.raises(ValueError, match="筛选"):
+    with pytest.raises(ValueError, match="(?i)filtering"):
         refinement([2,1], [1.,1.], observations=(obs, obs.select(**path[0])))
-    with pytest.raises(ValueError, match="末状态"):
+    with pytest.raises(ValueError, match="(?i)actual stop time"):
         flight_changes(obs, fine)
 
     def finished(pop, offset, stop=6.):
@@ -141,7 +141,7 @@ def test_ordered_clock_matching_and_compensating_segment_errors():
     change = flight_changes(left, right)
     np.testing.assert_array_equal(change.crossing_time_s, .125)
     np.testing.assert_array_equal(change.stop_distance_m, .125)
-    with pytest.raises(ValueError, match="分支"):
+    with pytest.raises(ValueError, match="(?i)branch"):
         flight_changes(left, finished(src, 0., 7.))
     segments = segment_times(obs, path, origin_s="birth")
     assert segments.duration_s.tolist() == [[1, 4], [2, 3], [3, 2], [4, 1]]
@@ -171,7 +171,7 @@ def test_sampling_units_and_step_trend_are_separate():
     # Repeated observations of each root stay together in each draw.
     interval = cluster_mean_interval([0., 1., 1., 0.], weights=[1]*4, independent_ids=[a, a, b, b], **options)
     assert interval == (.5, .5)
-    with pytest.raises(ValueError, match="独立组"):
+    with pytest.raises(ValueError, match="(?i)independent groups"):
         cluster_mean_interval([0., 1.], weights=[1, 1], independent_ids=[a, a], **options)
     assert refinement([4, 2], [1.2, 1.4]).observed_order is None
     assert refinement([4, 2, 1], [1., 2., 1.5]).observed_order is None
@@ -186,7 +186,7 @@ def test_hit_train_is_not_a_histogram_or_measured_resolution():
     pulses = dict(hit_times_s=[2., 2., 6.], amplitudes=[1., 2., 2.], lag_s=[0, 1, 2], response=[0, 1, 0])
     signal = pulse_train(t, **pulses)
     assert signal.tolist() == [0, 0, 0, 3, 0, 0, 0, 2, 0, 0]
-    with pytest.raises(ValueError, match="多峰"):
+    with pytest.raises(ValueError, match="(?i)peaks"):
         half_height(t, signal, background=0)
     assert half_height(t[:6], signal[:6], background=0).fwhm == 1.
     assert time_width_budget_s(effective_time_s=20e-6, minimum_resolution=1e4) == pytest.approx(1e-9)

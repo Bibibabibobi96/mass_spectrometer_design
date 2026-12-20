@@ -26,7 +26,7 @@ def group_numbers(bodies, grids=()):
     keys = dict.fromkeys((instance, e.group) for instance, e, *_ in bodies)
     keys.update(dict.fromkeys((g.plane.instance, g.group) for g in grids))
     if not 1 <= len(keys) <= 127:
-        raise ValueError("SIMION 电极须对应 1 至 127 个电势组")
+        raise ValueError("SIMION requires 1 to 127 potential groups")
     return MappingProxyType({key: i for i, key in enumerate(keys, 1)})
 
 
@@ -34,7 +34,7 @@ def numbered_voltages(groups, voltages_v):
     """Translate a complete named setting exactly once at the software boundary."""
     if (not groups or set(groups) != set(voltages_v)
             or set(map(integer, groups.values())) != set(range(1, len(groups)+1))):
-        raise ValueError("每个电势组须逐一对应，包括零伏组")
+        raise ValueError("Map every group including zero volts")
     return {int(i): real64(voltages_v[channel_key(k)]) for k, i in groups.items()}
 
 
@@ -44,10 +44,10 @@ def _mm(values):
 
 def _grid(extent_m, pitch_m, surface="none", *, shape=None):
     if surface not in ("none", "fractional"):
-        raise ValueError("整张 PA 须明确选择 none 或 fractional")
+        raise ValueError("Choose none or fractional for the entire PA")
     steps = vector(pitch_m, 3) if np.ndim(pitch_m) else (real64(pitch_m),)*3
     if min(steps) <= 0 or min(extent_m) <= 0:
-        raise ValueError("格距和计算区域须为正")
+        raise ValueError("Pitch and domain must be positive")
     if shape is None:
         shape = (ceil(size/step)+1 for size, step in zip(extent_m, steps, strict=True))
     shape = ",".join(map(str, shape))
@@ -95,7 +95,7 @@ def _bands(points):
             keep = np.r_[True, (np.diff(closed, axis=0) != 0).any(axis=1)]
             yield from _bands(closed[keep])
         return
-    raise ValueError("长轮廓无法沿单一截弦拆分，须核对其他离散途径")
+    raise ValueError("Long contour needs another discretization method")
 
 
 def _atoms(shape, pose, tol):
@@ -125,23 +125,23 @@ def _atoms(shape, pose, tol):
             points = np.array([seg.start_m for seg in profile.segments]+[profile.segments[0].start_m])
         else:
             if tol is None:
-                raise ValueError("曲线轮廓必须明确允许离散并给出 deflection_m")
+                raise ValueError("Curves require explicit discretization approval and deflection_m")
             points = polyline_m(profile, deflection_m=tol)
             points[-1] = points[0]
         if isinstance(shape, Revolve):
             if np.min(points[:, 0]) < 0:
-                raise ValueError("旋转截面不得穿过轴线")
+                raise ValueError("Revolved profile crosses axis")
             points = points[:, ::-1]
             op = "revolve_zx()"
         else:
             op = f"extrude_xy(0,{_mm([shape.length_m])})"
         for band in _bands(points):
             if len(band) < 4:
-                raise ValueError("离散轮廓退化")
+                raise ValueError("Degenerate discretized profile")
             yield _placed(f"{op} {{ polyline({_mm(band.flat)}) }}", pose)
         return
     else:
-        raise ValueError(f"{type(shape).__name__} 无原生 GEM 实现，须单独确认网格或 STL")
+        raise ValueError(f"No native GEM for {type(shape).__name__}, verify grid or STL")
     yield _placed(text, pose)
 
 
@@ -167,7 +167,7 @@ def _terms(shape, pose, tol, negative=False):
         union = True
     combine = union != negative
     if (sum if combine else prod)(map(len, parts)) > 4096:
-        raise ValueError("布尔展开超过 4096 个 GEM 填充项，请改用受控网格")
+        raise ValueError("Boolean expansion exceeds 4096 GEM fills, use controlled grid")
     if combine:
         return list(chain.from_iterable(parts))
     return [list(chain.from_iterable(choice)) for choice in product(*parts)]
@@ -179,9 +179,9 @@ def _native_member(instance, electrode, label, frame, extent, deflection_m, surf
     try:
         low, high = body.bounds_m
     except ValueError as error:
-        raise ValueError(f"{instance}/{body.name} 请单独确认 STL 转换，{error}") from error
+        raise ValueError(f"{instance}/{body.name} requires verified STL conversion, {error}") from error
     if not crop and (np.any(low < origin-1e-14) or np.any(high > origin+extent+1e-14)):
-        raise ValueError(f"电极 {instance}/{body.name} 超出计算区域")
+        raise ValueError(f"Electrode {instance}/{body.name} outside domain")
     try:
         terms = _terms(body.shape, frame.compose(body.placement), deflection_m)
     except ValueError as error:
@@ -192,7 +192,7 @@ def _native_member(instance, electrode, label, frame, extent, deflection_m, surf
         positive = " ".join(s for op,s in term if op == "within")
         holes = "".join(f" {op} {{ {s} }}" for op,s in term if op != "within")
         if not positive:
-            raise ValueError("GEM 填充缺少有界实体")
+            raise ValueError("GEM fill lacks bounded solid")
         yield f"e({label}) {{ fill {{ {include} {{ {positive} }}{holes} }} }}"
 
 
@@ -220,7 +220,7 @@ def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, d
     if ideal_grids is None:
         lines.insert(0, _GEOMETRY_ONLY_PREFIX+"undeclared grid boundaries")
     elif grid_members(ideal_grids):
-        raise ValueError("理想栅须用 project_grid 的单层节点投影，不能混用 fractional")
+        raise ValueError("Ideal grids require single-layer project_grid without fractional surfaces")
     bodies = members(geometry)
     groups = group_numbers(bodies)
     frame = Placement(translation_m=-origin)
@@ -251,7 +251,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
             deflection_m, angle_rad, ideal_grids, identify, mesh_keys=None):
     """Use a verified placed STL package directly. No second placement or resampling."""
     if ideal_grids is None or grid_members(ideal_grids):
-        raise ValueError("STL 不能代替理想栅，确认无栅时用 ideal_grids=()")
+        raise ValueError("STL cannot replace ideal grids, specify ideal_grids=() if absent")
     root = _absolute(directory)
     index = json.loads((root/"geometry.json").read_text(encoding="utf-8"))
     bodies = members(geometry)
@@ -260,7 +260,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
             or index["scope"] != "solid_electrodes_only" or index["model"] != geometry.name
             or not 0 < real64(index["deflection_m"]) <= real64(deflection_m)
             or not 0 < real64(index["angle_rad"]) <= real64(angle_rad) < np.pi):
-        raise ValueError("STL 交付坐标或精度不符合请求")
+        raise ValueError("STL coordinates or accuracy mismatch")
     frame = Placement(translation_m=-np.array(vector(origin_m, 3)))
     extent = vector(extent_m, 3)
     lines = [_grid(extent, pitch_m, surface)]
@@ -268,7 +268,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
     # An explicit subset allows a complex part to share a PA with analytical electrodes.
     keys = geometry.groups.keys() if mesh_keys is None else set(mesh_keys)
     if not keys or keys - geometry.groups.keys() or len(keys) != len(index["members"]):
-        raise ValueError("STL 交付集合与指定实体不一致")
+        raise ValueError("STL set differs from requested solids")
     for instance, e in bodies:
         if (instance, e.body.name) not in keys:
             label = groups[instance, e.group]
@@ -278,7 +278,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
         row = index["members"][i-1]
         if (row["instance"], row["body"], row["group"], row["number"], row["file"], row["definition"]) != (
                 instance, e.body.name, e.group, i, f"electrode-{i}.stl", definition_signature(e.body)):
-            raise ValueError("STL 实体、位姿或电势组不符")
+            raise ValueError("STL body, placement or group mismatch")
         path = root / row["file"]
         state = file_stamp(path)
         if identify(path) != row["sha256"] or file_stamp(path) != state:
@@ -295,7 +295,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
         pa_bounds[instance, e.body.name] = box
         low, high = box
         if np.any(low < -1e-14) or np.any(high > np.array(extent)+1e-14) or np.any(low >= high):
-            raise ValueError(f"STL {instance}/{e.body.name} 超出计算区域")
+            raise ValueError(f"STL {instance}/{e.body.name} outside domain")
         part = _placed(f'stl("{path.as_posix()}")', frame)
         lines.append(f'e({groups[instance, e.group]}) {{ {part} }} ; {row["sha256"]}')
     owners = owner_map(bodies, groups, origin_m, pa_bounds=pa_bounds)
@@ -307,7 +307,7 @@ def plate_gem(*, pitch_m, width_m, gap_m, backing_m, groups=(("plates", "lower")
     width, gap, backing = vector((width_m, gap_m, backing_m), 3)
     keys = tuple(map(channel_key, groups))
     if min(width, gap, backing) <= 0 or not 2 <= len(keys) <= 127 or len(set(keys)) != len(keys):
-        raise ValueError("平板尺寸须为正，须依次给出 2 至 127 个独立电势组")
+        raise ValueError("Specify positive plate dimensions and 2 to 127 ordered independent groups")
     end = (len(keys)-1)*gap+backing
     lines = [_grid((width, width, end), pitch_m)]
     owners = []

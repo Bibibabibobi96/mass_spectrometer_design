@@ -26,7 +26,7 @@ class Membership(NamedTuple):
         a, b = array64(left), array64(right)
         if (not a.ndim or not b.ndim or a.shape[1:] != b.shape[1:]
                 or len(a) != self.left.count or len(b) != self.right.count):
-            raise ValueError("差值须逐行对应左右两组的入选粒子")
+            raise ValueError("Differences must align both selections")
         return b[self.right_rows] - a[self.left_rows]
 
 
@@ -55,7 +55,7 @@ class ArrivalPairs(NamedTuple):
 
     def require_all(self):
         if not self.members.population.count or len(self.members.common_ids) != self.members.population.count:
-            raise ValueError("逐粒子对照要求两组每个母粒子恰有一个事件")
+            raise ValueError("Expected one event per parent in both groups")
         return self
 
 
@@ -64,16 +64,16 @@ def paired_arrivals(left, right) -> ArrivalPairs:
     left.require_recorded_window()
     right.require_recorded_window()
     if left.event_scope() != right.event_scope():
-        raise ValueError("配对要求相同的有效面、方向和过面序号")
+        raise ValueError("Pairing requires identical plane, direction and crossing")
     source = left.source
     ids = source.particle_id
     if len(ids) != len(right.source.particle_id):
-        raise ValueError("配对要求完整的同一母群")
+        raise ValueError("Pairing requires same complete population")
     same_order = source is right.source or np.array_equal(ids, right.source.particle_id)
     source.require_same_births(right.source if same_order else right.source.batch(ids))
     for obs in (left, right):
         if obs.selected_crossing is None and np.any(obs.crossing > 1):
-            raise ValueError("存在重复穿面，须先选定同一过面序号")
+            raise ValueError("Repeated crossings require a common crossing number")
     members = compare_members(source, left_ids=left.particle_id, right_ids=right.particle_id)
     return ArrivalPairs(members, immutable(members.difference(left.time_s, right.time_s)))
 
@@ -95,14 +95,14 @@ def require_same_path(observations):
 
     def path(obs):
         if not obs.covers(obs.planes) or not obs.complete:
-            raise ValueError("比较运动分支需要完整观测，不能先筛选幸存者")
+            raise ValueError("Branch comparison requires full observations before filtering")
         ends = {}
         for end in obs.ends:
             hit = end.boundary
             if (end.reason in (StopReason.UNKNOWN, StopReason.SOLVER_FAILURE)
                     or end.reason is StopReason.CONTACT and hit is None
                     or hit is not None and hit.target is None):
-                raise ValueError("运动分支或终态归属不明确")
+                raise ValueError("Ambiguous branch or termination")
             cutoff = end.stop_s if end.reason is StopReason.DURATION else None
             ends[end.particle_id] = (end.reason, end.status, end.loss, cutoff,
                                      None if hit is None else (hit.kind, hit.target, hit.reflected))
@@ -115,10 +115,10 @@ def require_same_path(observations):
     for other in others:
         if first.source is not other.source:
             if len(first.source.particle_id) != len(other.source.particle_id):
-                raise ValueError("比较运动分支须保留完整母群")
+                raise ValueError("Branch comparison requires complete population")
             first.source.require_same_births(other.source.batch(first.source.particle_id))
         if path(other) != expected:
-            raise ValueError("观测范围、粒子成员、事件顺序或运动分支已改变")
+            raise ValueError("Coverage, membership, event order or branch changed")
     return orders
 
 
@@ -132,9 +132,9 @@ def flight_changes(left, right):
     """Right minus left in left event and birth order. Compare only observed stops."""
     a, b = require_same_path((left, right))
     if not a:
-        raise ValueError("没有共同穿面，不能判定过面时差")
+        raise ValueError("No common crossing for time difference")
     if any(e.last is None or e.last.time_s != e.stop_s for obs in (left, right) for e in obs.ends):
-        raise ValueError("须在实际停止时刻取得末状态")
+        raise ValueError("Expected state at actual stop time")
     dt = np.empty(len(a))
     dt[a] = right.time_s[b] - left.time_s[a]
     rows = right.source.rows_for(left.source.particle_id, coverage="complete")
@@ -185,7 +185,7 @@ def first_difference(left, right, selections, *, time_atol_s, position_atol_m, v
 
     limits = vector((time_atol_s, position_atol_m, velocity_atol_m_s), 3)
     if min(limits) < 0:
-        raise ValueError("比较公差不得为负")
+        raise ValueError("Comparison tolerance must be nonnegative")
     selections = tuple(selections)
     a, b = (_path(obs.source, obs, selections) for obs in (left, right))
     for (key, x, _, _), (_, y, _, _) in zip(a, b, strict=True):

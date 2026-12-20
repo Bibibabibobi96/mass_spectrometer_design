@@ -1,4 +1,4 @@
-"""串行原生调用。失败和状态不明均保留原工作目录。"""
+"""Serial native calls preserve workspaces on failure or uncertainty."""
 from math import isfinite
 import os
 from pathlib import Path
@@ -19,35 +19,35 @@ def check_idle(prefixes, *, pid=None):
                                         creationflags=subprocess.CREATE_NO_WINDOW)
         for line in tasks.lower().splitlines():
             if pid and line.split(b'","', 2)[1:2] == [str(pid).encode("ascii")]:
-                raise RuntimeError(f"原进程仍在运行 {pid}")
+                raise RuntimeError(f"Original process still running {pid}")
             if line.startswith(names):
-                raise RuntimeError(f"原生程序占用，旧研究优先 {line[:55]!r}")
+                raise RuntimeError(f"Native software busy, earlier research takes precedence {line[:55]!r}")
     elif pid:
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
             return
-        raise RuntimeError(f"原进程仍在运行 {pid}")
+        raise RuntimeError(f"Original process still running {pid}")
 
 
 def _admit(kind, *, busy, failed, grant, spent):
     if busy:
-        raise RuntimeError("存在在途或待核试次，请先核对原生证据")
+        raise RuntimeError("Check native evidence for pending trials")
     if failed:
-        raise RuntimeError("存在失败试次，核查后方可显式重试")
+        raise RuntimeError("Review failed trials before explicit retry")
     if kind not in ("fly", "solve"):
         return 0
     if grant is None:
-        raise PermissionError("此工作根没有本批原生额度")
+        raise PermissionError("No native allowance at this work root")
     if grant[kind] is not None and spent >= grant[kind]:
-        raise RuntimeError(f"{kind} 额度用尽")
+        raise RuntimeError(f"{kind} budget exhausted")
     return 1
 
 
 def _outcome(op, work, code):
     proof = op.observe(work, code)
     if not isinstance(proof, Evidence):
-        raise TypeError("缺少原生凭据")
+        raise TypeError("Missing native receipt")
     expected = op.kind if op.kind in ("solve", "fly") else None
     meter = proof.meter or expected
     count = proof.starts if proof.meter or not expected else None
@@ -73,12 +73,12 @@ def _collect(op, work):
     op.check_inputs()
     files = op.collect(work)
     if not isinstance(files, Files):
-        raise TypeError("缺少原生产物声明")
+        raise TypeError("Missing native artifact declaration")
     return seal(work, files.products, files.copies)
 
 
 def space_preview(space, *, reserved=None, keep_free=None):
-    """按实际卷合计新增峰值、未落盘预留和最低留空，单位 B。不会扫描或删除文件。"""
+    """Sum peak growth, pending reservations and free-space margin per volume in bytes without scanning or deletion."""
     volumes = {}
     for key, amounts in (("peak", space), ("reserved", reserved), ("keep_free", keep_free)):
         for path, size in (amounts or {}).items():
@@ -92,7 +92,7 @@ def space_preview(space, *, reserved=None, keep_free=None):
                 volumes[device] = dict(path=str(folder), free=shutil.disk_usage(folder).free,
                                        peak=0, reserved=0, keep_free=0)
             if type(size) is not int or size < 0:
-                raise ValueError(f"{path} 需给出新增峰值或预留字节数")
+                raise ValueError(f"Specify peak growth or reserved bytes for {path}")
             volumes[device][key] += size
     for v in volumes.values():
         v["shortfall"] = max(0, v["peak"] + v["reserved"] + v["keep_free"] - v["free"])
@@ -102,11 +102,11 @@ def space_preview(space, *, reserved=None, keep_free=None):
 class Run:
     def __init__(self, root, *, limits=None, reserved=None, keep_free=None, wait_s=None):
         if wait_s is not None and (type(wait_s) not in (int, float) or not isfinite(wait_s) or wait_s <= 0):
-            raise ValueError("等待时间必须为正有限秒数")
+            raise ValueError("Wait time must be finite and positive")
         self.wait_s = wait_s
         if limits is not None and (set(limits) != {"fly", "solve"} or any(
                 n is not None and (type(n) is not int or n < 0) for n in limits.values())):
-            raise ValueError("须逐项明确本批额度，非负整数或已授权的不限次 None")
+            raise ValueError("Specify each limit as nonnegative integer or authorized unlimited None")
         self.root = Path(root).resolve()
         initialize(self.root, limits)
         self.inputs = Inputs(self.root)
@@ -115,19 +115,19 @@ class Run:
     def check_space(self, space):
         for volume in space_preview(space, reserved=self.reserved, keep_free=self.keep_free):
             if volume["shortfall"]:
-                raise OSError(f"可用空间不足 {volume}")
+                raise OSError(f"Insufficient free space on {volume}")
 
     def scope(self, kind: str, *, compile_first=False, candidate=None, upstream=None, fresh=False) -> Submission:
         """Delegate only the named sequence. Consume each permission before attempting it."""
         if (kind not in KINDS or type(compile_first) is not bool or type(fresh) is not bool
                 or kind == "compile" and compile_first):
-            raise ValueError("需要明确的操作范围")
+            raise ValueError("Explicit operation scope required")
         expected = "compile" if compile_first else kind
 
         def send(op):
             nonlocal expected
             if type(op) is not Operation or op.kind != expected:
-                raise PermissionError("请求超出授权动作或已提交")
+                raise PermissionError("Unauthorized or already submitted request")
             expected = None
             if op.kind == kind:
                 return self.submit(op, candidate=candidate, upstream=upstream, fresh=fresh)
@@ -143,7 +143,7 @@ class Run:
 
     def submit(self, op: Operation, *, fresh=False, upstream=None, candidate=None, space=None):
         if type(op) is not Operation or type(fresh) is not bool:
-            raise TypeError("需要完整原生请求和明确的独立重算选择")
+            raise TypeError("Specify complete native request and independent repeat policy")
         op.check_inputs()
         ident, status = reserve(self.root, op.method, op.kind, op.key, upstream,
                                 fresh=fresh, admit=_admit, candidate=candidate)
@@ -198,14 +198,14 @@ class Run:
         return self.publish_finished(ident, kind=op.kind)
 
     def reconcile(self, ident, op: Operation, *, started, evidence, complete=False, upstream=None):
-        """人工核查进程与原生证据后补登。复用同一请求的判据，永不启动进程。"""
+        """Reconcile after manual process and evidence checks using original criteria. Never launch."""
         row = attempt(self.root, ident)
         if (row["status"] not in ("running", "reserved", "failed", "unknown")
                 or (row["method"], row["kind"], row["key"], row["upstream"])
                 != (op.method, op.kind, op.key, upstream)):
-            raise ValueError("试次或原生请求不匹配")
+            raise ValueError("Trial or native request mismatch")
         if type(started) is not bool or type(complete) is not bool or not evidence.strip() or (complete and not started):
-            raise ValueError("需要原生证据")
+            raise ValueError("Native evidence required")
         work = staging_directory(self.root, ident)
         check_idle(op.exclusive, pid=row["pid"])
         state, facts, saved = _outcome(op, work, row["exit_code"])
@@ -214,11 +214,11 @@ class Run:
                 or row["completed"] and not facts["completed"]
                 or started and facts["charged_kind"] and facts["starts"] == 0
                 or not started and (facts["starts"] or facts["completed"])):
-            raise ValueError("启动证据冲突，保留原始试次待核")
+            raise ValueError("Launch evidence conflict, retain original trial for review")
         if complete:
             if (state != "finished" or not (work/"process.log").is_file()
                     or row["status"] in ("failed", "reserved") or row["products"]):
-                raise ValueError("缺少完成依据或结果校验")
+                raise ValueError("Missing completion evidence or result validation")
             facts.update(_collect(op, work))
         else:
             state = "failed" if started else "not_started"

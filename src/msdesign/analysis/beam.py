@@ -1,4 +1,4 @@
-"""使用固定母群的权重计算传输率和终态分布。"""
+"""Compute transmission and final states with original population weights."""
 
 from collections import defaultdict
 from typing import NamedTuple
@@ -43,7 +43,7 @@ def transmission(source, obs) -> float:
     """Weighted arrival fraction over the complete recorded observation window."""
     fraction = arrival_totals(source, obs).parent_fraction
     if fraction is None:
-        raise ValueError("传输率不可计算：母群为空或总权重为零")
+        raise ValueError("Transmission undefined for empty or zero-weight population")
     return fraction
 
 
@@ -51,9 +51,9 @@ def passage(obs, *, plane, direction, crossing):
     """Assess one independent branch. None denotes an unrecorded scope, never zero hits."""
     direction, crossing = integer(direction), integer(crossing)
     if direction not in (-1, 1) or crossing < 1:
-        raise ValueError("须指定方向及正穿面序号")
+        raise ValueError("Specify direction and positive crossing number")
     if any(v is not None for v in (obs.selected_plane, obs.selected_direction, obs.selected_crossing)):
-        raise ValueError("分支统计需要原始观测")
+        raise ValueError("Branch statistics require original observations")
     if direction not in obs.directions or not any(p.key == plane or p == plane or p.name == plane for p in obs.planes):
         return None
     return arrival_outcomes(obs.select(plane=plane, direction=direction, crossing=crossing))
@@ -109,14 +109,14 @@ def final_transmission(source, obs) -> float:
     result = arrival_outcomes(obs)
     totals = result.totals()
     if not totals.population.weight:
-        raise ValueError("传输率不可计算：母群为空或总权重为零")
+        raise ValueError("Transmission undefined for empty or zero-weight population")
     for group in (result.pending_ids, result.missing_ids):
         rows = source.rows_for(group, coverage="events")
         unresolved = rows[source.weight[rows] > 0]
         if len(unresolved):
             end = obs.ends[unresolved[0]]
-            raise ValueError(f"最终传输率不可计算：仍有粒子结局未知，例如 ID {end.particle_id} "
-                             f"未见目标事件，终止标记为 {end.reason.value}")
+            raise ValueError(f"Final transmission unknown for particle ID {end.particle_id} "
+                             f"Target event absent, termination {end.reason.value}")
     return totals.passed.weight_ratio_to(totals.population)
 
 
@@ -149,17 +149,17 @@ def _path(source, observation, selections):
         plane, direction, crossing = selected.event_scope()
         key = plane.key, direction, crossing
         if crossing is None or key in seen:
-            raise ValueError("沿程统计须指定过面序号，不能重复同一事件")
+            raise ValueError("Specify unique crossing events for passage statistics")
         seen.add(key)
         rows = selected.parent_rows
         if not np.all(selected.time_s >= last[rows]):
-            raise ValueError("缺少上游事件或时序反向")
+            raise ValueError("Missing upstream event or reversed chronology")
         current = np.full_like(last, np.nan)
         current[rows] = selected.time_s
         yield key, selected, last, current
         last = current
     if not seen:
-        raise ValueError("须指定至少一次穿面")
+        raise ValueError("Specify at least one crossing")
 
 
 def ordered_arrivals(source, observation, selections) -> tuple[Stage, ...]:
@@ -195,7 +195,7 @@ def segment_times(observation, selections, *, origin_s):
     rows = np.flatnonzero(np.isfinite(times[-1]))
     intervals = np.diff(np.column_stack([t[rows] for t in times]), axis=1)
     if np.any(intervals < 0):
-        raise ValueError("分段起点早于指定时钟零点")
+        raise ValueError("Segment starts before clock origin")
     return SegmentTimes(immutable(source.particle_id[rows]), immutable(source.weight[rows]),
                         tuple(endpoints), immutable(intervals))
 

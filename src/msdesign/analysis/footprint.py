@@ -25,7 +25,7 @@ def swept_cells(source, tracks, *, origin_m, cell_m, margin_m, acceleration_boun
     h, pad, bound = map(real64, (cell_m, margin_m, acceleration_bound_m_s2))
     limit = integer(max_cells)
     if h <= 0 or min(pad, bound) < 0 or limit <= 0:
-        raise ValueError("须指定正分箱、容量及非负的束流余量与加速度上界")
+        raise ValueError("Specify positive cells and capacity, nonnegative margin and acceleration bound")
     lines = defaultdict(set)
     count = 0
 
@@ -34,14 +34,14 @@ def swept_cells(source, tracks, *, origin_m, cell_m, margin_m, acceleration_boun
         lo = np.floor((np.minimum(p, q)-origin-radius)/h)
         hi = np.floor((np.maximum(p, q)-origin+radius)/h)
         if np.prod(hi-lo+1) > limit:
-            raise ValueError("轨迹覆盖超出空间分箱预算")
+            raise ValueError("Trajectory coverage exceeds cell budget")
         axes = [range(int(a), int(b)+1) for a, b in zip(lo, hi)]
         for x, y, z in product(*axes):
             row = lines[y, z]
             if x not in row:
                 count += 1
                 if count > limit:
-                    raise ValueError("轨迹覆盖超出空间分箱预算")
+                    raise ValueError("Trajectory coverage exceeds cell budget")
                 row.add(x)
 
     for track, birth, point in zip(checked_tracks(source, tracks), source.time_s, source.position_m):
@@ -49,7 +49,7 @@ def swept_cells(source, tracks, *, origin_m, cell_m, margin_m, acceleration_boun
         if (not end.complete or end.reason in (StopReason.UNKNOWN, StopReason.SOLVER_FAILURE)
                 or track.time_s[0] != birth or track.time_s[-1] != end.stop_s
                 or not np.array_equal(track.position_m[0], point)):
-            raise ValueError("轨迹覆盖须含实际出生到终点，不能丢弃早停、未达或缺测粒子")
+            raise ValueError("Trajectory coverage must include birth to end for all particles including early stops, losses and missing data")
         cover(point, point, pad)
         for a, b, dt in zip(track.position_m, track.position_m[1:], np.diff(track.time_s)):
             if not dt:  # Same point, separate pre/post collision velocities.
@@ -57,7 +57,7 @@ def swept_cells(source, tracks, *, origin_m, cell_m, margin_m, acceleration_boun
             radius = pad+bound*dt**2/8
             steps = max(1, int(np.ceil(np.max(np.abs(b-a))/h)))
             if steps > limit:
-                raise ValueError("轨迹覆盖超出空间分箱预算")
+                raise ValueError("Trajectory coverage exceeds cell budget")
             previous = a
             for i in range(1, steps+1):
                 current = b if i == steps else a+(b-a)*(i/steps)

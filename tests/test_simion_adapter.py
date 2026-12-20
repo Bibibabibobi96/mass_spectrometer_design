@@ -56,23 +56,23 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
 
     resolved = RFDrive(70., .25e6)
     assert _clock_error(recorded(resolved), resolved, 1e-6, [17]) == 0.
-    with pytest.raises(ValueError, match="逐粒子"):
+    with pytest.raises(ValueError, match="(?i)per particle"):
         _clock_error(recorded(resolved), resolved, 1e-6, [17, 83])
     partial = list(recorded(resolved))
     partial[0].particle_id = 83
-    with pytest.raises(ValueError, match="正负峰值"):
+    with pytest.raises(ValueError, match="(?i)both peaks"):
         _clock_error(partial, resolved, 1e-6, [17, 83])
-    with pytest.raises(ValueError, match="指定时钟"):
+    with pytest.raises(ValueError, match="(?i)specified clock"):
         _clock_error(recorded(resolved), replace(resolved, polarity=-1), 1e-6, [17])
     zero_crossings = RFDrive(70., 1e6)
-    with pytest.raises(ValueError, match="正负峰值"):
+    with pytest.raises(ValueError, match="(?i)both peaks"):
         _clock_error(recorded(zero_crossings), zero_crossings, 1e-9, [17])
     other = replace(mother, particle_id=[2**53, 2**53 + 1])
-    with pytest.raises(ValueError, match="槽位"):
+    with pytest.raises(ValueError, match="(?i)slot"):
         simion.read_trajectories(tmp_path, other)
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         simion.read_flight(tmp_path, other, (plane,), tracks=tracks)
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)birth row order"):
         replace(tracks, tracks=tracks.tracks[::-1])
     obs = simion.read_flight(tmp_path, mother, (plane,), tracks=tracks)
     report = obs.select(plane=plane, direction=1)
@@ -82,7 +82,7 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     np.testing.assert_allclose(report.time_s, [6.5e-6], rtol=0., atol=1e-16)
     assert obs.select(plane=plane, direction=-1).particle_id.size == 0
     (tmp_path / "config.lua").write_text("return {}\n")
-    with pytest.raises(ValueError, match="槽位"):
+    with pytest.raises(ValueError, match="(?i)slot"):
         simion.read_trajectories(tmp_path, mother)
     (tmp_path / "config.lua").write_text(birth_binding(other) + "\nreturn {}\n")
     assert [t.particle_id for t in simion.read_trajectories(tmp_path, other).tracks] == [2**53, 2**53 + 1]
@@ -98,9 +98,9 @@ def test_oblique_rectangle_preserves_orientation_and_crossing_direction(tmp_path
     assert plane.in_aperture(pose.position([.001, 0, 0]))
     assert not plane.in_aperture(pose.position([0, .001, 0]))
     assert plane.scaled(.5, origin_m=plane.center_m).center_m == plane.center_m
-    with pytest.raises(ValueError, match="正交"):
+    with pytest.raises(ValueError, match="(?i)orthogonal"):
         replace(plane, width_axis=plane.normal)
-    with pytest.raises(ValueError, match="单位"):
+    with pytest.raises(ValueError, match="(?i)unit"):
         replace(plane, normal=(0., 0., 2.))
     # The crossing is forward along the authored normal, despite negative world z speed.
     point = pose.position([.001, 0, 0])
@@ -112,7 +112,7 @@ def test_oblique_rectangle_preserves_orientation_and_crossing_direction(tmp_path
     obs = simion.read_flight(tmp_path, beam, (plane, rotated), tracks=simion.FlightTracks(tmp_path, beam, (track,)))
     assert obs.direction.tolist() == [1] and obs.plane_index.tolist() == [0]
     assert obs.time_s[0] == pytest.approx(.001)
-    with pytest.raises(ValueError, match="唯一"):
+    with pytest.raises(ValueError, match="(?i)ambiguous plane"):
         obs.select(plane="slot", direction=1)
     write_observations(tmp_path/"oblique", beam, obs)
     _, cold = read_observations(tmp_path/"oblique")
@@ -191,16 +191,16 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     assert changed.tracks is trajectories and existing.tracks is None and len(loaded) == 1
     assert changed.observation.origin is trajectories.tracks[0].origin
     existing.observation.origin.require_same(changed.observation.origin)
-    with pytest.raises(ValueError, match="试次"):
+    with pytest.raises(ValueError, match="(?i)trial"):
         write_observations(tmp_path/"mismatch", mother, existing.observation, attempt="another")
     assert keys[0] == keys[1] and existing.observation.planes == requested
     before = set(folder.parent.iterdir())
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         extract(work, replace(mother, time_s=mother.time_s + 5e-6), requested, tracer=simion)
     assert set(folder.parent.iterdir()) == before
     np.testing.assert_array_equal(extract(work, mother, requested, tracer=simion).time_s, obs.time_s)
     monkeypatch.setattr(simion, "read_flight", lambda *a, **kw: obs.select(plane="x", direction=1))
-    with pytest.raises(ValueError, match="完整覆盖"):
+    with pytest.raises(ValueError, match="(?i)coverage"):
         extract(work, mother, wrong.planes, tracer=simion)
     assert set(folder.parent.iterdir()) == before
 
@@ -210,13 +210,13 @@ def test_native_rejects_conflicting_same_time_and_missing_completion(tmp_path):
         ("birth", 1, 0, 1, 1), ("step", 1, 2, 2, 1), ("duration", 1, 2, 3, 1),
         ("birth", 2, 0, 0, 0), ("duration", 2, 2, 0, 0),
     ])
-    with pytest.raises(ValueError, match="同一时刻"):
+    with pytest.raises(ValueError, match="(?i)simultaneous"):
         simion.read_trajectories(tmp_path, source())
     path = tmp_path / "trajectory.jsonl"
     records = list(map(json.loads, path.read_text().splitlines()))
     records[1][1] = 1.5
     path.write_text("\n".join(map(json.dumps, records)))
-    with pytest.raises(ValueError, match="轨迹"):
+    with pytest.raises(ValueError, match="(?i)trajector"):
         simion.read_trajectories(tmp_path, source())
     (tmp_path / "fly_completed").unlink()
     with pytest.raises(FileNotFoundError):
@@ -233,12 +233,12 @@ def test_hs1_scope_readback_and_witnessed_jump(tmp_path):
     n = Species("N2", 28*ATOMIC_MASS_KG, 0)
     bath = ElasticBath(Gas.ideal(n, 1, 300, (100, 0, 0)),
                        Channel("example", source().species, n, "elastic", 2.27e-18))
-    with pytest.raises(ValueError, match="定截面"):
+    with pytest.raises(ValueError, match="(?i)constant"):
         replace(bath, channel=replace(bath.channel, area_m2=lambda e: 1e-18))
     path = tmp_path/"hs1.lua"
     path.write_text("return {}")
     hs1 = HS1(bath, path, sample_group="cool", seed=5, steps_per_mfp=20)
-    with pytest.raises(ValueError, match="版本"):
+    with pytest.raises(ValueError, match="(?i)version"):
         hs1.bind(source())
     from msdesign.adapters.simion.gas import _profile, _streams
     from msdesign.fields.gas import AxialGas
@@ -273,7 +273,7 @@ def test_hs1_scope_readback_and_witnessed_jump(tmp_path):
     first, other = read(cutoff)
     assert first.has_jumps and not other.has_jumps
     assert first.velocity_m_s[:, 0].tolist() == [1000, 1000, -1000, -1000]
-    with pytest.raises(ValueError, match="相符的原生步点"):
+    with pytest.raises(ValueError, match="(?i)matching native step"):
         read(np.nextafter(cutoff, 0.))
     with pytest.raises(ValueError, match="HS1"):
         read(cutoff, mass=4)
@@ -289,7 +289,7 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     settings = dict(seed_iob=seed, carrier_pa=carrier, source=mother, duration_s=1e-5,
                     max_step_s=2e-9)
     from msdesign.adapters.simion.requests import flight_request
-    with pytest.raises(ValueError, match="实际电极"):
+    with pytest.raises(ValueError, match="(?i)physical electrodes"):
         flight_request(Inputs(), executable=sys.executable, namespace="test", rf=rf, **settings)
     cmd = simion.flight_command(sys.executable, tmp_path, inputs=Inputs(), **settings)
     assert cmd[1:5] == ["--quiet", "--nogui", "--noprompt", "lua"]
@@ -309,12 +309,12 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     assert "ion_vz_mm =" not in program and "ion_time_of_flight-ion_time_of_birth" in program
     assert "integrate_static" not in program and "segment.fast_adjust" not in program
     plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
-    with pytest.raises(ValueError, match="离线观测面"):
+    with pytest.raises(ValueError, match="(?i)Offline planes"):
         simion.flight_key(sys.executable, identify=fingerprint, planes=(plane,), **settings)
     initial_key = simion.flight_key(sys.executable, identify=fingerprint, **settings)
     rate = replace(mother, weight_kind="rate", weight_basis="measured flux")
     assert simion.flight_key(sys.executable, identify=fingerprint, **dict(settings, source=rate)) != initial_key
-    with pytest.raises(ValueError, match="单物种"):
+    with pytest.raises(ValueError, match="(?i)single-species"):
         flight_request(None, [mother, rate], executable=sys.executable, namespace="sample")
     shorter = dict(settings, max_step_s=1e-9)
     assert simion.flight_key(sys.executable, identify=fingerprint, **shorter) != initial_key
@@ -350,10 +350,10 @@ def test_contact_control_requires_unforced_motion_and_preserves_a_native_stop(tm
     hit, miss = ballistic_entries(source(), geometry, 8e-6)
     assert hit[1] == ("A", "rod") and miss is None
     assert hit[0] == pytest.approx(2e-6) and hit[2] == pytest.approx((.003, 0., 0.))
-    with pytest.raises(ValueError, match="全零"):
+    with pytest.raises(ValueError, match="(?i)zero DC"):
         simion.flight_request(Inputs(), executable=sys.executable, namespace="test",
                               ballistic_geometry=geometry, **flight_settings(tmp_path))
-    with pytest.raises(ValueError, match="共同几何"):
+    with pytest.raises(ValueError, match="(?i)joint geometry"):
         simion.flight_request(Inputs(), executable=sys.executable, namespace="test",
                               collision_pas=(tmp_path/"whole.pa#",), **flight_settings(tmp_path))
 
@@ -369,7 +369,7 @@ def test_contact_control_requires_unforced_motion_and_preserves_a_native_stop(tm
         return simion.read_flight(tmp_path, source(), ()).end_for(17)
 
     assert run("controlled", 2).boundary.basis is Attribution.CONTROL
-    with pytest.raises(ValueError, match="预计首次接触"):
+    with pytest.raises(ValueError, match="(?i)predicted first contact"):
         run("controlled", 1)
     early = run("terminal", 1, -1)
     assert early.last.position_m[0] == .002 and early.boundary.basis is Attribution.UNKNOWN
@@ -389,7 +389,7 @@ def test_magnetic_map_has_independent_identity_and_no_filled_nodes(tmp_path):
     assert request(field).key == original.key
     assert request(replace(field, placement=Placement(translation_m=[.1,0,0]))).key != original.key
     data[0,0,0,0] = np.nan
-    with pytest.raises(ValueError, match="无缺测"):
+    with pytest.raises(ValueError, match="(?i)complete"):
         request(replace(field, magnetic_t=data))
     work = tmp_path/"flight"
     work.mkdir()
@@ -412,17 +412,17 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     with pytest.raises(ValueError):
         simion.flight_request(inputs, **dynamic)
     del dynamic["voltages_v"]
-    with pytest.raises(ValueError, match="采样"):
+    with pytest.raises(ValueError, match="(?i)sample"):
         simion.flight_request(inputs, **dict(dynamic, duration_s=10e-6))
     free = simion.flight_request(inputs, **dynamic)
     probe = dict(dynamic, probes_m=[(0., 0., 0.)], drive_record=False)
-    with pytest.raises(ValueError, match="静态场探针"):
+    with pytest.raises(ValueError, match="(?i)static probe"):
         simion.flight_request(inputs, **probe)
     probe["drives"] = DriveTable({key: StaticDrive(0.) for key in drives.channels})
     assert simion.flight_request(inputs, **probe).kind == "fly"
-    with pytest.raises(ValueError, match="工作台"):
+    with pytest.raises(ValueError, match="(?i)workbench"):
         simion.flight_request(inputs, **dynamic, workbench_m=([.002]*3, [.004]*3))
-    with pytest.raises(ValueError, match="预算"):
+    with pytest.raises(ValueError, match="(?i)budget"):
         simion.flight_request(inputs, **dynamic, max_steps_per_particle=0)
     # Conversion to mm rounds the requested upper z inward by one binary digit.
     dynamic.update(workbench_m=([-.00075, -.002, -.024], [.00425, .003, np.nextafter(.024, 0.)]),
@@ -439,7 +439,7 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     assert '["xl"]=-0.75' in limits
     undersized = tmp_path/"undersized"
     undersized.mkdir()
-    with pytest.raises(ValueError, match="工作台 z"):
+    with pytest.raises(ValueError, match="(?i)Workbench z"):
         smaller = dict(dynamic, workbench_m=([-.002, -.002, -.024], [.003, .003, .023999]))
         simion.flight_request(inputs, **smaller).prepare(undersized)
     assert "Loaded bounds (mm)" in program and "b[axis..'l'], b[axis..'r']" in program
@@ -463,7 +463,7 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
         row.voltages_v['A','g'] = 1.
     for invalid in ("", '["v",2,3,4,0]\n["e",2,4,0,1,2,3,0,0,0.4]\n'):
         record.write_text(invalid)
-        with pytest.raises(ValueError, match="回调"):
+        with pytest.raises(ValueError, match="(?i)callback"):
             list(drive_samples(fake))
     binding, header, cfg = limits.split("\n", 2)
     meta = json.loads(header.removeprefix("-- msdesign terminal "))
@@ -475,12 +475,12 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
         if slot == 1:
             assert next(drive_samples(fake)).field_source == "fine"
         else:
-            with pytest.raises(ValueError, match="实际取场"):
+            with pytest.raises(ValueError, match="(?i)Field PA"):
                 list(drive_samples(fake))
     del meta["windows"]
     meta["collision"] = [{"active_mm": [-1,-1,-1,1,1,4]}]
     (driven/"config.lua").write_text(binding+"\n-- msdesign terminal "+json.dumps(meta)+"\n"+cfg)
-    with pytest.raises(ValueError, match="取场来源"):
+    with pytest.raises(ValueError, match="(?i)field source"):
         list(drive_samples(fake))  # slot 2 is a mask
     record.write_text('["v",2,3,4,0]\n["e",2,3,0,1,2,3,0,0,0.4,1]\n')
     assert next(drive_samples(fake)).field_source == "carrier"
@@ -510,14 +510,14 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
     assert joint.windows[0].spacing_m == h
     coverage = plan_windows(problem, domain, accuracy, whole="outer", local={"inner":(box, trusted, inner)})
     options = dict(ideal_grids=(), drives=drives, domain=domain, pitch_m=h)
-    with pytest.raises(ValueError, match="实体参考点"):
+    with pytest.raises(ValueError, match="(?i)reference nodes"):
         project_grid(geo, window=inner, **options)
     local = project_grid(geo, window=box, **options)
     assert local.problem == problem and local.nodes.shape == (33, 33, 17)
     fractional = project_grid(geo, window=box, surface="fractional", **options)
     assert fractional.problem == problem and "surface=fractional" in fractional.gem
     assert "cylinder3d" in fractional.gem and "box3d" not in fractional.gem
-    with pytest.raises(ValueError, match="父响应"):
+    with pytest.raises(ValueError, match="(?i)parent response"):
         simion.basis_request(Inputs(), local, drives.voltages_v(0.), 1e-7, executable=sys.executable, namespace="test")
     arrays = {w.source: tmp_path/(w.source+".pa0") for w in coverage.windows}
     for w in coverage.windows:
@@ -540,7 +540,7 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
     seed.write_bytes(b"fixture")
     args = dict(executable=sys.executable, namespace="test", drives=drives, source=source(),
                 seed_iob=seed, max_step_s=1e-8, duration_s=8e-6)
-    with pytest.raises(ValueError, match="共同覆盖"):
+    with pytest.raises(ValueError, match="(?i)joint coverage"):
         simion.flight_request(Inputs(), carrier_pa=arrays["inner"], **args)
     op = simion.flight_request(Inputs(), coverage=coverage, accuracy=accuracy, arrays=arrays, **args)
     work = tmp_path/"work"
@@ -568,7 +568,7 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
         return simion.flight_request(Inputs(), coverage=coverage, accuracy=accuracy, arrays=arrays,
                                      collision_pas=((detail, region), whole), **args)
 
-    with pytest.raises(ValueError, match="裁切边缘"):
+    with pytest.raises(ValueError, match="(?i)cropped edge"):
         masked(box)
     request = masked(inner)
     assert request.key != op.key and request.key != masked(trusted).key
@@ -582,17 +582,17 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
     assert [r["pitch_mm"][0] for r in config["collision"]] == [.25, .5]
     path = detail.with_suffix(".json")
     path.write_text(json.dumps(dict(json.loads(path.read_text()), problem="another geometry")))
-    with pytest.raises(ValueError, match="来源"):
+    with pytest.raises(ValueError, match="(?i)source"):
         masked(inner)
     arrays["outer"].with_suffix(".pa3").write_bytes(b"extra")
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         op.check_inputs()
     path = arrays["inner"].with_suffix(".json")
     path.write_text(json.dumps(dict(json.loads(path.read_text()), parent=str(tmp_path/"other.pa0"))))
-    with pytest.raises(ValueError, match="父响应"):
+    with pytest.raises(ValueError, match="(?i)parent response"):
         native_windows(coverage, arrays, accuracy)
     arrays["outer"].with_suffix(".pa-surf").write_bytes(b"damaged")
-    with pytest.raises(ValueError, match="分数表面"):
+    with pytest.raises(ValueError, match="(?i)fractional"):
         native_windows(coverage, arrays, accuracy)
 
 
@@ -627,11 +627,11 @@ def test_nested_windows_keep_each_scale_and_inherit_only_trusted_faces(tmp_path)
         path.write_bytes(struct.pack("<iidiiiiddd", -2, 1, 1e5, *shape, 1600, *np.multiply(w.spacing_m, 1e3)))
     assert len(native_windows(coverage, arrays, accuracy)) == 3
     local["mid"] = cube(2.), cube(1.55), cube(1.5)
-    with pytest.raises(ValueError, match="可信区"):
+    with pytest.raises(ValueError, match="(?i)trusted"):
         native_windows(plan(), arrays, accuracy)
     path = arrays["mid"].with_suffix(".json")
     path.write_text(json.dumps(dict(json.loads(path.read_text()), transfer="unknown")))
-    with pytest.raises(ValueError, match="节点传递"):
+    with pytest.raises(ValueError, match="(?i)node transfer"):
         native_windows(coverage, arrays, accuracy)
 
 
@@ -640,7 +640,7 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     pa = settings["carrier_pa"]
     work = tmp_path/"work"
     work.mkdir()
-    with pytest.raises(ValueError, match="电势组"):
+    with pytest.raises(ValueError, match="(?i)group"):
         simion.flight_command(sys.executable, work, inputs=Inputs(), **dict(settings, voltages_v={("A","g"): 40.}))
     inputs = Inputs()
     op = simion.flight_request(inputs, executable=sys.executable, namespace="test", **settings)
@@ -663,7 +663,7 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     with pytest.raises(FileExistsError):
         simion.export_workbench(work, target)
     (work/"carrier.pa3").write_bytes(b"unbound")
-    with pytest.raises(ValueError, match="文件组"):
+    with pytest.raises(ValueError, match="(?i)family"):
         simion.export_workbench(work, tmp_path/"wrong")
     (work/"carrier.pa3").unlink()
     for ext in (".pa0", ".pa1", ".pa2", ".pa-surf"):
@@ -676,13 +676,13 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     assert simion.flight_key(sys.executable, identify=fingerprint, **settings) != key
     stored = simion.native_inputs(settings["seed_iob"], pa, identify=fingerprint)
     pa.with_suffix(".pa2").write_bytes(b"replacement")
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         simion.flight_request(inputs, executable=sys.executable, namespace="test",
                               dependencies=stored, **settings)
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         op.check_inputs()
     pa.with_suffix(".pa2").unlink()
-    with pytest.raises(ValueError, match="电极编号"):
+    with pytest.raises(ValueError, match="(?i)electrode"):
         simion.flight_command(sys.executable, work, inputs=Inputs(), **settings)
 
 
@@ -705,7 +705,7 @@ def test_sweep_rejects_changed_mapping_seed_or_file_set(tmp_path, ext):
     else:
         path.write_bytes(b"new")
     for action in (op.check_inputs, lambda: op.prepare(tmp_path), request):
-        with pytest.raises(ValueError, match="已变更"):
+        with pytest.raises(ValueError, match="(?i)changed"):
             action()
 
 
@@ -723,7 +723,7 @@ def test_flight_inputs_follow_all_bytes(tmp_path):
     for missing in ("volts", "boundary"):
         region = settings["regions"][0]
         saved = region.pop(missing)
-        with pytest.raises(ValueError, match="响应电压"):
+        with pytest.raises(ValueError, match="(?i)response voltages"):
             key()
         region[missing] = saved
     settings["origin_m"] = np.array([.123456781, 0., 0.])
@@ -795,11 +795,11 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path, mode):
     role, layer = simion.occupied_nodes(tmp_path, source(), slot=1, axis=2, index=1)
     assert role == "both" and not layer.flags.writeable
     np.testing.assert_array_equal(layer, [[.002, 0., 0.]])
-    with pytest.raises(ValueError, match="槽号"):
+    with pytest.raises(ValueError, match="(?i)slot"):
         simion.occupied_nodes(tmp_path, source(), slot=0, axis=2, index=1)
     config["collision"] = [dict(config, shape=data["shape"], pitch_mm=data["pitch_mm"],
                                 active_mm=[-1,-1,-1,8,1,1])]
-    with pytest.raises(ValueError, match="判碰 PA"):
+    with pytest.raises(ValueError, match="(?i)Contact PA"):
         read()  # a field callback may not silently supply the contact slot
     del config["collision"]
     outside = obs.end_for(83)
@@ -817,15 +817,15 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path, mode):
     original = data["ends"]
     for rows in (original[:1], [original[0]]*2, [*original, [3,2,1,None,2,100,1]]):
         data["ends"] = rows
-        with pytest.raises(ValueError, match="槽位"):
+        with pytest.raises(ValueError, match="(?i)slot"):
             read()
     data["ends"] = original
     data["ends"][0][4] = 4
-    with pytest.raises(ValueError, match="出生时钟"):
+    with pytest.raises(ValueError, match="(?i)birth clock"):
         read()
     data["ends"][0][4] = 3
     labels.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="阵列"):
+    with pytest.raises(ValueError, match="(?i)array"):
         read()
 
 def test_native_callbacks_report_one_start_and_require_ordered_completion(tmp_path):

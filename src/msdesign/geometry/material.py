@@ -14,7 +14,7 @@ def section_points(frame, u_m, v_m):
     """Experiment positions on the local XY plane. Shape (nv, nu, 3)."""
     axes = array64(u_m), array64(v_m)
     if any(a.ndim != 1 or not a.size or np.any(np.diff(a) <= 0) for a in axes):
-        raise ValueError("截面须给两条严格递增的局部坐标轴")
+        raise ValueError("Section requires two increasing local axes")
     u, v = np.meshgrid(*axes)
     return frame.position(np.stack((u, v, np.zeros_like(u)), axis=-1))
 
@@ -36,7 +36,7 @@ def clearance_m(body, points_m):
         d = np.abs(p - (0., 0., half[2])) - half
         return np.linalg.norm(np.maximum(d, 0), axis=-1) + np.minimum(np.max(d, axis=-1), 0)
     if not isinstance(shape, (Cylinder, Frustum)):
-        raise ValueError("该实体尚无可靠的表面距离，请用材料占据")
+        raise ValueError("No reliable surface distance, use material occupancy")
     # Distance to a meridian segment or either of the two finite end disks.
     r, z = np.hypot(p[..., 0], p[..., 1]), p[..., 2]
     h = shape.length_m

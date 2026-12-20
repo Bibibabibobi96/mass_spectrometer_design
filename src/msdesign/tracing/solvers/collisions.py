@@ -18,13 +18,13 @@ class CollisionLog:
     def __init__(self, conditions, source, max_products):
         self.left = None if max_products is None else integer(max_products)
         if self.left is not None and self.left < 0:
-            raise ValueError("产物上限须非负")
+            raise ValueError("Negative product capacity")
         self.conditions, self.source = conditions, source
         self.channels = conditions.for_species(source.species)
         if any(c.process in ("exchange", "ionization") for c in self.channels):
             source.require_population()
             if not source.cohort:
-                raise ValueError("物理产生需要具名母群")
+                raise ValueError("Physical production requires named population")
         self.counts = Counter()
         self.pending, self.products = {}, []
         self.events = [] if conditions.record is not False else None
@@ -45,7 +45,7 @@ class Clock:
         else:
             self.number, self.remaining = pending
             if integer(self.number) < 1 or real64(self.remaining) <= 0:
-                raise ValueError("续算的事件号或剩余碰撞条件无效")
+                raise ValueError("Invalid continuation event index or remaining collision state")
 
     def rng(self, purpose):
         c = self.log.conditions
@@ -59,7 +59,7 @@ class Clock:
         available = {g.species: g for g in gases if g.density_m3}
         channels = self.log.channels
         if available.keys() - {c.target for c in channels}:
-            raise ValueError("当前气体组分没有指定的碰撞模型")
+            raise ValueError("Missing model for current gas components")
         for c in channels:
             if c.target in available:
                 g = available[c.target]
@@ -77,7 +77,7 @@ class Clock:
         p, v = state[:3], state[3:]
         choices = [(c, g, r) for c, g, r in self.rates(sample.gases, v) if r]
         if not choices:
-            raise ArithmeticError("定位的碰撞无有效反应，请细化步长")
+            raise ArithmeticError("No valid reaction at collision, refine step")
         cum = np.cumsum([r for _, _, r in choices])
         c, g, _ = choices[np.searchsorted(cum, self.rng("channel").random()*cum[-1])]
         target = collision_partner(c, g, v, self.rng("target"))
@@ -92,7 +92,7 @@ class Clock:
             if log.left is not None:
                 log.left -= len(result.products)
                 if log.left < 0:
-                    raise OverflowError("产生粒子超过上限，不能报告截断的母群")
+                    raise OverflowError("Product limit exceeded, cannot report truncated population")
             log.products.append((self.pid, self.number, c.model, t, tuple(p), result.products))
         self.number += 1
         self.remaining = self.threshold()

@@ -1,4 +1,4 @@
-"""COMSOL Java 编译、批处理准备和原生模型交付。"""
+"""Compile COMSOL Java, prepare batches and deliver native models."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def compile_request(bin_dir, *, version, source_name, identify):
     """Identify the compiler and exact source before reserving any workspace."""
     compiler = (Path(bin_dir) / "comsolcompile.exe").resolve(strict=True)
     if not any(name == source_name for name, _ in _RESULTS):
-        raise ValueError("未知 COMSOL Java 入口")
+        raise ValueError("Unknown COMSOL Java entry")
     java, bytecode = f"{source_name}.java", f"{source_name}.class"
     source = files(__package__).joinpath(java).read_bytes()
     signature = hashlib.sha256(source)
@@ -40,7 +40,7 @@ def compile_request(bin_dir, *, version, source_name, identify):
     def collect(work):
         with (work/bytecode).open("rb") as stream:
             if stream.read(4) != bytes.fromhex("cafebabe") or (work/java).read_bytes() != source:
-                raise ValueError("COMSOL 编译未产生可用类")
+                raise ValueError("COMSOL compilation produced no usable class")
         return Files((java, bytecode))
 
     return Operation(method=f"comsol.compile.{source_name}.v1", kind="compile", key=signature.hexdigest(),
@@ -64,7 +64,7 @@ def _settings(work, operation, *alternatives):
     lines = (work/"input.properties").read_text(encoding="ascii").splitlines()
     settings = dict(line.split("=", 1) for line in lines)
     if len(settings) != len(lines) or settings.get("operation") not in (operation, *alternatives):
-        raise ValueError("COMSOL 操作与请求不符")
+        raise ValueError("COMSOL operation mismatch")
     return settings
 
 
@@ -121,17 +121,17 @@ def export_model(work, target):
     """Independent desktop copy of saved geometry or solution. No claim of rebuildability."""
     work, target = Path(work).resolve(), Path(target).resolve()
     if work in target.parents or target.suffix.lower() != ".mph":
-        raise ValueError("须明确指定原件以外的新 MPH 路径")
+        raise ValueError("Specify a new MPH path distinct from the original")
     models = {n for _, names in _RESULTS.values() for n in names if n.endswith(".mph") and (work/n).is_file()}
     if len(models) != 1:
-        raise ValueError("需要唯一的原生模型产物")
+        raise ValueError("Expected one native model artifact")
     return desktop_copy(work/models.pop(), target)
 
 
 def _result_files(source, operation, input_model):
     spec = _RESULTS.get((source, operation))
     if spec is None or (input_model is not None) != _loads_model(operation):
-        raise ValueError("COMSOL 入口、动作与输入模型不符")
+        raise ValueError("COMSOL entry, action and model mismatch")
     return spec
 
 
@@ -177,7 +177,7 @@ def _run_model(scope: Submission, bin_dir, version, *, operation, parameters, bu
 
     kind, _ = _result_files(source_name, operation, input_model)
     if type(scope) is not Submission or scope.kind != kind:
-        raise PermissionError("COMSOL 动作超出本次提交范围")
+        raise PermissionError("COMSOL action outside submission scope")
     bound = bound or BoundFiles(scope.inputs.identify)
     if input_model is not None:
         bound.identify(input_model)
@@ -205,10 +205,10 @@ def _batch(
     work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     if any(work.iterdir()):
-        raise FileExistsError(f"COMSOL 工作目录须为空：{work}")
+        raise FileExistsError(f"Expected empty COMSOL workspace {work}")
     if input_model is not None:
         if inputs is None:
-            raise ValueError("重开模型需要工作副本能力")
+            raise ValueError("Reopening requires working-copy access")
         inputs.stage_copy(input_model, work/"input.mph", expected=input_identity)
         if input_identity is not None:
             settings = {**settings, "input_identity": input_identity}
@@ -216,7 +216,7 @@ def _batch(
         "".join(f"{key}={value}\n" for key, value in settings.items()),
         encoding="ascii",
     )
-    # 仅本进程的可信模型类需要文件访问权。应用程序和用户设置留在原位置。
+    # Only the trusted local model class needs file access. Leave application preferences intact.
     preferences = work / "preferences"
     preferences.mkdir()
     (preferences / "comsol.prefs").write_text("security.external.filepermission=full\n", encoding="ascii")

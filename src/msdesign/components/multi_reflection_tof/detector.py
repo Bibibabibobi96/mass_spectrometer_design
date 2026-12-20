@@ -20,12 +20,12 @@ def return_control(observation, *, reference_id, plane, direction, crossing, thr
     latency, delay = Timing(delay_s=latency_s), Timing(delay_s=delay_s)
     end = observation.end_for(reference_id)
     if not end.complete or end.reason in (StopReason.UNKNOWN, StopReason.SOLVER_FAILURE):
-        raise ValueError("参考离子返回记录不完整")
+        raise ValueError("Incomplete reference ion return record")
     selected = observation.select(plane=plane, direction=direction, crossing=crossing)
     times = selected.time_s[selected.particle_id == reference_id]
     if not len(times) or times[0] > until:
         if end.stop_s is None or end.stop_s < until and end.reason in (StopReason.DURATION, StopReason.PLANE):
-            raise ValueError("记录未覆盖指定返回窗口")
+            raise ValueError("Record does not cover return window")
         return None
     t = times[0]
     command = latency.after(t)
@@ -48,7 +48,7 @@ def _on_face(end, plane, offset_m, tolerance_m):
 def detector_outcomes(observation, *, plane, crossing, target, offset_m, depth_atol_m, gate_s):
     """An inward return followed by a resolved contact on the active face during a closed gate."""
     if observation.selected_crossing is not None or set(observation.directions) != {-1, 1}:
-        raise ValueError("返回分支判定需要双向完整的原始观测")
+        raise ValueError("Return branch requires complete two-way observations")
     observation.require_recorded_window()
     inward = observation.select(plane=plane, direction=-1, crossing=integer(crossing))
     face, _, _ = inward.event_scope()
@@ -56,7 +56,7 @@ def detector_outcomes(observation, *, plane, crossing, target, offset_m, depth_a
     start, stop = vector(gate_s, 2)
     if (face.radius_m is None and face.half_widths_m is None or min(tolerance, offset) < 0
             or stop < start):
-        raise ValueError("须指定有限入射孔径、有效深度、公差和检测时间窗")
+        raise ValueError("Specify finite aperture, active depth, tolerance and detection window")
     contact = contact_outcomes(observation, target=target)
     last = np.full(len(observation.ends), -np.inf)
     on_plane = observation.plane_index == inward.selected_plane
@@ -96,7 +96,7 @@ def detector_focus(arrivals, *, offset_m, reference_ids,
         raise ValueError("detector needs three distinct declared references and a nonnegative offset")
     plane, direction, _ = arrivals.event_scope()
     if plane.radius_m is None and plane.half_widths_m is None:
-        raise ValueError("探测器入射面须有有限孔径")
+        raise ValueError("Detector entrance requires finite aperture")
     events = []
     for row in indices:
         found = np.flatnonzero(arrivals.parent_rows == row)
@@ -106,13 +106,13 @@ def detector_focus(arrivals, *, offset_m, reference_ids,
         end = arrivals.ends[row]
         if (direction != -1 or end.reason is not StopReason.CONTACT
                 or not _on_face(end, plane, offset_m, 1e-8) or end.last.time_s < arrivals.time_s[event]):
-            raise ValueError("探测器入射与同一试次的实体接触终态不符")
+            raise ValueError("Detector entrance differs from same-trial solid contact")
         events.append(event)
     axis = unit_vector(birth_axis)
     offsets = source.position_m[indices] - source.position_m[indices[0]]
     x = offsets @ axis
     if np.any(np.linalg.norm(offsets - np.outer(x, axis), axis=1) > 1e-15):
-        raise ValueError("参考粒子偏离声明的出生轴")
+        raise ValueError("Reference particle off declared birth axis")
     order = np.argsort(x)
     sorted_x = x[order]
     spans = np.diff(sorted_x)
@@ -133,7 +133,7 @@ def detector_focus(arrivals, *, offset_m, reference_ids,
 def incident_crossing(track, *, plane, after_time_s=-np.inf):
     """First inward crossing through the declared finite aperture."""
     if plane.radius_m is None and plane.half_widths_m is None:
-        raise ValueError("探测器入射面须有有限孔径")
+        raise ValueError("Detector entrance requires finite aperture")
     for time, point, velocity, sign in sampled_crossings(track, plane):
         if time > after_time_s and sign < 0:
             return State(time, point, velocity)

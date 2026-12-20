@@ -22,7 +22,7 @@ def automatic(source, trace, *, basis, instance, placement, candidate_times_s, w
     for selection in selections:
         if (set(selection) != {"plane", "direction", "crossing"}
                 or integer(selection["direction"]) not in (-1, 1) or integer(selection["crossing"]) < 1):
-            raise ValueError("过面须指定面、方向 ±1 及正序号")
+            raise ValueError("Specify plane, direction ±1 and positive crossing number")
         path.append(selection)
     replay = capture_replay(source, trace, basis=basis, instance=instance, placement=placement,
                             candidate_times_s=candidate_times_s, window_s=window_s,
@@ -38,7 +38,7 @@ def automatic(source, trace, *, basis, instance, placement, candidate_times_s, w
               "occupancy_weight": replay.occupancy_weight.tolist(), "interfaces": None}
     if replay.trigger_s is not None and path:
         if replay.observation is None:
-            raise ValueError("正式重放缺少接口观测")
+            raise ValueError("Missing replay interface observations")
         stages = ordered_arrivals(source, replay.observation, path)
         result["interfaces"] = [dict(plane=s.plane, direction=s.direction, crossing=s.crossing,
                                      population=s.population._asdict(), entered=s.entered._asdict(),
@@ -51,7 +51,7 @@ def automatic(source, trace, *, basis, instance, placement, candidate_times_s, w
 def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
     start, end = capture_axial_m
     if not np.isfinite([start, end]).all() or start >= end:
-        raise ValueError("局部捕获窗口须为递增有限区间")
+        raise ValueError("Capture window must be finite and increasing")
     # A boundary counterexample: two admitted particles and one late birth.
     # The fixture has no RF/IP/MR fields and establishes occupancy logic only.
     source = ParticleRelease(ion(524, 1), [24, 64, 80], [1, 3, 5], [0, 0, 4e-6],
@@ -72,7 +72,7 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
 
     def trace(release, *, controls):
         if release is not source:
-            raise RuntimeError("正式追踪替换了原始释放")
+            raise RuntimeError("Replay replaced the original release")
         grid = Snapshots(release, times, release.particle_id, world, ends)
         return ReplayPass(release, basis, controls, prefix, snapshots=grid)
 

@@ -32,11 +32,11 @@ def historical_source(source_config):
     energy = sampling["axial_kinetic_energy"]
     if (geometry["shape"], geometry["axis"], sampling["strategy"], energy["distribution"]) != (
             "cylinder", "x", "center_first_halton_cylinder_thermal_transverse_v1", "positive_truncated_gaussian"):
-        raise ValueError("该研究仅复算旧 IP 的 x 轴热圆柱母群")
+        raise ValueError("Expected the historical IP thermal cylinder along x")
     species = ion(source_config["species"]["mass_amu"], source_config["species"]["charge_state"])
     count = integer(source_config["mother_particle_count"])
     if count < 1:
-        raise ValueError("历史母群含一个指定中心粒子")
+        raise ValueError("Expected one designated central particle")
     center = np.asarray(geometry["center_mm"], dtype=np.float64) / 1000
     mean = energy["mean_ev"] * ELEMENTARY_CHARGE_C
     time_s = source_config["common_time_of_birth_s"]
@@ -80,7 +80,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     if source_count is not None:
         source_count = integer(source_count)
         if source_count < 1:
-            raise ValueError("母群大小须为正整数")
+            raise ValueError("Population size must be a positive integer")
         source_config = source_config | {"mother_particle_count": source_count}
     electric = baseline["electric"].copy()
     if rf_frequency_hz is not None:
@@ -117,7 +117,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     recovered = np.empty_like(whole)
     recovered[restored_rows] = np.concatenate([batch(part) for part in parts])
     if not np.array_equal(recovered, whole):
-        raise RuntimeError("随机流依赖调度")
+        raise RuntimeError("Random stream depends on scheduling")
 
     gas = inputs["gas_environment"]
     geometry = baseline["geometry"]
@@ -146,7 +146,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     masks = [s.zone.split(".")[-1] if s.zone else "vacuum" if s.vacuum else "unavailable"
              for s in (environment.sample(p, 0) for p in test_points)]
     if masks != ["vacuum", "hp", "lp", "vacuum", "unavailable"]:
-        raise RuntimeError("HP/LP 边界离线反例失败")
+        raise RuntimeError("HP/LP boundary counterexample failed")
     model = Channel("uncalibrated-hs1-example", species, nitrogen, "elastic", cross_section)
     rate = {label: collision_rate(model, Gas(nitrogen, g.density_m3, 0), source.velocity_m_s[0])
             for label, g in bath.items()}

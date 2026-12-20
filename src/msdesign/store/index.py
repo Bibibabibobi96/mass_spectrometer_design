@@ -1,4 +1,4 @@
-"""同一批次只有一个 SQLite 索引。事务不跨越进程调用。"""
+"""One SQLite index per batch. Transactions never span process calls."""
 import json
 import sqlite3
 from contextlib import closing, contextmanager
@@ -49,7 +49,7 @@ class Candidate:
 
     def __post_init__(self):
         if not isinstance(self.search, str) or not self.search.strip():
-            raise ValueError("候选须绑定明确的搜索")
+            raise ValueError("Bind candidate to explicit search")
         object.__setattr__(self, "parameters", snapshot(self.parameters))
         object.__setattr__(self, "case", snapshot(self.case))
 
@@ -59,7 +59,7 @@ class Candidate:
 
 @contextmanager
 def read_index(root):
-    """在同一只读事务内查询已有批次，索引缺失时不创建。"""
+    """Query an existing batch in one read-only transaction without creating an index."""
     uri = (Path(root) / _INDEX).resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
         db.row_factory = sqlite3.Row
@@ -85,7 +85,7 @@ def initialize(root, limits=None):
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "attempts" in tables and ("analyses" not in tables or
                 "reused" not in {row[1] for row in db.execute("PRAGMA table_info(candidates)")}):
-            raise ValueError("旧批次缺少分工况候选绑定，只读保留原索引，请使用新批次")
+            raise ValueError("Historical batch lacks per-case candidate binding, preserve index and use new batch")
         db.execute("""CREATE TABLE IF NOT EXISTS attempts(
             id TEXT PRIMARY KEY, kind TEXT, key TEXT, status TEXT, charge INTEGER,
             created TEXT DEFAULT CURRENT_TIMESTAMP, pid INTEGER, exit_code INTEGER,
@@ -109,7 +109,7 @@ def initialize(root, limits=None):
             if current is None:
                 db.execute("INSERT INTO authorization VALUES(?,?,?)", requested)
             elif tuple(current) != requested:
-                raise ValueError("批次根或原授权不匹配")
+                raise ValueError("Batch root or authorization mismatch")
 
 
 def attempt(root, ident):
@@ -133,7 +133,7 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, candidate: Candi
                 status = db.execute(f"SELECT status FROM attempts WHERE id=? AND {where}",
                                     (bound["attempt"], *match)).fetchone()
                 if fresh or tuple(bound)[1:] != match or not status or status[0] not in ("published", "finished"):
-                    raise ValueError("候选已绑定其他请求、独立试次或未完成试次")
+                    raise ValueError("Candidate bound to another request, independent or unfinished trial")
                 return bound["attempt"], status[0]
         hit = None if fresh else db.execute(f"""SELECT id,status FROM attempts WHERE {where}
             AND status IN ('published','finished') ORDER BY rowid LIMIT 1""", match).fetchone()
@@ -161,11 +161,11 @@ def update_attempt(root, ident, previous, status, **facts):
     """Record one state transition without overwriting a concurrent reconciliation."""
     if facts.keys() - {"command", "prepare_s", "pid", "exit_code", "process_s", "charge",
                        "charged_kind", "starts", "completed", "products", "copies", "evidence"}:
-        raise ValueError("未知试次字段")
+        raise ValueError("Unknown trial field")
     with transaction(root) as db:
         fields = "".join(f", {name}=?" for name in facts)
         changed = db.execute(f"UPDATE attempts SET status=?{fields} WHERE id=? AND status=?",
                              (status, *facts.values(), ident, previous))
         if changed.rowcount != 1:
-            raise ValueError("试次状态已改变")
+            raise ValueError("Trial status changed")
 

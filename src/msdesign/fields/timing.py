@@ -31,7 +31,7 @@ def _phase_time(rf, t, target):
         return candidate
     following = instant(nearest+1)
     if following <= t:
-        raise ValueError("实验时钟无法分辨目标相位")
+        raise ValueError("Clock cannot resolve target phase")
     return following
 
 
@@ -66,16 +66,16 @@ class Timing:
 
     def __post_init__(self):
         if sum(x is not None for x in (self.delay_s, self.cycles, self.phase_rad)) != 1:
-            raise ValueError("须仅指定秒数、周期数或目标相位之一")
+            raise ValueError("Specify exactly one of seconds, cycles or target phase")
         if self.delay_s is None:
             channel_key(self.oscillator)
         elif self.oscillator is not None:
-            raise ValueError("固定秒数不关联振荡器")
+            raise ValueError("Fixed seconds cannot reference oscillator")
         for key in ("delay_s", "cycles", "phase_rad"):
             if getattr(self, key) is not None:
                 value = real64(getattr(self, key))
                 if key != "phase_rad" and value < 0:
-                    raise ValueError("延迟须非负")
+                    raise ValueError("Delay must be nonnegative")
                 object.__setattr__(self, key, value)
 
     def after(self, time_s, channels=None):
@@ -89,13 +89,13 @@ class Timing:
                 carriers = [term for term in rf.terms if type(term) is RFDrive]
                 rf = carriers[0] if len(carriers) == 1 else None
             if type(rf) is not RFDrive:
-                raise ValueError("相对时序须引用具有唯一载波的已知射频通道")
+                raise ValueError("Relative timing requires a known RF channel with unique carrier")
             if self.phase_rad is not None:
                 return real64(_phase_time(rf, t, self.phase_rad))
             delay = self.cycles
             result = _after_cycles(t, rf.frequency_hz, delay)
         if delay and result <= t:
-            raise ValueError("实验时钟无法分辨控制时刻")
+            raise ValueError("Clock cannot resolve control time")
         return real64(result)
 
 
@@ -111,7 +111,7 @@ class Trigger:
         object.__setattr__(self, "observed_s", real64(self.observed_s))
         object.__setattr__(self, "available_s", real64(self.available_s))
         if self.kind not in ("causal", "retrospective") or self.observed_s > self.available_s:
-            raise ValueError("须指定触发类型和不早于观测的可用时刻")
+            raise ValueError("Specify trigger type and availability at or after observation")
 
 
 @dataclass(frozen=True)
@@ -136,12 +136,12 @@ class Control:
     def __post_init__(self):
         actions = tuple(self.actions)
         if type(self.trigger) is not Trigger or not actions or any(type(a) is not Action for a in actions):
-            raise ValueError("须明确控制依据和动作")
+            raise ValueError("Specify control basis and action")
         if len({(a.channel, a.effective_s) for a in actions}) != len(actions):
-            raise ValueError("同通道同刻控制冲突")
+            raise ValueError("Conflicting simultaneous channel controls")
         if self.trigger.kind == "causal" and any(
                 not self.trigger.available_s <= a.command_s <= a.effective_s for a in actions):
-            raise ValueError("因果控制不能早于信息可用或指令时刻")
+            raise ValueError("Causal control cannot precede information or command")
         object.__setattr__(self, "actions", tuple(sorted(actions, key=lambda a: (a.effective_s, a.channel))))
 
     @property
@@ -156,10 +156,10 @@ def switched(table, controls, *, waveforms):
         for action in control.actions:
             key = action.channel, action.effective_s
             if key in edges or action.channel not in table.channels:
-                raise ValueError("重复切换或没有相应的独立通道")
+                raise ValueError("Duplicate switch or missing independent channel")
             edges[key] = action
     if edges.keys() != waveforms.keys():
-        raise ValueError("每个生效边沿须对应唯一的新波形")
+        raise ValueError("Each effective edge requires a unique new waveform")
     updates = {}
     for channel, drive in table.channels.items():
         times = tuple(sorted(t for k, t in edges if k == channel))

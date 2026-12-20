@@ -57,10 +57,10 @@ class MRGeometry:
             raise ValueError("invalid mirror thicknesses or gaps")
         for edge in (self.set_1_lower, self.set_2_lower, self.set_2_upper):
             if not isinstance(edge, BSplineCurve) or len(edge.control_points_m[0]) != 2:
-                raise ValueError("MR 条带边须使用局部 y、z 二维样条")
+                raise ValueError("MR stripe edge requires local 2D y,z spline")
             dy = np.diff([p[0] for p in edge.control_points_m])
             if not (np.all(dy > 0) or np.all(dy < 0)):
-                raise ValueError("当前条带反求要求控制点沿 y 严格同向，不能擅选分支")
+                raise ValueError("Stripe inversion requires monotonic y controls for a unique branch")
         object.__setattr__(self, "mirror_thickness_m", thickness)
         object.__setattr__(self, "mirror_gaps_m", gaps)
 
@@ -101,13 +101,13 @@ def from_physical_model(model) -> MRGeometry:
     def curve(edge):
         if (edge["basis"] != "cubic_bspline" or integer(edge["order"]) != 4
                 or "weights" in edge or edge.get("periodic", False)):
-            raise ValueError("MR 此处需要非有理、非周期的三次 B 样条")
+            raise ValueError("Expected nonrational nonperiodic cubic B-spline")
         return BSplineCurve(degree=3, knots=edge["knots"],
                             control_points_m=[tuple(map(metres, row)) for row in edge["control_points_yz_mm"]])
 
     first, second = stripe["set_1"], stripe["set_2"]
     if first["upper_edge"]["basis"] != "constant_z":
-        raise ValueError("第一条带上边须为固定 z")
+        raise ValueError("First stripe upper edge needs constant z")
     return MRGeometry(
         frame, 1.0, (0., 0., 0.),
         metres(mirror["length_y_mm"]), metres(mirror["half_separation_mm"]),

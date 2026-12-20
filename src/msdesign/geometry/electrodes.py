@@ -18,7 +18,7 @@ class Body:
 
     def __post_init__(self):
         if type(self.name) is not str or not self.name.strip() or type(self.placement) is not Placement:
-            raise ValueError("实体须有名称和刚体位姿")
+            raise ValueError("Specify body name and rigid pose")
         require_solid(self.shape)
 
     @property
@@ -47,7 +47,7 @@ class Body:
             base = ObservationPlane.axial("radius", 0., radius_m=bottom,
                                           inner_radius_m=hole.radius_m if hole else 0.)
             return cylinder_faces(base.placed(self.placement, instance=self.name), shape.length_m, top_radius_m=top)
-        raise ValueError(f"{type(shape).__name__} 尚不支持连续求交，不能仅按离散点排除穿透")
+        raise ValueError(f"Continuous intersection unsupported for {type(shape).__name__}, discrete samples cannot exclude penetration")
 
     def placed(self, parent):
         return replace(self, placement=parent.compose(self.placement))
@@ -60,7 +60,7 @@ class Electrode:
 
     def __post_init__(self):
         if type(self.body) is not Body or type(self.group) is not str or not self.group.strip():
-            raise ValueError("电极须关联一个实体和具名电势组")
+            raise ValueError("Electrode requires solid and named potential group")
 
 
 @dataclass(frozen=True)
@@ -72,14 +72,14 @@ class ElectrodeSet:
     def __post_init__(self):
         members = tuple((name, e) for name, e in self.members)
         if not members or type(self.name) is not str or not self.name.strip():
-            raise ValueError("电极集合须有名称和成员")
+            raise ValueError("Electrode set requires name and members")
         keys = set()
         for instance, electrode in members:
             if type(instance) is not str or not instance.strip() or type(electrode) is not Electrode:
-                raise ValueError("须指定实例名和实体电极")
+                raise ValueError("Specify instance name and solid electrode")
             key = instance, electrode.body.name
             if key in keys:
-                raise ValueError(f"电极实体名称重复 {key}")
+                raise ValueError(f"Duplicate electrode body {key}")
             keys.add(key)
         object.__setattr__(self, "members", members)
 
@@ -95,7 +95,7 @@ class ElectrodeSet:
 def members(geometry):
     """The projection boundary never follows attributes on a design or layout."""
     if type(geometry) is not ElectrodeSet:
-        raise TypeError("几何投影只接收独立的 ElectrodeSet")
+        raise TypeError("Projection requires independent ElectrodeSet")
     return geometry.members
 
 
@@ -108,11 +108,11 @@ def require_axial_half_turn(geometry):
         shape = body.shape
         if (not isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum))
                 and not (bore(shape) and len(shape.tools) == 1)):
-            raise ValueError("尚不能证明该形体绕实验 z 轴半周对称")
+            raise ValueError("Unverified half-turn shape symmetry about lab z")
         bodies[instance, electrode.group, shape, x, y, z] += 1
     for (instance, group, shape, x, y, z), count in bodies.items():
         if bodies[instance, group, shape, -x, -y, z] != count:
-            raise ValueError("实体或接线不满足绕实验 z 轴半周对称")
+            raise ValueError("Body or wiring lacks half-turn symmetry about lab z")
 
 
 @dataclass(frozen=True)
@@ -123,11 +123,11 @@ class IdealGrid:
 
     def __post_init__(self):
         if type(self.plane) is not ObservationPlane or type(self.group) is not str or not self.group.strip():
-            raise ValueError("理想栅需要独立的面和电势组")
+            raise ValueError("Ideal grid requires independent plane and potential group")
         if self.plane.radius_m is None and self.plane.half_widths_m is None:
-            raise ValueError("理想栅必须明确定义有限孔径")
+            raise ValueError("Ideal grid requires finite aperture")
         if self.plane.inner_radius_m:
-            raise ValueError("理想栅仅支持整圆或矩形，不能填平环面内孔")
+            raise ValueError("Ideal grid requires disk or rectangle, cannot fill annulus")
 
     @property
     def placement(self):
@@ -152,7 +152,7 @@ class IdealGrid:
 def grid_members(grids):
     result = tuple(grids)
     if any(type(g) is not IdealGrid for g in result) or len({g.plane.key for g in result}) != len(result):
-        raise ValueError("理想栅须有显式用途且实例内面名唯一")
+        raise ValueError("Declare grid purpose and unique local plane name")
     return result
 
 

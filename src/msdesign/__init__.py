@@ -1,1 +1,1 @@
-"""独立质谱设计计算。导入包不加载原生程序。"""
+"""Mass spectrometer design without native programs at import."""

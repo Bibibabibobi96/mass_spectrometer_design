@@ -24,7 +24,7 @@ def offspring(source, events):
         if not links:
             source.require_population()
             if not source.cohort:
-                raise ValueError("物理产生需要具名母群")
+                raise ValueError("Physical production requires named population")
         scope = f"{source.cohort}/{number}/{len(model)}:{model}"
         products = []
         for slot, (species, velocity) in enumerate(emitted):

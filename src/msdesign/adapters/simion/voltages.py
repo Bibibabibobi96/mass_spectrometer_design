@@ -66,7 +66,7 @@ def voltage_settings(table, groups, *, display_s, window_s=None, record=False, s
         window_s=window_s, groups=dynamic, prefix="_ms_")
     edges = tuple(real64(x*1e6) for x in breaks)
     if len(set(edges)) != len(edges):
-        raise ValueError("微秒时钟无法区分切换边沿")
+        raise ValueError("Microsecond clock cannot resolve switch edges")
     parameters.update({name: t*1e6 for t, name in sorted(switches.items())})
     lines = [f"adjustable {k} = {_number(v)}" for k, v in parameters.items()]
     lines.extend(lookups)
@@ -113,7 +113,7 @@ def drive_samples(flight):
     """Stream native field evaluations, including repeated RK stages, never the stop guard."""
     with (flight.work/"config.lua").open(encoding="ascii") as config:
         if config.readline().strip() != birth_binding(flight.source):
-            raise ValueError("驱动记录与出生母群不符")
+            raise ValueError("Drive record differs from birth population")
         meta = json.loads(config.readline().removeprefix("-- msdesign terminal "))
     keys = tuple(map(tuple, meta["drive_groups"]))
     edges_s = meta["breaks_s"]
@@ -126,19 +126,19 @@ def drive_samples(flight):
             if (not e or len(v) != 3+len(keys) or len(e) not in (10, 11) or v[0] != "v" or e[0] != "e"
                     or v[1:3] != e[1:3] or type(v[1]) is not int or not 1 <= v[1] <= len(flight.tracks)
                     or not np.isfinite(v[2:]+e[3:]).all()):
-                raise ValueError("电压与场回调不成对或数值无效")
+                raise ValueError("Unpaired or invalid voltage and field callbacks")
             name = None
             if "windows" in meta:
                 regions = meta["windows"]
                 if len(e) != 11 or type(e[10]) is not int or not 1 <= e[10] <= len(regions):
-                    raise ValueError("缺少实际取场 PA 编号")
+                    raise ValueError("Missing actual field PA ID")
                 chosen = selected_window(regions, e[3:6])
                 if chosen is not regions[e[10]-1]:
-                    raise ValueError("实际取场 PA 与规定窗口不一致")
+                    raise ValueError("Field PA differs from required window")
                 name = chosen["source"]
             elif "collision" in meta:
                 if len(e) != 11 or type(e[10]) is not int or e[10] != 1:
-                    raise ValueError("独立碰撞实际取场来源不符")
+                    raise ValueError("Unexpected field source in separate contact mode")
                 name = "carrier"
             track = flight.tracks[v[1]-1]
             if track.time_s[0]*1e6 <= v[2] <= np.nextafter(track.time_s[-1]*1e6, np.inf):
@@ -147,4 +147,4 @@ def drive_samples(flight):
                                   MappingProxyType(dict(zip(keys, v[3:]))), immutable(np.array(e[3:6])*1e-3),
                                   e[6], immutable(np.array(e[7:10])*1e3), name)
         if not found:
-            raise ValueError("轨迹时段内没有成对的驱动回调")
+            raise ValueError("No paired drive callbacks during trajectory")

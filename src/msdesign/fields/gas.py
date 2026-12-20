@@ -27,7 +27,7 @@ class GasField:
     def sample(self, position_m, time_s):
         result = sample_regions(self.regions, position_m, time_s, GasSample)
         if type(result) is not GasSample:
-            raise TypeError("气体查询需要 GasSample")
+            raise TypeError("Gas query requires GasSample")
         return result
 
     @classmethod
@@ -46,19 +46,19 @@ class GasField:
         axes = tuple(immutable(array64(a)) for a in axes_m)
         dim = len(axes)
         if dim not in (2, 3) or any(a.ndim != 1 or len(a) < 2 or np.any(np.diff(a) <= 0) for a in axes):
-            raise ValueError("需递增的 r,z 或 x,y,z 轴")
+            raise ValueError("Expected increasing r,z or x,y,z axes")
         if dim == 2 and axes[0][0] != 0:
-            raise ValueError("轴对称网格须从轴线起算")
+            raise ValueError("Axisymmetric grid must start on axis")
         species = tuple(species)
         if not species:
-            raise ValueError("需明确每列气体物种")
+            raise ValueError("Specify species per gas column")
         GasSample(FieldStatus.VALID, tuple(Gas(s, 0., 0.) for s in species))
         data = immutable(array64(values, allow_missing=True))
         if (data.shape != (*map(len, axes), len(species), 2+dim)
                 or np.any(data[..., :2] < 0)):
-            raise ValueError("各网格点须按组分给出数密度、温度和流速，缺测用 NaN")
+            raise ValueError("Specify density, temperature and velocity per node and species, NaN for missing")
         if dim == 2 and np.any(np.nan_to_num(data[0, ..., 2]) != 0):
-            raise ValueError("轴线上径向速度必须为零")
+            raise ValueError("Radial velocity must vanish on axis")
 
         def read(p, t):
             xyz = placement.local_position(p)
@@ -130,7 +130,7 @@ class AxialGas:
                 or any(a >= b for a, b in zip(knots, knots[1:]))
                 or any(type(g) is not Gas or g.species != states[0].species
                        or g.temperature_k != states[0].temperature_k for g in states)):
-            raise ValueError("沿实验轴给出同种等温气体，阶跃用分界，线性用递增节点")
+            raise ValueError("Specify same isothermal gas along lab axis with step boundaries or increasing linear nodes")
         object.__setattr__(self, "knots_m", knots)
         object.__setattr__(self, "states", states)
 

@@ -14,10 +14,10 @@ def write_grid(path, grid, *, frame, basis, layout="blocks"):
     import h5py
 
     if grid.per_volt or grid.solids:
-        raise ValueError("独立静态场图不能丢弃电压响应或实体边界")
+        raise ValueError("Static map cannot drop voltage response or solid boundaries")
     if layout not in ("blocks", "contiguous") or not all(
             isinstance(s, str) and s.strip() for s in (frame, basis)):
-        raise ValueError("须指定场图布局、坐标系和来源")
+        raise ValueError("Specify field layout, frame and source")
     key = "magnetic_t" if grid.magnetic_t is not None else "fixed_v_m"
     values = getattr(grid, key)
     shape = values.shape[:3]
@@ -46,7 +46,7 @@ def read_grid(path, *, frame, basis, quantity, region=None):
         m = f.attrs
         if (quantity not in _UNITS or m["quantity"] != quantity or m["unit"] != _UNITS[quantity]
                 or m["version"] != 1 or m["axes"] != "xyz" or m["frame"] != frame or m["basis"] != basis):
-            raise ValueError("场图版本、坐标系、来源、物理量或单位不符")
+            raise ValueError("Field map revision, frame, source, quantity or unit mismatch")
         axes = [f[f"axes_m/{axis}"] for axis in "xyz"]
         shape = tuple(map(len, axes))
         region = (slice(None),)*3 if region is None else tuple(region)
@@ -55,15 +55,15 @@ def read_grid(path, *, frame, basis, quantity, region=None):
                 s.start is not None and not 0 <= s.start < n or
                 s.stop is not None and not 0 < s.stop <= n
                 for s, n in zip(region, shape)):
-            raise ValueError("须指定域内连续的 xyz 范围")
+            raise ValueError("Specify contiguous in-domain xyz range")
         local = tuple(a[s] for a, s in zip(axes, region, strict=True))
         if min(map(len, local)) < 2:
-            raise ValueError("场图每轴至少需要两个节点")
+            raise ValueError("Field map needs two nodes per axis")
         values = np.empty((*map(len, local), 3))
         for i, axis in enumerate("xyz"):
             data = f[f"{quantity}/{axis}"]
             if data.shape != shape or data.dtype != "float64" or axes[i].dtype != "float64":
-                raise ValueError("场图轴或分量与 float64 网格不符")
+                raise ValueError("Map axes or components differ from float64 grid")
             data.read_direct(values, source_sel=region, dest_sel=np.s_[..., i])
         return GridDomain(m["name"], local, placement=Placement(m["rotation"], m["translation_m"]),
                           problem=m.get("problem"),

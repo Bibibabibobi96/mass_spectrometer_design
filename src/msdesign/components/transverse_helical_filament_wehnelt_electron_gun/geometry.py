@@ -79,7 +79,7 @@ class GunGeometry:
         c, r, a = self.chamfer_m, self.wehnelt_radius_m, self.wehnelt_aperture_m
         if 2*c >= min(self.front_wall_m, self.anode_thickness_m, self.anode_radius_m-self.anode_aperture_m,
                       r-a, top-bottom) or c >= min(self.cavity_radius_m-a, r-self.cavity_radius_m):
-            raise ValueError("倒角超过电极可用截面")
+            raise ValueError("Chamfer exceeds available section")
         cup = Revolve(Path.polygon(
             (self.cavity_radius_m, bottom), (r-c, bottom), (r, bottom+c), (r, top-c),
             (r-c, top), (a+c, top), (a, top-c), (a, ceiling+c),

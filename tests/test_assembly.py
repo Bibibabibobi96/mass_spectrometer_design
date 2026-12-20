@@ -52,7 +52,7 @@ def test_joint_windows_coplanar_overlap_and_anisotropy():
     b = replace(a, source="b", active=right)
     coverage = Coverage(domain, (b, a))
     assert [coverage.source_at((x, 0., 0.)) for x in (-.001, 0., .001)] == ["a", "a", "b"]
-    with pytest.raises(ValueError, match="不可比"):
+    with pytest.raises(ValueError, match="(?i)Incomparable"):
         Coverage(domain, (a, replace(b, spacing_m=(.05, .2, .1))))
     cross = replace(b, active=Extent((-.2, -1., -1.), domain.high_m), spacing_m=(.05,)*3)
     c = Coverage(domain, (cross, a))
@@ -62,12 +62,12 @@ def test_joint_windows_coplanar_overlap_and_anisotropy():
     assert spec.at((0.,)*3) == (Resolution((.05, .1, .1)),)
     c.require(spec)
     Coverage(domain, (a, replace(cross, spacing_m=(.05, .1, .1)))).require(spec)
-    with pytest.raises(ValueError, match="分辨率"):
+    with pytest.raises(ValueError, match="(?i)resolution"):
         coverage.require(spec)
     other = replace(req, target=Resolution.isotropic(.04, quantity="surface"))
     parallel = replace(spec, refinements=(other, req))
     assert len(parallel.at((0.,)*3)) == 2
-    with pytest.raises(ValueError, match="表面"):
+    with pytest.raises(ValueError, match="(?i)surface"):
         c.require(parallel)
 
 
@@ -167,12 +167,12 @@ def test_continuous_replay_through_reversed_instances_and_refinement():
         assert report.passed.weight == 3 and report.pending.weight == 1
         assert passage(obs, plane=plane.key, direction=1, crossing=2).totals().pending.count == 2
     assert refine_flights(source, initial, max_rounds=1, **args).reason == "budget"
-    with pytest.raises(ValueError, match="放宽"):
+    with pytest.raises(ValueError, match="(?i)relax"):
         refine_flights(source, initial, max_rounds=2, **(args | dict(
             propose=lambda f: (FieldAccuracy(Resolution.isotropic(.01)), False))))
     steady = args | dict(decisions=(), compare=lambda a, b, c: "stable")
     assert refine_flights(source, initial, max_rounds=2, **steady).reason == "converged"
     assert refine_flights(source, initial, max_rounds=2, **(steady | dict(
         propose=lambda f: (None, True)))).reason == "unverified"
-    with pytest.raises(ValueError, match="生效驱动"):
+    with pytest.raises(ValueError, match="(?i)effective drives"):
         result.flight.require(source, result.flight.basis, result.flight.controls, drives=resolve(()))

@@ -30,7 +30,7 @@ ALLOWED = {
 def _imports(path, package, names):
     for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
         if isinstance(node, ast.Name) and node.id == "__import__":
-            raise AssertionError(f"{path}:{node.lineno} 使用静态导入")
+            raise AssertionError(f"{path}:{node.lineno} use static imports")
         if isinstance(node, ast.Import):
             for alias in node.names:
                 yield node.lineno, alias.name

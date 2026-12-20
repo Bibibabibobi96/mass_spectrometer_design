@@ -29,7 +29,7 @@ def verify_plate(samples, plate):
     dv = float(np.max(abs(data[:, 3]-potential)))
     de = float(np.max(abs(data[:, 4:]-field)))
     if dv > 1e-8 or de > 1e-5:
-        raise ValueError(f"平行板偏差超差，电势 {dv:g} V，场 {de:g} V/m")
+        raise ValueError(f"Plate errors exceed tolerance, potential {dv:g} V, field {de:g} V/m")
     return PlateCheck(level, elements, dv, de)
 
 

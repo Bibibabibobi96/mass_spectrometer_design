@@ -28,11 +28,11 @@ class MultipoleField:
         for name in ("radius_m", "z_min_m", "z_max_m"):
             object.__setattr__(self, name, real64(getattr(self, name)))
         if self.order < 1 or self.radius_m <= 0 or self.z_min_m >= self.z_max_m:
-            raise ValueError("多极场须指定正阶次、正孔径与递增的轴向范围")
+            raise ValueError("Specify positive multipole order, aperture and increasing axial extent")
         if type(self.drive) not in get_args(Drive):
-            raise ValueError("多极场须指定单一模式的电压波形")
+            raise ValueError("Specify a single multipole mode waveform")
         if type(self.instance) is not str or not self.instance.strip() or type(self.placement) is not Placement:
-            raise ValueError("须指定场区实例名和位姿")
+            raise ValueError("Specify field instance name and pose")
 
     @property
     def breaks_s(self):

@@ -22,12 +22,12 @@ def bisect(measured, *, interval, width, residual_tolerance=None):
     width = real64(width)
     tol = None if residual_tolerance is None else real64(residual_tolerance)
     if left >= right or width <= 0 or tol is not None and tol < 0:
-        raise ValueError("须指定递增区间、正宽度和非负残差限")
+        raise ValueError("Specify increasing interval, positive width and nonnegative residual limit")
     samples = []
     for (x,), y in measured.items():
         x = real64(x)
         if not left <= x <= right:
-            raise ValueError("测量超出本支路区间")
+            raise ValueError("Measurement outside branch interval")
         if y is None:
             return Proposal(None, "incomplete_bracket")
         samples.append((x, real64(y)))
@@ -51,7 +51,7 @@ def local_search(measured, *, start, bounds, steps, resolution, direction):
     """Bounded coordinate search. Poll both sides in a fixed order, then halve the steps."""
     box = array64(bounds)
     if box.ndim != 2 or box.shape[1] != 2 or not len(box) or np.any(box[:, 0] >= box[:, 1]):
-        raise ValueError("每一轴须有递增上下限")
+        raise ValueError("Each axis requires increasing limits")
     n = len(box)
     start, steps, tol = (vector(v, n) for v in (start, steps, resolution))
 
@@ -60,10 +60,10 @@ def local_search(measured, *, start, bounds, steps, resolution, direction):
 
     if (not inside(start) or direction not in ("min", "max")
             or any(t <= 0 or t > h for t, h in zip(tol, steps, strict=True))):
-        raise ValueError("核对起点、方向和逐轴正步长与分辨尺度")
+        raise ValueError("Check start, direction, positive steps and resolution")
     for point, y in measured.items():
         if not inside(vector(point, n)):
-            raise ValueError("已有候选越界")
+            raise ValueError("Candidate out of bounds")
         if y is None:
             return Proposal(None, "incomplete_measurement")
         real64(y)
@@ -100,7 +100,7 @@ def bounded_correction(response, residual, *, lower, upper, scales, rank_toleran
     if (a.ndim != 2 or r.shape != (len(a),) or not a.size or not 0 < tol < 1
             or not lo.shape == hi.shape == scales.shape == (a.shape[1],)
             or np.any(lo >= hi) or np.any(scales <= 0)):
-        raise ValueError("响应、残差、逐轴范围与正尺度不匹配")
+        raise ValueError("Inconsistent response, residual, limits or positive scales")
     singular = np.linalg.svd(a * scales, compute_uv=False)
     if len(singular) < a.shape[1] or singular[-1] <= singular[0] * tol:
         return Proposal(None, "rank_deficient")

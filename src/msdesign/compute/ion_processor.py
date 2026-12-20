@@ -1,4 +1,4 @@
-"""IP 选时只依赖预飞占据。正式追踪从相同出生重放。"""
+"""IP timing uses preflight occupancy. Replay from the same births."""
 
 from dataclasses import dataclass
 
@@ -47,20 +47,20 @@ def capture_scan(source, trace, *, basis: ReplayBasis, instance, candidate_times
     if not windows:
         return ()
     if type(basis) is not ReplayBasis:
-        raise ValueError("须在预飞前明确共同运动依据")
+        raise ValueError("Specify common motion basis before preflight")
     if type(instance) is not str or not instance.strip() or type(placement) is not Placement:
-        raise ValueError("须指定安装实例和位姿")
+        raise ValueError("Specify installed instance and placement")
     times = immutable(array64(candidate_times_s))
     if times.ndim != 1 or not times.size or np.any(times[1:] <= times[:-1]):
-        raise ValueError("须在预飞前指定严格递增的候选时刻")
+        raise ValueError("Specify increasing candidate times before preflight")
     if any(not np.any((start <= times) & (times <= stop)) for start, stop in windows):
-        raise ValueError("占据选择窗口内没有候选时刻")
+        raise ValueError("No candidates in occupancy window")
     check = PrefixCheck(source, required_prefix_keys, position_atol_m, velocity_atol_m_s, time_atol_s)
     if preflight is None:
         preflight = trace(source, controls=())
     preflight.require(source, basis, drives=None if resolve_drives is None else resolve_drives(()))
     if preflight.snapshots is None:
-        raise ValueError("缺少预飞采样")
+        raise ValueError("Missing preflight samples")
     grid = preflight.snapshots.at_times(times)
     local = placement.local_position(grid.position_m, allow_absent=True)
     region = occupancy(grid, mask=in_capture_region(local))
@@ -72,7 +72,7 @@ def capture_scan(source, trace, *, basis: ReplayBasis, instance, candidate_times
             return None
         first = representatives.setdefault(control.actions, control)
         if first != control and resolve_drives is not None and resolve_drives((first,)) != resolve_drives((control,)):
-            raise ValueError("同一捕获动作不能因统计窗口改变生效驱动")
+            raise ValueError("Changing statistics window changed drives for identical capture action")
         return first
 
     def measure(control, *, fresh):

@@ -18,11 +18,11 @@ def sample_pa(scope, executable, field, points_m):
     from .requests import _command, _digest
 
     if scope.kind != "read":
-        raise PermissionError("读取 PA 须提供只读权限")
+        raise PermissionError("Reading PA requires read access")
     field, executable = _absolute(field), _absolute(executable)
     points = immutable(array64(points_m))
     if field.suffix not in (".pa", ".pa0") or points.ndim != 2 or points.shape[1] != 3 or not len(points):
-        raise ValueError("须指定原生 PA 和有序三轴采样坐标")
+        raise ValueError("Specify native PA and ordered XYZ coordinates")
     bound = BoundFiles(scope.inputs.identify)
     surface = field.with_suffix(".pa-surf")
     script = files(__package__).joinpath("sample.lua").read_text(encoding="ascii")
@@ -51,9 +51,9 @@ def sample_pa(scope, executable, field, points_m):
 def read_field_samples(work, points_m):
     points = array64(points_m)
     if points.ndim != 2 or points.shape[1] != 3 or not len(points):
-        raise ValueError("场采样需要有序的三维坐标")
+        raise ValueError("Field samples require ordered 3D coordinates")
     rows = array64(json.loads((work/"field_samples.json").read_text(encoding="ascii"))["xyz_m_V_Exyz_V_m"])
     if (rows.shape != (len(points), 7) or not np.isfinite(rows).all()
             or not np.allclose(rows[:, :3], points, rtol=0., atol=1e-15)):
-        raise ValueError("SIMION 场采样缺失或坐标顺序不符")
+        raise ValueError("Missing or reordered SIMION field samples")
     return immutable(rows[:, 3]), immutable(rows[:, 4:])

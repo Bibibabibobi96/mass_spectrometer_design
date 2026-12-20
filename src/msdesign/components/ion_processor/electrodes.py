@@ -12,7 +12,7 @@ def electrode_drives(baseline, point, *, instance, quench_s):
     """Return E01–E15 and the extraction time. None keeps both RF pairs running."""
     electric, clock, schedule = (baseline[key] for key in ("electric", "clock", "schedule"))
     if electric["rf_quench_alignment"] != "requested_time":
-        raise ValueError("仅支持 requested_time 射频淬灭对齐")
+        raise ValueError("Only requested_time RF quench alignment supported")
     epoch = real64(clock["epoch_us"]) / 1e6
     rf = RFDrive.from_peak_to_peak(electric["rf_peak_to_peak_v"], electric["rf_frequency_hz"],
                                      measurement="single", phase_rad=clock["rf_phase_rad"],
@@ -25,7 +25,7 @@ def electrode_drives(baseline, point, *, instance, quench_s):
     capture, transfer, lift = (epoch + real64(schedule[k])/1e6 for k in
                                ("capture_end_us", "transfer_end_us", "lift_end_us"))
     if not capture <= transfer < lift:
-        raise ValueError("捕获、输运与抬升时序无效")
+        raise ValueError("Invalid capture, transfer or lift timing")
 
     def change(before, after):
         initial = real64(point[before])

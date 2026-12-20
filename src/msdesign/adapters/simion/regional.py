@@ -1,4 +1,4 @@
-"""各局部窗按输入优先级选取，最后一项须为父域。"""
+"""Select local windows by input priority, parent last."""
 
 from pathlib import Path
 
@@ -13,7 +13,7 @@ def response_settings_v(weights, *, settings_v=None):
     """Fast-adjust settings for a family of 10 kV-normalized full responses."""
     weights = array64(weights)
     if weights.ndim != 1 or len(weights) < 2:
-        raise ValueError("响应族须有基线和端点")
+        raise ValueError("Response family needs baseline and endpoints")
     mapped = array64(10000.*weights)
     if settings_v is not None:
         supplied = array64(settings_v)
@@ -29,7 +29,7 @@ def _region_header(path, size_xyz, pitch_mm):
     if (min(nx, ny, nz) < 1 or not np.isfinite(pitch).all() or min(pitch) <= 0
             or (size_xyz is not None and (nx, ny, nz) != tuple(size_xyz))
             or (pitch_mm is not None and (len(pitch_mm) != 3 or not np.allclose(pitch, pitch_mm, rtol=0, atol=1e-12)))):
-        raise ValueError(f"区域 PA 网格与设定不符 {path}")
+        raise ValueError(f"Regional PA grid mismatch {path}")
     return (nz, ny, nx), np.asarray(pitch)*.001, symmetry, flags, maximum, offset
 
 
@@ -37,30 +37,30 @@ def potential_nodes(path, indices_zyx, *, size_xyz=None, pitch_mm=None):
     """Read only the requested vacuum nodes of an x-symmetric electrostatic scalar PA."""
     shape, pitch_m, symmetry, flags, maximum, offset = _region_header(path, size_xyz, pitch_mm)
     if symmetry != 1 or flags & 7 != 1 or not np.isfinite(maximum) or maximum <= 0:
-        raise ValueError("需要三维 x 对称标量 PA")
+        raise ValueError("Expected 3D x-symmetric scalar PA")
     indices = tuple(map(np.asarray, indices_zyx))
     for idx, n in zip(indices, shape, strict=True):
         if idx.dtype.kind not in "iu" or not idx.size or np.any(idx < 0) or np.any(idx >= n):
-            raise ValueError("子域索引无效或越界")
+            raise ValueError("Invalid subdomain index or out of bounds")
     values = np.memmap(path, mode="r", dtype="<f8", offset=offset, shape=shape)[indices]
     if not np.isfinite(values).all() or np.max(abs(values)) > maximum:
-        raise ValueError("子域含电极或缺失值")
+        raise ValueError("Subdomain contains electrodes or missing values")
     return values, pitch_m
 
 
 def potential_block(path, center_zyx, radius):
-    """只读 SIMION -2 三维 x 对称 PA，返回等距真空子域。"""
+    """Read a uniform vacuum subdomain from a SIMION -2 3D x-symmetric PA."""
     indices = [np.arange(c-radius,c+radius+1) for c in center_zyx]
     indices[2] = abs(indices[2])
     block, pitch = potential_nodes(path, np.ix_(*indices))
     if not pitch[0] == pitch[1] == pitch[2]:
-        raise ValueError("需要等距标量 PA")
+        raise ValueError("Expected uniform scalar PA")
     return block, pitch[0]
 
 
 def stage_regions(work, regions, variables, evidence):
     if not regions or "box" in regions[-1]:
-        raise ValueError("缺少父域")
+        raise ValueError("Missing parent domain")
     validate_region_grids(regions)
     _resource(work, "regional.lua")
     layout, settings, paths = [], [], {}
@@ -99,7 +99,7 @@ def region_paths(region):
     volts = region.get("volts")
     if (path.suffix != ".pa0" or not region.get("boundary") or volts is None
             or array64(volts).ndim != 1 or not len(volts)):
-        raise ValueError("区域需要标量 PA，或同时给出 PA0、非空响应电压和边界 PA")
+        raise ValueError("Region requires scalar PA or PA0 with response voltages and boundary PA")
     return (path, Path(region["boundary"]),
             *(path.with_suffix(f".pa{i}") for i in range(1, len(volts)+1)))
 

@@ -15,15 +15,15 @@ def linear_transitions(track: SampledTrack, values, *, include_final=False):
     """Directed sign changes of a sampled scalar. Do not bridge touches or jumps."""
     t, p, v = track.time_s, track.position_m, track.velocity_m_s
     if not track.end.complete:
-        raise ValueError("缺测轨迹不能推断完整过零事件")
+        raise ValueError("Incomplete tracks cannot establish zero crossings")
     values = array64(values)
     if values.shape != t.shape:
-        raise ValueError("过零量须与采样时刻一一对应")
+        raise ValueError("Align zero-crossing values to sample times")
     off = np.flatnonzero(values)
     left, right = off[:-1], off[1:]
     crossed = np.signbit(values[left]) != np.signbit(values[right])
     if np.any(crossed & (right-left > 2)):
-        raise ValueError("跨越多个连续零点，无法唯一定位过零事件")
+        raise ValueError("Ambiguous crossing across consecutive zeros")
     pairs = zip(left[crossed], right[crossed], strict=True)
     if include_final and len(t) > 1 and values[-1] == 0 and values[-2] != 0:
         pairs = chain(pairs, [(len(t)-2, len(t)-1)])
@@ -33,7 +33,7 @@ def linear_transitions(track: SampledTrack, values, *, include_final=False):
         sign = -int(np.sign(values[i]))
         if j == i + 2:
             if t[i] == t[i+1] or t[i+1] == t[j]:
-                raise ValueError("瞬时作用处的过零须单独给出事件证据")
+                raise ValueError("Instantaneous interaction requires separate zero-crossing evidence")
             yield t[i+1], p[i+1], v[i+1], sign
         elif values[j] == 0:
             yield t[j], p[j], v[j], sign
@@ -63,7 +63,7 @@ def observe_tracks(source, tracks, planes, *, method):
     for track, birth in zip(tracks, source.time_s, strict=True):
         if (track.time_s[0] != birth
                 or (track.end.stop_s is not None and track.time_s[-1] != track.end.stop_s)):
-            raise ValueError("完整穿面观测须覆盖出生和已知停止时刻")
+            raise ValueError("Full crossing record must cover birth and known stop")
         for index, plane in enumerate(planes):
             counts = {-1: 0, 1: 0}
             for time, point, velocity, sign in sampled_crossings(track, plane, include_cutoff=True):

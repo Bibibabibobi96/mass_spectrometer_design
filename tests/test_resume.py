@@ -1,4 +1,4 @@
-"""故障注入只启动普通 Python 子进程，不占真实批次。"""
+"""Inject faults using plain Python subprocesses outside real batches."""
 from dataclasses import replace
 from functools import partial
 import sqlite3
@@ -16,7 +16,7 @@ def test_old_index_stays_readable_without_resetting_candidate_history(tmp_path):
     with transaction(tmp_path) as db:
         db.execute("CREATE TABLE attempts(id TEXT)")
         db.execute("INSERT INTO attempts VALUES('old')")
-    with pytest.raises(ValueError, match="旧批次"):
+    with pytest.raises(ValueError, match="(?i)Historical batch"):
         Run(tmp_path)
     with read_index(tmp_path) as db:
         assert db.execute("SELECT id FROM attempts").fetchone()[0] == "old"
@@ -154,7 +154,7 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     external.write_text("first")
     assert identify(external) == identify(external) == "fixture" and len(checked) == 1
     external.write_text("changed")
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         identify(external)
     (tmp_path/"run-0855").mkdir()
     (tmp_path/"run-0855/oa_focus.json").write_text('{"reference_particle_id": 22}')
@@ -183,7 +183,7 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     # A cold read obtains the contact state from the matched observation alone.
     assert mr.measure("detector_measurement", config, stripe, tmp_path/"stripe") == result
     mixed = replace(tracks, work=tmp_path/"other")
-    with pytest.raises(ValueError, match="试次"):
+    with pytest.raises(ValueError, match="(?i)trial"):
         mr.measure("detector_measurement",config,stripe,tmp_path/"stripe",recent={"stripe":mixed})
     raw = read_observations(next((tmp_path/"observations").iterdir()))[1]
     arrivals = raw.select(plane=plane, direction=-1)
@@ -191,7 +191,7 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     for wrong in (replace(end, reason=StopReason.DOMAIN_EXIT), replace(end, stop_s=None),
                   replace(end, last=replace(end.last, position_m=(0., 0., -.2))),
                   replace(end, last=replace(end.last, position_m=(2., 0., -.1)))):
-        with pytest.raises(ValueError, match="终态"):
+        with pytest.raises(ValueError, match="(?i)same-trial solid contact"):
             mr.detector.detector_focus(replace(arrivals, ends=(wrong, *arrivals.ends[1:])), offset_m=.1,
                                        reference_ids=source.particle_id, birth_axis=config["birth_axis"])
 
@@ -266,13 +266,13 @@ def test_candidate_binds_exact_request_and_independent_scan_parameters(tmp_path)
     path = run.submit(request, candidate=candidate, upstream="layout")
     assert run.submit(request, candidate=candidate, upstream="layout") == path
     for other in (replace(request, method="changed"), replace(request, key="new")):
-        with pytest.raises(ValueError, match="候选"):
+        with pytest.raises(ValueError, match="(?i)candidate"):
             run.submit(other, candidate=candidate, upstream="layout")
     with read_index(tmp_path) as db:
         assert db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] == 1
     with transaction(tmp_path) as db:
         db.execute("UPDATE candidates SET method='wrong'")
-    with pytest.raises(ValueError, match="唯一对应"):
+    with pytest.raises(ValueError, match="(?i)ambiguous"):
         record_analysis(tmp_path, candidate, path.name, {"area": 4}, evaluation="area")
     with transaction(tmp_path) as db:
         db.execute("UPDATE candidates SET method=?", (request.method,))
@@ -309,17 +309,17 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
     assert run.submit(replace(op, method="another.v1")) != first
     assert Run(tmp_path).submit(op) == asset(tmp_path, first.name) == first
     (first/"signal.dat").write_bytes(b"changed")
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         run.submit(op)
     pending = _op("fly")
     ident = _reserve(tmp_path, pending)
-    with pytest.raises(RuntimeError, match="在途"):
+    with pytest.raises(RuntimeError, match="(?i)pending"):
         run.submit(_op("solve"))
-    with pytest.raises(ValueError, match="不匹配"):
+    with pytest.raises(ValueError, match="(?i)mismatch"):
         run.reconcile(ident, op, started=False, evidence="wrong method")
     run.reconcile(ident, pending, started=False, evidence="stopped before launch")
     assert attempt(tmp_path, ident)["charge"] == 0
-    with pytest.raises(RuntimeError, match="失败试次"):
+    with pytest.raises(RuntimeError, match="(?i)failed trials"):
         run.submit(pending)
     pending = replace(pending, key="another")
     broken = replace(_op("solve"), collect=lambda _: Files(("absent",)))
@@ -327,9 +327,9 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
         run.submit(broken)
     with read_index(tmp_path) as db:
         assert tuple(db.execute("SELECT completed,starts,charge,status FROM attempts WHERE kind='solve'").fetchone()) == (1, 1, 1, "failed")
-    with pytest.raises(RuntimeError, match="失败试次"):
+    with pytest.raises(RuntimeError, match="(?i)failed trials"):
         run.submit(broken)
-    with pytest.raises(RuntimeError, match="额度"):
+    with pytest.raises(RuntimeError, match="(?i)budget"):
         run.submit(_op("solve", "other"))
     with monkeypatch.context() as m:
         m.setattr("msdesign.execution.runner.publish", lambda *_: sys.exit(1))
@@ -337,7 +337,7 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
             run.submit(pending)
     with read_index(tmp_path) as db:
         ident, = db.execute("SELECT id FROM attempts WHERE status='finished'").fetchone()
-    with pytest.raises(ValueError, match="完成证据"):
+    with pytest.raises(ValueError, match="(?i)completion evidence"):
         run.publish_finished(ident, kind="solve")
     assert attempt(tmp_path, ident)["status"] == "finished"
     work = tmp_path / ("tmp-"+ident)
@@ -361,7 +361,7 @@ def test_changed_input_cannot_be_published_or_erase_a_launch(tmp_path, when, exp
             source.write_bytes(b"replaced")
         return [sys.executable, "-c", "open('../seed','wb').write(b'changed'); open('signal.dat','wb').write(b'ok')"]
 
-    with pytest.raises(ValueError, match="输入已变更"):
+    with pytest.raises(ValueError, match="(?i)input changed"):
         run.submit(replace(_op("fly", key), prepare=prepare, check_inputs=files.check))
     with read_index(tmp_path) as db:
         row, = db.execute("SELECT status,charge,products FROM attempts")
@@ -381,13 +381,13 @@ def test_saved_model_survives_failed_extraction_without_republishing_or_resignin
     assert run.inputs.identify(work/"signal.dat") == f"managed:tmp-{ident}/signal.dat"
     with pytest.raises(FileNotFoundError):
         asset(tmp_path, ident)
-    with pytest.raises(RuntimeError, match="失败试次"):
+    with pytest.raises(RuntimeError, match="(?i)failed trials"):
         run.submit(op)
     (work/"signal.dat").write_bytes(b"replaced")
     run.reconcile(ident, op, started=True, evidence="failed output")
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         saved_output(tmp_path, ident, kind="solve")
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         run.inputs.identify(work/"signal.dat")
 
 
@@ -422,9 +422,9 @@ p.write_bytes(b'final')
     ident = work.name[4:]
     assert attempt(tmp_path, ident)["status"] == "unknown"
     try:
-        with pytest.raises(RuntimeError, match="原进程"):
+        with pytest.raises(RuntimeError, match="(?i)Original process"):
             run.reconcile(ident, op, started=True, evidence="partial", complete=True)
-        with pytest.raises(RuntimeError, match="在途"):
+        with pytest.raises(RuntimeError, match="(?i)pending"):
             run.submit(op, fresh=True)
     finally:
         (work/"done").touch()
@@ -446,13 +446,13 @@ def test_reconcile_requires_matching_request_and_keeps_completion_evidence(tmp_p
     (work/"signal.dat").write_bytes(b"value")
     log = work/"process.log"
     log.write_bytes(b"MSDESIGN_COMSOL_SOLVE_START\n")
-    with pytest.raises(ValueError, match="完成依据"):
+    with pytest.raises(ValueError, match="(?i)completion evidence"):
         run.reconcile(ident, op, started=True, evidence="partial", complete=True)
     log.write_bytes(log.read_bytes()+b"MSDESIGN_COMSOL_SAVED=plate.mph\nMSDESIGN_COMSOL_COMPLETE\n")
     def stale():
-        raise ValueError("原生输入已变更")
+        raise ValueError("native input changed")
 
-    with pytest.raises(ValueError, match="输入已变更"):
+    with pytest.raises(ValueError, match="(?i)input changed"):
         run.reconcile(ident, replace(op, check_inputs=stale), started=True, evidence="stopped", complete=True)
     assert attempt(tmp_path, ident)["status"] == "running"
     path = run.reconcile(ident, op, started=True, evidence="process stopped", complete=True)
@@ -468,10 +468,10 @@ def test_recovery_never_signs_a_substituted_result(tmp_path, monkeypatch):
             run.submit(_op())
     work, = tmp_path.glob("tmp-*")
     (work/"signal.dat").write_bytes(b"substituted")
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         run.submit(_op())
     assert attempt(tmp_path, work.name[4:])["status"] == "failed"
-    with pytest.raises(RuntimeError, match="失败试次"):
+    with pytest.raises(RuntimeError, match="(?i)failed trials"):
         run.submit(_op())
 
 
@@ -492,10 +492,10 @@ def test_wrong_number_of_starts_is_quarantined(tmp_path, kind, n):
     if n:
         with pytest.raises(ValueError):
             run.reconcile(row["id"], op, started=False, evidence="ignore launches")
-    with pytest.raises(RuntimeError, match="待核"):
+    with pytest.raises(RuntimeError, match="(?i)pending trials"):
         run.submit(_op("solve", "other"))
     run.reconcile(row["id"], op, started=True, evidence="confirmed failed")
-    with pytest.raises(RuntimeError, match="额度"):
+    with pytest.raises(RuntimeError, match="(?i)budget"):
         run.submit(_op("solve", "other"))
 
 
@@ -506,7 +506,7 @@ def test_no_implicit_new_budget(tmp_path):
     with pytest.raises(ValueError):
         Run(tmp_path, limits={"fly": 2, "solve": 0})
     run = Run(tmp_path/"explicit", limits={"fly": None, "solve": 0})
-    with pytest.raises(RuntimeError, match="额度"):
+    with pytest.raises(RuntimeError, match="(?i)budget"):
         run.submit(_op("solve"))
     work = run.submit(_op("fly"))
     assert attempt(run.root, work.name)["charge"] == 1
@@ -535,7 +535,7 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     new.inputs.stage_copy(a, tmp_path/"copy", expected=expected[a])
     assert (tmp_path/"copy").read_bytes() == a.read_bytes()
     for kind in (None, "solve"):
-        with pytest.raises(ValueError, match="前置"):
+        with pytest.raises(ValueError, match="(?i)prerequisite"):
             bind_published(root, producer.root, work.name, kind=kind)
     original = bind_published(root, producer.root, work.name, kind="prepare")/"signal.dat"
     assert bind_published(root, producer.root, work.name, kind="prepare") == work
@@ -550,26 +550,26 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     assert verify_copy(original, copied, receipt, producer="prepare", consumer="read") == receipt
     other = new.submit(_op("prepare", "different"))/"signal.dat"
     other_id = new.inputs.identify(other)
-    with pytest.raises(ValueError, match="副本"):
+    with pytest.raises(ValueError, match="(?i)copy"):
         verify_copy(other, copied, other_id, producer="prepare", consumer="read")
     def swapped(work):
         cmd = stage(work)
         (work/"input.dat").write_bytes(b"unrelated")
         return cmd
-    with pytest.raises(ValueError, match="发布前"):
+    with pytest.raises(ValueError, match="(?i)before publication"):
         new.submit(replace(read, key="swapped", prepare=swapped))
     adjusted = new.submit(replace(read, key="adjusted", prepare=swapped,
                                   collect=lambda _: Files(("input.dat",), ("input.dat",))))/"input.dat"
     assert adjusted.read_bytes() == b"unrelated"
-    with pytest.raises(ValueError, match="副本"):
+    with pytest.raises(ValueError, match="(?i)copy"):
         verify_copy(original, adjusted, receipt, producer="prepare", consumer="read")
     removed = new.submit(replace(read, key="independent"))/"input.dat"
     removed.unlink()
     assert verify_copy(original, removed, receipt, producer="prepare", consumer="read") == receipt
-    with pytest.raises(ValueError, match="副本"):
+    with pytest.raises(ValueError, match="(?i)copy"):
         verify_copy(other, removed, other_id, producer="prepare", consumer="read")
     copied.write_bytes(b"edited")
-    with pytest.raises(ValueError, match="副本"):
+    with pytest.raises(ValueError, match="(?i)copy"):
         verify_copy(original, copied, receipt, producer="prepare", consumer="read")
     # Another process must not import scientific readers or hash the confirmed input.
     import subprocess
@@ -588,10 +588,10 @@ assert not any(n.startswith(("msdesign.store.codecs", "msdesign.tracing", "msdes
                              "msdesign.components", "msdesign.compute", "pyarrow")) for n in sys.modules)
 """, str(root), str(a), expected[a], str(original), receipt], cwd=tmp_path, check=True)
     original.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="冻结输入"):
+    with pytest.raises(ValueError, match="(?i)frozen input"):
         new.inputs.identify(original)
     b.write_bytes(b"replaced")
-    with pytest.raises(ValueError, match="冻结输入"):
+    with pytest.raises(ValueError, match="(?i)frozen input"):
         new.inputs.identify(b)
 
 
@@ -612,10 +612,10 @@ def test_only_registered_copies_are_visible_and_required_ones_stay_protected(tmp
     with pytest.raises(ValueError, match="stale input"):
         run.submit(replace(op, check_inputs=changed))
     assert [name for name, *_ in copies] == [str(work/"left"), str(work/"right")]
-    assert "保护" in copies[0][2] and "工作副本" in copies[1][2]
+    assert "Protected" in copies[0][2] and "Working copy" in copies[1][2]
     (work/"right").unlink()
     assert run.submit(op) == work
-    with pytest.raises(ValueError, match="文件名"):
+    with pytest.raises(ValueError, match="(?i)filename"):
         run.submit(replace(op, key="invalid", collect=lambda _: Files(("../left",))))
 
 

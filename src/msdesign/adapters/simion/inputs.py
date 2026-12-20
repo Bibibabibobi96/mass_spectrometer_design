@@ -1,4 +1,4 @@
-"""SIMION 原生文件的路径、数值和 Lua 编码。"""
+"""SIMION paths, numeric values and Lua encoding."""
 
 import json
 import struct
@@ -16,14 +16,14 @@ def pa_header(stream):
     """Leave the cursor at the first node, including implicit 1 mm arrays."""
     raw = stream.read(32)
     if len(raw) != 32:
-        raise ValueError("PA 头不完整")
+        raise ValueError("Incomplete PA header")
     mode, sym, maximum, nx, ny, nz, flags = struct.unpack("<iidiiii", raw)
     if mode == -1:
         pitch = (1.,)*3
     elif mode == -2 and len(extra := stream.read(24)) == 24:
         pitch = struct.unpack("<ddd", extra)
     else:
-        raise ValueError("未知或不完整的 PA 头")
+        raise ValueError("Unknown or incomplete PA header")
     return sym, maximum, nx, ny, nz, flags, pitch
 
 
@@ -44,7 +44,7 @@ def birth_binding(source):
 def _number(value):
     value = float(value)
     if not isfinite(value):
-        raise ValueError("SIMION 输入须有限")
+        raise ValueError("SIMION inputs must be finite")
     return format(value, ".17g")
 
 
@@ -63,7 +63,7 @@ def _wire(value):
 def _absolute(path):
     path = Path(path).resolve()
     if not path.as_posix().isascii():
-        raise ValueError("SIMION 原生文件使用绝对 ASCII 路径")
+        raise ValueError("SIMION native files require absolute ASCII paths")
     return path
 
 

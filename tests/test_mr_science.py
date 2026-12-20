@@ -34,12 +34,12 @@ def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
     assert changed.position_m(.5)[1] == pytest.approx(.06875)
     with pytest.raises(ValueError):
         replace(edge, knots=(0., 1.))
-    with pytest.raises(ValueError, match="定义域"):
+    with pytest.raises(ValueError, match="(?i)domain"):
         edge.position_m([0., 1.001])
     line = BSplineCurve(degree=1, knots=[2, 2, 3, 5, 5],
                         control_points_m=[(0, 0, 0), (1, 0, 0), (1, 0, 2)])
     np.testing.assert_allclose(line.position_m(4.), [1., 0., 1.])
-    with pytest.raises(ValueError, match="连续"):
+    with pytest.raises(ValueError, match="(?i)continuous"):
         replace(line, knots=[2, 2, 3, 3, 5, 5], control_points_m=line.control_points_m + ((1, 1, 2),))
     compact_edge = edge.scaled(.6)
     assert compact_edge.knots == edge.knots
@@ -79,10 +79,10 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch():
     reversed_edge = replace(mr.set_1_lower, control_points_m=controls[::-1])
     assert replace(mr, set_1_lower=reversed_edge).stripe_1_path_m(.01) == pytest.approx(variant.stripe_1_path_m(.01))
     controls[1] = (.025, .014)
-    with pytest.raises(ValueError, match="同向"):
+    with pytest.raises(ValueError, match="(?i)monotonic"):
         replace(mr, set_1_lower=replace(mr.set_1_lower, control_points_m=controls))
     first["lower_edge"] = dict(basis="polyline", samples=[(0, 10), (30, 10)])
-    with pytest.raises(ValueError, match="三次"):
+    with pytest.raises(ValueError, match="(?i)cubic"):
         geometry.from_physical_model(record)
 
 
@@ -230,16 +230,16 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
                   mirror_turn=arm)
     _, windows = prism_geometry(record, .6, reference_id=17)
     assert windows["second_entry_y_m"] == pytest.approx((-.0156, 0.))
-    with pytest.raises(ValueError, match="参考粒子"):
+    with pytest.raises(ValueError, match="(?i)reference particle"):
         prism_geometry(record, .6, reference_id=23)
     entry.reverse()
-    with pytest.raises(ValueError, match="路径"):
+    with pytest.raises(ValueError, match="(?i)path"):
         prism_geometry(record, .6, reference_id=17)
     row["frame_id"] = "other"
-    with pytest.raises(ValueError, match="坐标系"):
+    with pytest.raises(ValueError, match="(?i)frame"):
         observation_planes(protocol, .6)
     face["rectangle"]["axes"][1] = [1, 0, 0]
-    with pytest.raises(ValueError, match="第二轴"):
+    with pytest.raises(ValueError, match="(?i)second axis"):
         detector_geometry({"incident_plane": face})
 
     source = ParticleRelease(ion(524, 1), [1, 2, 3], [1]*3, [0]*3,
@@ -254,7 +254,7 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
                               birth_axis=axis).slope_s_m
     assert slope(birth_axis) == pytest.approx(.001)
     assert slope(-birth_axis) == pytest.approx(-.001)
-    with pytest.raises(ValueError, match="出生轴"):
+    with pytest.raises(ValueError, match="(?i)birth axis"):
         slope([0, 0, 1])
 
 

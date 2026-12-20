@@ -24,7 +24,7 @@ def ion_pair(ion, momentum, kinetic_j, direction):
     drift = np.asarray(momentum)/(me+mi)
     remaining = np.asarray(kinetic_j) - .5*(me+mi)*np.sum(drift**2, axis=-1)
     if np.any(remaining < 0):
-        raise ValueError("电离能损不足以满足阈值和反冲")
+        raise ValueError("Ionization loss insufficient for threshold and recoil")
     ve = velocity_m_s(electron(), remaining*(mi/(me+mi)), direction)
     return drift-(me/mi)*ve, drift+ve
 
@@ -35,7 +35,7 @@ def scatter(channel, incident_m_s, target_m_s, rng):
     relative = v-u
     g = float(np.linalg.norm(relative))
     if not g or not channel.area(g):
-        raise ValueError("相对速率或有效截面为零")
+        raise ValueError("Zero relative speed or effective cross section")
     if channel.process == "exchange":
         # Equal-mass resonant transfer. The fast neutral leaves the charged population.
         return Scattering(None, tuple(v), ((channel.projectile, tuple(u)),))

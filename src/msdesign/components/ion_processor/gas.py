@@ -14,7 +14,7 @@ def dual_pressure(*, high, low, guide_end_m, hp_end_m, radius_m, query_min_m, qu
     guide, split, r = map(real64, (guide_end_m, hp_end_m, radius_m))
     lo, hi = vector(query_min_m, 3), vector(query_max_m, 3)
     if not (lo[0] <= guide < split < hi[0] and max(lo[1:]) <= -r < r <= min(hi[1:])):
-        raise ValueError("气体分区须位于给定的查询范围内")
+        raise ValueError("Gas zones outside query extent")
 
     def section(name, interval, gases):
         faces = tuple(box_faces((interval, (-r, r), (-r, r)), placement, instance+"."+name))

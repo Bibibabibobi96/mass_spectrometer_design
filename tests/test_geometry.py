@@ -70,9 +70,9 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     assert device.planes == device.layout.planes
     front, _ = device.layout.instances
     other = replace(front, name="second", placement=pose)
-    with pytest.raises(ValueError, match="位姿"):
+    with pytest.raises(ValueError, match="(?i)pose"):
         Instance("bad", device.accelerator)
-    with pytest.raises(ValueError, match="独立观测面"):
+    with pytest.raises(ValueError, match="(?i)independent observation"):
         Instance("bad", planes=(device.accelerator,))
     layout = Layout("double", [front, other])
     mounted = layout.mounted(parent, ids={"second": "B2", "oa": "B1"})
@@ -85,9 +85,9 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     slit = ObservationPlane.axial("slit", 0., half_widths_m=(.003, .001))
     turned = replace(slit, width_axis=(0., 1., 0.))
     limits = dict(position_tolerance_m=0., angular_tolerance_rad=0.)
-    with pytest.raises(ValueError, match="第一轴"):
+    with pytest.raises(ValueError, match="(?i)first axis"):
         check_connection(slit, turned, align_width=True, **limits)
-    with pytest.raises(ValueError, match="通光"):
+    with pytest.raises(ValueError, match="(?i)rays"):
         check_connection(slit, turned, clear_points_m=[(.002, 0., 0.)], **limits)
     check_connection(slit, turned, clear_points_m=[(.0005, .0005, 0.)], **limits)
     assert layout.containing(pose.position([0, 0, -.0005])) == (("second", "repeller"),)
@@ -97,14 +97,14 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     assert exit_plane.normal == (1, 0, 0)
     assert exit_plane.width_axis == (0, 1, 0)
     assert exit_plane.signed_distance_m(pose.position([0, 0, .021])) == pytest.approx(.001)
-    with pytest.raises(ValueError, match="正 z"):
+    with pytest.raises(ValueError, match="(?i)positive z"):
         _ = exit_plane.z_m
-    with pytest.raises(ValueError, match="实例名"):
+    with pytest.raises(ValueError, match="(?i)instance name"):
         Layout("double", [front, front])
-    with pytest.raises(ValueError, match="实体名称"):
+    with pytest.raises(ValueError, match="(?i)electrode body"):
         bad = replace(front, electrodes=front.electrodes * 2)
         Layout("dup", [bad]).containing([0, 0, 0])
-    with pytest.raises(ValueError, match="实体电极"):
+    with pytest.raises(ValueError, match="(?i)solid electrode"):
         Instance("bad", electrodes=(exit_plane,))
     for operation in (projection, project_grid):
         with pytest.raises(TypeError, match="ElectrodeSet"):
@@ -114,7 +114,7 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     assert params["b0.angle"] == pytest.approx(120.)
     raster = project_grid(placed, pitch_m=.0005)
     assert raster.node_counts["second", "repeller"] > 0
-    with pytest.raises(ValueError, match="位移"):
+    with pytest.raises(ValueError, match="(?i)displacement"):
         shifted, source = demonstration(tof_placement=Placement(translation_m=[.001, 0, 0]))
         shifted.trace(source, tracer=trace_axial, stop_s=60e-6)
 
@@ -159,7 +159,7 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     with pytest.raises(FileExistsError):
         export_step(layout, path, mode="parts")
     meta.write_text(original.replace('"group": "x"', '"group": "y"'))
-    with pytest.raises(ValueError, match="索引"):
+    with pytest.raises(ValueError, match="(?i)index"):
         cold_read(path, layout)
     meta.write_text(original)
     (path/members[0]["file"]).write_bytes((path/members[4]["file"]).read_bytes())
@@ -202,18 +202,18 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     placed.require_field_support()
     selection = ElectrodeSet("double", two.electrode_geometry.members)
     subset = export_stl(selection, tmp_path/"subset", deflection_m=1e-5, angle_rad=.1)
-    with pytest.raises(ValueError, match="交付集合"):
+    with pytest.raises(ValueError, match="(?i)STL set"):
         stl_gem(layout, subset, **options)
     mixed = stl_gem(layout, subset, mesh_keys=selection.groups.keys(), **(options | dict(
         origin_m=(-.02,-.02,0.), extent_m=(.10,.06,.012))))
     assert mixed.gem.count("cylinder3d(") == mixed.gem.count('stl("') == 4
     assert len(mixed.groups) == 4
-    with pytest.raises(ValueError, match="位姿"):
+    with pytest.raises(ValueError, match="(?i)placement"):
         stl_gem(thinner, folder, **options)
-    with pytest.raises(ValueError, match="精度"):
+    with pytest.raises(ValueError, match="(?i)accuracy"):
         stl_gem(two.electrode_geometry, folder, **(options | dict(deflection_m=1e-6)))
     part.write_bytes(part.read_bytes()[:-1])
-    with pytest.raises(ValueError, match="长度"):
+    with pytest.raises(ValueError, match="(?i)length"):
         verify_stl(part, expected_bounds_m=row["bounds_m"], deflection_m=1e-5)
     with pytest.raises(ValueError, match="changed"):
         placed.require_field_support()
@@ -317,7 +317,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     assert params["b3.shape"] == "Union" and params["b3.1.z"] == .002
     assert params["b4.segments"] == 3 and params["b5.shape"] == "Extrude"
     assert exterior is None  # The uncut envelope cannot verify the trimmed geometry.
-    with pytest.raises(ValueError, match="内核"):
+    with pytest.raises(ValueError, match="(?i)kernel"):
         project_grid(geometry)
     from msdesign.adapters.simion.geometry import native_gem
     options = dict(origin_m=(-.01,-.01,-.01), extent_m=(.08,.02,.02),
@@ -335,7 +335,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     exact = ExactSolid("ref", "v1", label)
     copy = ElectrodeSet.local("imported", [Electrode(Body("spline", exact), "b")])
     src = {("ref", "v1"): path/"assembly.step"}
-    with pytest.raises(ValueError, match="来源"):
+    with pytest.raises(ValueError, match="(?i)source"):
         export_step(copy, tmp_path/"out.step", sources={("ref","v2"): path/"assembly.step"})
     out = export_step(copy, tmp_path/"out.step", sources=src)
     solid = cold_read(out, copy, sources=src)["imported","spline"]
@@ -352,7 +352,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     with pytest.raises(ValueError):
         face_at(cone, (.003,0,0))
     source = {("ref","v1",label):out}
-    with pytest.raises(ValueError, match="包络"):
+    with pytest.raises(ValueError, match="(?i)bounds"):
         projection(copy, sources=source)
     measured = {("imported","spline"):(bounds_m(solid), solid.Volume()*1e-9)}
     imported = projection(copy, sources=source, measurements=measured)
@@ -367,7 +367,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     report = dict(length_unit="m", domains=1, kernel_bounds_m=inflated, features={"body0": item},
                   definition=definition["definition"])
     result.write_text(json.dumps(report))
-    with pytest.raises(ValueError, match="包络"):
+    with pytest.raises(ValueError, match="(?i)bounds"):
         verify_geometry(result, imported)
     sampled = projection(copy, sources=source, measurements=measured, sample_atol_m={("imported","spline"):1e-7})
     checked = verify_geometry(result, sampled)
@@ -375,10 +375,10 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     assert checked["sample_bounds_m"][item["name"]] == box
     item["sample_bounds_m"] = [box[0]+9.88e-7, *box[1:]]
     result.write_text(json.dumps(report))
-    with pytest.raises(ValueError, match="包络"):
+    with pytest.raises(ValueError, match="(?i)bounds"):
         verify_geometry(result, sampled)
     out.write_bytes(b"replaced")
-    with pytest.raises(ValueError, match="变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         geometry_batch(None, None, tmp_path, imported)
 
 
@@ -399,7 +399,7 @@ def test_step_edge_extrema_resolve_padding_without_trusting_rendering(tmp_path):
     projected = projection(g, **kw)
     params, target = projected
     assert params["b0.edge_check"] == "on"
-    with pytest.raises(ValueError, match="边线"):
+    with pytest.raises(ValueError, match="(?i)edge"):
         projection(g, **kw, sample_atol_m={key:1e-5})
     raw = (np.array(target) + np.tile([-2.5e-6, 2.5e-6], 3)).tolist()
     display = list(target)
@@ -421,20 +421,20 @@ def test_step_edge_extrema_resolve_padding_without_trusting_rendering(tmp_path):
     assert result["bounds_checked"] and result["bounds_m"] == tuple(edge)
     assert result["kernel_bounds_m"] == tuple(raw) and not result["sample_bounds_m"]
     report["bounds_m"] = report.pop("kernel_bounds_m")
-    with pytest.raises(ValueError, match="重开"):
+    with pytest.raises(ValueError, match="(?i)kernel bounds marker"):
         check()
     report["kernel_bounds_m"] = report.pop("bounds_m")
     # Even a plausible render cannot excuse a real overrun, missing edges or a clipped box.
     item["sample_bounds_m"] = target
     item["edge_bounds_m"] = raw
-    with pytest.raises(ValueError, match="包络"):
+    with pytest.raises(ValueError, match="(?i)bounds"):
         check()
     del item["edge_bounds_m"]
-    with pytest.raises(ValueError, match="包络"):
+    with pytest.raises(ValueError, match="(?i)bounds"):
         check()
     item["edge_bounds_m"] = edge
     raw[3] = display[3]
-    with pytest.raises(ValueError, match="未覆盖"):
+    with pytest.raises(ValueError, match="(?i)exclude reference solid"):
         check()
 
 
@@ -454,7 +454,7 @@ def test_knot_insertion_and_adaptive_subdivision_preserve_definition():
     line = polyline_m(path, deflection_m=1e-6)
     assert len(line) > len(polyline_m(path, deflection_m=1e-4))
     np.testing.assert_array_equal(line[[0,-1]], edge.position_m([0.,1.]))
-    with pytest.raises(ValueError, match="上限"):
+    with pytest.raises(ValueError, match="(?i)limit"):
         polyline_m(path, deflection_m=1e-6, max_segments=2)
 
 
@@ -462,7 +462,7 @@ def test_convex_half_spaces_and_nested_boolean_gem():
     from msdesign.adapters.simion.geometry import native_gem
     points = np.eye(3)*.006
     hull = ConvexPolyhedron([(0,0,0), *points])
-    with pytest.raises(ValueError, match="外顶点"):
+    with pytest.raises(ValueError, match="(?i)hull vertices"):
         ConvexPolyhedron([*hull.vertices_m, (.001,.001,.001)])
     part = Body("tip", hull)
     assert part.contains((.001,.001,.001)) and not part.contains((.003,.003,.003))

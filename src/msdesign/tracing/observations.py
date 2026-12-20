@@ -1,4 +1,4 @@
-"""选择同一份观测中的有效面、方向和过面序号。"""
+"""Select plane, direction and crossing number within one observation."""
 
 from dataclasses import dataclass, field, replace
 
@@ -15,7 +15,7 @@ def recording_planes(planes):
     """Resolve an iterable once and reject ambiguous planes before a calculation starts."""
     planes = tuple(planes)
     if any(type(p) is not ObservationPlane for p in planes) or len({p.key for p in planes}) != len(planes):
-        raise ValueError("观测面须按实例和面名唯一")
+        raise ValueError("Observation plane must be unique by instance and name")
     return planes
 
 
@@ -24,7 +24,7 @@ def resolve_plane_index(planes, plane):
     matching = [index for index, item in enumerate(planes)
                 if plane == item or plane == item.key or plane == item.name]
     if len(matching) != 1:
-        raise ValueError("无法唯一确定所选面，请指定实例和面名")
+        raise ValueError("Ambiguous plane, specify instance and name")
     return matching[0]
 
 
@@ -65,13 +65,13 @@ class Observation:
 
     def __post_init__(self):
         if not isinstance(self.method, str) or not self.method.strip():
-            raise ValueError("观测须说明实际的事件提取方法")
+            raise ValueError("Specify actual event extraction method")
         planes = recording_planes(self.planes)
         directions = tuple(map(integer, self.directions))
         if bool(planes) != bool(directions):
-            raise ValueError("观测面和记录方向须同时给出")
+            raise ValueError("Specify planes and recorded directions together")
         if len(set(directions)) != len(directions) or not set(directions) <= {-1, 1}:
-            raise ValueError("方向须取 -1 或 +1")
+            raise ValueError("Direction must be -1 or +1")
         object.__setattr__(self, "planes", planes)
         object.__setattr__(self, "directions", directions)
         object.__setattr__(self, "particle_id", ids(self.particle_id))
@@ -79,22 +79,22 @@ class Observation:
         for column in ("plane_index", "direction", "crossing"):
             array = ids(getattr(self, column))
             if len(array) != count:
-                raise ValueError("各事件列必须等长")
+                raise ValueError("Event column lengths differ")
             object.__setattr__(self, column, array)
         for column, shape in (("time_s", (count,)), ("position_m", (count, 3)),
                               ("velocity_m_s", (count, 3))):
             object.__setattr__(self, column, numeric(getattr(self, column), shape))
         if (np.any(self.plane_index < 0) or np.any(self.plane_index >= len(planes))
                 or not set(self.direction) <= set(directions) or np.any(self.crossing < 1)):
-            raise ValueError("事件面索引、方向或过面序号无效")
+            raise ValueError("Invalid event plane index, direction or crossing")
         if not isinstance(self.source, ParticleRelease):
-            raise ValueError("观测必须绑定出生母群")
+            raise ValueError("Bind observation to birth population")
         if self.origin is not None:
             self.source.require_same_births(self.origin.source)
         object.__setattr__(self, "ends", checked_ends(self.source, self.ends))
         rows = self.source.rows_for(self.particle_id, coverage="events")
         if np.any(self.time_s < self.source.time_s[rows]):
-            raise ValueError("事件早于相应粒子的出生时间")
+            raise ValueError("Event before particle birth")
         object.__setattr__(self, "parent_rows", immutable(rows))
         self._validate_selection()
         self._validate_events()
@@ -104,11 +104,11 @@ class Observation:
             if getattr(self, name) is not None:
                 object.__setattr__(self, name, integer(getattr(self, name)))
         if self.selected_plane is not None and not 0 <= self.selected_plane < len(self.planes):
-            raise ValueError("所选面未观测")
+            raise ValueError("Unobserved plane")
         if self.selected_direction is not None and self.selected_direction not in self.directions:
-            raise ValueError("所选方向未观测")
+            raise ValueError("Unobserved direction")
         if self.selected_crossing is not None and self.selected_crossing < 1:
-            raise ValueError("过面序号从 1 起")
+            raise ValueError("Crossing numbers start at one")
 
     def _validate_events(self):
         for plane_i in np.unique(self.plane_index):
@@ -118,21 +118,21 @@ class Observation:
             if (np.any(boundary_distance_m(plane, p))
                     or not np.all(plane.in_aperture(p))
                     or np.any(normal_component(self.velocity_m_s[mask], plane.normal)*self.direction[mask] <= 0)):
-                raise ValueError("穿面须在有效面内且法向速度与方向相符")
+                raise ValueError("Crossing outside aperture or inconsistent normal velocity")
         previous = {}
         for row, plane, direction, n, t in zip(self.parent_rows, self.plane_index, self.direction,
                                               self.crossing, self.time_s, strict=True):
             end = self.ends[row]
             if end.stop_s is not None and t > end.stop_s:
-                raise ValueError("事件晚于停止时刻")
+                raise ValueError("Event after stop")
             if ((self.selected_plane is not None and self.selected_plane != plane)
                     or (self.selected_direction is not None and self.selected_direction != direction)):
-                raise ValueError("事件与观测选择不符")
+                raise ValueError("Event differs from observation selection")
             key = row, plane, direction
             prior, time = previous.get(key, (0, -np.inf))
             if (t <= time or (self.selected_crossing is None and n != prior+1)
                     or (self.selected_crossing is not None and (n != self.selected_crossing or prior))):
-                raise ValueError("同粒子同面同向的有效穿面须按时间递增并依次编号")
+                raise ValueError("Number valid crossings consecutively in increasing time per particle, plane and direction")
             previous[key] = n, t
 
     @property
@@ -166,14 +166,14 @@ class Observation:
     def require_recorded_window(self):
         """Reject known gaps. This does not certify event detection or numerical accuracy."""
         if not self.planes or not self.complete:
-            raise ValueError("观测覆盖不足，记录不完整或有缺测标记")
+            raise ValueError("Insufficient observation coverage, incomplete or missing records")
 
     def select(self, *, plane, direction, crossing=None):
         index = resolve_plane_index(self.planes, plane)
         if (self.selected_plane is not None and index != self.selected_plane
                 or self.selected_direction is not None and direction != self.selected_direction
                 or self.selected_crossing is not None and crossing != self.selected_crossing):
-            raise ValueError("已选事件不能用于更换观测条件，请从原始结果重新选择")
+            raise ValueError("Reselect from original data to change observation conditions")
         direction = integer(direction)
         crossing = None if crossing is None else integer(crossing)
         mask = self._mask(index, direction, crossing)
@@ -191,7 +191,7 @@ class Observation:
         if direction is None and len(self.directions) == 1:
             direction = self.directions[0]
         if plane is None or direction is None:
-            raise ValueError("须先选定唯一的有效面和方向")
+            raise ValueError("Select unique active plane and direction")
         return self.planes[plane], direction, self.selected_crossing
 
     def _mask(self, plane, direction, crossing):
@@ -206,7 +206,7 @@ class Observation:
         rows = np.full(n, -1, dtype=np.intp)
         rows[self.parent_rows] = np.arange(len(self.parent_rows))
         if len(self.parent_rows) != n or np.any(rows < 0):
-            raise ValueError("逐粒子对照要求每个母粒子恰有一个事件")
+            raise ValueError("Comparison requires exactly one event per parent")
         return rows
 
     def tof_s(self):

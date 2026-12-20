@@ -27,14 +27,14 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     assert '.getString("V0")' in java and '.autoMeshSize()' in java
     assert 'evaluate("meshLevel")' not in java
     bytecode.write_bytes(b"fixture")
-    with pytest.raises(ValueError, match="可用类"):
+    with pytest.raises(ValueError, match="(?i)usable class"):
         op.collect(tmp_path)
     bytecode.write_bytes(bytes.fromhex("cafebabe"))
     assert set(op.collect(tmp_path).products) == {"PlateRun.java", "PlateRun.class"}
     assert compile_request(bin_dir, identify=fingerprint, version="6.4.0-test", source_name="PlateRun").key == op.key
     assert compile_request(bin_dir, identify=fingerprint, version="6.4.1-test", source_name="PlateRun").key != op.key
     (bin_dir / "comsolcompile.exe").write_bytes(b"new compiler")
-    with pytest.raises(ValueError, match="已变更"):
+    with pytest.raises(ValueError, match="(?i)changed"):
         op.check_inputs()
 
     solved = tmp_path / "prior.mph"
@@ -43,7 +43,7 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     work.mkdir()
     particles = tmp_path/"ParticleRun.class"
     particles.write_bytes(bytes.fromhex("cafebabe"))
-    with pytest.raises(ValueError, match="入口"):
+    with pytest.raises(ValueError, match="(?i)entry"):
         particle_read(bin_dir, bytecode, work, input_model=solved, inputs=Inputs(),
                       solution="sol2", dataset="pdset1", physics_id="cpt")
     plan = particle_read(bin_dir, particles, work, input_model=solved, inputs=Inputs(),
@@ -87,13 +87,13 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
             (work/"process.log").write_bytes(b"MSDESIGN_COMSOL_LOAD_NS=32\nMSDESIGN_COMSOL_COMPLETE\n")
             assert op.observe(work, 0).complete
             info.write_text(json.dumps(dict(layout, id_basis="pidx")))
-            with pytest.raises(ValueError, match="编号依据"):
+            with pytest.raises(ValueError, match="(?i)numbering"):
                 op.collect(work)
             info.write_text(json.dumps(dict(layout, id_basis="release_slot")))
             assert "particles-info.json" in op.collect(work).products
             op.check_inputs()
             solved.write_bytes(b"replaced model")
-            with pytest.raises(ValueError, match="已变更"):
+            with pytest.raises(ValueError, match="(?i)changed"):
                 op.check_inputs()
             return work
 
@@ -156,7 +156,7 @@ def test_plate_field_sign_and_reference(tmp_path):
     assert check.max_field_error_v_m == 0
     assert check.max_potential_error_v == 0
     path.write_text(path.read_text().replace("-10000", "10000"))
-    with pytest.raises(ValueError, match="超差"):
+    with pytest.raises(ValueError, match="(?i)exceed tolerance"):
         verify_plate(read_plate(path, plate), plate)
 
 
@@ -204,7 +204,7 @@ def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
 
     rows[5][7] = .002
     path.write_text("\n".join(map(json.dumps, [header, *rows])))
-    with pytest.raises(ValueError, match="跨窗"):
+    with pytest.raises(ValueError, match="(?i)overlapping"):
         list(read_particles(path))
 
 @pytest.mark.parametrize("defect", [None, "nan", "conflict", "reorder", "delayed", "lost", "unknown"])
@@ -360,7 +360,7 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
         verify_geometry(reopen.result, projected)
     grid["edge_bounds_m"][3] = grid["kernel_bounds_m"][3] = before
     reopen.result.write_text(json.dumps(report))
-    with pytest.raises(ValueError, match="包络"):
+    with pytest.raises(ValueError, match="(?i)bounds"):
         shifted = replace(device.ideal_grids[0].plane, center_m=(1e-5,0,.005))
         grids = (replace(device.ideal_grids[0], plane=shifted), *device.ideal_grids[1:])
         verify_geometry(reopen.result, projection(instrument.electrode_geometry, ideal_grids=grids))
@@ -375,7 +375,7 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
         verify_geometry(reopen.result, projection(replacement.electrode_geometry))
     features["grid0"]["area_m2"] *= 2
     reopen.result.write_text(json.dumps(report))
-    with pytest.raises(ValueError, match="面积"):
+    with pytest.raises(ValueError, match="(?i)area"):
         verify_geometry(reopen.result, projected)
     features["grid0"]["area_m2"] = parameters["g0.area"]
     features["grid0"]["boundaries"] = [1]
@@ -440,10 +440,10 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
     study.run_plate(run, tmp_path, "6.4", plate=plate, input_model=model)
     assert len(reads) == len(calls) == 6
     monkeypatch.setattr(study.comsol_plate, "read_plate", lambda *_: (7, 42, [(0.,)*7]))
-    with pytest.raises(ValueError, match="超差"):
+    with pytest.raises(ValueError, match="(?i)exceed tolerance"):
         study.run_plate(run, tmp_path, "6.4", plate=plate, input_model=model)
     assert f"input_identity={run.inputs.identify(model)}\n" in calls[-1][2]
-    with pytest.raises(ValueError, match="副本与指定原件"):
+    with pytest.raises(ValueError, match="(?i)copy differs from original"):
         plate_run(tmp_path, bytecode, tmp_path / "changed", inputs=Inputs(), input_model=model, input_identity="0" * 64)
 
 
@@ -475,11 +475,11 @@ def test_external_plate_evidence_needs_the_actual_copy(tmp_path, monkeypatch):
     log = reopen / "process.log"
     original = log.read_text()
     log.write_text("MSDESIGN_COMSOL_LOAD_NS=2\n" + original)
-    with pytest.raises(ValueError, match="启动证据"):
+    with pytest.raises(ValueError, match="(?i)launch evidence"):
         audit_pair(solve, reopen)
     log.write_text(original)
     (solve / "plate.mph").write_bytes(b"other model")
-    with pytest.raises(ValueError, match="副本与指定原件"):
+    with pytest.raises(ValueError, match="(?i)Copy differs from specified original"):
         audit_pair(solve, reopen)
 
 
@@ -500,7 +500,7 @@ def test_imported_polyhedron_uses_final_vertices_even_when_kernel_box_is_padded(
     assert _check_steps(settings, bound) == {"b0.file": fingerprint(step)}
     step.write_bytes(b"replacement")
     for action in (bound.check, lambda: _check_steps(settings)):
-        with pytest.raises(ValueError, match="已变更"):
+        with pytest.raises(ValueError, match="(?i)changed"):
             action()
     assert settings["b0.edge_check"] == "on" and bounds == (.060,.064,0,.004,0,.004)
     vertices = tip.placement.position(hull.vertices_m)[::-1].tolist()
@@ -519,7 +519,7 @@ def test_imported_polyhedron_uses_final_vertices_even_when_kernel_box_is_padded(
         checked = verify()
         assert checked["bounds_m"] == bounds and checked["kernel_bounds_m"] == padded
     vertices[-1][1] += 1e-6  # Same six extrema, different vertex.
-    with pytest.raises(ValueError, match="顶点"):
+    with pytest.raises(ValueError, match="(?i)vertex"):
         verify()
 
 
@@ -571,22 +571,22 @@ def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_
     _, cold = read_observations(tmp_path/"cold", planes=())
     assert cold.ends == obs.ends and not cold.complete
     groups = terminal_counts(cold)
-    with pytest.raises(ValueError, match="覆盖不足"):
+    with pytest.raises(ValueError, match="(?i)Insufficient observation coverage"):
         arrival_totals(source, cold)
     assert sum(g.count for g in groups) == 4 and sum(g.weight for g in groups) == 14
     assert [(g.target,g.weight) for g in groups if g.loss] == [(("mirror","plate"),2)]
-    with pytest.raises(ValueError, match="不符"):
+    with pytest.raises(ValueError, match="(?i)termination inconsistent"):
         read_terminal(path, source, **dict(args, walls=(bounce,wall,outlet,escape)))
-    with pytest.raises(ValueError, match="重复"):
+    with pytest.raises(ValueError, match="(?i)duplicate"):
         _binding(source, **dict(args, walls=(wall,replace(bounce, faces=(2,)))))
-    with pytest.raises(ValueError, match="吸收"):
+    with pytest.raises(ValueError, match="(?i)absorption"):
         replace(bounce, absorbing=True)
     first[0][9] = 1.660538782e-25
-    with pytest.raises(ValueError, match="质量"):
+    with pytest.raises(ValueError, match="(?i)mass"):
         read()
     first[0][9] = source.species.mass_kg
     last[2][11] = 3
-    with pytest.raises(ValueError, match="冲突"):
+    with pytest.raises(ValueError, match="(?i)conflict"):
         read()
     last[2][0] = 1
     with pytest.raises(ValueError, match="pidx"):
@@ -624,7 +624,7 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
     with pytest.raises(ValueError):
         voltage_settings(table, {a: "pot1", b: "pot1"}, epoch_s=0.)
     sampled = SampledDrive([0, 1], [1, 0], 0, 0, None, "hold", "reject", 1)
-    with pytest.raises(ValueError, match="采样"):
+    with pytest.raises(ValueError, match="(?i)sample"):
         voltage_settings(table.updated({b: sampled}), {a: "pot1", b: "pot2"}, epoch_s=0.)
 
     short = Segments((1.,), (sampled, StaticDrive(0)))
@@ -653,9 +653,9 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
     from msdesign.particles import ParticleRelease
     from msdesign.physics import ion
 
-    with pytest.raises(ValueError, match="时钟"):
+    with pytest.raises(ValueError, match="(?i)clock"):
         _time_grid(np.array([0., 1.]), (.3, .1+.2), 5., .1)
-    with pytest.raises(ValueError, match="时钟"):
+    with pytest.raises(ValueError, match="(?i)clock"):
         _time_grid(np.array([0., .3, 1.]), (.1+.2,), 0., .1)
     # A decision made on the first flight cannot rescale the earlier time lattice.
     clock = np.linspace(0., 2e-6, 21)
@@ -685,7 +685,7 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
         data = dict(time_s=grid, field_time_s=grid, field=np.zeros((4, len(grid), 3)),
                     track=np.zeros((6, len(grid))))
         data[key] = shifted
-        with pytest.raises(ValueError, match="时钟"):
+        with pytest.raises(ValueError, match="(?i)clock"):
             _read_arrays(data, settings, 3)
 
     # Reuse the retained output on its own. No model or executable present.
@@ -695,7 +695,7 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
     (tmp_path/"drive.json").write_text(json.dumps(dict(time_s=grid.tolist(), field_time_s=grid.tolist(),
         field=np.zeros((4, len(grid), 3)).tolist(), track=track.tolist())))
     np.testing.assert_equal(cell_result(tmp_path, source)[0], grid)
-    with pytest.raises(ValueError, match="出生"):
+    with pytest.raises(ValueError, match="(?i)birth"):
         cell_result(tmp_path, source.shifted(time_s=1.))
 
 
@@ -725,7 +725,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     target = FieldAccuracy(Resolution.isotropic(.1), (
         Refinement(("pair","gap"), center, Resolution.isotropic(.02)),
         Refinement(("pair","beam"), Extent((0.,)*3, (.3,)*3), Resolution.isotropic(.04))))
-    with pytest.raises(ValueError, match="明确选择"):
+    with pytest.raises(ValueError, match="(?i)Choose"):
         _inputs(geo, drives, src, **args, accuracy=target)
     sized = _inputs(geo, drives, src, **dict(args, mesh_level=None), accuracy=target)
     assert sized["mesh_expr"].startswith("min(") and sized["mesh_cell"] == .01
@@ -737,26 +737,26 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     assert _inputs(geo, drives, src, **args, magnetic_field=magnet) == {
         **cfg, "par.ms_bx_T": -.12, "par.ms_by_T": 0., "par.ms_bz_T": .03}
     both = replace(magnet, value=replace(magnet.value, electric_v_m=[0,0,1]))
-    with pytest.raises(ValueError, match="磁力"):
+    with pytest.raises(ValueError, match="(?i)magnetic field"):
         _inputs(geo, drives, src, **args, magnetic_field=both)
     tight = _inputs(geo, drives, src, **args, max_particle_step_s=.05, axial_half_turn=True)
     assert tight == {**cfg, "step": .05, "half_turn": "z"}
     for step in (0., .3):
-        with pytest.raises(ValueError, match="粒子步长"):
+        with pytest.raises(ValueError, match="(?i)Particle step"):
             _inputs(geo, drives, src, **args, max_particle_step_s=step)
-    with pytest.raises(ValueError, match="计算域"):
+    with pytest.raises(ValueError, match="(?i)domain"):
         _inputs(geo, drives, src, **dict(args, bounds_m=[[-1.01, -1, -1], [1]*3]), axial_half_turn=True)
-    with pytest.raises(ValueError, match="半周"):
+    with pytest.raises(ValueError, match="(?i)half-turn"):
         _inputs(ElectrodeSet("half", geo.members[:1]), drives, src, **args, axial_half_turn=True)
     split = ElectrodeSet.local("pair", [geo.members[0][1], Electrode(geo.members[1][1].body, "other")])
     equal = DriveTable({("pair", name): StaticDrive(10) for name in ("u", "other")})
-    with pytest.raises(ValueError, match="半周"):
+    with pytest.raises(ValueError, match="(?i)half-turn"):
         _inputs(split, equal, src, **args, axial_half_turn=True)
     settings = tmp_path/"input.properties"
     settings.write_text("operation=geometry-build\ndefinition=stale\n")
-    with pytest.raises(ValueError, match="实体"):
+    with pytest.raises(ValueError, match="(?i)solid"):
         solve_electrodes(None, None, None, tmp_path, geo, drives, src, **args)
-    with pytest.raises(ValueError, match="计算域"):
+    with pytest.raises(ValueError, match="(?i)domain"):
         _inputs(geo, drives, src, **dict(args, bounds_m=[[-.5]*3, [.5]*3]))
 
     cfg.update(operation="electrode-read")
@@ -785,7 +785,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     assert result.force_field_v_m is result.field_v_m
     raw = settings.read_bytes()
     settings.write_bytes(raw + b"half_turn=z\n")
-    with pytest.raises(ValueError, match="电场"):
+    with pytest.raises(ValueError, match="(?i)transient field"):
         read()
     projected = read(7)
     with pytest.raises(ValueError):
@@ -800,7 +800,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     assert (hit.particle_id, hit.end.boundary.target) == (83, ("pair", "right"))
     assert hit.end.complete and hit.time_s[-1] == 5.5 and live.end.stop_s == 6.
     rows[11,0] = rows[12,0] = 0
-    with pytest.raises(ValueError, match="壁面"):
+    with pytest.raises(ValueError, match="(?i)wall"):
         read()
     rows[0,0] = 2
     with pytest.raises(ValueError, match="pidx"):
@@ -808,9 +808,9 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
 
     # Native numbers follow release nodes, not the input order or the scientific ID.
     src = replace(src, particle_id=[2**53+1, 2**53], time_s=[5.5, 5.], weight=[2., 4.])
-    with pytest.raises(ValueError, match="观察终点"):
+    with pytest.raises(ValueError, match="(?i)observation end"):
         _inputs(geo, drives, src, **dict(args, times_s=[0, .5]))
-    with pytest.raises(ValueError, match="单物种"):
+    with pytest.raises(ValueError, match="(?i)single-species"):
         _inputs(geo, drives, [src, src], **args)
     cfg = _inputs(geo, drives, src, **args)
     assert cfg["release_times"] == "0.0,0.5" and cfg["birth"].count("|") == 1
@@ -828,7 +828,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     rows[0,1,t<.5] = 2.
     rows[7,1,t<.5] = 1.
     read()
-    for col, frame, value, reason in ((1, 0, 0., "出生前"), (10, -1, -1., "质量或电荷"),
+    for col, frame, value, reason in ((1, 0, 0., "before birth"), (10, -1, -1., "mass or charge"),
                                       (1, np.searchsorted(t, .5), np.nan, str(2**53+1))):
         old = rows[col,1,frame]
         rows[col,1,frame] = value
@@ -847,7 +847,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     replicate = _inputs(geo, drives, src, **args, elastic=bath, collision_argument=524)
     assert replicate == {**gas, "par.ms_collision_i": 524}
     for model, value in ((None, 1), (bath, -1), (bath, 2**31), (bath, True), (bath, 1.0)):
-        with pytest.raises(ValueError, match="随机参数|整数"):
+        with pytest.raises(ValueError, match="(?i)random parameter|integer"):
             _inputs(geo, drives, src, **args, elastic=model, collision_argument=value)
     assert gas["molar"] == pytest.approx(.028) and gas["density"] == bath.gas.density_m3
     assert gas["flow"] == "0.0[m/s],2.0[m/s],0.0[m/s]" and gas["area"] == 2e-18
@@ -864,7 +864,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         expr = settings3["var."+key]
         assert expr.count("if(") == 3 and f"{key}1-{key}0" in expr and f"{key}2-{key}1" in expr
     assert settings3["flow"].endswith("msgasvz*1[m/s]") and settings3["par.msgasvz2"] == 300
-    with pytest.raises(ValueError, match="入射"):
+    with pytest.raises(ValueError, match="(?i)incident"):
         _inputs(geo, drives, replace(src, species=ion(40, 1)), **args, elastic=bath)
     saved = settings.read_bytes()
     settings.write_text("operation=electrode-read\n"+"".join(f"{k}={v}\n" for k,v in gas.items()))
@@ -873,16 +873,16 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     measured = read()
     assert measured.tracks is None and [r.counts[-1] for r in measured.collisions] == [0, 2]
     snapshots = Snapshots.from_motion(measured, [5., 5.5, 6.], velocity_side="recorded")
-    with pytest.raises(ValueError, match="跨帧"):
+    with pytest.raises(ValueError, match="(?i)interpolate"):
         Snapshots.from_motion(measured, [5.25], max_gap_s=1.)
     assert snapshots.particle_ids.tolist() == [2**53+1, 2**53]
     assert snapshots.status[0, 0] == SampleStatus.NOT_BORN and snapshots.velocity_side == "recorded"
     np.testing.assert_array_equal(snapshots.velocity_m_s[-1], [[1., 0, 0], [0, 0, 0]])
-    with pytest.raises(ValueError, match="跨帧"):
+    with pytest.raises(ValueError, match="(?i)without interpolation"):
         measured.recorded_snapshots([np.nextafter(5.5, 6.)])
-    with pytest.raises(ValueError, match="逐次"):
+    with pytest.raises(ValueError, match="(?i)individual"):
         measured.collisions[1].collision_times_s()
-    with pytest.raises(ValueError, match="气浴"):
+    with pytest.raises(ValueError, match="(?i)gas"):
         _inputs(geo, drives, src, **args, record_collision_times=True)
     clock = _inputs(geo, drives, src, **args, elastic=bath, record_collision_times=True)
     assert clock == {**gas, "collision_clock": "last"}
@@ -892,27 +892,27 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     rows[15, 0, -2:] = t[-3]
     early = read().collisions[1]
     assert np.isnan(early.last_collision_s[0]) and early.last_collision_s[-1] == 5.+t[-3]
-    with pytest.raises(ValueError, match="逐次"):
+    with pytest.raises(ValueError, match="(?i)individual"):
         early.collision_times_s()
     rows[14, 0, -2:] = 1
     assert read().collisions[1].collision_times_s().tolist() == [5.+t[-3]]
     rows[15, 0, -1] = t[-1]
-    with pytest.raises(ValueError, match="原生碰撞时刻"):
+    with pytest.raises(ValueError, match="(?i)Collision time"):
         read()
     rows[15, 0, -2:] = t[-4]
-    with pytest.raises(ValueError, match="原生碰撞时刻"):
+    with pytest.raises(ValueError, match="(?i)Collision time"):
         read()
     settings.write_bytes(without_clock)
     rows = rows[:15]
     rows[-1, 0, -2] = 2
-    with pytest.raises(ValueError, match="碰撞"):
+    with pytest.raises(ValueError, match="(?i)collision"):
         read()
     rows = rows[:14]
     settings.write_bytes(saved)
     rows[13,1] = .25
-    with pytest.raises(ValueError, match="释放时刻"):
+    with pytest.raises(ValueError, match="(?i)release time"):
         read()
     rows[13,1] = .5
     rows[1,1,-1] = np.nan
-    with pytest.raises(ValueError, match="出生后"):
+    with pytest.raises(ValueError, match="(?i)after birth"):
         read()

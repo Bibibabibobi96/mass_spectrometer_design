@@ -158,10 +158,10 @@ class AperturedTube:
         events, parent_rows = self._checked_events(release, events)
         threshold = real64(threshold_j)
         if not release.cohort or not isinstance(scope, str) or not scope.strip():
-            raise ValueError("次级出生须明确母群与事件范围")
+            raise ValueError("Secondary births require population and event scope")
         if (len(events) != len(parent_rows) or not events or any(e.event_id is None for e in events)
                 or ion_species.kind != "ion" or ion_species.charge_c != ELEMENTARY_CHARGE_C or threshold <= 0):
-            raise ValueError("需要具名电离事件、单正离子和正电离阈值")
+            raise ValueError("Specify named ionization event, singly positive ion and positive threshold")
         e0 = np.array([e.energy_before_j for e in events])
         e1 = np.array([e.energy_after_j for e in events])
         me = release.species.mass_kg

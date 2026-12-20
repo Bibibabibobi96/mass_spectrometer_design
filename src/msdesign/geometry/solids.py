@@ -12,7 +12,7 @@ def _positive(owner, *names):
     for name in names:
         value = real64(getattr(owner, name))
         if value <= 0:
-            raise ValueError("形体尺寸须为正")
+            raise ValueError("Shape dimensions must be positive")
         object.__setattr__(owner, name, value)
 
 
@@ -54,7 +54,7 @@ class Frustum:
     def __post_init__(self):
         _positive(self, "bottom_m", "top_m", "length_m")
         if self.bottom_m == self.top_m:
-            raise ValueError("等半径使用圆柱")
+            raise ValueError("Use cylinder for equal radii")
 
 
 @dataclass(frozen=True)
@@ -70,13 +70,13 @@ class ConvexPolyhedron:
 
         points = tuple(vector(v, 3) for v in self.vertices_m)
         if len(points) < 4:
-            raise ValueError("凸多面体至少需要四个顶点")
+            raise ValueError("Convex polyhedron needs four vertices")
         try:
             hull = ConvexHull(points)
         except QhullError as error:
-            raise ValueError("凸多面体顶点须形成三维体积") from error
+            raise ValueError("Vertices must span 3D volume") from error
         if len(hull.vertices) != len(points):
-            raise ValueError("凸多面体只能提供互异的外顶点")
+            raise ValueError("Expected distinct hull vertices only")
         object.__setattr__(self, "vertices_m", points)
         object.__setattr__(self, "planes", tuple(map(tuple, hull.equations.tolist())))
         object.__setattr__(self, "triangles", tuple(map(tuple, hull.simplices.tolist())))
@@ -91,7 +91,7 @@ class Extrude:
     def __post_init__(self):
         _positive(self, "length_m")
         if type(self.profile) is not Path:
-            raise TypeError("拉伸截面须为公共路径")
+            raise TypeError("Extrusion requires Path profile")
         self.profile.require_loop()
 
 
@@ -101,7 +101,7 @@ class Revolve:
 
     def __post_init__(self):
         if type(self.profile) is not Path:
-            raise TypeError("旋转截面须为公共路径")
+            raise TypeError("Revolution requires Path profile")
         self.profile.require_loop()
 
 
@@ -113,10 +113,10 @@ class Sweep:
     def __post_init__(self):
         _positive(self, "radius_m")
         if type(self.path) is not Path:
-            raise TypeError("扫掠中心线须为公共路径")
+            raise TypeError("Sweep requires Path centerline")
         first = self.path.segments[0]
         if len(first.position_m(first.parameter_range[0])) != 3:
-            raise ValueError("扫掠中心线须为三维")
+            raise ValueError("Sweep centerline must be 3D")
 
 
 @dataclass(frozen=True)
@@ -129,7 +129,7 @@ class ExactSolid:
     def __post_init__(self):
         for value in (self.source_id, self.version, self.member):
             if type(value) is not str or not value.strip():
-                raise ValueError("外部精确实体须给出来源、版本和成员")
+                raise ValueError("Exact external body needs source, version and member")
 
 
 @dataclass(frozen=True)
@@ -142,7 +142,7 @@ class SolidMeasure:
     def __post_init__(self):
         lo, hi = (vector(row, 3) for row in self.bounds_m)
         if any(a >= b for a, b in zip(lo, hi)):
-            raise ValueError("实体包络须有正的三轴跨度")
+            raise ValueError("Bounds require positive extent on three axes")
         object.__setattr__(self, "bounds_m", (lo, hi))
         _positive(self, "volume_m3")
         object.__setattr__(self, "straight_generators", boolean(self.straight_generators))
@@ -156,7 +156,7 @@ class Moved:
     def __post_init__(self):
         require_solid(self.shape)
         if type(self.placement) is not Placement:
-            raise TypeError("形体变换须为刚体位姿")
+            raise TypeError("Expected rigid transformation")
 
 
 @dataclass(frozen=True)
@@ -168,7 +168,7 @@ class Boolean:
     def __post_init__(self):
         object.__setattr__(self, "tools", tuple(self.tools))
         if type(self.operation) is not str or self.operation not in ("difference", "union", "intersection") or not self.tools:
-            raise ValueError("布尔运算需要操作及非空工具")
+            raise ValueError("Boolean requires operation and nonempty tools")
         for shape in (self.base, *self.tools):
             require_solid(shape)
 
@@ -178,7 +178,7 @@ Solid = ConvexPolyhedron | Box | Cylinder | EllipticCylinder | Frustum | Extrude
 
 def require_solid(shape):
     if type(shape) not in Solid.__args__:
-        raise TypeError("需要通用实体定义")
+        raise TypeError("Expected common solid definition")
 
 
 def half_widths(shape):
@@ -188,14 +188,14 @@ def half_widths(shape):
         return shape.radius_m, shape.radius_m
     if isinstance(shape, EllipticCylinder):
         return shape.x_radius_m, shape.y_radius_m
-    raise ValueError(f"{type(shape).__name__} 无固定截面")
+    raise ValueError(f"No fixed section for {type(shape).__name__}")
 
 
 def bored(outer, inner):
     """Through bore sharing the base centre and axis."""
     if (type(outer) is not type(inner) or outer.length_m != inner.length_m
             or any(i >= o for i, o in zip(half_widths(inner), half_widths(outer)))):
-        raise ValueError("同形通孔须严格小于外截面且贯穿全长")
+        raise ValueError("Bore must be strictly smaller and run full length")
     return Boolean("difference", outer, (inner,))
 
 
@@ -242,7 +242,7 @@ def bounds_m(shape, pose):
             offset = ((a+c)/2, (b+d)/2, 0.)
         return bounds_m(outer, pose.compose(Placement(translation_m=offset)))
     if not isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum)):
-        raise ValueError(f"{type(shape).__name__} 的包络需使用精确造型内核")
+        raise ValueError(f"Bounds of {type(shape).__name__} require exact kernel")
     u, v, w = pose.rotation.T
     bottom = pose.translation_m
     top = bottom + w * shape.length_m
@@ -303,7 +303,7 @@ def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
                   shape.bottom_m + (shape.top_m-shape.bottom_m)*z/shape.length_m)
         radial = np.hypot(x, y)-radius
     else:
-        raise ValueError(f"{type(shape).__name__} 的空间查询需使用精确造型内核")
+        raise ValueError(f"Queries on {type(shape).__name__} require exact kernel")
     err = ex + ey
     if isinstance(shape, Frustum):
         err = err + abs(shape.top_m-shape.bottom_m)/shape.length_m*ez

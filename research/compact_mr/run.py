@@ -1,4 +1,4 @@
-"""对同一冻结装配做无量纲网格相同的两次独立追踪。"""
+"""Run independent flights on the same frozen assembly and dimensionless grid."""
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
@@ -26,7 +26,7 @@ from msdesign.store.workpoints import digest
 
 DURATION_S = 1.6341655525637068e-3
 
-# 冻结工况六区，原点、格距、点数、有效框 (|x|上限,y下上界,z下上界)，单位 mm。
+# Frozen regions in mm: origin, pitch, counts and active bounds (absolute x limit, y and z ranges).
 GRID = (
     ((0,-162,-360),(.5,1,.5),(181,641,1441),None),
     ((0,-146,98),(.5,.5,.5),(39,1217,463),(18,-145,461,131.5,328)),
@@ -54,32 +54,32 @@ STAGE_FILES = {
 
 def problem(base, scale, *, step_s=4e-9, duration_s=DURATION_S, tuning=None, field_versions=None,
             pitch_m=None, prism_voltages_v=None, detector_plane=None, detector_offset_m=None):
-    """格距、探测面及其至碰撞面的距离均按未缩放的米值给出。"""
+    """Give pitch, detector plane and gap to impact in unscaled metres."""
     if (detector_plane is None) != (detector_offset_m is None):
-        raise ValueError("自定义探测面及其偏移须一并给出")
+        raise ValueError("Specify detector plane and offset together")
     if detector_plane is not None:
         if detector_plane.instance != "mr_entry" or detector_plane.half_widths_m is None:
-            raise ValueError("该装配要求 mr_entry 的矩形探测面")
+            raise ValueError("Expected a rectangular mr_entry detector")
         detector_offset_m = real64(detector_offset_m)
         if detector_offset_m <= 0:
-            raise ValueError("探测面到碰撞面须有正间距")
+            raise ValueError("Detector-to-impact gap must be positive")
     scale = real64(scale)
     duration_s, step_s = simion.flight_interval(duration_s, step_s)
     if scale not in (1.,.6):
-        raise ValueError("本次只验证原版和 0.6 倍")
+        raise ValueError("Only original and 0.6 scales verified")
     versions = DEFAULT_FIELD_VERSIONS | (field_versions or {})
     if set(versions) != set(NATIVE_STAGES) or not all(type(v) is str and v.strip() for v in versions.values()):
-        raise ValueError("未知区域场阶段")
+        raise ValueError("Unknown regional field stage")
     pitch = array64([row[1] for row in GRID] if pitch_m is None else pitch_m)
     if pitch.shape != (6,3) or (pitch <= 0).any():
-        raise ValueError("六区格距须为六组三轴有限正值")
+        raise ValueError("Expected six finite positive XYZ pitches")
     if pitch_m is not None:
         pitch = pitch*1000
     grid = tuple((o,tuple(h),n,box) for (o,_,n,box),h in zip(GRID,pitch,strict=True))
     if tuning is not None:
         controls = dict(tuning)
         if controls.keys() - {"max_flights", "active_axes", "position_tolerance_m", "angle_tolerance_rad"}:
-            raise ValueError("未知的棱镜调压条件")
+            raise ValueError("Unknown prism tuning conditions")
         for key in ("position_tolerance_m", "angle_tolerance_rad"):
             if controls.get(key) is not None:
                 controls[key] = prism.tolerance(controls[key])
@@ -138,7 +138,7 @@ def stage_inputs(stage, config, *, identify, sealed=None, executable=None):
         policy = request["identity"]["request"]["prism_fit"]
         family = load(base/"0870/execution_request.json")["payload"]["regional_voltage_family"]
         if any(family[k]!=v for k,v in policy["reuse_family"].items()):
-            raise ValueError("区域场代次不匹配")
+            raise ValueError("Regional field revision mismatch")
         resolved.update(family=family,prism_v=policy["initial_voltages_v"])
     if stage in NATIVE_STAGES:
         settings = resolved.get("family", {}).get("settings_v")
@@ -164,7 +164,7 @@ def stage_inputs(stage, config, *, identify, sealed=None, executable=None):
 
 
 def check_archived_inputs(point, expected):
-    """允许从具备原输入证据的旧工作点继续。"""
+    """Resume historical operating points with original input evidence."""
     archived = point.inputs
     if "native" not in archived or "request" not in archived:
         return False
@@ -189,7 +189,7 @@ def release(base, scale):
         ("particle_id", "weight", "time_s", "position_m", "velocity_m_s", "mass_kg", "charge_state"))
     species = physics.ion(524,1)
     if not np.allclose(table["mass_kg"],species.mass_kg,atol=0,rtol=1e-14) or set(table["charge_state"])!={1}:
-        raise ValueError("不匹配的 OA 物种")
+        raise ValueError("OA species mismatch")
     # 0870 is the central ray and the two axial perturbations for detector focusing.
     return particles.ParticleRelease(species=species, particle_id=table["particle_id"],
         role="reference", cohort="oa-focus-0870",
@@ -225,7 +225,7 @@ def _analytic(stage, inputs, parent, result):
         g = geometry.from_physical_model(load(base/"asset-0211/physical_model.json")).scaled(s)
         fit = load(base/"run-0860/drift_period.json")
         if tuple(fit["voltages_v"]) != parent.result["voltages_v"]:
-            raise ValueError("镜电压已改变")
+            raise ValueError("Mirror voltage changed")
         selection = drift.select_stripe_drift(axial_energy_v=parent.result["axial_v"],
             mirror_reduced_period_m_v=parent.result["reduced_period_m_v"],entry_m=0,
             turn_m=g.drift_length_m,widths_m=(g.stripe_1_path_m,g.stripe_2_path_m),
@@ -241,7 +241,7 @@ def _analytic(stage, inputs, parent, result):
         return dict(result,mode="hard_boundary",target_k=fit["target_period_ratio"],
                     biases_v=fit["stripe_seed_biases_v"],**asdict(ideal))
 
-    raise ValueError(f"未知的解析阶段 {stage}")
+    raise ValueError(f"Unknown analytical stage {stage}")
 
 
 def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
@@ -257,7 +257,7 @@ def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
     offset = inputs["detector_offset_m"] * s
     ident = parent.result["attempt"]
     if previous_work is None or previous_work.name != ident:
-        raise ValueError("缺少匹配的已核对条带试次")
+        raise ValueError("No matching verified stripe trial")
     tracks = recent.get(ident) if recent is not None else None
     obs = extract(previous_work, source, [plane], tracer=simion, tracks=tracks)
     arrivals = obs.select(plane=plane,direction=-1)
@@ -283,9 +283,9 @@ def _native(stage, inputs, parent, run, recent, result):
     target_k = parent.result["target_k"]
     result.update(target_k=target_k,mode="native",scale=s)
     if stage=="stripe_focus" and tuple(parent.result["prism_v"]) != tuple(inputs["prism_v"]):
-        raise ValueError("已调电压与固定条带场不符，需要相符的新场")
+        raise ValueError("Tuned voltage requires a matching stripe field")
     if "executable" not in inputs:
-        raise ValueError("新增原生追踪须指定 SIMION 程序")
+        raise ValueError("New flights require a SIMION executable")
     options = dict(executable=Path(inputs["executable"][0]), seed_iob=seed, carrier_pa=carrier,
                    duration_s=inputs["duration_s"],
                    origin_m=np.array(inputs["grid"][0][0])*.001*s,scale=s,
@@ -335,7 +335,7 @@ def _native(stage, inputs, parent, run, recent, result):
         decision,data = tune_prism(target,policy,run=run,field_id=field_id,upstream=parent.ref,
                                    request=request,analyze=analyze)
         if data is None or decision.action not in ("measured","qualified"):
-            raise ValueError(f"P2 未取得可用测量 {decision}")
+            raise ValueError(f"No usable P2 measurement {decision}")
         return dict(data, angle_error_rad=data["angle_rad"]-target.angle_rad,
                     accepted=prism.accepts_handoff(decision,data["angle_rad"]),
                     qualified=True if decision.action=="qualified" else None)

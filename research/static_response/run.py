@@ -1,4 +1,4 @@
-"""双平板静电 A/B/A。调用者提供已授权批次和单实例结构 IOB。"""
+"""Plate A/B/A electrostatics with caller-authorized batch and single-instance IOB."""
 
 from time import perf_counter
 
@@ -29,7 +29,7 @@ PLANES = (ObservationPlane.axial("entrance", 0.002), ObservationPlane.axial("exi
 
 
 def prepare(run, *, executable, namespace="static-aba", pitch_m=.00025, executable_identity=None):
-    """一套原生可调电极阵列供各扫描点独立调压。"""
+    """Adjust one native array independently at each scan point."""
     gem = plate_gem(pitch_m=pitch_m, width_m=WIDTH_M, gap_m=GAP_M, backing_m=.001)
     return prepare_basis(gem, {("plates", "lower"): 0., ("plates", "upper"): 0.},
                          solver=simion, run=run, executable=executable, convergence=CONVERGENCE_V,
@@ -40,8 +40,8 @@ def _against_reference(source, observation, path, voltage, duration_s=DURATION_S
     actual_v, actual_field = read_field_samples(path, SAMPLE_POINTS_M)
     expected_v, field_vector = Plate(GAP_M, WIDTH_M, voltage, 0.).reference(SAMPLE_POINTS_M, axis=2)
     expected_field = np.broadcast_to(field_vector, actual_field.shape)
-    # 单位解的 Refine 收敛电压 1e-7 V，0.25 mm 网格。
-    # 线性解析解无物理离散曲率；为多网格残差和梯度除以步长预留误差。
+    # Unit solution at 1e-7 V Refine tolerance and 0.25 mm pitch.
+    # Linear solution has no curvature. Allow for multigrid residuals and gradient scaling.
     np.testing.assert_allclose(actual_v, expected_v, atol=2e-3, rtol=0)
     np.testing.assert_allclose(actual_field, expected_field, atol=10.0, rtol=0)
     field = AxialField([0., GAP_M], [field_vector[2]])
@@ -52,7 +52,7 @@ def _against_reference(source, observation, path, voltage, duration_s=DURATION_S
         expected = reference.observation.select(plane=plane, direction=1)
         pairs = paired_arrivals(expected, obs).require_all()
         delta_v = pairs.members.difference(expected.velocity_m_s, obs.velocity_m_s)
-        # 2 ns 步上恒加速线性内插的事件误差上限远低于 1 ns。
+        # Constant-acceleration interpolation error over 2 ns is well below 1 ns.
         np.testing.assert_allclose(pairs.delta_time_s, 0., atol=1e-9, rtol=0)
         np.testing.assert_allclose(delta_v, 0., atol=5., rtol=0)
         timing_errors.extend(abs(pairs.delta_time_s))
@@ -72,15 +72,15 @@ def run_case(run, seed_iob, *, executable, namespace="static-aba", pitch_m=.0002
     fresh_a = boolean(fresh_a)
     if not voltages:
         if fresh_a:
-            raise ValueError("独立复飞须指定首个电压")
+            raise ValueError("Specify first voltage for independent flight")
         return dict(work=[], wall_s=[], source=source, voltages_v=(), observations=[], reused_from=[],
                     basis_prepare_wall_s=0., basis=None, grid_check=None, reference=[] if compare_reference else None)
     planes = recording_planes(planes)
     if compare_reference and not planes:
-        raise ValueError("平板到达对照须指定观测面")
+        raise ValueError("Plate comparison requires observation plane")
     pitch_m = real64(pitch_m)
     if pitch_m <= 0:
-        raise ValueError("格距须为有限正值")
+        raise ValueError("Pitch must be finite and positive")
     duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     started = perf_counter()
     binary = run.inputs.identify(executable)

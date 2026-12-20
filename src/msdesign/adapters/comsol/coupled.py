@@ -22,7 +22,7 @@ def solve_emission(scope, bin_dir, version, model, *, richardson_a_m2_k2, iterat
     """Use the declared thermal emission and electrostatic coupling in the supplied MPH."""
     emission, steps = real64(richardson_a_m2_k2), integer(iterations)
     if emission <= 0 or steps < 1:
-        raise ValueError("须指定正的发射系数和双向耦合迭代次数")
+        raise ValueError("Expected positive emission factor and coupling iterations")
     return _evaluate(scope, bin_dir, version, model, dict(emission=emission, iterations=steps), "coupled-solve")
 
 

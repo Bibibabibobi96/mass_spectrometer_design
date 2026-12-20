@@ -1,4 +1,4 @@
-"""独立求解正镜转折区拉普拉斯方程，逐 ID 比较对应的原生过面。"""
+"""Solve Laplace near the positive mirror turn and compare native crossings by ID."""
 
 import numpy as np
 from msdesign.fields.grid import harmonic_interior
@@ -14,7 +14,7 @@ from msdesign.components.orthogonal_accelerator import focus_distance_m
 
 
 def oa_reference(base):
-    """独立 OA 算例减去工作台偏移，再按装配姿态核对入口和出生时钟。"""
+    """Remove the standalone OA offset and check installed entry and birth times."""
     from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import oa_placement
     oa = read_parameters(base/"run-0855/oa_focus.json")
     placement = oa_placement(oa)
@@ -31,7 +31,7 @@ def oa_reference(base):
                 continue
             pid = row["particle_id"]
             if pid in result:
-                raise ValueError("历史 OA 对照要求每个 ID 恰有一行")
+                raise ValueError("Expected one historical OA row per ID")
             result[pid] = row
         return result
 
@@ -39,13 +39,13 @@ def oa_reference(base):
     original = by_id("0870/initial_states.parquet")
     exits = by_id("0189/events.parquet", surface="oa_focus_exit")
     if not exits.keys() == original.keys() == births.keys() or oa["reference_particle_id"] not in births:
-        raise ValueError("历史 OA 对照缺少出生、参考粒子或出口记录")
+        raise ValueError("Missing OA birth, reference particle or exit record")
     z,t,v = [],[],[]
     for pid, row in births.items():
         event = exits[pid]
         start = original[pid]
         if row["time_s"] != start["time_s"] or row["weight"] != start["weight"]:
-            raise ValueError("历史 OA 对照的出生时刻或权重不同")
+            raise ValueError("OA birth time or weight mismatch")
         np.testing.assert_allclose(placement.vector(row["velocity_m_s"]),start["velocity_m_s"],atol=1e-10,rtol=0)
         if pid==oa["reference_particle_id"]:
             displacement = np.subtract(event["position_m"],row["position_m"])
@@ -60,7 +60,7 @@ def oa_reference(base):
 
 
 def local_fields(base, scale):
-    # 正镜窗 (0,0,280) mm 周围边长 12 mm 的真空立方体。外表面电势来自原始 PA。
+    # Vacuum cube of side 12 mm around (0,0,280) mm with original PA boundary potentials.
     block, pitch = potential_block(base/"0876/1.pa",(364,292,0),12)
     result = []
     for stride in (4,2,1):
@@ -75,7 +75,7 @@ def local_fields(base, scale):
 
 
 def _observation_scope(obs, scale):
-    """将观测定义放到同一尺寸下，面表顺序不参与对应。"""
+    """Scale observations consistently, independent of plane order."""
     planes = tuple(p.scaled(scale) for p in obs.planes)
     selected = None if obs.selected_plane is None else planes[obs.selected_plane]
     return frozenset(planes), frozenset(obs.directions), selected, obs.selected_direction, obs.selected_crossing
@@ -88,19 +88,19 @@ def compare(original, compact, *, scale=.6):
     if (a.description != b.description or a.species != b.species
             or any(x.ends[i].outcome != end.outcome
                    for i, end in zip(rows, y.ends, strict=True))):
-        raise ValueError("母群、物种或逐粒子终止原因、状态或边界归属不符")
+        raise ValueError("Population, species, termination, status or boundary mismatch")
     np.testing.assert_allclose(scale_points(a.position_m[rows], factor=scale), b.position_m, rtol=0, atol=1e-15)
     if _observation_scope(x, scale) != _observation_scope(y, 1.):
-        raise ValueError("缩尺观测面、孔径或事件选择范围不符")
+        raise ValueError("Scaled plane, aperture or event selection mismatch")
     for attr in ("weight","velocity_m_s","time_s"):
         np.testing.assert_array_equal(getattr(a,attr)[rows],getattr(b,attr))
     i, first = event_sequence(x)
     j, second = event_sequence(y)
     if first != second or not first:
-        raise ValueError("对应事件次序不同或无数据")
+        raise ValueError("Missing or reordered events")
     original_tof, compact_tof = x.tof_s()[i], y.tof_s()[j]
     if np.any(original_tof <= 0) or np.any(compact_tof <= 0):
-        raise ValueError("缩尺比较需要正飞行时间")
+        raise ValueError("Scaling requires positive flight times")
     ratios = compact_tof / original_tof
     return dict(events=len(i),max_ratio_error=float(np.max(abs(ratios-scale))),
                 max_position_error_m=float(np.max(abs(y.position_m[j]/scale-x.position_m[i]))),
@@ -116,26 +116,26 @@ def seam_planes(scale):
 
 
 def seam_errors(base, obs, scale):
-    """0876 场在三粒子实飞穿缝处的邻区差。限定 x=0，y 线性内插，Ez 中心差分。"""
+    """Compare adjacent 0876 regions at three crossings using x=0, linear y and centered Ez."""
     from .run import GRID
 
     obs.require_recorded_window()
     if (len(obs.source.particle_id) != 3 or set(obs.directions) != {-1, 1}
             or any(v is not None for v in (obs.selected_plane, obs.selected_direction, obs.selected_crossing))):
-        raise ValueError("穿缝对照需要三粒子的双向完整观测")
+        raise ValueError("Expected complete two-way observations for three particles")
     planes = seam_planes(scale)
     if not set(planes) <= set(obs.planes):
-        raise ValueError("缺少相应缩尺下的穿缝观测面")
+        raise ValueError("Missing scaled seam plane")
     for i, plane in enumerate(planes, 1):
         points = obs.position_m[obs.plane_index == obs.planes.index(plane)] / (.001*scale)
         if not len(points) or np.max(abs(points[:, 0])) >= 1e-10:
-            raise ValueError("缺少穿缝事件或超出 x=0 切面")
+            raise ValueError("Missing crossing or outside x=0 slice")
         z, loc = GRID[i][3][3], points[:, 1]
         pairs = []
         for j in (i, i+1):
             origin, h, size, box = GRID[j]
             if np.any((loc < box[1]) | (loc > box[2])):
-                raise ValueError("穿缝位置超出邻区有效范围")
+                raise ValueError("Crossing outside adjacent coverage")
             iz = round((z-origin[2])/h[2])
             v = (loc-origin[1])/h[1]
             lo = v.astype(int)

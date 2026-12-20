@@ -33,7 +33,7 @@ class FieldSample:
     def __post_init__(self):
         known = self.electric_v_m is not None or self.magnetic_t is not None
         if type(self.status) is not FieldStatus or known != (self.status is FieldStatus.VALID):
-            raise ValueError("有效场须有实测或计算分量，非有效状态不能携带场值")
+            raise ValueError("Only valid fields can carry measured or computed components")
         for name in ("electric_v_m", "magnetic_t"):
             value = getattr(self, name)
             if value is not None:
@@ -50,11 +50,11 @@ class GasSample:
 
     def __post_init__(self):
         if self.zone is not None and (type(self.zone) is not str or not self.zone.strip()):
-            raise ValueError("气区名称须非空")
+            raise ValueError("Empty gas zone name")
         gases = tuple(self.gases)
         if (type(self.status) is not FieldStatus or gases and self.status is not FieldStatus.VALID
                 or any(type(g) is not Gas for g in gases) or len({g.species for g in gases}) != len(gases)):
-            raise ValueError("气体状态无效或组分重复")
+            raise ValueError("Invalid gas state or duplicate species")
         object.__setattr__(self, "gases", gases)
 
     @property
@@ -82,7 +82,7 @@ class VectorSamples(NamedTuple):
 def sample_vectors(field: Field, positions_m, time_s, *, quantity):
     """Query an existing field at an arbitrary point, line, section or volume."""
     if quantity not in ("electric_v_m", "magnetic_t"):
-        raise ValueError("须指定电场或磁场分量组")
+        raise ValueError("Specify electric or magnetic components")
     p, t = xyz(positions_m), real64(time_s)
     values = np.full(p.shape, np.nan)
     status = np.empty(p.shape[:-1], dtype=f"U{max(map(len, FieldStatus))}")
@@ -124,7 +124,7 @@ class Region:
                 or any(type(body) is not Body for body in self.solids)
                 or any(not isinstance(f, Surface) for f in self.faces)
                 or not callable(self.cuts) and any(not isinstance(f, Surface) for f in self.cuts)):
-            raise ValueError("场区需要外法向面和本区取场方法")
+            raise ValueError("Specify outward faces and field sampler")
 
     @cached_property
     def exclusions(self):
@@ -141,7 +141,7 @@ def regions_of(field: Field | GasProvider):
         return (Region((), field.sample),)
     regions = tuple(regions)
     if not regions or any(type(r) is not Region for r in regions) or any(not r.faces for r in regions[:-1]):
-        raise ValueError("按优先级给出场区，只有最后一区可以无界")
+        raise ValueError("Order regions by priority, only last may be unbounded")
     return regions
 
 

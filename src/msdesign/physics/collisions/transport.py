@@ -13,7 +13,7 @@ def drift_diffusion(velocity_m_s, acceleration_m_s2, duration_s, *, flow_m_s, dr
     """Exact constant-coefficient Langevin increment (dx, v). Supply two independent N(0,I) triples."""
     t, drag, D = map(real64, (duration_s, drag_s_inv, diffusion_m2_s))
     if drag <= 0 or t < 0 or D < 0 or (D > 0) != (normal is not None):
-        raise ValueError("须指定正阻尼、非负时长和扩散，仅有扩散时传两组三维正态样本")
+        raise ValueError("Specify positive damping, nonnegative duration and diffusion, two 3D normal samples only with diffusion")
     v, a, flow = (np.asarray(vector(x, 3)) for x in (velocity_m_s, acceleration_m_s2, flow_m_s))
     x = drag*t
     b = -expm1(-x)
@@ -38,5 +38,5 @@ def thermal_diffusion_m2_s(projectile, temperature_k, drag_s_inv):
     """Low-field equilibrium relation D = kT/(m drag)."""
     drag = real64(drag_s_inv)
     if drag <= 0:
-        raise ValueError("阻尼系数须为正")
+        raise ValueError("Damping must be positive")
     return thermal_sigma_m_s(projectile, temperature_k)**2/drag

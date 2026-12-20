@@ -23,10 +23,10 @@ def refine_flights(source, initial, *, prepare, propose, compare, max_rounds, de
     """
     budget, decisions = integer(max_rounds), tuple(decisions)
     if type(initial) is not FieldAccuracy or budget <= 0:
-        raise ValueError("须指定整体精度和正轮次上限")
+        raise ValueError("Specify global accuracy and positive round limit")
     if decisions:
         if check is None:
-            raise ValueError("控制重放须有共同采样条件")
+            raise ValueError("Control replay requires common sampling conditions")
         check.source.require_same_births(source)
     previous, spec, seen = None, initial, []
     for index in range(1, budget+1):
@@ -35,9 +35,9 @@ def refine_flights(source, initial, *, prepare, propose, compare, max_rounds, de
             old = previous.basis
             if ((basis.clock_phase, basis.random_stream, basis.dynamics)
                     != (old.clock_phase, old.random_stream, old.dynamics)):
-                raise ValueError("加密过程中实验时钟、固定动力学或随机依据改变")
+                raise ValueError("Refinement changed clock, fixed dynamics or random basis")
             if basis == old:
-                raise ValueError("加密后仍引用相同运动与场覆盖依据")
+                raise ValueError("Refinement retained same motion and coverage basis")
         seen.append(spec)
 
         def run(controls):
@@ -46,7 +46,7 @@ def refine_flights(source, initial, *, prepare, propose, compare, max_rounds, de
 
         current = run(())
         if current.ends is None:
-            raise ValueError("完整追踪缺少终态")
+            raise ValueError("Full tracking lacks termination")
         fixed = None
         for decide in decisions:
             control = decide(current)
@@ -65,12 +65,12 @@ def refine_flights(source, initial, *, prepare, propose, compare, max_rounds, de
             if fixed is None:
                 fixed = run(previous.controls)
             if fixed.ends is None:
-                raise ValueError("固定控制对照缺少终态")
+                raise ValueError("Fixed-control comparison lacks termination")
             if fixed.drives != previous.drives:
-                raise ValueError("固定控制对照改变了生效驱动")
+                raise ValueError("Fixed-control comparison changed effective drives")
             verdict = compare(previous, fixed, current)
             if verdict not in ("stable", "changed", "noise", "missing"):
-                raise ValueError("须明确场、控制和运动的对照结论")
+                raise ValueError("Specify field, control and motion comparison outcome")
             if verdict in ("noise", "missing"):
                 return RefinementResult(spec, current, index, verdict)
             if covered and verdict == "stable":
@@ -79,12 +79,12 @@ def refine_flights(source, initial, *, prepare, propose, compare, max_rounds, de
         if next_spec is None:
             return RefinementResult(spec, current, index, reason if covered else "uncovered")
         if type(next_spec) is not FieldAccuracy:
-            raise ValueError("须明确下一轮的完整精度要求")
+            raise ValueError("Specify complete next accuracy requirements")
         if (next_spec.overall.quantity != initial.overall.quantity
                 or next_spec.overall.axes != initial.overall.axes
                 or any(x > y for x, y in zip(next_spec.overall.spacing_m, initial.overall.spacing_m))
                 or not set(initial.refinements).issubset(next_spec.refinements)):
-            raise ValueError("轨迹加密不能替换初始几何依据或放宽整体要求")
+            raise ValueError("Trajectory refinement cannot replace initial geometry or relax global accuracy")
         if next_spec in seen:
             return RefinementResult(spec, current, index, "cycle")
         previous, spec = current, next_spec

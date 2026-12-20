@@ -1,4 +1,4 @@
-"""核对 SIMION 原生回调并从留存轨迹提取有向穿面。"""
+"""Check SIMION callbacks and extract directed crossings from saved trajectories."""
 
 import json
 from array import array
@@ -27,24 +27,24 @@ class FlightTracks:
         object.__setattr__(self, "tracks", checked_tracks(self.source, self.tracks))
         for i, track in enumerate(self.tracks):
             if track.time_s[0] != self.source.time_s[i]:
-                raise ValueError("原生轨迹须从出生时刻开始")
+                raise ValueError("Native trajectory must start at birth")
             if (not np.allclose(track.position_m[0], self.source.position_m[i], atol=1e-12, rtol=0.)
                     or not np.allclose(track.velocity_m_s[0], self.source.velocity_m_s[i], atol=1e-8, rtol=0.)):
-                raise ValueError("原生出生位置或速度与母群不同")
+                raise ValueError("Native birth position or velocity differs from population")
 
 
 def _evidence(work, source):
     if (work / "fly_started").read_bytes() != b"started\n" or (
             work / "fly_completed").read_bytes() != b"completed\n":
-        raise ValueError("SIMION Fly 标记不完整")
+        raise ValueError("Incomplete SIMION Fly marker")
     with (work / "config.lua").open(encoding="ascii") as config:
         if config.readline().rstrip() != birth_binding(source):
-            raise ValueError("SIMION 槽位与出生母群的对应依据缺失或不符")
+            raise ValueError("Missing or invalid SIMION slot-to-birth mapping")
         header = config.readline()
     evidence = (TerminalEvidence(work/"terminal.json", header, source)
                 if header.startswith("-- msdesign terminal ") else None)
     if evidence is None and (work/"terminal.json").exists():
-        raise ValueError("SIMION 终态缺少工作台配置")
+        raise ValueError("Terminal data lacks workbench settings")
     return evidence
 
 
@@ -52,12 +52,12 @@ def occupied_nodes(work, source, *, slot, axis, index):
     """Return the role and world SI positions of occupied nodes on one PA layer."""
     evidence = _evidence(Path(work), source)
     if evidence is None:
-        raise ValueError("缺少原生阵列证据")
+        raise ValueError("Missing native array evidence")
     return evidence.occupied_nodes(slot, axis, index)
 
 
 def read_trajectories(work, source, *, trial=None):
-    """验证完整原生证据和真实初始相空间，按母粒子顺序返回 SI 轨迹。"""
+    """Check native evidence and initial phase space, returning SI tracks in parent order."""
     work = Path(work).absolute()
     evidence = _evidence(work, source)
     tracks = [array("d") for _ in source.particle_id]
@@ -71,12 +71,12 @@ def read_trajectories(work, source, *, trial=None):
                             "vx_mm_us", "vy_mm_us", "vz_mm_us", "instance", "splat")
         header = next(reader, ())
         if header != list(expected_columns):
-            raise ValueError("SIMION 轨迹的列或单位不符")
+            raise ValueError("SIMION trajectory columns or units mismatch")
         for record in reader:
             if (not isinstance(record, list) or len(record) != len(header)
                     or any(type(record[k]) is not int for k in (1, 9, 10))
                     or any(type(v) not in (int, float) for v in record[2:9])):
-                raise ValueError("SIMION 轨迹记录列数不符")
+                raise ValueError("Wrong SIMION trajectory column count")
             kind, number = record[:2]
             i = int(number) - 1
             if not 0 <= i < len(tracks):
@@ -90,14 +90,14 @@ def read_trajectories(work, source, *, trial=None):
                 k = instance-1-evidence.field_slots
                 if (selected is None and instance != 0 or selected is not None
                         and not (0 <= k < len(rows) and rows[k] is selected)):
-                    raise ValueError("实际判碰 PA 与选用区不符")
+                    raise ValueError("Contact PA differs from selected region")
             if endpoints[i] is not None or (not track and kind != "birth"):
                 raise ValueError("SIMION particle callback order differs")
             if len(track)//7-1 in incidents[i] and (kind != "step" or splat or list(track[-7:-3]) != state[:4]):
-                raise ValueError("碰撞前后须为同一步同位置的入射与出射")
+                raise ValueError("Incoming and outgoing states require same step and position")
             if kind == "incident":
                 if not evidence or "hs1" not in evidence.config or splat or state[0] <= track[-7]:
-                    raise ValueError("缺少 HS1 依据或碰撞时刻无效")
+                    raise ValueError("Missing HS1 evidence or invalid collision time")
                 incidents[i].add(len(track)//7)
                 track.extend(state)
             elif kind in ("duration", "controlled", "terminal"):
@@ -109,7 +109,7 @@ def read_trajectories(work, source, *, trial=None):
                     state[0] = track[-7]
                 if evidence and (last_step[i] is None or last_step[i][:2] != (instance, splat) or
                         (kind != "terminal" and evidence.config.get("guard") and list(track[-7:]) != state)):
-                    raise ValueError("终止缺少相符的原生步点")
+                    raise ValueError("Termination lacks matching native step")
                 # The duration stop is requested from Other_Actions after
                 # recording the attempted step. Terminate can return the
                 # exact preceding accepted state, even with no native splat.
@@ -140,25 +140,25 @@ def read_trajectories(work, source, *, trial=None):
         position = native[:, 1:4]*1e-3
         velocity = native[:, 4:7]*1e3
         if not np.all(np.isfinite(native)) or elapsed[0] != 0 or np.any(np.diff(elapsed) < 0):
-            raise ValueError("原生轨迹须有限且按粒子飞行时刻单调")
+            raise ValueError("Expected finite monotonic per-particle native tracks")
         same_time = np.flatnonzero(np.diff(elapsed) == 0)
         regular = np.setdiff1d(same_time, list(incidents[i])) if incidents[i] else same_time
         if np.any(native[regular + 1] != native[regular]):
-            raise ValueError("原生同一时刻有冲突位置或速度")
+            raise ValueError("Conflicting simultaneous native positions or velocities")
         keep = np.r_[True, np.diff(elapsed) > 0]
         for j in incidents[i]:
             if np.array_equal(native[j], native[j+1]):
-                raise ValueError("碰撞事件缺失实际速度变化")
+                raise ValueError("Collision lacks velocity change")
             keep[j+1] = True
         time = source.time_s[i]+elapsed[keep]
         if np.any((np.diff(time) <= 0) & (np.diff(elapsed[keep]) > 0)):
-            raise ValueError("实验时钟无法分辨相邻原生步点")
+            raise ValueError("Clock cannot resolve adjacent native steps")
         points = position[keep]
         if evidence and "ballistic" in evidence.config:
             path = source.position_m[i]+elapsed[:, None]*source.velocity_m_s[i]
             if (not np.allclose(velocity, source.velocity_m_s[i], atol=1e-10, rtol=2e-12)
                     or not np.allclose(position, path, atol=1e-14, rtol=2e-12)):
-                raise ValueError("实际运动偏离直线，接触控制无效")
+                raise ValueError("Nonballistic trajectory invalidates contact control")
         end = terminal(evidence, i, source.particle_id[i], endpoints[i], time, points, terminal_us[i], velocity[-1])
         result.append(SampledTrack(time, points, velocity[keep], end, origin=origin))
     return FlightTracks(work, source, tuple(result))
@@ -170,7 +170,7 @@ EXTRACTION_METHOD = "simion_accepted_step_linear_v10"
 def require_tracks(work, source, tracks, *, trial=None):
     if (tracks.work != Path(work).absolute()
             or trial is not None and tracks.tracks and tracks.tracks[0].origin.trial != trial):
-        raise ValueError("轨迹与所选试次不符")
+        raise ValueError("Trajectory differs from selected trial")
     source.require_same_births(tracks.source)
 
 

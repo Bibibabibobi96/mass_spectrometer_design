@@ -35,7 +35,7 @@ class CollisionSamples:
 
     def collision_times_s(self):
         if self.last_collision_s is None or (np.diff(self.counts) > 1).any():
-            raise ValueError("缺少逐次碰撞时刻，不能将末次时刻分配给同帧内的多次碰撞")
+            raise ValueError("Missing individual collision times within one frame")
         return immutable(self.last_collision_s[1:][np.diff(self.counts) == 1])
 
 
@@ -58,14 +58,14 @@ class ElectrodeResult:
             return Snapshots.from_tracks(self.source, self.tracks, time_s,
                                          velocity_side=velocity_side, max_gap_s=max_gap_s)
         if max_gap_s is not None or velocity_side not in (None, "recorded"):
-            raise ValueError("原生帧不能跨帧插值或推定隐藏碰撞两侧速度")
+            raise ValueError("Cannot interpolate frames or infer velocities around hidden collisions")
         return self.recorded_snapshots(time_s, velocity=velocity_side == "recorded")
 
     def recorded_snapshots(self, time_s, *, velocity=False):
         """Use only saved frames. Neither cross a hidden collision nor extend a frozen tail."""
         times = array64(time_s)
         if times.ndim != 1 or not np.isin(times, self.time_s).all():
-            raise ValueError("须指定已记录的实验时刻，禁止跨帧插值")
+            raise ValueError("Specify recorded experiment time without interpolation")
         samples = self.collisions if self.tracks is None else self.tracks
         position = np.full((len(times), len(samples), 3), np.nan)
         speed = np.full_like(position, np.nan) if boolean(velocity) else None
@@ -89,7 +89,7 @@ def _time_grid(times, events, epoch, step):
     required = np.union1d(grid, times[~np.isin(epoch+times, epoch+grid)])
     if (np.any(np.diff(required) <= eps) or np.any(np.diff(epoch+times) <= 0)
             or step <= eps):
-        raise ValueError("实验时钟精度不足以分辨驱动边沿、释放、输出时刻或积分步长")
+        raise ValueError("Clock precision cannot resolve drive edges, births, samples or steps")
     guard = max(step*1e-4, 2*eps)
     # Anchor the integration lattice at birth. A future switch must not stretch
     # every preceding step, changing the trajectory that determined the switch.
@@ -108,7 +108,7 @@ def _time_grid(times, events, epoch, step):
 def _release_order(source):
     """One native release per distinct time, stable file order within each release."""
     if type(source) is not ParticleRelease or not len(source.time_s):
-        raise ValueError("COMSOL 独立粒子追踪须指定一个非空单物种母群")
+        raise ValueError("COMSOL requires a nonempty single-species population")
     epoch = float(source.time_s.min())
     order = np.argsort(source.time_s, kind="stable")
     return epoch, order, source.time_s[order]-epoch
@@ -119,16 +119,16 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
     step = real64(max_step_s)
     if (step <= 0 or times.ndim != 1 or times.size < 2 or times[0] != 0
             or not (np.diff(times) > 0).all()):
-        raise ValueError("须指定正步长及从最早出生起由零递增的相对输出时刻")
+        raise ValueError("Expected positive step and rising times from zero at first birth")
     epoch, order, offsets = _release_order(source)
     if offsets[-1] >= times[-1] or not np.array_equal(epoch+offsets, source.time_s[order]):
-        raise ValueError("出生时刻须可由模型时钟还原，并早于观察终点")
+        raise ValueError("Model clock must recover births before observation end")
     starts, indices = np.unique(offsets, return_index=True)
     plan = voltage_settings(drives, nodes, epoch_s=epoch, window_s=(epoch, epoch+times[-1]))
     times = _time_grid(times, np.union1d(plan.events_s, starts), epoch, step)
     charge = source.species.charge_c/ELEMENTARY_CHARGE_C
     if charge == 0 or abs(charge-round(charge)) > 1e-12:
-        raise ValueError("参考离子须有非零整数电荷态")
+        raise ValueError("Reference ion requires nonzero integer charge state")
     birth = np.c_[source.position_m, source.velocity_m_s][order]
     tables = [";".join(",".join(map(str, row)) for row in block.tolist())
               for block in np.split(birth, indices[1:])]
@@ -139,7 +139,7 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
     if magnetic_field is not None:
         if (type(magnetic_field) is not UniformField or magnetic_field.value.magnetic_t is None
                 or magnetic_field.value.electric_v_m is not None):
-            raise ValueError("COMSOL 磁力须独立给出实验坐标下的均匀磁场")
+            raise ValueError("Specify uniform lab magnetic field separately")
         for axis, value in zip("xyz", magnetic_field.value.magnetic_t, strict=True):
             settings["par.ms_b"+axis+"_T"] = float(value)
     settings.update({"label."+tag: json.dumps("/".join(key))[1:-1]
@@ -158,7 +158,7 @@ def _read_arrays(data, cfg, npoints):
     if (not np.array_equal(data["field_time_s"], times) or not np.array_equal(t, times)
             or field.shape != (7 if "half_turn" in cfg else 4, len(times), npoints)
             or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())):
-        raise ValueError("瞬态电场、粒子或求解时钟不对应")
+        raise ValueError("Transient field, particle or clock mismatch")
     return t, field, track
 
 
@@ -223,34 +223,34 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     bounds, probes = array64(bounds_m), array64(probes_m)
     if ((mesh_level is None) == (accuracy is None)
             or accuracy is not None and type(accuracy) is not FieldAccuracy):
-        raise ValueError("须在软件网格级别与空间精度要求中明确选择一项")
+        raise ValueError("Choose either mesh level or spatial accuracy")
     level = None if mesh_level is None else integer(mesh_level)
     if (bounds.shape != (2, 3) or np.any(bounds[0] >= bounds[1]) or level is not None and not 1 <= level <= 9
             or probes.ndim != 2 or not len(probes) or probes.shape[1] != 3):
-        raise ValueError("须指定真空域的两角、网格级别和三维场探针")
+        raise ValueError("Specify vacuum corners, mesh level and 3D probes")
     lo, hi = bounds
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field)
     if max_particle_step_s is not None:
         step = real64(max_particle_step_s)
         if not 0 < step <= settings["step"]:
-            raise ValueError("粒子步长上限须为正且不超过场步长上限")
+            raise ValueError("Particle step limit must be positive and within field step limit")
         settings["step"] = step
     if boolean(axial_half_turn):
         if not np.array_equal(lo[:2], -hi[:2]):
-            raise ValueError("计算域不满足绕实验 z 轴半周对称")
+            raise ValueError("Domain lacks half-turn symmetry about lab z")
         require_axial_half_turn(geometry)
         settings["half_turn"] = "z"
     if collision_argument is not None:
         if elastic is None or not 0 <= integer(collision_argument) < 2**31:
-            raise ValueError("碰撞随机参数须配合弹性气浴，取非负 32 位有符号整数")
+            raise ValueError("Collision random parameter requires elastic gas and nonnegative signed int32")
         settings["par.ms_collision_i"] = int(collision_argument)
     if boolean(record_collision_times):
         if elastic is None:
-            raise ValueError("记录碰撞时刻须指定弹性气浴")
+            raise ValueError("Recording collision times requires elastic gas")
         settings["collision_clock"] = "last"
     if elastic is not None:
         if type(elastic) is not ElasticBath:
-            raise ValueError("须指定原生弹性气浴")
+            raise ValueError("Specify native elastic gas")
         elastic.require_projectile(source)
         gas = elastic.states[0]
         settings.update(gas_name=json.dumps(gas.species.kind)[1:-1],
@@ -262,7 +262,7 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
             _gas_profile(settings, elastic.gas)
     definition = definition_signature((geometry, ()))
     if shape is not None and (shape["definition"] != definition or int(shape["grids"])):
-        raise ValueError("已构建的实体与本次电极定义不符")
+        raise ValueError("Built solids differ from requested electrodes")
     # Use the verified build reference for non-analytic solids, never the kernel's display box.
     boxes = []
     for i, (_, e) in enumerate(bodies):
@@ -270,11 +270,11 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
         box = (e.body.bounds_m if measured is None else
                array64([float(x) for x in measured.split()]).reshape(3, 2).T)
         if np.any(box[0] >= box[1]):
-            raise ValueError("已构建实体的包络无效")
+            raise ValueError("Invalid solid bounds")
         boxes.append(box)
     for points in (probes, source.position_m, *boxes):
         if not (np.all(lo < points) and np.all(points < hi)):
-            raise ValueError("电极、出生和探针须在计算域内")
+            raise ValueError("Electrodes, births and probes must lie inside domain")
     settings.update(_mesh_inputs(Extent(lo, hi), accuracy) if level is None else {"mesh": level})
     settings.update(definition=definition, bodies=len(bodies),
                     probes=";".join(",".join(map(str, row)) for row in probes.tolist()),
@@ -310,7 +310,7 @@ def read_electrodes(scope, bin_dir, version, work, source, *, trial=None):
 def _bound(work, source, *alternatives):
     cfg = _settings(work, "electrode-solve", *alternatives)
     if cfg["birth_digest"] != source.birth_digest:
-        raise ValueError("原始出生与实体追踪不符")
+        raise ValueError("Release and solid tracking mismatch")
     return cfg
 
 
@@ -334,12 +334,12 @@ def _result(work, cfg, source, *, trial=None):
     faces = [f for wall in walls for f in wall.faces]
     if (len(walls) != count+1 or len(walls[-1].faces) != 6 or len(faces) != len(set(faces))
             or (clock and not gas) or rows.shape != (14 + gas + clock, len(source.particle_id), len(t))):
-        raise ValueError("实体壁面、粒子或原生时刻数不对应")
+        raise ValueError("Solid walls, particles or time count mismatch")
     epoch, order, offsets = _release_order(source)
     # Bind native slots using both the table order and the actual cpt.rti, never a row guess.
     first = np.searchsorted(t, offsets)
     if np.any(first >= len(t)) or not np.array_equal(t[first], offsets):
-        raise ValueError("COMSOL 实际释放时刻与母群不符")
+        raise ValueError("COMSOL release times differ from population")
     slots = np.arange(len(order))
     born = rows[:, slots, first].T
     _check_birth(born[np.argsort(order)], source)
@@ -349,20 +349,20 @@ def _result(work, cfg, source, *, trial=None):
         pid = source.particle_id[i]
         start = first[slot]
         if not np.isnan(rows[1:7, slot, :start]).all():
-            raise ValueError(f"COMSOL 粒子 {pid} 出生前已有位置或速度")
+            raise ValueError(f"COMSOL particle {pid} has state before birth")
         row = rows[:, slot, start:]
         if not np.all(row[0] == slot+1) or not np.allclose(row[13], offsets[slot], rtol=2e-14, atol=0):
-            raise ValueError("原生 pidx 或实际释放时刻与出生顺序不符")
+            raise ValueError("Native pidx or release time violates birth order")
         if not np.isfinite(row).all():
-            raise ValueError("出生后的粒子记录缺失")
+            raise ValueError("Missing particle data after birth")
         if np.any(row[9:11] != row[9:11, :1]):
-            raise ValueError(f"COMSOL 独立粒子 {pid} 出生后质量或电荷改变")
+            raise ValueError(f"COMSOL particle {pid} changed mass or charge after birth")
         # cpt.fs is the final status even on earlier frames. Trim the frozen tail at cpt.st.
         if row[7, -1] not in (1, 2):
-            raise ValueError("实体追踪应当在飞或冻结")
+            raise ValueError("Expected in-flight or frozen particle")
         end = _end(pid, row[:13, -1].tolist(), walls, epoch, offsets[slot], t[-1], None, complete=True)
         if row[7, -1] == 2 and not end.boundary:
-            raise ValueError("冻结粒子缺失壁面证据")
+            raise ValueError("Missing wall evidence for frozen particle")
         times = t[start:] + epoch
         times[0] = source.time_s[i]
         keep = times < end.stop_s
@@ -372,7 +372,7 @@ def _result(work, cfg, source, *, trial=None):
             counts = row[14]
             if (counts[0] != 0 or np.any(np.diff(counts) < 0) or np.any(counts != np.floor(counts))
                     or counts[-1] > 2**53 or np.any(counts[times >= end.stop_s] != counts[-1])):
-                raise ValueError("COMSOL 碰撞累计次数无效")
+                raise ValueError("Invalid COMSOL collision count")
             last = None
             if clock:
                 # The native clock is updated at the start of the collision step.
@@ -382,7 +382,7 @@ def _result(work, cfg, source, *, trial=None):
                 if (values[0] != 0 or np.any(np.diff(values)[~changed] != 0)
                         or np.any(at < times[:-1][changed]) or np.any(at > times[1:][changed])
                         or np.any(at > end.stop_s) or np.any(np.diff(at) <= 0)):
-                    raise ValueError("原生碰撞时刻与帧区间、终态或累计次数不符")
+                    raise ValueError("Collision time inconsistent with frame, termination or count")
                 last = np.where(counts > 0, values + epoch, np.nan)
                 last = immutable(np.r_[last[keep], last[-1]])
             tracks[i] = CollisionSamples(immutable(stamps), immutable(states[:, :3]), immutable(states[:, 3:]),
@@ -395,6 +395,6 @@ def _result(work, cfg, source, *, trial=None):
     mesh = tuple((integer(n), real64(h)) for n, h in data.get("mesh_edges_m", ()))
     if "mesh_expr" in cfg and (len(mesh) != 1+len(list(filter(None, cfg["mesh_regions"].split(";"))))
                                or any(n <= 0 or h <= 0 for n, h in mesh)):
-        raise ValueError("实际网格缺少整体或局部单元证据")
+        raise ValueError("Missing global or local mesh evidence")
     return ElectrodeResult(source, immutable(t+epoch), immutable(probes), field[0], raw, force, walls,
                            None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh, origin)

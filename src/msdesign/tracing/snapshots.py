@@ -56,18 +56,18 @@ class Snapshots:
         p = array64(self.position_m, allow_missing=True)
         if (t.ndim != 1 or not t.size or np.any(np.diff(t) <= 0)
                 or p.shape != (len(t), len(rows), 3)):
-            raise ValueError("快照须按递增的共同实验时刻与原母群排列")
+            raise ValueError("Align snapshots to increasing common times and original population")
         present = np.isfinite(p).all(axis=2)
         if np.any(~present & ~np.isnan(p).all(axis=2)):
-            raise ValueError("未取得位置时须保留完整 NaN 三元组")
+            raise ValueError("Missing position requires full NaN triple")
         if self.velocity_m_s is not None:
             v = array64(self.velocity_m_s, allow_missing=True)
             if (self.velocity_side not in ("before", "after", "recorded") or v.shape != p.shape
                     or not np.array_equal(np.isnan(v), np.isnan(p))):
-                raise ValueError("同刻速度须注明取侧，并与位置逐粒子、逐时刻对应")
+                raise ValueError("Specify velocity side and align with positions by time and particle")
             object.__setattr__(self, "velocity_m_s", immutable(v))
         elif self.velocity_side is not None:
-            raise ValueError("未提供速度")
+            raise ValueError("Missing velocity")
         status = np.full(present.shape, SampleStatus.MISSING, dtype=np.uint8)
         status[t[:, None] < self.source.time_s[rows]] = SampleStatus.NOT_BORN
         if self.ends is not None:
@@ -81,10 +81,10 @@ class Snapshots:
                     continue
                 after = np.searchsorted(t, end.stop_s, side="right")
                 if present[after:, column].any():
-                    raise ValueError("快照不能晚于本次追踪的停止时刻")
+                    raise ValueError("Snapshot after tracking stop")
                 status[after:, column] = _after_stop(end)
         if np.any(present & (status == SampleStatus.NOT_BORN)):
-            raise ValueError("快照早于出生")
+            raise ValueError("Snapshot before birth")
         status[present] = SampleStatus.PRESENT
         object.__setattr__(self, "time_s", immutable(t))
         object.__setattr__(self, "particle_ids", particles)
@@ -101,12 +101,12 @@ class Snapshots:
         """Reuse only exact candidate instants. Never interpolate a missing column."""
         times = array64(time_s)
         if times.ndim != 1 or not times.size or np.any(np.diff(times) <= 0):
-            raise ValueError("须指定严格递增的候选时刻")
+            raise ValueError("Specify strictly increasing candidate times")
         if np.array_equal(times, self.time_s):
             return self
         rows = np.searchsorted(self.time_s, times)
         if rows[-1] >= len(self.time_s) or not np.array_equal(self.time_s[rows], times):
-            raise ValueError("预飞采样未覆盖指定的完整候选时刻")
+            raise ValueError("Preflight lacks complete candidate time coverage")
         velocity = None if self.velocity_m_s is None else self.velocity_m_s[rows]
         return Snapshots(self.source, times, self.particle_ids, self.position_m[rows], self.ends,
                          velocity_m_s=velocity, velocity_side=self.velocity_side, origin=self.origin)
@@ -116,12 +116,12 @@ class Snapshots:
         """Ask the original result for states on the experiment clock. Never run a solver."""
         if isinstance(result, cls):
             if max_gap_s is not None or velocity_side not in (None, result.velocity_side):
-                raise ValueError("已有快照只能按原侧精确取样")
+                raise ValueError("Stored snapshots require exact samples on original side")
             return result.at_times(time_s)
         if hasattr(result, "snapshots_at"):
             return result.snapshots_at(time_s, velocity_side=velocity_side, max_gap_s=max_gap_s)
         if getattr(result, "tracks", None) is None:
-            raise ValueError("没有可供取样的轨迹，不能用终态推算")
+            raise ValueError("No track to sample, cannot infer motion from final state")
         return cls.from_tracks(result.source, result.tracks, time_s,
                                max_gap_s=max_gap_s, velocity_side=velocity_side)
 
@@ -132,7 +132,7 @@ class Snapshots:
         ends = tuple(track.end for track in tracks)
         times = array64(time_s)
         if times.ndim != 1:
-            raise ValueError("快照须使用一列实验时刻")
+            raise ValueError("Specify one column of experiment times")
         points = np.empty((len(times), len(tracks), 3))
         velocity = None if velocity_side is None else np.empty_like(points)
         for column, track in enumerate(tracks):

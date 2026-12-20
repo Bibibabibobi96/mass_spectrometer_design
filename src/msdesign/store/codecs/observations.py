@@ -1,4 +1,4 @@
-"""将同一结果的母群和事件分别存入两个 Parquet 表。"""
+"""Save population and events of one result in two Parquet tables."""
 
 from dataclasses import asdict
 from hashlib import sha256
@@ -20,7 +20,7 @@ _METADATA = b"msdesign.observations"
 
 
 class ObservationCoverageMismatch(ValueError):
-    """已读到配套观测，但观测面或覆盖范围不满足请求。"""
+    """Matching observation exists but planes or coverage differ."""
 
 
 def _location(work, planes, method):
@@ -67,7 +67,7 @@ def write_observations(path, source, obs, *, attempt=None):
     obs.source.require_same_births(source)
     if obs.origin is not None and obs.origin.trial is not None:
         if attempt is not None and obs.origin.trial != attempt:
-            raise ValueError("观测与原始试次不符")
+            raise ValueError("Observation differs from original trial")
         attempt = obs.origin.trial
     metadata = {
         "result_id": uuid4().hex,
@@ -132,7 +132,7 @@ def _read(pq, file, role):
                 or metadata.get("units") != (units(release) | {"stop_s": "s"})
                 or metadata.get("clock") != "experiment"
                 or not metadata.get("result_id")):
-            raise ValueError(f"无法识别观测表的角色、版本、单位或时钟：{file.name}")
+            raise ValueError(f"Unknown table role, version, units or clock in {file.name}")
         return metadata, particle_columns(reader.read())
 
 
@@ -143,9 +143,9 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     particle_meta, particles = _read(pq, directory / "particles.parquet", "particles")
     event_meta, events = _read(pq, directory / "events.parquet", "events")
     if particle_meta != event_meta:
-        raise ValueError("母群和事件表来自不同结果或元数据不一致")
+        raise ValueError("Population and events differ in result or metadata")
     if attempt is not None and particle_meta.get("attempt") != attempt:
-        raise ValueError("观测与原始试次不符")
+        raise ValueError("Observation differs from original trial")
     ends = tuple(TrackEnd(pid, reason, complete=complete, stop_s=stop, loss=loss, status=status,
                           boundary=BoundaryEvent(**event) if event is not None else None,
                           last=State(**last) if last is not None else None)
@@ -165,7 +165,7 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     obs = Observation(**spec, **events, ends=ends, source=source,
                       origin=MotionOrigin(source, trial) if trial is not None else None)
     if method is not None and method != obs.method:
-        raise ValueError("事件提取方法不符")
+        raise ValueError("Event extraction method mismatch")
     if planes is not None and not obs.covers(planes):
-        raise ObservationCoverageMismatch("观测面或覆盖范围不符")
+        raise ObservationCoverageMismatch("Plane or coverage mismatch")
     return source, obs

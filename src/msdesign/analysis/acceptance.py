@@ -68,7 +68,7 @@ class AcceptanceMap(NamedTuple):
         measure = array64(cell_measures)
         if (len(self.cells) != prod(len(e)-1 for e in self.edges) or not np.all(self.weight > 0)
                 or measure.shape != self.weight.shape or np.any(measure < 0)):
-            raise ValueError("接受积分须覆盖全部网格，逐格有正样本权重和非负积分测度")
+            raise ValueError("Acceptance integral requires full grid, positive weights and nonnegative measures")
         return fsum(measure*self.lower), fsum(measure*self.upper)
 
 
@@ -80,7 +80,7 @@ def acceptance_map(outcomes, coordinates, *, particle_ids, edges, sample_weights
     if x.ndim == 1:
         x = x[:, None]
     if not axes or x.shape != (len(rows), len(axes)) or w.shape != rows.shape or not len(w):
-        raise ValueError("接受图须逐行对应输入坐标、抽样权重与原始粒子")
+        raise ValueError("Acceptance rows must match coordinates, weights and original particles")
     tally(w)
     index = np.empty(x.shape, dtype=np.int64)
     for j, axis in enumerate(axes):

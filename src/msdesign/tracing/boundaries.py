@@ -31,16 +31,16 @@ class Wall:
     def __post_init__(self):
         if self.body is not None or self.instance is not None:
             if not isinstance(self.body, Body) or self.outside_aperture:
-                raise ValueError("实体接触须给出安装后的完整形体")
+                raise ValueError("Contact requires complete installed solid")
             boundary_key(self.target)
         if not isinstance(self.surface, Surface) or self.action not in ("absorb", "reflect", "stop"):
-            raise ValueError("壁面须指定作用面与吸收、镜面反射或接触停止")
+            raise ValueError("Specify wall surface and absorption, specular reflection or contact stop")
         object.__setattr__(self, "kind", BoundaryKind(self.kind))
         if self.kind not in (BoundaryKind.ELECTRODE, BoundaryKind.WALL):
-            raise ValueError("须指定电极或壁面")
+            raise ValueError("Specify electrode or wall")
         if boolean(self.outside_aperture) and (not isinstance(self.surface, ObservationPlane) or
                 self.surface.radius_m is None and self.surface.half_widths_m is None):
-            raise ValueError("孔外接触须有明确开口")
+            raise ValueError("Outside-aperture contact requires opening")
 
 
 def electrode_walls(geometry, *, action):
@@ -55,7 +55,7 @@ class PotentialStep:
 
     def __post_init__(self):
         if type(self.surface) is not ObservationPlane:
-            raise ValueError("电势阶跃须有定向平面")
+            raise ValueError("Potential step requires directed plane")
         object.__setattr__(self, "delta_v", real64(self.delta_v))
 
 
@@ -69,6 +69,6 @@ class Limit:
     def __post_init__(self):
         object.__setattr__(self, "reason", StopReason(self.reason))
         if not isinstance(self.surface, Surface) or self.reason not in (StopReason.DOMAIN_EXIT, StopReason.APERTURE):
-            raise ValueError("限制面须指定离域或孔径停止")
+            raise ValueError("Specify domain exit or aperture stop")
         if self.loss is not None and (self.loss is not Loss.APERTURE or self.reason is not StopReason.APERTURE):
-            raise ValueError("只有显式孔径限制可以指定孔径损失")
+            raise ValueError("Only explicit aperture limit can indicate aperture loss")

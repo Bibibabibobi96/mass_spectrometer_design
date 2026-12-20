@@ -1,4 +1,4 @@
-"""四极圆杆几何与独立的理想双曲四极空间响应。"""
+"""Circular rods and independent ideal hyperbolic quadrupole response."""
 
 from dataclasses import dataclass, replace
 
@@ -18,7 +18,7 @@ from ...physics.quantities import integer, real64
 
 @dataclass(frozen=True)
 class CircularQuadrupole:
-    """有限长圆杆，x 方向一组、y 方向一组。"""
+    """Finite rods grouped along x and y."""
 
     inscribed_radius_m: float
     rod_radius_m: float
@@ -29,9 +29,9 @@ class CircularQuadrupole:
         for name in ("inscribed_radius_m", "rod_radius_m", "rod_z_min_m", "rod_z_max_m"):
             object.__setattr__(self, name, real64(getattr(self, name)))
         if min(self.inscribed_radius_m, self.rod_radius_m) <= 0 or self.rod_z_min_m >= self.rod_z_max_m:
-            raise ValueError("四极几何须有有限正半径和非空的轴向区间")
+            raise ValueError("Quadrupole requires positive finite radii and nonempty axial range")
         if np.sqrt(2) * (self.inscribed_radius_m + self.rod_radius_m) <= 2 * self.rod_radius_m:
-            raise ValueError("相邻的圆杆相交")
+            raise ValueError("Adjacent rods intersect")
 
     @property
     def rod_centers_xy_m(self):
@@ -42,7 +42,7 @@ class CircularQuadrupole:
         """Change the aperture at fixed rod radius or fixed rod/aperture ratio."""
         radius_m = real64(radius_m)
         if keep not in ("rod_radius", "ratio"):
-            raise ValueError("须明确保持杆半径或半径比")
+            raise ValueError("Specify fixed rod radius or radius ratio")
         rod = self.rod_radius_m
         if keep == "ratio":
             rod *= radius_m / self.inscribed_radius_m
@@ -63,7 +63,7 @@ class CircularQuadrupole:
         """Resolve the bore, rod curvature and nearest inter-rod gap at the installed dimensions."""
         n, fringe = integer(divisions), real64(fringe_m)
         if n <= 0 or fringe < 0:
-            raise ValueError("须指定正分段数和非负端部延伸")
+            raise ValueError("Specify positive divisions and nonnegative fringe")
         r, a = self.inscribed_radius_m, self.rod_radius_m
         h = min(r, a, np.sqrt(2)*(r+a)-2*a)/n
         half = r+2*a
@@ -72,7 +72,7 @@ class CircularQuadrupole:
 
     def group_drives(self, instance, rf, *, common_v=0., differential_v=0.):
         if type(rf) is not RFDrive:
-            raise ValueError("四极杆须明确指定射频驱动")
+            raise ValueError("Explicit RF drive required")
         dc = differential_v if type(differential_v) is Ramp else StaticDrive(differential_v)
         mode = (instance, "balanced")
         signal = rf if type(dc) is StaticDrive and dc.amplitude_v == 0 else SumDrive((dc, rf))
@@ -83,7 +83,7 @@ class CircularQuadrupole:
     def ratio_scan(self, instance, rf, *, dc_per_peak, common_v=0.):
         """One ramp sets the RF envelope and the signed differential DC during flight."""
         if type(rf) is not RFDrive or type(rf.amplitude_v) is not Ramp or rf.stop_s is not None:
-            raise ValueError("比例扫描须指定未截断的射频幅值斜坡")
+            raise ValueError("Ratio scan requires untruncated RF amplitude ramp")
         a, k = rf.amplitude_v, real64(dc_per_peak)
         dc = Ramp(a.start_s, a.stop_s, k*a.start_v, k*a.stop_v, a.shape)
         return self.group_drives(instance, rf, common_v=common_v, differential_v=dc)
@@ -96,7 +96,7 @@ class CircularQuadrupole:
 
 @dataclass(frozen=True)
 class IdealQuadrupole:
-    """理想双曲电极的轴向不变模型，限于给定圆形有效孔径。"""
+    """Axially invariant hyperbolic model within a circular aperture."""
 
     inscribed_radius_m: float
     z_min_m: float
@@ -106,7 +106,7 @@ class IdealQuadrupole:
         for name in ("inscribed_radius_m", "z_min_m", "z_max_m"):
             object.__setattr__(self, name, real64(getattr(self, name)))
         if self.inscribed_radius_m <= 0 or self.z_min_m >= self.z_max_m:
-            raise ValueError("理想四极须有有限正孔径和非空轴向区间")
+            raise ValueError("Ideal quadrupole requires positive finite aperture and nonempty axial range")
 
     def driven_by(self, drive: Drive, *, instance="multipole", placement=Placement()):
         return MultipoleField(2, self.inscribed_radius_m, self.z_min_m, self.z_max_m, drive, instance, placement)

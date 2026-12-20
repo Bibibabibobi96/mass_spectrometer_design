@@ -27,18 +27,18 @@ class CrossSection:
 
     def __post_init__(self):
         if (self.process not in PROCESSES or type(self.reference) is not str or not self.reference.strip()):
-            raise ValueError("须指定分项反应和确定版本的截面来源")
+            raise ValueError("Specify reaction and versioned cross section source")
         e, s = tuple(map(real64, self.energy_j)), tuple(map(real64, self.area_m2))
         if (len(e) < 2 or len(e) != len(s) or min(e) < 0 or min(s) < 0 or min(np.diff(e)) <= 0
                 or self.frame not in ("cm", "target")):
-            raise ValueError("截面须给出能量参照系、非负递增能量和对应的非负分项截面")
+            raise ValueError("Specify energy frame, increasing nonnegative energies and aligned nonnegative partial cross sections")
         object.__setattr__(self, "energy_j", e)
         object.__setattr__(self, "area_m2", s)
 
     def __call__(self, energy_j):
         e = real64(energy_j)
         if not self.energy_j[0] <= e <= self.energy_j[-1]:
-            raise ValueError("碰撞能量超出截面数据，禁止外推")
+            raise ValueError("Collision energy outside cross section data, no extrapolation")
         return float(np.interp(e, self.energy_j, self.area_m2))
 
 
@@ -59,30 +59,30 @@ class Channel:
         if (not isinstance(self.model, str) or not self.model.strip() or type(self.projectile) is not Species
                 or type(self.target) is not Species or self.target.charge_c
                 or self.process not in PROCESSES):
-            raise ValueError("须指定作用依据、入射物种、中性靶和支持的反应")
+            raise ValueError("Specify interaction basis, projectile, neutral target and supported reaction")
         if isinstance(self.area_m2, CrossSection) and self.area_m2.process != self.process:
-            raise ValueError("分项截面与反应不符")
+            raise ValueError("Partial cross section reaction mismatch")
         if not callable(self.area_m2):
             area = real64(self.area_m2)
             if area < 0:
-                raise ValueError("碰撞截面须非负")
+                raise ValueError("Negative collision cross section")
             object.__setattr__(self, "area_m2", area)
         threshold = real64(self.threshold_j)
         if threshold < 0 or (threshold > 0) != (self.process in ("excitation", "ionization")):
-            raise ValueError("激发与电离须指定正的质心阈值，其余过程阈值为零")
+            raise ValueError("Excitation and ionization require positive center-of-mass threshold, zero otherwise")
         object.__setattr__(self, "threshold_j", threshold)
         if self.cosine is not None and not callable(self.cosine):
-            raise ValueError("散射角须给出质心系余弦分位函数")
+            raise ValueError("Specify center-of-mass scattering cosine quantile")
         if self.process == "exchange" and (not self.projectile.charge_c or self.cosine is not None
                                            or self.projectile.mass_kg != self.target.mass_kg):
-            raise ValueError("仅支持等质量共振电荷交换，速度由靶给出")
+            raise ValueError("Only equal-mass resonant exchange using target velocity supported")
         if self.process == "ionization":
             fraction = real64(self.primary_fraction)
             if self.projectile != electron() or self.target.mass_kg <= electron().mass_kg or not 0 <= fraction <= 1:
-                raise ValueError("单电离须指定电子、合适的靶和主电子相对运动能量份额")
+                raise ValueError("Single ionization requires electron, eligible target and primary relative energy share")
             object.__setattr__(self, "primary_fraction", fraction)
         elif self.primary_fraction is not None:
-            raise ValueError("只有电离使用主电子能量份额")
+            raise ValueError("Only ionization accepts primary energy share")
 
     @property
     def reduced_mass_kg(self):
@@ -97,20 +97,20 @@ class Channel:
     def area(self, speed):
         g = real64(speed)
         if g < 0:
-            raise ValueError("相对速率不能为负")
+            raise ValueError("Negative relative speed")
         if .5*self.reduced_mass_kg*g*g < self.threshold_j:
             return 0.
         if not callable(self.area_m2):
             return self.area_m2
         value = real64(self.area_m2(.5*self.lookup_mass_kg*g*g))
         if value < 0:
-            raise ValueError("截面不能为负")
+            raise ValueError("Negative cross section")
         return value
 
 
 def _relative(channel, gas, velocity_m_s):
     if type(gas) is not Gas or gas.species != channel.target:
-        raise ValueError("实际气体与碰撞对象不符")
+        raise ValueError("Gas differs from collision target")
     drift = np.subtract(vector(velocity_m_s, 3), gas.velocity_m_s)
     return drift, float(np.linalg.norm(drift)), thermal_sigma_m_s(gas.species, gas.temperature_k)
 
@@ -131,13 +131,13 @@ def _weighted_speed(channel, w, s, quantile=None):
     hi = 12.
     if lo >= hi:
         if quantile is not None:
-            raise ValueError("阈值超出热碰撞求积范围")
+            raise ValueError("Threshold exceeds thermal quadrature range")
         return 0.
     knots = []
     if isinstance(channel.area_m2, CrossSection):
         knots = [(sqrt(2*e/channel.lookup_mass_kg)-w)/s for e in channel.area_m2.energy_j]
         if knots[0] > lo or knots[-1] < hi:
-            raise ValueError("热气体求积区间超出截面数据，禁止外推")
+            raise ValueError("Thermal quadrature exceeds cross section data, no extrapolation")
 
     def integrand(z):
         u = a + z
@@ -148,14 +148,14 @@ def _weighted_speed(channel, w, s, quantile=None):
         value, error = quad(integrand, lo, stop, points=[x for x in knots if lo < x < stop],
                             epsabs=0., epsrel=1e-9, limit=100+len(knots))
         if error > 1e-7*value:
-            raise ArithmeticError("热碰撞率求积未收敛")
+            raise ArithmeticError("Thermal collision quadrature failed to converge")
         return value
 
     total = integral(hi)
     if quantile is None:
         return total
     if not total:
-        raise ValueError("当前条件不能发生该碰撞")
+        raise ValueError("Collision impossible under current conditions")
     z = brentq(lambda x: integral(x)-quantile*total, lo, hi)
     return s*(a+z)
 
@@ -178,7 +178,7 @@ def oriented(axis, cosine, azimuth):
     """Unit vector in the frame about the incident relative velocity."""
     c = real64(cosine)
     if abs(c) > 1:
-        raise ValueError("散射角余弦超界")
+        raise ValueError("Scattering cosine out of bounds")
     n = axis / np.linalg.norm(axis)
     u = np.cross(n, np.eye(3)[np.argmin(abs(n))])
     u /= np.linalg.norm(u)
@@ -189,14 +189,14 @@ def collision_partner(channel, gas, velocity_m_s, rng):
     """Draw the conditional target velocity, proportional to f(target) g sigma(g)."""
     drift, w, s = _relative(channel, gas, velocity_m_s)
     if not gas.density_m3:
-        raise ValueError("真空中无碰撞对象")
+        raise ValueError("No collision target in vacuum")
     if not s:
         if not w*channel.area(w):
-            raise ValueError("冷靶碰撞率为零")
+            raise ValueError("Zero cold target collision rate")
         return np.asarray(gas.velocity_m_s)
     if not callable(channel.area_m2) and not channel.threshold_j:
         if not channel.area_m2:
-            raise ValueError("截面为零")
+            raise ValueError("Zero cross section")
         # Envelope (w+|u|)f(u) is a mixture of Maxwell and speed-weighted Maxwell.
         while True:
             u = rng.normal(size=3)

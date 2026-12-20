@@ -39,7 +39,7 @@ def _batches(tracks):
 def write_tracks(path, source, tracks, *, frame, basis):
     tracks = checked_tracks(source, tracks)
     if not tracks:
-        raise ValueError("空母群没有轨迹可保存")
+        raise ValueError("Cannot save empty population trajectories")
     binding = motion_binding(source, (t.end for t in tracks), frame, basis)
     write_particle_table(path, _batches(tracks), "tracks", version=2, trial=tracks[0].origin.trial, **binding)
 
@@ -50,22 +50,22 @@ def read_tracks(path, source, *, frame, basis, ends, particle_ids=None):
     wanted = source.particle_id if particle_ids is None else ids(particle_ids)
     rows = source.rows_for(wanted, coverage="subset")
     if not len(rows):
-        raise ValueError("须指定至少一条轨迹")
+        raise ValueError("Specify at least one track")
     select = None if particle_ids is None else ("particle_id", np.sort(wanted))
     binding = motion_binding(source, ends, frame, basis)
     table, metadata = read_particle_table(path, "tracks", version=2, select=select, expected=binding)
     keys = table["particle_id"].to_numpy()
     if np.any(keys[1:] < keys[:-1]):
-        raise ValueError("轨迹粒子行序不符")
+        raise ValueError("Trajectory particle order mismatch")
     result = []
     origin = MotionOrigin(source, metadata["trial"])
     for pid, row in zip(wanted, rows, strict=True):
         a, b = np.searchsorted(keys, pid), np.searchsorted(keys, pid, side="right")
         part = table.slice(a, b-a)
         if a == b or not np.array_equal(part["sample"].to_numpy(), np.arange(b-a)):
-            raise ValueError("轨迹缺失或同一粒子的采样行序不符")
+            raise ValueError("Missing track or reordered particle samples")
         p, v = vectors(part["position_m"]), vectors(part["velocity_m_s"])
         result.append(SampledTrack(part["time_s"].to_numpy(), p, v, ends[row], origin=origin))
     if sum(len(t.time_s) for t in result) != len(keys):
-        raise ValueError("轨迹包含多余粒子")
+        raise ValueError("Extra trajectory particles")
     return checked_tracks(source, result, subset=True)

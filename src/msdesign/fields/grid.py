@@ -13,7 +13,7 @@ def _stencil(axis, x, error):
         if 0 <= i < len(axis) and abs(x-axis[i]) <= error:
             if ((i and abs(x-axis[i-1]) <= error)
                     or (i+1 < len(axis) and abs(x-axis[i+1]) <= error)):
-                raise ValueError("坐标变换精度不足以唯一识别网格节点")
+                raise ValueError("Coordinate precision cannot distinguish grid nodes")
             return ((i, 1.),)
     if hi == 0 or hi == len(axis):
         return ()
@@ -41,7 +41,7 @@ def harmonic_interior(boundary_v):
 
     box = np.asarray(boundary_v)
     if box.ndim != 3 or min(box.shape) < 3 or box.dtype.kind not in "iuf":
-        raise ValueError("等间距三维网格须有六个表面和内部节点")
+        raise ValueError("Uniform 3D grid requires six faces and interior nodes")
     # Common spacing cancels on both sides of the discrete Dirichlet equation.
     rhs = np.zeros(tuple(n-2 for n in box.shape))
     eigenvalues = np.zeros_like(rhs)
@@ -52,5 +52,5 @@ def harmonic_interior(boundary_v):
         wave = np.pi*np.arange(1, n+1)/(2*(n+1))
         np.moveaxis(eigenvalues, axis, 0)[:] += (4*np.sin(wave)**2)[:, None, None]
     if not np.isfinite(rhs).all():
-        raise ValueError("求解所需的边界电势缺测")
+        raise ValueError("Missing boundary potential for solve")
     return idstn(dstn(rhs, type=1, norm="ortho") / eigenvalues, type=1, norm="ortho")

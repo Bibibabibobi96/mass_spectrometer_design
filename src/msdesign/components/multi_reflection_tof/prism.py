@@ -156,7 +156,7 @@ def choose_prism_trial(target: PrismTarget, policy: PrismPolicy, trials,
     trials = tuple(trials)
     recorded_count = sum(t.status != "not_started" for t in trials)
     if not 0 <= integer(reused) <= recorded_count:
-        raise ValueError("复用数超过已有候选数")
+        raise ValueError("Reuse count exceeds available candidates")
     flights = recorded_count - reused
     fit_points = sum(trial.status == "valid" and trial.field_id == field_id for trial in trials)
     def decision(action, pair, reason):

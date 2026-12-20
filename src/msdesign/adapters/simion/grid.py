@@ -100,10 +100,10 @@ def _place_grid(nodes, boundary, label, origin, step):
     row = (plane.center_m[axis]-origin[axis])/step[axis]
     if (np.max(np.abs(np.delete(plane.normal, axis))) > 1e-12
             or abs(row-round(row)) > 1e-9):
-        raise ValueError(f"{plane.key} 理想栅必须精确落在单层网格上")
+        raise ValueError(f"{plane.key} ideal grid must align with a single grid layer")
     low, high = (np.rint((point-origin)/step).astype(int) for point in boundary.bounds_m)
     if low[axis] != high[axis]:
-        raise ValueError(f"{plane.key} 理想栅超过一层")
+        raise ValueError(f"{plane.key} ideal grid exceeds one layer")
     window = tuple(slice(a, b+1) for a,b in zip(low, high))
     area = nodes[window]
     xyz = (a*h+o for a,h,o in zip(np.ogrid[window], step, origin, strict=True))
@@ -116,13 +116,13 @@ def _place_grid(nodes, boundary, label, origin, step):
     tol = min(step)*1e-9
     mask, interior = (np.broadcast_to(gap >= t, area.shape) for t in (-tol, tol))
     if not interior.any() or area[interior].any() or np.any((area[mask] != 0) & (area[mask] != label)):
-        raise ValueError(f"{plane.key} 理想栅缺少空节点或与其他边界重叠")
+        raise ValueError(f"{plane.key} ideal grid lacks free nodes or overlaps boundaries")
     for direction in (-1, 1):
         next_row = list(window)
         j = round(row)+direction
         next_row[axis] = slice(j, j+1)
         if nodes[tuple(next_row)][interior].any():
-            raise ValueError(f"{plane.key} 理想栅孔径内相邻层被占据")
+            raise ValueError(f"{plane.key} adjacent aperture layers occupied")
     area[mask] = label
     return int(interior.sum())
 
@@ -144,18 +144,18 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
             inside(electrode.body.shape, 0., 0., 0.)  # Reject unsupported queries before allocating a PA.
             bodies.append((name, electrode, *electrode.body.bounds_m))
         except ValueError as error:
-            raise ValueError(f"{name}/{electrode.body.name} 无法直接离散到 SIMION 网格，{error}") from error
+            raise ValueError(f"Cannot discretize {name}/{electrode.body.name} on SIMION grid, {error}") from error
     grids = grid_members(() if ideal_grids is None else ideal_grids)
     if surface not in ("none", "fractional") or grids and surface != "none":
-        raise ValueError("须指定 none 或 fractional，单层理想栅只支持 none")
+        raise ValueError("Specify none or fractional, ideal grids require none")
     groups = group_numbers(bodies, grids)
     unsupported = ()
     if drives is not None:
         if type(drives) is not DriveTable or not groups.keys() <= drives.groups:
-            raise ValueError("每个电极须在驱动表中指定电压")
+            raise ValueError("Specify voltage for every electrode")
         unsupported = tuple(k for k in drives.groups if k not in groups)
         if ideal_grids is None and not unsupported:
-            raise ValueError("须显式声明理想栅，确认无栅时用 ideal_grids=()")
+            raise ValueError("Declare ideal grids explicitly, use ideal_grids=() if absent")
     ideal_groups = tuple(dict.fromkeys((g.plane.instance, g.group) for g in grids))
 
     boxes = [(lo, hi) for _, _, lo, hi in bodies] + [g.bounds_m for g in grids]
@@ -163,11 +163,11 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
     if window is not None:
         if (domain is None or not domain.encloses(window) or grids
                 or np.any(low <= domain.low_m) or np.any(high >= domain.high_m)):
-            raise ValueError("局部 PA 须给出完整共同边界，暂只支持实体电极")
+            raise ValueError("Local PA requires complete joint boundary and solid electrodes")
         origin = window.low_m
         steps = np.subtract(window.high_m, origin)/pitch_m
         if np.any(steps < 2) or not np.allclose(steps, np.rint(steps), atol=1e-10, rtol=0.):
-            raise ValueError("局部 PA 的边界须整格对齐")
+            raise ValueError("Local PA boundary must align with grid")
         shape = tuple(int(round(n))+1 for n in steps)
     elif domain is None:
         origin = tuple(floor((float(lo)-padding_m)/h)*h for lo,h in zip(low, pitch_m))
@@ -179,7 +179,7 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         steps = (np.subtract(domain.high_m, origin)/pitch_m)
         if (not np.allclose(steps, np.rint(steps), atol=1e-10, rtol=0.)
                 or np.any(low < np.add(origin, pitch_m)) or np.any(high > np.subtract(domain.high_m, pitch_m))):
-            raise ValueError("共同边界须整格对齐并包住所有电极与至少一层外部节点")
+            raise ValueError("Joint boundary must align and enclose electrodes with one exterior layer")
         shape = tuple(int(round(n))+1 for n in steps)
     count = prod(shape)
     pa_bytes = 56 + 8*count
@@ -249,7 +249,7 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         present = {groups[name, e.group] for name, e, *_ in bodies if (name, e.body.name) in node_counts}
         missing = [key for key, i in groups.items() if i not in present]
         if missing:
-            raise ValueError(f"局部 PA 缺少独立激励 {missing} 的实体参考点，须扩大求解盒或选整域求解")
+            raise ValueError(f"Missing local PA reference nodes for {missing}, enlarge domain or solve globally")
     if surface == "fractional":
         extent = np.multiply(np.subtract(shape, 1), pitch_m)
         lines = [_grid(extent, pitch_m, surface, shape=shape)]
@@ -293,12 +293,12 @@ def verify_geometry(path, projection):
 
     _, groups, shape, pitch_m = _array_spec(projection)
     if set(groups.values()) != set(range(1, len(groups)+1)):
-        raise ValueError("电势组与 GEM 编号不一一对应")
+        raise ValueError("Potential groups do not match GEM IDs")
     counts = np.zeros(len(groups)+1, dtype=np.int64)
     with path.open("rb") as stream:
         sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
         if (sym,nx,ny,nz)!=(1,*shape) or flags & 7 or not 0 < maximum < np.inf:
-            raise ValueError("原生网格与完整三维装配不符")
+            raise ValueError("Grid differs from full 3D assembly")
         np.testing.assert_allclose(pitch,np.multiply(pitch_m, 1000),rtol=0,atol=1e-12)
         for z in range(nz):
             data = np.frombuffer(stream.read(nx*ny*8),dtype="<f8").reshape(ny,nx)
@@ -307,14 +307,14 @@ def verify_geometry(path, projection):
                 np.testing.assert_array_equal(data,np.where(expected,expected+2*maximum,0.))
             labels = data[data != 0] - 2*maximum
             if not np.all((labels >= 1) & (labels < len(counts)) & (labels == np.floor(labels))):
-                raise ValueError(f"PA 第 {z} 层出现未映射的电极或非零自由节点")
+                raise ValueError(f"Unmapped electrode or nonzero free node at PA layer {z}")
             counts += np.bincount(labels.astype(int), minlength=len(counts))
         if stream.read(1):
-            raise ValueError("PA 多出未映射的节点")
+            raise ValueError("Unmapped extra PA nodes")
     result = {key: int(counts[i]) for key, i in groups.items()}
     for key, n in result.items():
         if not n and not (isinstance(projection, GridProjection) and projection.local and not projection.drives):
-            raise ValueError(f"电势组 {key} 在原生网格中消失")
+            raise ValueError(f"Missing potential group {key} in native grid")
     return result
 
 
@@ -330,7 +330,7 @@ def collision_request(inputs, geometry, domain, *, pitch_m, ideal_grids, executa
     projection = project_grid(geometry, domain=domain, window=window, pitch_m=pitch_m,
                               ideal_grids=(), max_memory_bytes=max_memory_bytes)
     if not projection.node_counts:
-        raise ValueError("碰撞区未覆盖任何材料")
+        raise ValueError("Contact region covers no material")
     meta = dict(problem=grid_problem(geometry, domain, ideal_grids=ideal_grids),
                 origin_m=projection.origin_m, pitch_m=projection.pitch_m, shape=projection.nodes.shape,
                 local=projection.local, owners=owners(projection.gem))

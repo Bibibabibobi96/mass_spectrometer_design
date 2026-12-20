@@ -11,7 +11,7 @@ def placed_solids(geometry, *, sources=None):
     solids = build_bodies(bodies, sources=sources)
     for key, shape in solids.items():
         if not shape.isValid() or len(shape.Solids()) != 1:
-            raise ValueError(f"无效或多体电极 {key}")
+            raise ValueError(f"Invalid or multi-solid electrode {key}")
     return solids
 
 
@@ -19,7 +19,7 @@ def geometry_relations(solids, *, distance_m=1e-8, volume_m3=1e-15, cross_instan
     """Measure penetrating volume, zero-gap contact and minimum positive gap."""
     distance_m, volume_m3 = real64(distance_m), real64(volume_m3)
     if min(distance_m, volume_m3) < 0:
-        raise ValueError("接触与相交容差须非负")
+        raise ValueError("Contact and intersection tolerances must be nonnegative")
     penetrations, contacts, minimum = {}, [], None
     entries = list(solids.items())
     for i, (left_name, left) in enumerate(entries):
@@ -42,7 +42,7 @@ def geometry_relations(solids, *, distance_m=1e-8, volume_m3=1e-15, cross_instan
 def _delivery(geometry, sources):
     solids = placed_solids(geometry, sources=sources)
     if geometry_relations(solids, cross_instance_only=False)[0]:
-        raise ValueError("实体相交，不能导出为合法方案")
+        raise ValueError("Intersecting solids prevent valid export")
     return solids
 
 

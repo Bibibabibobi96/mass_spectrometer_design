@@ -1,4 +1,4 @@
-"""SIMION 场准备与飞行的输入身份、命令和工作文件。"""
+"""SIMION field and flight identities, commands and workspace files."""
 
 import json
 from collections.abc import Mapping
@@ -45,12 +45,12 @@ def _family(carrier):
     if carrier.suffix == ".pa":
         return (carrier,)
     if carrier.suffix != ".pa0":
-        raise ValueError("Fly 需要普通 PA 或带完整电极映射的 PA0")
+        raise ValueError("Fly requires plain PA or fully mapped PA0")
     return tuple(sorted(carrier.parent.glob(carrier.stem+".pa[0-9]*")))
 
 
 def native_inputs(seed_iob, carrier_pa, *, regions=(), identify, watch=None):
-    """实际读取的响应分文件、碰撞表面和种子。缺失文件的出现也改变身份。"""
+    """Include actual response parts, contact surfaces and seeds. Newly present files change identity."""
     carrier = Path(carrier_pa)
     paths = {Path(seed_iob), carrier, *_family(carrier)}
     if carrier.suffix == ".pa0":
@@ -84,7 +84,7 @@ def sweep_inputs(inputs: InputFiles, seed_iob, field, *, executable, executable_
     """Bind the fixed inputs once for a scan on one published response."""
     bound = BoundFiles(inputs.identify)
     if bound.identify(executable) != executable_identity:
-        raise ValueError("扫描程序已变更")
+        raise ValueError("Scan program changed")
     return dict(seed_iob=seed_iob, carrier_pa=field, executable=executable, executable_identity=executable_identity,
                 dependencies=native_inputs(seed_iob, field, identify=bound.identify, watch=bound.watch),
                 program_ids=programs(), _fixed=bound)
@@ -97,7 +97,7 @@ def _magnet(field):
             and not field.solids and np.isfinite(field.magnetic_t).all()):
         return dict(axes_m=field.axes_m, origin_m=field.placement.translation_m,
                     rotation=field.placement.rotation, local_t=field.magnetic_t)
-    raise ValueError("须独立指定均匀磁场或无缺测、无内嵌实体的三维磁场图")
+    raise ValueError("Specify uniform magnetic field or complete 3D magnetic map without embedded solids")
 
 
 def _encode(value):
@@ -107,7 +107,7 @@ def _encode(value):
         return str(value.resolve())
     if isinstance(value, np.ndarray):
         if value.dtype.kind not in "iuf":
-            raise ValueError("SIMION 只接受实数数组")
+            raise ValueError("SIMION requires real arrays")
         return {"dtype": value.dtype.str, "shape": value.shape, "values": value.tolist()}
     if isinstance(value, np.generic):
         return value.item()
@@ -134,7 +134,7 @@ def preparation_key(executable, gem_text, voltages, convergence, *, identify):
 
 def _hs1_program(hs1, source):
     if type(hs1) is not HS1:
-        raise ValueError("须指定官方 HS1 的程序和气浴设置")
+        raise ValueError("Specify official HS1 program and gas settings")
     return hs1.bind(source)
 
 
@@ -145,7 +145,7 @@ def flight_key(executable, *, seed_iob, carrier_pa, source, dependencies=None,
     if conditions.get("magnetic_field") is not None:
         conditions["magnetic_field"] = _magnet(conditions["magnetic_field"])
     if "planes" in conditions:
-        raise ValueError("离线观测面只交给提取操作")
+        raise ValueError("Offline planes belong to extraction only")
     binary = _absolute(executable)
     _validate_modes(conditions.get("voltages_v"), conditions.get("rf"),
                     conditions.get("regional", False), conditions.get("program") is not None)
@@ -163,7 +163,7 @@ def _basis_inputs(projection, voltages, convergence):
     if isinstance(projection, str):
         if projection.startswith(_GEOMETRY_ONLY_PREFIX):
             raise ValueError(projection.splitlines()[0])
-        raise ValueError("须保留 GEM 与电势组的对应关系")
+        raise ValueError("Preserve GEM group mapping")
     if isinstance(projection, tuple):
         gem, groups = projection
     else:
@@ -174,7 +174,7 @@ def _basis_inputs(projection, voltages, convergence):
     values = numbered_voltages(groups, voltages)
     convergence = real64(convergence)
     if not 1e-7 <= convergence <= 1:
-        raise ValueError("Refine 收敛电压须在 [1e-7, 1] V")
+        raise ValueError("Refine voltage must be within [1e-7, 1] V")
     return gem, sorted(groups, key=groups.get), values, convergence
 
 
@@ -182,36 +182,36 @@ def _validate_modes(voltages, rf, regional, driven=False):
     boolean(regional)
     if voltages is not None:
         if not isinstance(voltages, Mapping) or not voltages:
-            raise ValueError("稳态调压须指定完整的具名电压")
+            raise ValueError("Static adjustment requires all named voltages")
         for key, value in voltages.items():
             channel_key(key)
             real64(value)
     if rf is not None:
-        raise ValueError("射频须通过 drives 映射到实际电极")
+        raise ValueError("Map RF to physical electrodes via drives")
     if sum((bool(regional), voltages is not None, driven)) > 1:
-        raise ValueError("分区、稳态调压和具名驱动须独立使用")
+        raise ValueError("Use regional, static and named drives separately")
 
 
 def flight_interval(duration_s, max_step_s):
     duration_s, max_step_s = real64(duration_s), real64(max_step_s)
     if not 0 < max_step_s <= duration_s:
-        raise ValueError("飞行时长须为正，正步长不得超过时长")
+        raise ValueError("Positive flight duration and positive step within duration required")
     return duration_s, max_step_s
 
 
 def _placement(origin_m, scale):
     scale = real64(scale)
     if scale <= 0:
-        raise ValueError("实例比例须为正")
+        raise ValueError("Instance scale must be positive")
     return vector(origin_m, 3), scale
 
 
 def _check_release(source):
     if type(source) is not ParticleRelease or not len(source.particle_id):
-        raise ValueError("原生 Fly 须有至少一个母粒子，单次只支持独立的单物种母群")
+        raise ValueError("Native Fly requires independent nonempty single-species population")
     times = np.unique(source.time_s)*1e6
     if not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
-        raise ValueError("SIMION 微秒时钟不能分辨出生时刻")
+        raise ValueError("SIMION microsecond clock cannot resolve birth time")
 
 
 def _flight_limits(source, workbench_m, max_steps_per_particle):
@@ -220,10 +220,10 @@ def _flight_limits(source, workbench_m, max_steps_per_particle):
         box = array64(workbench_m)
         if (box.shape != (2, 3) or np.any(box[0] >= box[1])
                 or np.any(source.position_m < box[0]) or np.any(source.position_m > box[1])):
-            raise ValueError("工作台须明确给出包含全部出生点的两角")
+            raise ValueError("Specify both workbench corners enclosing all births")
         bounds = dict(zip(("xl", "yl", "zl", "xr", "yr", "zr"), box.ravel()*1e3))
     if max_steps_per_particle is not None and integer(max_steps_per_particle) <= 0:
-        raise ValueError("每粒子的步数预算须为正")
+        raise ValueError("Step budget per particle must be positive")
     return bounds
 
 
@@ -239,7 +239,7 @@ def _fit_pa(bounds, domain):
         tolerance = 8*np.spacing(max(abs(lo), abs(hi), span))
         left, right = axis+"l", axis+"r"
         if bounds[left]-lo > tolerance or hi-bounds[right] > tolerance:
-            raise ValueError(f"工作台 {axis} 范围无法覆盖载体 PA")
+            raise ValueError(f"Workbench {axis} does not cover carrier PA")
         bounds[left] = min(bounds[left], lo)
         bounds[right] = max(bounds[right], hi)
 
@@ -247,12 +247,12 @@ def _fit_pa(bounds, domain):
 def _probes(points):
     xyz = array64(points)
     if xyz.shape != (0,) and (xyz.ndim != 2 or xyz.shape[1] != 3):
-        raise ValueError("采样点须为三轴坐标")
+        raise ValueError("Expected XYZ sampling coordinates")
     return xyz
 
 
 def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7, parent=None):
-    """准备一次独立原生 Refine。生成编号阵列、可调 PA0 和原生单位响应。"""
+    """Prepare independent Refine with numbered array, PA0 and native responses."""
     work = _absolute(work)
     grid = gem_text if type(gem_text) is GridProjection else None
     gem_text, keys, electrode_voltages, convergence = _basis_inputs(gem_text, electrode_voltages, convergence)
@@ -265,7 +265,7 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
         metadata.update(problem=grid.problem, origin_m=grid.origin_m, pitch_m=grid.pitch_m,
                         shape=grid.nodes.shape, surface=grid.surface)
         if grid.local != (parent is not None):
-            raise ValueError("局部求解须绑定对应的父响应")
+            raise ValueError("Local solve requires corresponding parent response")
         if parent:
             cfg["parent"] = parent
             metadata.update(parent=parent["path"], transfer=TRANSFER)
@@ -281,7 +281,7 @@ def _electrodes(carrier, family, meta=None):
     groups = {channel_key(tuple(key)): i for i, key in enumerate(meta["groups"], 1)}
     if (not groups or len(groups) != len(meta["groups"])
             or set(family) != {carrier.with_suffix(f".pa{i}") for i in range(len(groups)+1)}):
-        raise ValueError("原生调压响应与电极编号不一一对应")
+        raise ValueError("Native responses do not match electrode IDs")
     return meta, groups
 
 
@@ -291,18 +291,18 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
                    voltages_v=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
                    max_step_s, probes_m=(), regional=False, regions=(), quality=8,
                    workbench_m=None, max_steps_per_particle=None, hs1: HS1 | None = None):
-    """准备一次原生 Fly，保留原始逐步回调和请求/完成标记。"""
+    """Prepare one Fly with raw callbacks and request/completion markers."""
     work = _absolute(work)
     seed = _absolute(seed_iob)
     carrier = _absolute(carrier_pa)
     _validate_modes(voltages_v, None, regional, program is not None)
     if not seed.is_file() or not carrier.is_file():
-        raise ValueError("需要可读的一实例 IOB 和载体 PA")
+        raise ValueError("Expected readable single-instance IOB and carrier PA")
     duration_s, max_step_s = flight_interval(duration_s, max_step_s)
     origin_m, scale = _placement(origin_m, scale)
     quality = integer(quality)
     if bool(regions) != regional:
-        raise ValueError("分区回调须独立提供")
+        raise ValueError("Provide regional callbacks separately")
     probes = [[*point, 1] for point in 1000. * _probes(probes_m)]
 
     _check_release(source)
@@ -318,7 +318,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     lines.append("}")
     adjustable = carrier.suffix == ".pa0"
     if (voltages_v is not None or program is not None) and not adjustable:
-        raise ValueError("稳态调压须映射到原生 PA0 电极")
+        raise ValueError("Map static adjustment to PA0 electrodes")
     evidence = dict(guard=True, native_births=True, origin_m=list(map(float, origin_m)),
                     scale=float(scale), duration_s=float(duration_s))
     working_pa = work / ("carrier"+carrier.suffix)
@@ -327,12 +327,12 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     if adjustable:
         meta, groups = _mapping or _electrodes(carrier, family)
         if "parent" in meta and not windows:
-            raise ValueError("局部 PA 必须在已核对的共同覆盖内使用")
+            raise ValueError("Local PA requires verified joint coverage")
         if voltages_v is not None:
             domain["voltages"] = numbered_voltages(groups, voltages_v)
         if program is not None:
             if set(program.fast_adjust_v) != set(groups.values()):
-                raise ValueError("驱动表与 PA 编号不符")
+                raise ValueError("Drive table differs from PA IDs")
             domain["voltages"] = dict(program.fast_adjust_v)
             if program.program:
                 evidence.update(drive_groups=meta["groups"], inputs=sorted(program.inputs.items()),
@@ -348,7 +348,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         if dependencies is not None:
             expected = dependencies.get(str(part.resolve()))
             if not expected:
-                raise ValueError(f"缺少本次请求绑定的载体文件 {part.name}")
+                raise ValueError(f"Missing bound carrier file {part.name}")
         inputs.stage_copy(part, working_pa.with_suffix(part.suffix), expected=expected)
     cfg = dict(domains=[domain],
                particle_count=len(source.particle_id),
@@ -414,12 +414,12 @@ def export_workbench(work, target):
     """Make an independent, moveable desktop copy from a verified published flight."""
     work, target = _absolute(work), _absolute(target)
     if work in target.parents or (work/"fly_completed").read_bytes() != b"completed\n":
-        raise ValueError("须在已完成原件以外独立交付")
+        raise ValueError("Deliver separately from completed original")
     binding, header, cfg = (work/"config.lua").read_text(encoding="ascii").split("\n", 2)
     meta = json.loads(header.removeprefix("-- msdesign terminal "))
     arrays = meta["arrays"]
     if not arrays or sorted(arrays) != sorted(p.name for pat in ("carrier.pa*", "window*.pa*", "collision*.pa") for p in work.glob(pat)):
-        raise ValueError("工作台依赖的 PA 文件组不完整或有歧义")
+        raise ValueError("Incomplete or ambiguous workbench PA family")
     names = ["run.fly2", "run.lua", "fly_completed", *arrays]
     if "hs1" in meta:
         names.append("collision_hs1.lua")
@@ -431,7 +431,7 @@ def export_workbench(work, target):
         regions = layout+"\n"
         for name, (path, stamp) in meta["regional_inputs"].items():
             if file_stamp(Path(path)) != stamp or Path(name).name != name:
-                raise ValueError("分区原件已变更或名称无效")
+                raise ValueError("Regional original changed or invalid name")
             sources[name] = Path(path)
     for path in (*sources.values(), work/"run.iob"):
         file_stamp(path)
@@ -452,7 +452,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
     bound.watch(files(__package__).joinpath("prepare.lua"))
     parent = None
     if (type(gem) is GridProjection and gem.local) != (parent_pa is not None):
-        raise ValueError("局部求解须绑定对应的父响应")
+        raise ValueError("Local solve requires corresponding parent response")
     if parent_pa is not None:
         path = _absolute(parent_pa)
         family = _family(path)
@@ -460,7 +460,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
         meta, groups = _electrodes(path, family)
         if (meta.get("problem") != gem.problem or groups != gem.groups
                 or np.any(np.asarray(gem.pitch_m) > meta["pitch_m"])):
-            raise ValueError("父响应与局部几何、激励或尺度不匹配")
+            raise ValueError("Parent response differs in geometry, excitation or scale")
         surface, maximum, _ = grid_header(path, meta, bound.watch)
         if surface:
             dependencies.append(bound.identify(surface))
@@ -468,13 +468,13 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
         end = offset + np.multiply(np.subtract(gem.nodes.shape, 1), gem.pitch_m)
         span = np.multiply(np.subtract(meta["shape"], 1), meta["pitch_m"])
         if np.any(offset < 0) or np.any(end > span+8*np.spacing(span)):
-            raise ValueError("局部求解超出父响应")
+            raise ValueError("Local solve exceeds parent response")
         if "parent" in meta and (np.any(offset <= 0) or np.any(end >= span-8*np.spacing(span))):
-            raise ValueError("嵌套求解盒须严格位于上一层转移边界内部")
+            raise ValueError("Nested domain must lie strictly inside parent transfer boundary")
         # Native electrode marking adds twice the header scale to a double.
         parent = dict(path=path.as_posix(), offset_mm=offset*1e3, roundoff_v=16*np.spacing(2*maximum))
     if executable_identity is not None and bound.identify(executable) != executable_identity:
-        raise ValueError("求场程序已变更")
+        raise ValueError("Field program changed")
     if isinstance(gem, StlProjection):
         gem.require_field_support(watch=bound.watch)
         gem = gem.gem, gem.groups
@@ -521,21 +521,21 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         _fixed.check()
     bound = BoundFiles(_fixed.identify if _fixed is not None else inputs.identify)
     if {"windows", "_masks", "_entries"} & options.keys():
-        raise ValueError("须从共同覆盖生成 PA 窗口")
+        raise ValueError("Derive PA windows from joint coverage")
     if any(v is not None for v in (coverage, arrays, accuracy)):
         if (any(v is None for v in (coverage, arrays, accuracy, drives))
                 or {"origin_m", "carrier_pa", "scale"} & options.keys() or regions):
-            raise ValueError("须绑定共同覆盖、精度、各 PA 与统一驱动，位姿从实际网格取得")
+            raise ValueError("Bind joint coverage, accuracy, PA files and common drives using actual grid poses")
         rows = native_windows(coverage, arrays, accuracy, watch=bound.watch)
         options.update(windows=rows, carrier_pa=rows[0]["path"], origin_m=coverage.windows[0].computed.low_m)
         if "workbench_m" not in options:
             options["workbench_m"] = coverage.domain.low_m, coverage.domain.high_m
         elif not np.array_equal(options["workbench_m"], (coverage.domain.low_m, coverage.domain.high_m)):
-            raise ValueError("多 PA 工作台须对应完整取场域")
+            raise ValueError("Multi-PA workbench requires complete field coverage")
     if boolean(drive_record) and drives is None:
-        raise ValueError("电压读回需要具名动态驱动")
+        raise ValueError("Voltage readback requires named dynamic drives")
     if {"program", "_mapping", "_module"} & options.keys():
-        raise ValueError("须由具名科学驱动生成工作台程序")
+        raise ValueError("Build workbench program from named scientific drives")
     executable = _absolute(executable)
     regions, options = deepcopy((regions, options))
     if magnetic_field is not None:
@@ -543,7 +543,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     for path in ("seed_iob", "carrier_pa"):
         options[path] = _absolute(options[path])
     if bool(regions) != options.get("regional", False):
-        raise ValueError("分区回调须独立提供")
+        raise ValueError("Provide regional callbacks separately")
     options["duration_s"], options["max_step_s"] = flight_interval(options["duration_s"], options["max_step_s"])
     _placement(options.get("origin_m", (0., 0., 0.)), options.get("scale", 1.))
     integer(options.get("quality", 8))
@@ -571,7 +571,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     if (dependencies is not None and current != dependencies
             or executable_identity is not None and executable_identity != binary
             or program_ids is not None and program_ids != scripts):
-        raise ValueError("指定的求场文件、工作台或程序已变更")
+        raise ValueError("Field file, workbench or program changed")
     windows = options.get("windows", ())
     mapping = None
     if carrier.suffix == ".pa0":
@@ -579,7 +579,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     collision_pas = tuple(collision_pas)
     if collision_pas:
         if not mapping or regional or options.get("scale", 1.) != 1.:
-            raise ValueError("独立碰撞须提供原尺寸物理 PA0 和共同几何")
+            raise ValueError("Separate contact requires original-scale physical PA0 and joint geometry")
         if windows:
             base = next(row["meta"] for row in windows if "parent" not in row["meta"])
             origin = coverage.domain.low_m
@@ -590,36 +590,36 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         options["_masks"] = masks
         extra.update({f"collision{i}.pa": Path(m["labels"]) for i, m in enumerate(masks, 1)})
     if mapping and "parent" in mapping[0] and not windows:
-        raise ValueError("局部 PA 必须在已核对的共同覆盖内使用")
+        raise ValueError("Local PA requires verified joint coverage")
     for row in windows[1:]:
         if _electrodes(row["path"], row["files"], row["meta"])[1] != mapping[1]:
-            raise ValueError("响应文件组不一致")
+            raise ValueError("Inconsistent response family")
     if options.get("voltages_v") is not None:
         if not mapping:
-            raise ValueError("稳态调压须映射到原生 PA0 电极")
+            raise ValueError("Map static adjustment to PA0 electrodes")
         numbered_voltages(mapping[1], options["voltages_v"])
     if drives is not None:
         if not mapping:
-            raise ValueError("具名驱动须用可调 PA0")
+            raise ValueError("Named drives require adjustable PA0")
         _, groups = mapping
         first = float(min(source.time_s))
         window = first, float(max(source.time_s))+options["duration_s"]
         plan = voltage_settings(drives, groups, display_s=first, window_s=window, record=drive_record,
                                 separate=bool(collision_pas))
         if plan.program and len(options.get("probes_m", ())):
-            raise ValueError("静态场探针不能替代动态场读回")
+            raise ValueError("Static probes cannot verify dynamic fields")
         if drive_record and not plan.program:
-            raise ValueError("纯直流电压使用静态场探针")
+            raise ValueError("Use static probes for DC")
         options.update(program=plan, drive_record=drive_record)
     if ballistic_geometry is not None:
         if (drives is None or plan.program or any(plan.fast_adjust_v.values()) or magnetic_field is not None
                 or hs1 is not None or regional or windows or options.get("scale", 1.) != 1.
                 or options.get("workbench_m") is None):
-            raise ValueError("直线接触控制只接受显式全零静电、无磁场无碰撞气体、原尺寸整域物理 PA")
+            raise ValueError("Ballistic control requires zero DC, no magnetic field or gas and unscaled full-domain PA")
         domain = Extent(*options["workbench_m"])
         if (grid_problem(ballistic_geometry, domain, ideal_grids=()) != mapping[0].get("problem")
                 or not np.array_equal(options.get("origin_m", (0.,)*3), domain.low_m)):
-            raise ValueError("直线接触控制的连续几何或坐标与求场问题不符")
+            raise ValueError("Ballistic geometry or coordinates differ from field problem")
         options["_entries"] = ballistic_entries(source, ballistic_geometry, options["duration_s"])
     if mapping and not windows and not collision_pas and (
             ballistic_geometry is not None or mapping[0].get("surface") == "fractional"):
@@ -630,7 +630,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     def check_inputs():
         bound.check()
         if _family(carrier) != family or any(_family(r["path"]) != r["files"] for r in windows[1:]):
-            raise ValueError("原生调压响应文件组已变更")
+            raise ValueError("Native response files changed")
 
     sidecar = carrier.with_suffix(".pa-surf")
     parts = family + ((sidecar,) if sidecar.exists() else ())

@@ -31,7 +31,7 @@ class ElectronGun:
 
     def __post_init__(self):
         if sum(v is None for v in (self.cathode_v, self.wehnelt_v, self.anode_v)) not in (0, 3):
-            raise ValueError("须同时指定灯丝、Wehnelt 和阳极的电势")
+            raise ValueError("Specify filament, Wehnelt and anode potentials together")
         for name in ("temperature_k", "cathode_v", "wehnelt_v", "anode_v"):
             if getattr(self, name) is not None:
                 object.__setattr__(self, name, real64(getattr(self, name)))
@@ -43,13 +43,13 @@ class ElectronGun:
                  "helix_axis": "+x", "handedness": "right", "beam_axis": "+z"}
         if stage in ("electrostatics", "emission"):
             if self.cathode_v is None:
-                raise ValueError("缺少电极电势")
+                raise ValueError("Missing electrode potentials")
             model["potentials_v"] = {"filament": self.cathode_v, "wehnelt": self.wehnelt_v,
                                      "anode": self.anode_v}
             model["vacuum_permittivity_relative"] = 1.0
         if stage == "emission":
             if self.temperature_k is None:
-                raise ValueError("缺少发射温度")
+                raise ValueError("Missing emission temperature")
             model["emission"] = {"body": "filament", "region": "lateral", "direction": "outward",
                                  "temperature_k": self.temperature_k, "species": asdict(electron()),
                                  "legacy_mass_kg": LEGACY_ELECTRON_MASS_KG,
@@ -71,13 +71,13 @@ class ElectronGun:
     def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None, offset_m=0.):
         """Sample the physical surface first. An explicit offset changes only the launch point."""
         if self.temperature_k is None:
-            raise ValueError("缺少发射温度")
+            raise ValueError("Missing emission temperature")
         particle_ids, time_s = ids(particle_ids), real64(time_s)
         count = len(particle_ids)
         g = self.geometry
         offset = real64(offset_m)
         if not 0 <= offset < g.launch_clearance_m:
-            raise ValueError("发射偏移须非负，并为相邻线匝和杯极保留间隙")
+            raise ValueError("Emission offset must be nonnegative and clear adjacent turns and cup")
         path, pose = g.filament_path(), g.filament_placement
         correction = g.wire_radius_m * path.curvature_m_inv
         theta, azimuth, energy, first, second = np.empty((5, count))

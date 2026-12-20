@@ -20,11 +20,11 @@ def vectors(column):
     import pyarrow as pa
 
     if column.type != pa.list_(pa.float64(), 3) or column.null_count:
-        raise ValueError("观测矢量须为完整的 float64 三元组")
+        raise ValueError("Expected complete float64 observation triples")
     data = column.chunk(0) if column.num_chunks == 1 else column.combine_chunks()
     values = data.flatten()
     if values.null_count:
-        raise ValueError("观测分量不能为 null")
+        raise ValueError("Null observation component")
     return values.to_numpy().reshape(-1, 3)
 
 
@@ -50,13 +50,13 @@ def read_archived_columns(path, columns):
     columns = list(columns)
     with pq.ParquetFile(path) as file:
         if not columns or not set(columns) <= set(file.schema_arrow.names):
-            raise ValueError("历史表缺少指定列")
+            raise ValueError("Missing historical columns")
         return file.read(columns=columns).to_pydict()
 
 
 def motion_binding(source, ends, frame, basis):
     if not all(isinstance(s, str) and s.strip() for s in (frame, basis)):
-        raise ValueError("须指定坐标系和来源")
+        raise ValueError("Specify frame and source")
     signature = None
     if ends is not None:
         h = sha256()
@@ -88,18 +88,18 @@ def read_particle_table(path, kind, *, version=1, columns=None, expected=None, s
 
     with pq.ParquetFile(path, pre_buffer=True) as file:
         if columns is not None and not set(columns) <= set(file.schema_arrow.names):
-            raise ValueError("粒子表缺少所需观测列")
+            raise ValueError("Missing particle observation columns")
         m = json.loads((file.schema_arrow.metadata or {}).get(b"msdesign", "{}"))
         if m.get("kind") != kind or m.get("version") != version or m.get("clock") != "experiment":
-            raise ValueError("粒子数据的角色、版本或时钟不符")
+            raise ValueError("Particle role, version or clock mismatch")
         if expected and any(k not in m or m[k] != v for k, v in expected.items()):
-            raise ValueError("坐标系、来源、母群、终态或单位不符")
+            raise ValueError("Frame, source, population, termination or unit mismatch")
         if select is None:
             return file.read(columns=columns), m
         # Both motion tables have a sorted, scalar first column. Statistics only prune groups.
         key, values = select
         if file.schema.column(0).path != key:
-            raise ValueError("粒子表首列索引不符")
+            raise ValueError("Particle table first index mismatch")
         groups = []
         for i in range(file.num_row_groups):
             stats = file.metadata.row_group(i).column(0).statistics

@@ -50,21 +50,21 @@ def test_ip_thermal_rate_conditional_partner_and_energy_frame():
     targets = np.array([collision_partner(HS, gas, ZERO, rng) for _ in range(2500)])
     assert np.mean(np.sum(targets**2, axis=1))/s**2 == pytest.approx(4., rel=.05)
     table = CrossSection((0., 2*e), (0., 4e-19), "target", "elastic", "linear-test-v1")
-    with pytest.raises(ValueError, match="分项"):
+    with pytest.raises(ValueError, match="(?i)cross section source"):
         replace(table, process="total")
     c = replace(HS, area_m2=table)
     speed = sqrt(2*e/IP.mass_kg)
     assert c.area(speed)/1e-19 == pytest.approx(2)
     assert replace(c, area_m2=replace(table, frame="cm")).area(speed)/1e-19 == pytest.approx(2*28/552)
-    with pytest.raises(ValueError, match="外推"):
+    with pytest.raises(ValueError, match="(?i)extrapolation"):
         collision_rate(c, gas, ZERO)
     formula = replace(HS, area_m2=lambda energy: HS.area_m2)
     for v in (ZERO, (0., 0., 2000.)):
         assert collision_rate(formula, gas, v) == pytest.approx(collision_rate(HS, gas, v), rel=1e-9)
         assert np.isfinite(collision_partner(formula, gas, v, rng)).all()
-    with pytest.raises(ValueError, match="重复"):
+    with pytest.raises(ValueError, match="(?i)duplicate"):
         replace(BATH, channels=(HS, replace(HS, model="double-count")))
-    with pytest.raises(ValueError, match="组分"):
+    with pytest.raises(ValueError, match="(?i)components"):
         trace_field(ROOT, collisions=replace(BATH, gas=GasField.uniform((gas, he))),
                     duration_s=1e-6, max_step_s=1e-6)
 
@@ -96,9 +96,9 @@ def test_pressure_interface_and_funnel_flow_match_the_installed_axis():
         field = g.field()
         for x in (-.01, 0., .0054, .0055, .006):
             assert field.sample(x*np.eye(3)[j], 0.).gases == (g.at(x),)
-    with pytest.raises(ValueError, match="递增"):
+    with pytest.raises(ValueError, match="(?i)increasing"):
         replace(jet, knots_m=(0., 0.))
-    with pytest.raises(ValueError, match="等温"):
+    with pytest.raises(ValueError, match="(?i)isothermal"):
         replace(split, states=(HP, replace(low, temperature_k=320)))
 
 
@@ -158,7 +158,7 @@ def test_accumulated_opportunity_in_installed_ip_then_residual_bath_and_wall():
     r = trace_field(src, boundaries=(wall,), **options)
     assert r.collisions.events[0].time_s == pytest.approx(13e-6, abs=1e-16)
     near = Wall(ObservationPlane.axial("grid", .0130001), "electrode", "absorb")
-    with pytest.raises(ArithmeticError, match="先后"):
+    with pytest.raises(ArithmeticError, match="(?i)order"):
         trace_field(src, boundaries=(near,), event_resolution_s=1e-9, **options)
     assert r.observation.ends[0].boundary.target == ("default", "collector")
     earlier = Wall(ObservationPlane.axial("grid", .012), "electrode", "absorb")
@@ -178,9 +178,9 @@ def test_rf_quench_time_dependent_gas_and_deterministic_restart():
     full = trace_field(source, field, stop_s=10e-6, **opts)
     early = trace_field(source, field, stop_s=4e-6, **opts)
     resumed = trace_field(source, field, resume=early, stop_s=10e-6, **opts)
-    with pytest.raises(ValueError, match="续算"):
+    with pytest.raises(ValueError, match="(?i)continuation"):
         trace_field(source, resume=early, stop_s=10e-6, **opts)
-    with pytest.raises(ValueError, match="未完成"):
+    with pytest.raises(ValueError, match="(?i)pending"):
         trace_field(source, field, stop_s=10e-6,
                     resume=replace(early, collisions=replace(early.collisions, pending={})), **opts)
     for j in (1, 0):
@@ -226,16 +226,16 @@ def test_control_replay_checks_collisions_before_quench_only():
     first = simulate(start, controls=())
     second = replay(simulate, first, quench, basis=basis, check=check)
     assert first.observation.ends != second.observation.ends
-    with pytest.raises(ValueError, match="缺少"):
+    with pytest.raises(ValueError, match="(?i)missing"):
         replace(first, collisions=None)
     event, *rest = first.collisions.events
     assert event.time_s < when
-    with pytest.raises(ValueError, match="碰撞计数"):
+    with pytest.raises(ValueError, match="(?i)collision count"):
         replace(first, collisions=replace(first.collisions, counts={(2, event.model, event.zone): len(rest)+1}))
-    with pytest.raises(ValueError, match="序号"):
+    with pytest.raises(ValueError, match="(?i)index"):
         replace(first, collisions=replace(first.collisions, events=(replace(event, number=2), *rest)))
     wrong = replace(first.collisions, events=(replace(event, target_m_s=ZERO), *rest))
-    with pytest.raises(ValueError, match="碰撞历程"):
+    with pytest.raises(ValueError, match="(?i)collision history"):
         replay(lambda *a, **k: second, replace(first, collisions=wrong), quench, basis=basis, check=check)
 
 
@@ -285,7 +285,7 @@ def test_exchange_retires_parent_and_ei_cascade_keeps_direct_links():
     target = {g.cohort: g.particle_id for g in groups if g.species == positive}
     totals = product_totals(src, groups, reversed(births), selected=target)
     assert totals.population.count == 2 and totals.events.count == 6 and totals.event_yield == 3
-    with pytest.raises(ValueError, match="缺失|未知"):
+    with pytest.raises(ValueError, match="(?i)Missing|Unknown"):
         product_totals(src, groups, births[:-1], selected=target)
 
 

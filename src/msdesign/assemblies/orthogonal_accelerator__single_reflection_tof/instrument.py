@@ -43,7 +43,7 @@ class Instrument:
         if (not isinstance(self.accelerator, ThreeZone) or not isinstance(self.downstream, Reflectron)
                 or not isinstance(self.name, str) or not self.name.strip()
                 or not all(isinstance(p, Placement) for p in (self.oa_placement, self.tof_placement))):
-            raise ValueError("装配须有名称、三区加速器、单反射分析器及各自位姿")
+            raise ValueError("Specify name, three-zone accelerator, reflectron and poses")
         drives = dict(self.drives)
         self.accelerator.require_drives(drives)
         object.__setattr__(self, "drives", MappingProxyType(drives))
@@ -114,14 +114,14 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
                   plane=("tof", "detector"), direction=-1, crossing=1, base_trace=None):
     """Differentiate arrival at fixed birth time in s/m (z) or s²/m (vz)."""
     if (delta_z_m is None) == (delta_vz_m_s is None):
-        raise ValueError("只选择一种初始位置或速度扰动")
+        raise ValueError("Choose position or velocity perturbation exclusively")
     if delta_z_m is not None:
         column_name, delta, variable, unit = "position_m", delta_z_m, "birth_z_m", "s/m"
     else:
         column_name, delta, variable, unit = "velocity_m_s", delta_vz_m_s, "birth_vz_m_s", "s²/m"
     delta = real64(delta)
     if delta/2 <= 0 or crossing is None:
-        raise ValueError("须指定有限正扰动和唯一过面序号")
+        raise ValueError("Specify positive finite perturbation and unique crossing")
     axial_field, options = instrument._axial_inputs()
     by_scale = []
     original_ids = set(source.particle_id.tolist())
@@ -132,7 +132,7 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
     for sign in (-1, 1):
         half = values + sign*(delta/2)
         if np.any((half == values) | (half == values + sign*delta)):
-            raise ValueError("出生量无法分辨两档扰动")
+            raise ValueError("Birth precision cannot resolve both perturbations")
     for step in (0., -delta, delta, -delta/2, delta/2):
         births = reference.shifted(**{column_name: (0., 0., step)}) if step else source
         if step == 0. and base_trace is not None:
@@ -141,14 +141,14 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
             trace = tracer(births, axial_field, stop_s=stop_s, **options)
         trace.require_conditions(axial_field, stop_s=stop_s, **options)
         if method is not None and trace.observation.method != method:
-            raise ValueError("基准与扰动须采用同一追踪方法")
+            raise ValueError("Reference and perturbation require same tracer")
         method = trace.observation.method
         trace.observation.require_recorded_window()
         arrivals = trace.observation.select(plane=plane, direction=direction, crossing=crossing)
         arrivals.source.require_same_births(births)
         accepted = dict(zip(arrivals.particle_id.tolist(), arrivals.time_s.tolist(), strict=True))
         if len(accepted) != len(arrivals.particle_id):
-            raise ValueError("同一粒子的指定穿面事件重复，不能计算到达时间斜率")
+            raise ValueError("Repeated particle crossing prevents arrival slope calculation")
         branches = {pid: ([], []) for pid in accepted}
         for segment in trace.segments:
             pid = segment.particle_id

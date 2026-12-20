@@ -110,7 +110,7 @@ def test_signed_uniform(species, mass, sign):
     assert frames.position_m[2, 0, 2] == pytest.approx(sign*.0001/4, rel=1e-8)
     assert frames.velocity_m_s[2, 0, 2] == pytest.approx(sign*100*E*expected_tof/(2*mass), rel=1e-8)
     assert frames.unresolved[:, 0].tolist() == [False]*4 + [True]
-    with pytest.raises(ValueError, match="解析段"):
+    with pytest.raises(ValueError, match="(?i)analytical segment"):
         Snapshots.from_motion(ideal, times, max_gap_s=1.)
 
 
@@ -140,11 +140,11 @@ def test_final_transmission_keeps_terminal_order():
     assert transmission(release, selected) == .25
     task = arrival_outcomes(selected)
     assert task.pending_ids.tolist() == [83] and task.totals().bounds == (.25, 1.)
-    with pytest.raises(ValueError, match="结局未知"):
+    with pytest.raises(ValueError, match="(?i)unknown"):
         final_transmission(release, selected)
     swapped = replace(release, particle_id=[83, 17], weight=[3, 1],
                       velocity_m_s=release.velocity_m_s[::-1])
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         final_transmission(swapped, selected)
 
 
@@ -178,9 +178,9 @@ def test_batch_rows_preserve_exact_ids_and_original_denominator():
     for wrong in ([low, low], [1], [True]):
         with pytest.raises(ValueError):
             release.batch(wrong)
-    with pytest.raises(ValueError, match="缺少 ID"):
+    with pytest.raises(ValueError, match="(?i)missing ID"):
         release.rows_for(part.particle_id, coverage="complete")
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         release.require_same_births(part)
     assert release.birth_digest == replace(release).birth_digest
     assert release.birth_digest != replace(release, cohort="second").birth_digest
@@ -225,7 +225,7 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path
     v = np.array([[0.,0.,2.]]*2 + [[0.,0.,-2.]]*2)
     track = SampledTrack([0.,1.,1.,2.], p, v, TrackEnd(17, StopReason.DURATION, complete=True, stop_s=2.))
     p.fill(99.)
-    with pytest.raises(ValueError, match="作用前"):
+    with pytest.raises(ValueError, match="(?i)before"):
         track.state_at(1.)
     assert track.state_at(1., side="before").velocity_m_s[2] == 2.
     assert track.state_at(1., side="after").velocity_m_s[2] == -2.
@@ -256,11 +256,11 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path
         track.origin.require_same(loaded.origin)
         assert loaded.velocity_side == side and loaded.at_times([1.]).velocity_m_s[0, 0, 2] == expected
         assert read_snapshots(path, group, quantities="position", ends=grid.ends, **binding).velocity_m_s is None
-        with pytest.raises(ValueError, match="对应"):
+        with pytest.raises(ValueError, match="(?i)align with positions"):
             replace(grid, velocity_m_s=np.zeros_like(grid.position_m))
     incomplete = replace(track, end=replace(track.end, complete=False))
     assert incomplete.state_at(.5, max_gap_s=2.) is None
-    with pytest.raises(ValueError, match="缺测"):
+    with pytest.raises(ValueError, match="(?i)incomplete tracks"):
         list(sampled_crossings(incomplete, ObservationPlane.axial("probe", 1.)))
     assert not list(sampled_crossings(track, ObservationPlane.axial("turn", 2.)))
     assert [row[-1] for row in sampled_crossings(track, ObservationPlane.axial("monitor", 1.))] == [1,-1]
@@ -287,15 +287,15 @@ def test_transmission_counting():
     assert task.totals().bounds == (.25, .75)
     assert totals == ((3, 4.), (1, 1.), (2, 2.))
     assert totals.event_yield == .5 and totals.parent_fraction == transmission(release, forward) == .25
-    with pytest.raises(ValueError, match="唯一"):
+    with pytest.raises(ValueError, match="(?i)unique"):
         arrival_totals(release, obs)
-    with pytest.raises(ValueError, match="重复穿面"):
+    with pytest.raises(ValueError, match="(?i)Repeated crossings"):
         paired_arrivals(forward, forward)
     order, keys = event_sequence(obs)
     assert order == [1, 2, 0] and keys[1] == (17, ("fixture", "exit"), 1, 2)
     zero = replace(release, weight=[0, 0, 0])
     assert arrival_totals(zero, replace(forward, source=zero)).parent_fraction is None
-    with pytest.raises(ValueError, match="总权重"):
+    with pytest.raises(ValueError, match="(?i)zero-weight"):
         transmission(zero, replace(forward, source=zero))
     for rows in ([-1], [3], [True]):
         with pytest.raises(ValueError):
@@ -305,22 +305,22 @@ def test_transmission_counting():
                 dict(ends=(replace(obs.ends[0], stop_s=6e-6), *obs.ends[1:]))):
         with pytest.raises(ValueError):
             replace(obs, **bad)
-    with pytest.raises(ValueError, match="恰有一个"):
+    with pytest.raises(ValueError, match="(?i)one event"):
         obs.event_rows_in_birth_order()  # Three events for three particles, but one is absent.
     reordered = replace(obs, particle_id=release.particle_id[[2, 0, 1]], crossing=[1, 1, 1])
     assert reordered.event_rows_in_birth_order().tolist() == [1, 2, 0]
     assert obs.tof_s() == pytest.approx([3e-6, 5e-6, 6e-6])
     assert obs.select(plane=("fixture", "exit"), direction=1, crossing=2).particle_id.tolist() == [17]
     assert transmission(release, obs.select(plane="exit", direction=1, crossing=3)) == 0
-    with pytest.raises(ValueError, match="覆盖不足"):
+    with pytest.raises(ValueError, match="(?i)Insufficient observation coverage"):
         transmission(release, replace(obs, ends=(replace(obs.ends[0], complete=False), *obs.ends[1:])))
     with pytest.raises(ValueError, match="ID"):
         transmission(release, replace(obs, particle_id=[99, 17, 17]))
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         replace(obs, source=None)
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         transmission(replace(release, cohort="another"), obs)
-    with pytest.raises(ValueError, match="出生"):
+    with pytest.raises(ValueError, match="(?i)birth"):
         replace(obs, time_s=[0, 6e-6, 7e-6])
 
 
@@ -344,7 +344,7 @@ def test_paired_arrivals_preserve_missing_arms_and_birth_order():
     assert pairs.members.neither_ids.tolist() == [0] and pairs.members.common_ids.tolist() == [high+1, high]
     assert pairs.members.left_rows.tolist() == [2, 1] and pairs.members.right_rows.tolist() == [0, 2]
     assert pairs.members.weights.tolist() == [3., 1.] and pairs.delta_time_s == pytest.approx([3e-6, -1e-6])
-    with pytest.raises(ValueError, match="恰有一个"):
+    with pytest.raises(ValueError, match="(?i)one event"):
         pairs.require_all()
     empty = arrival(source, {})
     assert not paired_arrivals(left, empty).members.common_ids.size
@@ -356,7 +356,7 @@ def test_paired_arrivals_preserve_missing_arms_and_birth_order():
             paired_arrivals(left, changed)
     for change in (dict(cohort="other"), dict(weight=source.weight[::-1]),
                    dict(time_s=source.time_s+1e-9), dict(position_m=source.position_m+.001)):
-        with pytest.raises(ValueError, match="母群"):
+        with pytest.raises(ValueError, match="(?i)population"):
             paired_arrivals(left, arrival(replace(source, **change), {}))
 
 
@@ -426,7 +426,7 @@ def test_parquet_offline(tmp_path, monkeypatch):
     loaded_release, loaded_obs = read_observations(data)
     loaded_release.require_same_births(release)
     assert loaded_release.cohort == "first" and loaded_obs.source is loaded_release
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         read_observations(data, source=replace(release, cohort="second"))
     assert loaded_release.particle_id.tolist() == [high + 1, 23, high]
     assert loaded_obs.particle_id.tolist() == [23, high + 1, high + 1]
@@ -434,17 +434,17 @@ def test_parquet_offline(tmp_path, monkeypatch):
     assert loaded_obs.planes == obs.planes
     selected = loaded_obs.select(plane="exit", direction=1)
     assert transmission(loaded_release, selected) == 0.25
-    with pytest.raises(ValueError, match="结局未知.*ID 23.*domain_exit"):
+    with pytest.raises(ValueError, match="(?i)unknown.*ID 23.*domain_exit"):
         final_transmission(release, selected)
     loss = replace(ends[1], reason=StopReason.CONTACT, loss=Loss.ABSORBED)
     resolved = replace(selected, ends=(ends[0], loss, ends[2]))
     assert final_transmission(release, resolved) == 0.25
     other = replace(release, weight=[2, 1, 1])
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         write_observations(tmp_path / "unbound", release, replace(obs, source=None))
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         write_observations(tmp_path / "mismatch", other, loaded_obs)
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         read_observations(data, source=other)
     code = """
 import sys
@@ -496,7 +496,7 @@ print(transmission(source, obs.select(plane="exit", direction=1)))
     with monkeypatch.context() as old:
         old.setattr("msdesign.store.codecs.observations._FORMAT_VERSION", 2)
         write_observations(tmp_path / "legacy", release, zero)
-    with pytest.raises(ValueError, match="版本"):
+    with pytest.raises(ValueError, match="(?i)version"):
         read_observations(tmp_path / "legacy")
 
 
@@ -560,7 +560,7 @@ def test_probes_weight_and_joint_rows(tmp_path):
                               offsets_m=[[0,0,0], [.001,0,0], [-.001,0,0]],
                               energy_changes_j=[0, .1*energy, -.1*energy])
     np.testing.assert_allclose(probes.velocity_m_s[:,2], 100*np.sqrt([1,1.1,.9]))
-    with pytest.raises(ValueError, match="诊断"):
+    with pytest.raises(ValueError, match="(?i)diagnostic"):
         event_totals(probes, parent_rows=[0, 1])
     a = particles.ParticleRelease(center.species, [2**53+1, 4], [1., 1.], [3, 5],
                                   [[0,0,7], [0,0,2]], [[0,0,-1], [0,0,3]], cohort="measured")
@@ -576,11 +576,11 @@ def test_probes_weight_and_joint_rows(tmp_path):
     assert result.original_ids.tolist() == [4, 4, 2**53+1]
     assert result.sample.weight.tolist() == [1, 1, 1]
     assert result.sample.velocity_m_s[:,2].tolist() == [3, 3, -1]
-    with pytest.raises(ValueError, match="联合状态"):
+    with pytest.raises(ValueError, match="(?i)joint state"):
         replace(result, sample=replace(result.sample, time_s=[5,3,5]))
     path = tmp_path/"copies.parquet"
     write_births(path, result, frame="oa-entrance", basis="measured, reweighted")
-    with pytest.raises(ValueError, match="原母群"):
+    with pytest.raises(ValueError, match="(?i)original resampling population"):
         read_births(path, original=a)
     restored, frame, basis = read_births(path, original=b)
     assert (frame, basis) == ("oa-entrance", "measured, reweighted")

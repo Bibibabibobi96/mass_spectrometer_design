@@ -1,4 +1,4 @@
-"""有限长四极圆杆 RF-only 三组实测和离线数值对照。"""
+"""Compare three finite rod RF-only runs with offline integration."""
 
 from copy import deepcopy
 from itertools import product
@@ -67,14 +67,14 @@ def _clock_error(samples, drive, max_step_s, ids):
         low, high = ranges.get(sample.particle_id, (np.inf, -np.inf))
         ranges[sample.particle_id] = min(low, x), max(high, x)
     if not ranges or ranges.keys() != set(ids):
-        raise ValueError("缺少逐粒子实测电极电压")
+        raise ValueError("Missing measured voltages per particle")
     if error > tolerance:
-        raise ValueError("实测 RF 与指定时钟或波形不符")
+        raise ValueError("Measured RF differs from specified clock or waveform")
     # A resolved peak must have a sample within half a maximum integration step.
     peak = drive.amplitude_v*np.cos(pi*drive.frequency_hz*max_step_s)
     if drive.amplitude_v and (max_step_s >= drive.period_s/2 or peak <= tolerance
                               or any(min(high, -low) < peak-tolerance for low, high in ranges.values())):
-        raise ValueError("RF 记录不足以核对正负峰值")
+        raise ValueError("Insufficient RF data for both peaks")
     return float(error)
 
 
@@ -91,10 +91,10 @@ def _check_case(work, source, selected, drive, *, reference, tracks, geometry=RO
                          (geometry.rod_z_max_m+geometry.rod_z_min_m)/2])
     actual = field.sample(off_axis + [center_m, center_m, 0.], peak_time).electric_v_m
     expected = ideal.electric_v_m(off_axis, peak_time)
-    # 独立理想场只判定极性和数量级；有限长度、圆杆和数值侧边界有实质差异。
+    # Use the ideal field for sign and scale only. Rods, ends and numerical boundaries differ.
     ratio = actual[:2]/expected[:2]
     if not np.all((ratio > .25) & (ratio < 1.75)):
-        raise ValueError(f"圆杆与理想场的极性或量级不符 {actual}, {expected}")
+        raise ValueError(f"Rod field polarity or magnitude mismatch {actual}, {expected}")
 
     exit_plane, _, _ = selected.event_scope()
     times = {track.particle_id: track.time_s for track in tracks.tracks}
@@ -123,7 +123,7 @@ def _check_case(work, source, selected, drive, *, reference, tracks, geometry=RO
         speed_errors.append(np.max(abs(track.velocity_m_s[before]-fine.velocity_m_s[before])))
         step_errors.append(np.max(abs(fine.position_m[before]-rough.position_m[before])))
     if max(position_errors) >= 10e-6 or max(speed_errors) >= 20. or max(step_errors) >= 0.1e-6:
-        raise ValueError(f"单位场追踪对照超差 {position_errors}, {speed_errors}, {step_errors}")
+        raise ValueError(f"Unit-field comparison failed {position_errors}, {speed_errors}, {step_errors}")
     steps = [float(np.diff(t.time_s).max()) for t in tracks.tracks]
     return dict(clock_error_v=clock, finite_to_ideal_field_ratio=ratio.tolist(),
                 time_error_s=float(max(abs(pairs.delta_time_s))), position_error_m=float(max(position_errors)),
@@ -144,11 +144,11 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
     for rf in drives:
         if (type(rf) is not RFDrive or rf.stop_s is not None or type(rf.frequency_hz) is not float
                 or type(rf.amplitude_v) is not float):
-            raise ValueError("此研究只比较恒幅定频连续射频")
+            raise ValueError("Expected continuous fixed-amplitude fixed-frequency RF")
     duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     center_m, pitch_m = real64(center_m), real64(pitch_m)
     if center_m <= geometry.inscribed_radius_m + 2 * geometry.rod_radius_m:
-        raise ValueError("四极圆杆须位于求场区域内")
+        raise ValueError("Quadrupole rods outside field domain")
     pose = Placement(translation_m=(center_m, center_m, 0.))
     layout = Layout("rf", (Instance("rf_quad", pose, electrodes=geometry.electrodes, planes=geometry.planes),))
     gem = native_gem(layout.electrode_geometry, surface="none", ideal_grids=(), pitch_m=pitch_m,

@@ -101,7 +101,7 @@ def test_ip_six_functional_conditions():
     assert check(None)["lp_occupation"] is None
     for axial in ([], [0.13], [0.21], [0.17, 0.22]):
         assert check(axial)["lp_occupation"] is False
-    with pytest.raises(ValueError, match="非负"):
+    with pytest.raises(ValueError, match="(?i)nonnegative"):
         check([0.17], hp=-ELEMENTARY_CHARGE_C)
 
 
@@ -112,14 +112,14 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
         grid = Snapshots(release(), [0., 1.], order, p)
         return occupancy_trigger(grid, window_s=(0, 1), capture_mask=mask(p))
 
-    with pytest.raises(ValueError, match="缺测"):
+    with pytest.raises(ValueError, match="(?i)missing"):
         trigger([11, 23])
     p[:, 0] = 0.
     result = trigger([11, 23])
     assert result[0] is None
     assert not result[1].peak_times_s((0, 1)).size
     p[1, 1] = [1, 0, 0]
-    with pytest.raises(ValueError, match="出生"):
+    with pytest.raises(ValueError, match="(?i)birth"):
         trigger([11, 23])
     p[:, 0] = np.nan
     p[0, 1] = 0.
@@ -138,7 +138,7 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
         selected, series = occupancy_trigger(grid, window_s=(1, 2), capture_mask=mask(grid.position_m))
         assert series.peak_times_s((1, 2)).tolist() == [1., 2.]
         assert series.peak_times_s((1.5, 2)).tolist() == [2.]
-        with pytest.raises(ValueError, match="窗口"):
+        with pytest.raises(ValueError, match="(?i)window"):
             series.peak_times_s((1.1, 1.9))
         assert set(series.ids_at(1.)) == {1, 2, 3} and set(series.ids_at(2.)) == {1, 4}
         return selected, series.weights
@@ -149,7 +149,7 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
     np.testing.assert_array_equal(weights, [1e16 + 2, 1e16 + 2])
     np.testing.assert_array_equal(weights, permuted)
     beam = replace(beam, role="reference")
-    with pytest.raises(ValueError, match="诊断"):
+    with pytest.raises(ValueError, match="(?i)diagnostic"):
         choose([0, 1, 2, 3])
 
 
@@ -161,7 +161,7 @@ def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing(tmp_path):
                              TrackEnd(11, StopReason.CONTACT, complete=True, stop_s=1., loss=loss), origin=origin)
         second = SampledTrack([2, 3], [[0,0,0], [3,0,0]], [[0,0,0], [3,0,0]],
                               TrackEnd(23, StopReason.DURATION, complete=True, stop_s=4.), origin=origin)
-        with pytest.raises(ValueError, match="覆盖出生"):
+        with pytest.raises(ValueError, match="(?i)cover birth"):
             observe_tracks(source, (first, second), [ObservationPlane.axial("probe", 1.)], method="linear")
         return Snapshots.from_tracks(source, (first, second), [0., 1., 2., 2.5, 3., 4.], max_gap_s=1.)
 
@@ -180,19 +180,19 @@ def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing(tmp_path):
     np.testing.assert_array_equal(restored.status, grid.status)
     subset = read_snapshots(path, source, ends=grid.ends, quantities="position", times_s=[0., 2.5], **binding)
     np.testing.assert_equal(subset.position_m, grid.at_times([0., 2.5]).position_m)
-    with pytest.raises(ValueError, match="覆盖"):
+    with pytest.raises(ValueError, match="(?i)coverage"):
         read_snapshots(path, source, ends=grid.ends, quantities="position", times_s=[2.6], **binding)
     # A different cutoff can leave every recorded status identical.
-    with pytest.raises(ValueError, match="终态"):
+    with pytest.raises(ValueError, match="(?i)termination"):
         read_snapshots(path, source, ends=(grid.ends[0], replace(grid.ends[1], stop_s=5.)),
                        quantities="position", **binding)
-    with pytest.raises(ValueError, match="缺少"):
+    with pytest.raises(ValueError, match="(?i)missing"):
         read_snapshots(path, source, ends=grid.ends, quantities="state", **binding)
-    with pytest.raises(ValueError, match="来源"):
+    with pytest.raises(ValueError, match="(?i)source"):
         read_snapshots(path, source, ends=grid.ends, quantities="position", frame="ip", basis="other")
     trigger, region = occupancy_trigger(grid, window_s=(2., 3.), capture_mask=grid.position_m[..., 0] > 0)
     assert trigger == 2.5 and np.isnan(region.counts[-1])
-    with pytest.raises(ValueError, match="缺测"):
+    with pytest.raises(ValueError, match="(?i)missing"):
         occupancy_trigger(samples(None), window_s=(2., 3.), capture_mask=grid.position_m[..., 0] > 0)
 
 
@@ -213,7 +213,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     observed = Observation.from_ends(beam, stops, method="fixture", origin=MotionOrigin(beam, "preview"))
     other = Snapshots(beam, [2.], beam.particle_id, np.ones((1, 2, 3)), ends=stops,
                       origin=MotionOrigin(beam, "replay"))
-    with pytest.raises(ValueError, match="试次"):
+    with pytest.raises(ValueError, match="(?i)trial"):
         ReplayPass(beam, basis, (), (), observation=observed, snapshots=other)
 
     def trace(source, *, controls):
@@ -229,35 +229,35 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
                    candidate_times_s=[2.], window_s=(0., 2.), in_capture_region=lambda p: p[..., 0] > 0,
                    selections=(), required_prefix_keys=[(11, 1.)],
                    position_atol_m=0., velocity_atol_m_s=0.)
-    with pytest.raises(ValueError, match="严格递增"):
+    with pytest.raises(ValueError, match="(?i)increasing"):
         automatic(release(), trace, **(options | {"candidate_times_s": [2., 2.]}))
     assert not calls
-    with pytest.raises(ValueError, match="预飞采样"):
+    with pytest.raises(ValueError, match="(?i)Preflight"):
         automatic(release(), trace, **options)
     assert calls == [None]
 
     calls.clear()
-    with pytest.raises(ValueError, match="完整候选时刻"):
+    with pytest.raises(ValueError, match="(?i)candidate time"):
         automatic(release(), trace, **(options | {"candidate_times_s": [1., 2.]}))
     assert calls == [None]
     calls.clear()
     prefix.append((11, State(1., position, np.zeros(3))))
-    with pytest.raises(ValueError, match="状态偏差"):
+    with pytest.raises(ValueError, match="(?i)state mismatch"):
         automatic(release(), trace, **options)
     assert calls == [None, 2.]
     calls.clear()
-    with pytest.raises(ValueError, match="出生"):
+    with pytest.raises(ValueError, match="(?i)birth"):
         automatic(release(), trace, **(options | {"required_prefix_keys": [(23, 1.)]}))
-    with pytest.raises(ValueError, match="方向"):
+    with pytest.raises(ValueError, match="(?i)direction"):
         automatic(release(), trace, **(options | {"selections": [dict(plane="out", direction=0)]}))
-    with pytest.raises(ValueError, match="公差"):
+    with pytest.raises(ValueError, match="(?i)tolerance"):
         automatic(release(), trace, **(options | {"position_atol_m": -1}))
     assert not calls
 
     def wrong_group(source, *, controls):
         return ReplayPass(replace(source, cohort="independent"), basis, controls, ())
 
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         automatic(release(), wrong_group, **options)
 
     def replay(source, *, controls):
@@ -286,7 +286,7 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
     first = replace(first, snapshots=grid)
     calls.clear()
     capture_replay(first.source, trace, preflight=first, **options)
-    with pytest.raises(ValueError, match="运动条件"):
+    with pytest.raises(ValueError, match="(?i)motion"):
         capture_replay(first.source, trace, preflight=replace(first, basis=replace(basis, clock_phase="rf1")),
                        **options)
     assert not calls
@@ -305,7 +305,7 @@ def test_capture_scan_shares_preflight_keeps_ties_and_replays_distinct_controls(
     for bad in (np.inf, -np.inf):
         velocity = np.zeros_like(grid.position_m)
         velocity[1, 0, 0] = bad
-        with pytest.raises(ValueError, match="有限"):
+        with pytest.raises(ValueError, match="(?i)finite"):
             Snapshots(source, grid.time_s, grid.particle_ids, grid.position_m, ends,
                       velocity_m_s=velocity, velocity_side="recorded")
 
@@ -355,7 +355,7 @@ def test_bath_masks_and_random_restart():
     assert [rng.random() for rng in batch] == [original[23], original[11]]
     assert original == draws("A", [23]) | draws("A", [11])
     assert original[23] != draws("B", [23])[23]
-    with pytest.raises(ValueError, match="样本组"):
+    with pytest.raises(ValueError, match="(?i)sample group"):
         particle_rng(100, 23, "collision", sample_group=" ")
 
 
@@ -371,12 +371,12 @@ def test_pose_and_common_prefix_counterexamples():
     assert check_connection(end, other, offset_m=offset, position_tolerance_m=1e-15,
                             angular_tolerance_rad=0)[0] < 1e-15
     for wrong in (-offset, [0., 0., .003], [0., -.00201970489258953, 0.]):
-        with pytest.raises(ValueError, match="位移"):
+        with pytest.raises(ValueError, match="(?i)displacement"):
             check_connection(end, other, offset_m=wrong, position_tolerance_m=1e-15, angular_tolerance_rad=0)
     tilted = replace(end, normal=(np.sqrt(.75), 0., -.5))
-    with pytest.raises(ValueError, match="法向"):
+    with pytest.raises(ValueError, match="(?i)normal"):
         check_connection(end, tilted, position_tolerance_m=0, angular_tolerance_rad=1.02)
-    with pytest.raises(ValueError, match="法向"):
+    with pytest.raises(ValueError, match="(?i)normal"):
         check_connection(end, replace(end, normal=(0, 0, 1)),
                          position_tolerance_m=0, angular_tolerance_rad=0)
     p = [(11, State(1, point, [0, 0, 1]))]
@@ -385,13 +385,13 @@ def test_pose_and_common_prefix_counterexamples():
     compare(p, ends=ends)
     lost = TrackEnd(11, StopReason.CONTACT, complete=True, stop_s=1.5, last=State(1.5, point, [0, 0, 1]))
     prior = PrefixCheck(release(), [(11, 1)], 0, 0).against(p, before_s=2, ends=(lost, ends[1]))
-    with pytest.raises(ValueError, match="状态偏差"):
+    with pytest.raises(ValueError, match="(?i)state mismatch"):
         prior(p, ends=(replace(lost, last=State(1.5, point, [0, 0, -1])), ends[1]))
-    with pytest.raises(ValueError, match="预先规定"):
+    with pytest.raises(ValueError, match="(?i)common samples"):
         PrefixCheck(release(), [(11, 1), (11, 1.5)], 0, 0).against(p, before_s=2, ends=ends)
-    with pytest.raises(ValueError, match="状态偏差"):
+    with pytest.raises(ValueError, match="(?i)state mismatch"):
         compare([(11, State(1, point, [0, 0, -1]))], ends=ends)
-    with pytest.raises(ValueError, match="重复"):
+    with pytest.raises(ValueError, match="(?i)duplicate"):
         compare(p + p, ends=ends)
     for vector in (0, [np.inf] * 3):
         with pytest.raises(ValueError):
@@ -423,13 +423,13 @@ def test_joint_directed_apertures_and_time_order():
     assert missed[1].conditional_fraction == missed[1].cumulative_fraction == 0.
     absent = stages(4, path=[dict(s, crossing=2) for s in selections])
     assert absent[1].conditional_fraction is None and absent[1].cumulative_fraction == 0.
-    with pytest.raises(ValueError, match="重复"):
+    with pytest.raises(ValueError, match="(?i)unique crossing"):
         stages(4, path=selections*2)
-    with pytest.raises(ValueError, match="过面序号"):
+    with pytest.raises(ValueError, match="(?i)crossing"):
         stages(4, path=[{"plane": "rf_ip", "direction": 1}])
-    with pytest.raises(ValueError, match="反向"):
+    with pytest.raises(ValueError, match="(?i)reverse"):
         stages(2)
-    with pytest.raises(ValueError, match="完整"):
+    with pytest.raises(ValueError, match="(?i)complete"):
         stages(3, complete=False)
 
 
@@ -465,22 +465,22 @@ def test_causal_return_after_retrospective_control_and_common_motion():
     b = return_control(intermediate.observation, **args)
     assert b.trigger == Trigger("causal", 22., 22.25) and b.first_effect_s == 22.75
     assert return_control(preflight.observation, **args) is None
-    with pytest.raises(ValueError, match="覆盖"):
+    with pytest.raises(ValueError, match="(?i)cover return window"):
         return_control(preflight.observation, **(args | {"through_s": 28.}))
-    with pytest.raises(ValueError, match="因果"):
+    with pytest.raises(ValueError, match="(?i)causal"):
         replace(b, actions=(Action(("mr", "gate"), 22., 22.75),))
-    with pytest.raises(ValueError, match="运动条件"):
+    with pytest.raises(ValueError, match="(?i)motion"):
         replay(trace, intermediate, b, basis=replace(basis, random_stream=("PCG64", "B", "seed7")), check=check)
-    with pytest.raises(ValueError, match="回溯"):
+    with pytest.raises(ValueError, match="(?i)earlier"):
         replay(trace, intermediate, a, basis=basis, check=check)
-    with pytest.raises(ValueError, match="共同采样"):
+    with pytest.raises(ValueError, match="(?i)common sampl"):
         replay(trace, intermediate, b, basis=basis, check=PrefixCheck(source, keys[:1], 0., 0.))
     assert replay(trace, intermediate, b, basis=basis, check=check).controls == (a, b)
     assert calls == [0, 1, 2]
     compare = check.against(intermediate.prefix, before_s=b.first_effect_s, ends=ends)
-    with pytest.raises(ValueError, match="终止事实"):
+    with pytest.raises(ValueError, match="(?i)termination facts"):
         compare(intermediate.prefix, ends=(replace(ends[0], stop_s=1.51), ends[1]))
-    with pytest.raises(ValueError, match="终态"):
+    with pytest.raises(ValueError, match="(?i)termination"):
         compare(intermediate.prefix, ends=(replace(ends[0], stop_s=None), ends[1]))
 
 
@@ -500,5 +500,5 @@ def test_ip_thermal_cylinder_matches_historical_noncentral_rows():
     np.testing.assert_allclose(cloud.velocity_m_s, [
         [1207.2959506218265, -99.62227091405394, 27.856941926065222],
         [1203.4014598062458, -92.11941225928905, -98.39091812016076]], rtol=1e-13)
-    with pytest.raises(ValueError, match="快照"):
+    with pytest.raises(ValueError, match="(?i)snapshot"):
         replace(cloud, time_s=[0, 1])

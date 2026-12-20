@@ -24,12 +24,12 @@ class Evidence:
 
     def __post_init__(self):
         if isinstance(self.saved, str):
-            raise TypeError("须按文件列出独立保存的原件")
+            raise TypeError("List separately saved originals by file")
         object.__setattr__(self, "saved", tuple(self.saved))
         if (type(self.complete) is not bool or self.meter not in (None, "fly", "solve")
                 or self.starts is not None and (type(self.starts) is not int or self.starts < 0)
                 or self.meter is None and self.starts != 0):
-            raise ValueError("无效的原生动作凭据")
+            raise ValueError("Invalid native action receipt")
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,7 @@ class Files:
 
     def __post_init__(self):
         if isinstance(self.products, str) or isinstance(self.copies, str):
-            raise TypeError("请逐项列出产物和工作副本")
+            raise TypeError("List artifacts and working copies individually")
         object.__setattr__(self, "products", tuple(self.products))
         object.__setattr__(self, "copies", tuple(self.copies))
 
@@ -63,10 +63,10 @@ class Operation:
                 or any(not isinstance(s, str) or not s.strip() for s in (self.method, self.key))
                 or type(self.peak_bytes) is not int or self.peak_bytes < 0
                 or not all(map(callable, (self.prepare, self.observe, self.collect, self.check_inputs)))):
-            raise ValueError("原生请求须绑定动作、方法、输入、命令、凭据和产物")
+            raise ValueError("Bind native action, method, inputs, command, receipt and artifacts")
         names = tuple(self.exclusive)
         if isinstance(self.exclusive, str) or any(type(name) is not str or not name.strip() for name in names):
-            raise ValueError("须逐项列出互斥程序")
+            raise ValueError("List mutually exclusive programs individually")
         object.__setattr__(self, "exclusive", names)
 
 

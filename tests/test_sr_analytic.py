@@ -73,9 +73,9 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
     edges = [-.001, 0., .001]
     for values in ([-100, 100], [100, -100], [0, 100]):
         field = AxialField(edges, values)
-        with pytest.raises(ValueError, match="加速度方向"):
+        with pytest.raises(ValueError, match="(?i)accelerations"):
             trace_axial(source, field, planes=(plane,), stop_s=1e-5)
-        with pytest.raises(ValueError, match="加速度方向"):
+        with pytest.raises(ValueError, match="(?i)accelerations"):
             trace_axial_reference(source, field, planes=(plane,), stop_s=1e-5)
 
     for z, sign, strength in ((0., 1, 200.), (0., -1, 100.), (.001, -1, 200.)):
@@ -97,13 +97,13 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
     drives = (PulseDrive(-.2, 2e-6, 9e-6), PulseDrive(-.1, 2e-6, 9e-6), StaticDrive(0))
     field = AxialVoltages(edges, drives)
     assert field.breaks_s == (2e-6, 9e-6)
-    with pytest.raises(ValueError, match="每个轴向边界"):
+    with pytest.raises(ValueError, match="(?i)axial boundary"):
         AxialVoltages(edges, drives[:-1])
     trace = trace_axial(source, field, planes=(replace(plane, center_m=(0., 0., -.0005)),), stop_s=1e-5)
     assert trace.segments[0].end_s == 2e-6 and trace.segments[1].zone == 0
     assert all(s.end_s > s.start_s for s in trace.segments)
     assert trace.observation.direction.tolist() == [-1]
-    with pytest.raises(ValueError, match="加速度方向"):
+    with pytest.raises(ValueError, match="(?i)accelerations"):
         opposed = AxialVoltages(edges, (StaticDrive(0), drives[1], StaticDrive(0)))
         trace_axial(source, opposed, planes=(plane,), stop_s=1e-5)
 
@@ -144,7 +144,7 @@ def test_two_stages_and_backplate(energy, turn_zone):
         assert result.observation.ends[0].last.position_m[2] == pytest.approx(.2)
         detector = result.observation.select(plane="detector", direction=-1)
         assert not len(detector.time_s)
-        with pytest.raises(ValueError, match="结局未知.*contact"):
+        with pytest.raises(ValueError, match="(?i)unknown.*contact"):
             final_transmission(source, detector)
     else:
         assert result.turns[0].zone == turn_zone
@@ -172,7 +172,7 @@ def test_coincident_backplate_contact_records_crossing_and_does_not_infer_absorp
         assert end.boundary.target == ("rear", "plate") and end.boundary.basis == "model"
         assert end.last.time_s == end.stop_s == trace.observation.time_s[0]
         assert trace.segments[0].state(end.stop_s) == end.last
-        with pytest.raises(ValueError, match="外推"):
+        with pytest.raises(ValueError, match="(?i)extrapolate"):
             trace.segments[0].state(1e-5)
         assert final_transmission(source, trace.observation.select(plane=plane, direction=1)) == 1.
 
@@ -199,11 +199,11 @@ def test_directed_stop_and_downstream_outcome(tracer):
         assert stopped.observation.ends[0].reason == StopReason.PLANE
         later = stopped.observation.select(plane="later", direction=-1)
         assert transmission(source, later) == 0.
-        with pytest.raises(ValueError, match="结局未知.*ID 19.*plane"):
+        with pytest.raises(ValueError, match="(?i)unknown.*ID 19.*plane"):
             final_transmission(source, later)
-    with pytest.raises(ValueError, match="唯一确定"):
+    with pytest.raises(ValueError, match="(?i)ambiguous"):
         trace(("detector", -1))
-    with pytest.raises(ValueError, match="方向"):
+    with pytest.raises(ValueError, match="(?i)direction"):
         trace((("second", "detector"), 0))
 
 
@@ -249,7 +249,7 @@ def test_cutoff_and_clock():
         chord = (s.start.position_m[2]+s.end.position_m[2])/2
         deviations.append(abs(chord-frames.position_m[i, col, 2]))
     assert max(deviations) == pytest.approx(.01175, abs=1e-14, rel=0.)
-    with pytest.raises(ValueError, match="追踪方法"):
+    with pytest.raises(ValueError, match="(?i)tracer"):
         arrival_slope(instrument, source, tracer=trace_axial, stop_s=60e-6, base_trace=check, delta_z_m=1e-5)
     assert all(e.reason is StopReason.PLANE for e in long.observation.ends)
     from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof.instrument import pulse_intervals
@@ -262,7 +262,7 @@ def test_cutoff_and_clock():
     assert all(e.reason is StopReason.DURATION for e in short.observation.ends)
     arrivals = short.observation.select(plane="detector", direction=-1)
     assert transmission(source, arrivals) == 0.
-    with pytest.raises(ValueError, match="结局未知"):
+    with pytest.raises(ValueError, match="(?i)unknown"):
         final_transmission(source, arrivals)
     for segment in short.segments:
         full = next(s for s in long.segments if (s.particle_id,s.start_s)==(segment.particle_id,segment.start_s))
@@ -296,13 +296,13 @@ def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
                              delta_z_m=1e-5, base_trace=trace)
 
     other = coaxial_example(potentials_v=(100., 70., 70., 0.))
-    with pytest.raises(ValueError, match="电压驱动"):
+    with pytest.raises(ValueError, match="(?i)drives"):
         slope(other.trace(source, tracer=trace_axial, stop_s=stop))
-    with pytest.raises(ValueError, match="截止"):
+    with pytest.raises(ValueError, match="(?i)cutoff"):
         slope(instrument.trace(source, tracer=trace_axial, stop_s=60e-6))
-    with pytest.raises(ValueError, match="母群"):
+    with pytest.raises(ValueError, match="(?i)population"):
         slope(instrument.trace(replace(source, time_s=source.time_s+1e-6), tracer=trace_axial, stop_s=stop))
-    with pytest.raises(ValueError, match="覆盖不足"):
+    with pytest.raises(ValueError, match="(?i)Insufficient observation coverage"):
         ends = tuple(replace(e, complete=False) for e in baseline.observation.ends)
         slope(replace(baseline, observation=replace(baseline.observation, ends=ends)))
     assert not calls
@@ -373,7 +373,7 @@ def test_multi_pass_stops_only_on_requested_occurrence(tracer):
     assert obs.ends[0].reason == "plane" and obs.ends[0].status == "active"
     period = 4e-6 + 4*1000/(2000*source.species.charge_to_mass_c_kg)
     assert obs.ends[0].stop_s == pytest.approx(7.5e-6+2*period, abs=1e-16)
-    with pytest.raises(ValueError, match="序号"):
+    with pytest.raises(ValueError, match="(?i)stop crossing"):
         tracer(source, field, planes=(gate,), duration_s=1e-6, stop_on=(gate, 1, 0))
 
 
@@ -407,7 +407,7 @@ def test_named_end_electrodes_are_independent_of_observations(tmp_path):
     outside = release(.005, -1000., x=.002)
     miss = trace_axial(outside, field, end_electrodes=(plate,), stop_s=10e-6)
     assert miss.observation.ends[0].boundary.target == ("axial", "z-")
-    with pytest.raises(ValueError, match="有效域"):
+    with pytest.raises(ValueError, match="(?i)field"):
         trace_axial(release(-.001, 1000.), field, stop_s=1e-6)
 
 
@@ -437,10 +437,10 @@ def test_cutoff_agrees_across_techniques(tmp_path, duration_us, expected):
         if expected:
             assert final_transmission(source, selected) == 1.
         else:
-            with pytest.raises(ValueError, match="结局未知"):
+            with pytest.raises(ValueError, match="(?i)unknown"):
                 final_transmission(source, selected)
         missing = replace(selected, ends=(replace(selected.ends[0], complete=False),))
-        with pytest.raises(ValueError, match="覆盖不足"):
+        with pytest.raises(ValueError, match="(?i)Insufficient observation coverage"):
             transmission(source, missing)
 
 
@@ -459,7 +459,7 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
     grid = Snapshots(source, [2e-6, 3e-6], source.particle_id, positions)
     assert oa.extraction_trigger(grid, window_s=(2e-6, 3e-6)).observed_s == 3e-6
     positions[1, 2] = np.nan
-    with pytest.raises(ValueError, match="缺测"):
+    with pytest.raises(ValueError, match="(?i)incomplete extraction"):
         oa.extraction_trigger(replace(grid, position_m=positions), window_s=(2e-6, 3e-6))
 
     basis = ReplayBasis("lab-v1", "coaxial-v1", "ideal-axial-v1", None)

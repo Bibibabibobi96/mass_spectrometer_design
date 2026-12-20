@@ -30,7 +30,7 @@ def _steps(baseline, endpoints):
 def endpoint_weights(baseline, endpoints, voltages_v):
     """Affine coefficients for full solves, baseline first then the declared endpoint order."""
     if not endpoints or set(endpoints) != set(voltages_v):
-        raise ValueError("工作电压须与端点响应轴一一对应")
+        raise ValueError("Operating voltages must match response axes")
     weights = [real64((real64(voltages_v[k])-real64(baseline[k]))/step)
                for k, step in _steps(baseline, endpoints)]
     return (real64(fsum([1., *(-w for w in weights)])), *weights)
@@ -58,17 +58,17 @@ class GridDomain:
         """One static Cartesian snapshot, local SI coordinates, last axis varies fastest."""
         axes = tuple(array64(a) for a in axes_m)
         if len(axes) != 3 or any(a.ndim != 1 for a in axes) or (electric_v_m is None) == (magnetic_t is None):
-            raise ValueError("须指定三条坐标轴和一种静态矢量场")
+            raise ValueError("Specify three axes and one static vector field")
         shape = tuple(map(len, axes))
         p = array64(points_m)
         values = array64(electric_v_m if magnetic_t is None else magnetic_t, allow_missing=True)
         if p.shape != (np.prod(shape), 3) or values.shape != p.shape:
-            raise ValueError("场点和场值须逐行对应完整网格")
+            raise ValueError("Align field samples with complete grid")
         xyz = p.reshape(*shape, 3)
         for i, a in enumerate(axes):
             expected = a.reshape(tuple(-1 if j == i else 1 for j in range(3)))
             if not np.allclose(xyz[..., i], expected, rtol=8*np.finfo(float).eps, atol=0.):
-                raise ValueError("场点与声明的 xyz 坐标或顺序不符")
+                raise ValueError("Field points differ from xyz coordinates or order")
         grid = values.reshape(*shape, 3)
         return cls(name, axes, fixed_v_m=grid if magnetic_t is None else None,
                    magnetic_t=grid if magnetic_t is not None else None,
@@ -79,37 +79,37 @@ class GridDomain:
                        solids=(), placement=Placement(), problem=None):
         """One shared boundary problem and grid. Convert full solves to differences once."""
         if not endpoints_v or set(endpoints_v) != set(endpoints_v_m):
-            raise ValueError("端点解须与电压轴一一对应")
+            raise ValueError("Match endpoints to voltage axes")
         base = array64(baseline_v_m, allow_missing=True)
         increments = {}
         for key, step in _steps(baseline_v, endpoints_v):
             value = array64(endpoints_v_m[key], allow_missing=True)
             if value.shape != base.shape:
-                raise ValueError("完整端点解须与基线共用同一网格")
+                raise ValueError("Full endpoints must share baseline grid")
             increments[key] = (value-base)/step
         reference = {key: baseline_v[key] for key in increments}
         return cls(name, axes_m, base, increments, solids, placement, reference, problem=problem)
 
     def __post_init__(self):
         if self.problem is not None and (type(self.problem) is not str or not self.problem.strip()):
-            raise ValueError("共同物理问题需有确定版本")
+            raise ValueError("Joint physical problem requires definite revision")
         if type(self.name) is not str or not self.name.strip() or type(self.placement) is not Placement:
-            raise ValueError("场域须有非空名称和明确的刚体位姿")
+            raise ValueError("Specify field domain name and rigid pose")
         solids = tuple(self.solids)
         if any(type(s) is not Body for s in solids):
-            raise ValueError("场域只接收局部实体，不能回调设计")
+            raise ValueError("Field domain accepts local solids only, no design callbacks")
         for solid in solids:
             solid.contains((0., 0., 0.))  # Reject unsupported point queries before tracking.
         axes = tuple(immutable(array64(axis)) for axis in self.axes_m)
         if len(axes) != 3 or any(a.ndim != 1 or len(a) < 2 or np.any(np.diff(a) <= 0) for a in axes):
-            raise ValueError("每个场域需要三条至少有两个点的递增轴")
+            raise ValueError("Specify three increasing axes with two points each")
         shape = (*map(len, axes), 3)
         cuts = set()
 
         def snapshot(data):
             values = array64(data, allow_missing=True)
             if values.shape != shape:
-                raise ValueError("场数据须与 xyz 网格对应，每节点三个分量，缺测用 NaN")
+                raise ValueError("Expected three components per xyz node, NaN for missing")
             # A thin invalid stencil can fit entirely between two RK stages.
             if np.isnan(values).any():
                 missing = np.isnan(values).any(axis=-1)
@@ -117,22 +117,22 @@ class GridDomain:
             return immutable(values)
 
         if not isinstance(self.per_volt, Mapping):
-            raise ValueError("须按通道名提供每伏响应")
+            raise ValueError("Specify per-volt responses by channel")
         responses = {channel_key(k): snapshot(v) for k, v in self.per_volt.items()}
         reference = self.reference_v if self.reference_v is not None else dict.fromkeys(responses, 0.)
         if not isinstance(reference, Mapping) or reference.keys() != responses.keys():
-            raise ValueError("基准电压须与每伏响应一一对应")
+            raise ValueError("Reference voltages must match per-volt responses")
         object.__setattr__(self, "reference_v", MappingProxyType({k: real64(v) for k, v in reference.items()}))
         object.__setattr__(self, "solids", solids)
         object.__setattr__(self, "axes_m", axes)
         if self.magnetic_t is not None:
             if self.fixed_v_m is not None or responses:
-                raise ValueError("电场与磁场图独立指定覆盖和缺测")
+                raise ValueError("Electric and magnetic maps require separate coverage")
             object.__setattr__(self, "magnetic_t", snapshot(self.magnetic_t))
         elif self.fixed_v_m is not None:
             object.__setattr__(self, "fixed_v_m", snapshot(self.fixed_v_m))
         else:
-            raise ValueError("场图须指定电场或磁场，未知不能补零")
+            raise ValueError("Specify electric or magnetic field, unknown cannot default to zero")
         object.__setattr__(self, "per_volt", MappingProxyType(responses))
         planes = []
         for i, j in sorted(cuts):
@@ -144,7 +144,7 @@ class GridDomain:
 
     def _region(self, drives=None, window=None):
         if drives is None and self.per_volt:
-            raise ValueError("电压响应须先绑定全部驱动")
+            raise ValueError("Bind all drives before using voltage response")
         faces = box_faces(self.axes_m, self.placement, self.name) if window is None else window.active_faces
         return Region(tuple(faces),
                       partial(self._sample, drives=drives),
@@ -196,28 +196,28 @@ class ResponseBasis:
     def __post_init__(self):
         domains = tuple(self.domains)
         if not domains or any(type(d) is not GridDomain or d.fixed_v_m is None for d in domains):
-            raise ValueError("响应基须包含独立场域")
+            raise ValueError("Response basis needs independent domains")
         if len({d.name for d in domains}) != len(domains):
-            raise ValueError("场域名称重复")
+            raise ValueError("Duplicate domain name")
         if any(d.per_volt.keys() != domains[0].per_volt.keys() for d in domains[1:]):
-            raise ValueError("各场域的响应通道必须一致")
+            raise ValueError("All domains must share response channels")
         if self.coverage is None:
             if len(domains) != 1:
-                raise ValueError("多个响应网格须指定共同问题及可信覆盖")
+                raise ValueError("Multiple grids require joint problem and trusted coverage")
         else:
             by_name = {d.name: d for d in domains}
             if by_name.keys() != {w.source for w in self.coverage.windows}:
-                raise ValueError("取场区与网格不对应")
+                raise ValueError("Field windows differ from grids")
             domains = tuple(by_name[w.source] for w in self.coverage.windows)
             for d, w in zip(domains, self.coverage.windows):
                 if d.problem != w.problem:
-                    raise ValueError("场图自身的共同物理问题版本缺失或不符")
+                    raise ValueError("Missing or mismatched joint problem revision in map")
                 h = np.array([np.max(np.diff(axis)) for axis in d.axes_m])
                 rotation = np.abs(d.placement.rotation)
                 step = rotation @ h if np.all((rotation == 0) | (rotation == 1)) else np.full(3, max(h))
                 if (not all(d._nodes(p) for p in w.computed.corners_m)
                         or np.any(step > np.add(w.spacing_m, 4*np.spacing(step)))):
-                    raise ValueError("计算范围或声明的分辨率与实际网格不符")
+                    raise ValueError("Extent or declared resolution differs from grid")
         object.__setattr__(self, "domains", domains)
         if self.wiring is not None:
             zero = dict.fromkeys(domains[0].per_volt, StaticDrive(0))
@@ -225,7 +225,7 @@ class ResponseBasis:
 
     def at_voltages(self, voltages_v):
         if not isinstance(voltages_v, Mapping):
-            raise ValueError("须按通道名提供工作电压")
+            raise ValueError("Specify operating voltages by channel")
         return self.driven_by(DriveTable({k: StaticDrive(v) for k, v in voltages_v.items()}, self.wiring))
 
     def driven_by(self, drives):
@@ -242,11 +242,11 @@ class SampledField:
 
     def __post_init__(self):
         if type(self.basis) is not ResponseBasis or type(self.drives) is not DriveTable:
-            raise ValueError("场工况须指定响应基和具名驱动表")
+            raise ValueError("Specify response basis and named drives")
         coefficients = self.drives
         if self.basis.wiring is not None:
             if self.drives.wiring != self.basis.wiring:
-                raise ValueError("独立模式响应的接线或共同偏置已改变")
+                raise ValueError("Independent response wiring or common offset changed")
             # The spatial increments already contain the signed electrode gains.
             coefficients = DriveTable(self.drives.channels)
         coefficients.require_channels(self.basis.domains[0].per_volt)

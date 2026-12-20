@@ -22,8 +22,8 @@ class ElasticBath:
                 or g.temperature_k <= 0 or any(s.density_m3 <= 0 for s in self.states)
                 or c.process != "elastic"
                 or callable(c.area_m2) or not c.area_m2 or c.cosine is not None):
-            raise ValueError("原生气浴只接受单组分正温度、正密度、各向同性定截面弹性碰撞")
+            raise ValueError("Native bath requires one species, positive temperature and density and isotropic constant elastic cross section")
 
     def require_projectile(self, source):
         if source.species != self.channel.projectile:
-            raise ValueError("碰撞入射物种与原生母群不符")
+            raise ValueError("Incident species differs from native population")

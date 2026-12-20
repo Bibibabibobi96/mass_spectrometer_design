@@ -116,7 +116,7 @@ def test_explicit_ideal_grids_include_ground_and_shared_metal_group(volts, tmp_p
     baseline, _ = p.drives.rectangular_basis()
     missing = baseline.copy()
     del missing["oa", "exit_grid"]
-    with pytest.raises(ValueError, match="零伏"):
+    with pytest.raises(ValueError, match="(?i)zero volts"):
         prepare_command(sys.executable, tmp_path, p, electrode_voltages=missing)
     assert not list(tmp_path.iterdir())
     prepare_command(sys.executable, tmp_path, p, electrode_voltages=baseline)
@@ -128,7 +128,7 @@ def test_explicit_ideal_grids_include_ground_and_shared_metal_group(volts, tmp_p
         assert p.grid_counts[plane.key] > 0
         assert p.nodes[tuple(center)] == p.groups[plane.instance, grid.group]
         assert not p.nodes[tuple(center+[0,0,1])] and not p.nodes[tuple(center-[0,0,1])]
-    with pytest.raises(ValueError, match="单层"):
+    with pytest.raises(ValueError, match="(?i)single grid layer"):
         project(instrument, ideal_grids=grids, pitch_m=.0006)
 
 
@@ -152,16 +152,16 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
     assert request.collect(tmp_path).products == ("geometry.gem", "geometry.pa#")
     surface = tmp_path/"geometry.pa-surf"
     surface.touch()
-    with pytest.raises(ValueError, match="分数表面"):
+    with pytest.raises(ValueError, match="(?i)fractional"):
         request.collect(tmp_path)
     surface.write_bytes(b"fixture")
     assert surface.name in request.collect(tmp_path).products
     assert verify_geometry(path, (header,groups)) == dict.fromkeys(groups,1)
     write(1)
-    with pytest.raises(ValueError, match="消失"):
+    with pytest.raises(ValueError, match="(?i)Missing"):
         verify_geometry(path, (header,groups))
     write(3)
-    with pytest.raises(ValueError, match="未映射"):
+    with pytest.raises(ValueError, match="(?i)unmapped"):
         verify_geometry(path, (header,groups))
 
     from msdesign.adapters.desktop import file_stamp
@@ -178,7 +178,7 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
                               executable=sys.executable, namespace="test")
     mesh.write_bytes(b"changed")
     for op in (convert, refine):
-        with pytest.raises(ValueError, match="已变更"):
+        with pytest.raises(ValueError, match="(?i)changed"):
             op.check_inputs()
 
 

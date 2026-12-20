@@ -22,7 +22,7 @@ def test_scan_positions_and_independent_geometry():
     rules = ("rod_radius", "ratio")
     paired = tuple(combinations(radii, rules, mode="paired"))
     assert len(tuple(combinations(radii, rules, mode="product"))) == 4
-    with pytest.raises(ValueError, match="长度"):
+    with pytest.raises(ValueError, match="(?i)length"):
         combinations(radii, iter(["ratio"]), mode="paired")
     with pytest.raises(ValueError):
         levels(True, 1, 2, spacing="linear")
@@ -51,7 +51,7 @@ def test_scan_positions_and_independent_geometry():
 
     def lazy_requests():
         yield paired[0]
-        raise AssertionError("不应提前展开后续候选")
+        raise AssertionError("Candidates expanded prematurely")
 
     assert next(scan(lazy_requests(), measure, resolve=build, fresh_at=[0])).position == 0
 
@@ -116,7 +116,7 @@ def test_independent_repeats_and_scenarios_are_different_questions():
     for bad in ([524, 524], [524, 526]):
         with pytest.raises(ValueError):
             repeatability([46, 47], **(opts | {"independent_ids": bad}))
-    with pytest.raises(ValueError, match="复验"):
+    with pytest.raises(ValueError, match="(?i)validation"):
         repeatability([46, 47], used_for_selection=[521, 525], **opts)
     spread = scenarios([98., 42., 65.], weights=[2, 1, 1], passed=[True, False, True])
     assert (spread.minimum, spread.maximum, spread.mean, spread.pass_fraction) == (42, 98, 75.75, .75)
@@ -149,7 +149,7 @@ def test_proposals_resume_only_matching_prefix_and_never_fill_missing_feedback()
     resume = partial(iterate, rule, use="fit", limit=3, history=prefix.measurements.items())
     assert resume().reason == "suggested" and len(calls) == 2
     assert resume(measure=measure).reason == "residual_met" and len(calls) == 3
-    with pytest.raises(ValueError, match="历史"):
+    with pytest.raises(ValueError, match="(?i)histor"):
         resume(history=reversed(prefix.measurements.items()))
     assert rule({(0.,): -1, (1.,): None, (2.,): 1}).reason == "incomplete_bracket"
     step = partial(bisect, interval=(0, 2), width=.01)

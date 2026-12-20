@@ -1,4 +1,4 @@
-"""离线读观测时不加载参考积分器。"""
+"""Read observations offline without loading reference integrators."""
 
 __all__ = ["trace_axial", "trace_axial_reference", "trace_field", "trace_cascade"]
 

@@ -27,7 +27,7 @@ def _decode(row):
     shared = row["contract"] == digest(inputs)
     if ((not shared and row["contract"] != digest([point.parent, inputs]))
             or point.ref != digest([row["contract"], point.stage, point.parent, result])):
-        raise ValueError("工作点链与封存输入不符")
+        raise ValueError("Operating point chain differs from sealed input")
     return point, shared
 
 
@@ -41,7 +41,7 @@ def point_chain(root, ref):
                 raise KeyError(ref)
             point, shared = _decode(row)
             if shared and chain and previous_shared and point.inputs != chain[-1].inputs:
-                raise ValueError("工作点链与封存输入不符")
+                raise ValueError("Operating point chain differs from sealed input")
             chain.append(point)
             previous_shared = shared
             ref = point.parent
@@ -104,11 +104,11 @@ def candidate_attempts(root, search, *, evaluation):
 def record_analysis(root, candidate, ident, analysis, *, evaluation):
     """One immutable interpretation per published attempt and full evaluation identity."""
     if analysis is None:
-        raise ValueError("缺少分析结果")
+        raise ValueError("Missing analysis result")
     with transaction(root) as db:
         written = db.execute(f"""INSERT OR IGNORE INTO analyses
             SELECT a.id,?,? FROM candidates c JOIN attempts a ON {_MATCH}
             WHERE c.search=? AND c.parameters=? AND c.scenario=? AND a.id=? AND a.status='published'""",
             (encode(evaluation), encode(analysis), *candidate.key(), ident))
         if written.rowcount != 1:
-            raise ValueError("候选测量无法唯一对应试次或该评价已有结果")
+            raise ValueError("Ambiguous trial measurement or existing evaluation")

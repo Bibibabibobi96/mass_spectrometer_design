@@ -14,7 +14,7 @@ def write_snapshots(path, snapshots, *, frame, basis):
 
     n = len(snapshots.particle_ids)
     if not n:
-        raise ValueError("空母群没有逐粒子快照可保存")
+        raise ValueError("Cannot save snapshots of empty population")
 
     def batches():
         width = max(1, MOTION_ROWS // n)
@@ -38,7 +38,7 @@ def write_snapshots(path, snapshots, *, frame, basis):
 def read_snapshots(path, source, *, frame, basis, ends=None, quantities, times_s=None):
     """Require the original stops if present. Never reconstruct lost particles from NaNs."""
     if quantities not in ("position", "state"):
-        raise ValueError("须指定 position 或 state")
+        raise ValueError("Specify position or state")
     columns = ["time_s", "particle_id", "status", "position_m"]
     if quantities == "state":
         columns.append("velocity_m_s")
@@ -46,14 +46,14 @@ def read_snapshots(path, source, *, frame, basis, ends=None, quantities, times_s
     if times_s is not None:
         times_s = array64(times_s)
         if times_s.ndim != 1 or not times_s.size or np.any(np.diff(times_s) <= 0):
-            raise ValueError("须指定严格递增的快照时刻")
+            raise ValueError("Specify increasing snapshot times")
         select = "time_s", times_s
     ends = None if ends is None else tuple(ends)
     table, m = read_particle_table(path, "snapshots", version=3, columns=columns, select=select,
                                    expected=motion_binding(source, ends, frame, basis))
     shape = m["times"] if times_s is None else len(times_s), len(source.particle_id)
     if not shape[1] or len(table) != shape[0]*shape[1]:
-        raise ValueError("快照未覆盖完整的指定时刻与母群")
+        raise ValueError("Incomplete snapshot time or population coverage")
 
     def vector(name):
         return vectors(table[name]).reshape(*shape, 3)
@@ -62,12 +62,12 @@ def read_snapshots(path, source, *, frame, basis, ends=None, quantities, times_s
     ids = table["particle_id"].to_numpy().reshape(shape)
     if (np.any(t != t[:, :1]) or np.any(ids != ids[:1])
             or times_s is not None and not np.array_equal(t[:, 0], times_s)):
-        raise ValueError("快照各时刻的粒子对应不完整")
+        raise ValueError("Incomplete particle mapping per snapshot")
     velocity = {}
     if quantities == "state":
         velocity = dict(velocity_m_s=vector("velocity_m_s"), velocity_side=m["velocity_side"])
     result = Snapshots(source, t[:, 0], ids[0], vector("position_m"), ends,
                        origin=MotionOrigin(source, m["trial"]), **velocity)
     if not np.array_equal(table["status"].to_numpy(), result.status.ravel()):
-        raise ValueError("快照缺测或损失状态与所给证据不符")
+        raise ValueError("Missing or lost snapshot status inconsistent with evidence")
     return result

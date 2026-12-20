@@ -14,7 +14,7 @@ def _interval(d):
 def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, interval=_interval, prefix="ms_"):
     """Emit dimensionless SI numbers. The target supplies clock ms_t, units and branch syntax."""
     if type(table) is not DriveTable:
-        raise ValueError("须指定具名电压表")
+        raise ValueError("Specify named voltage table")
     parameters, inputs, outputs = {}, {}, {}
     minimum, maximum = math_prefix+"min", math_prefix+"max"
 
@@ -25,7 +25,7 @@ def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, i
     if window_s is not None:
         window_s = tuple(map(real64, window_s))
         if len(window_s) != 2 or window_s[0] > window_s[1]:
-            raise ValueError("须按实验时钟给出有序的运行窗口")
+            raise ValueError("Specify ordered experiment time window")
 
     def active(window, start, stop):
         if not window:
@@ -76,7 +76,7 @@ def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, i
                 return choose(d.breaks_s[0], "0", end, fixed=True)
             return value
         if type(d) is not RFDrive:
-            raise ValueError("不支持此电压波形")
+            raise ValueError("Unsupported voltage waveform")
         a, f = d.amplitude_v, d.frequency_hz
         if d.stop_s is not None:
             window = active(window, -float("inf"), d.stop_s)
@@ -121,4 +121,4 @@ def require_coverage(drive, window_s):
     """Check only the active extent of each measured input before staging."""
     if drive.outside == "reject":
         if window_s is None or window_s[0] < drive.breaks_s[0] or window_s[1] > drive.breaks_s[-1]:
-            raise ValueError("采样波形未覆盖指定运行窗口")
+            raise ValueError("Sampled waveform does not cover requested window")
