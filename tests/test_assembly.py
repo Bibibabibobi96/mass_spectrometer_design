@@ -14,6 +14,72 @@ from msdesign.geometry.extent import Extent, corridor, sections
 from msdesign.geometry.placement import Placement
 
 
+def test_two_installed_quadrupoles_have_distinct_spatial_and_electrical_symmetries():
+    from msdesign.assemblies.assembly import Assembly, Mount
+    from msdesign.fields.drive import RFDrive, StaticDrive
+    from msdesign.fields.symmetry import PotentialSymmetry
+    from msdesign.fields.wiring import Wiring
+    from msdesign.geometry.symmetry import Isometry
+
+    q = CircularQuadrupole(.002, .002296, 0., .005)
+    turn = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+    shared = ((("B", "rf"), ("A", "rf")),)
+    pair = Assembly((Mount("A", q, Placement(translation_m=(.008, .008, .001))),
+                     Mount("B", q, Placement(turn, (.008, .008, .008)))), shared=shared)
+    geo = pair.layout("pair").electrode_geometry
+    platform = ("B", "platform")
+    wire = Wiring.join(q.wiring("A"), q.wiring("B").referenced_to(platform), shared=shared)
+    domain = Extent((0, 0, 0), (.016, .016, .014))
+
+    def check(relation, table, geometry=geo, outer="zero_charge"):
+        return relation.check_vacuum_box(geometry, table, domain=domain, outer_boundary=outer).status
+
+    half = PotentialSymmetry(Isometry(np.diag([-1, -1, 1]), (.016, .016, 0.)), 1)
+    quarter = PotentialSymmetry(Isometry(turn, (.016, 0., 0.)), -1)
+    mirror = PotentialSymmetry(Isometry(np.diag([1, 1, -1]), (0., 0., .014)), -1, StaticDrive(10.))
+    assert check(half, wire) == "confirmed"
+    assert check(quarter, wire) == "broken"
+    assert check(half, wire, outer="unknown") == "unproved"
+    settings = wire.bind({key: StaticDrive(0.) for key in wire.inputs})
+    for label in ("A", "B"):
+        assert check(quarter, settings.updated({(label, "dc"): StaticDrive(10.)})) == "confirmed"
+    elevated = settings.updated({platform: StaticDrive(10.)})
+    assert check(mirror, elevated) == "confirmed"
+    assert check(mirror, elevated.updated({("A", "dc"): StaticDrive(1.)})) == "broken"
+    # A finite enclosure is not a periodic cell. A misplaced rod is not an ideal pair.
+    shift = PotentialSymmetry(Isometry(np.eye(3), (0., 0., .007)), 1)
+    assert check(shift, wire) == "broken"
+    name, e = geo.members[0]
+    moved = replace(e, body=e.body.placed(Placement(translation_m=(1.e-6, 0., 0.))))
+    assert check(half, wire, replace(geo, members=((name, moved), *geo.members[1:]))) == "broken"
+    carrier = settings.updated({("A", "rf"): RFDrive(30., 1e6)})
+    periodic = PotentialSymmetry(Isometry(np.eye(3)), -1, shift_s=.5e-6)
+    assert check(periodic, carrier) == "confirmed"
+    assert check(periodic, carrier.updated({("A", "rf"): RFDrive(30., 1e6, stop_s=.6e-6)})) == "unproved"
+
+    # The same two points are fixed by reflection. Raw Ez is unconstrained on this plane.
+    points = [[.008, .008, .007], [.00825, .00815, .007]]
+    v = np.array([5.002, 5.])
+    raw = np.array([[11., -7., -2600.], [0., 0., -2550.]])
+    target = dict(mapped_time_s=0., mapped_position_m=points,
+                  mapped_potential_v=v, mapped_electric_v_m=raw)
+    dv, de = mirror.residuals(0., points, v, raw, **target)
+    assert dv == pytest.approx((.004, 0.))
+    np.testing.assert_equal(de, [[22., -14., 0.], [0., 0., 0.]])
+    assert raw[0, 2] == -2600.
+    # Cancelling both transverse components cannot justify changing Ez on the axis.
+    applied = [[0., 0., -2600.], [0., 0., -2590.]]
+    error = half.fixed_point_force_residual_v_m(points[0], raw, applied)
+    np.testing.assert_equal(error, [[0., 0., 0.], [0., 0., -40.]])
+    with pytest.raises(ValueError, match="fixed probe"):
+        half.fixed_point_force_residual_v_m(points[1], raw, applied)
+    with pytest.raises(ValueError, match="involution"):
+        quarter.fixed_point_force_residual_v_m(points[0], raw, applied)
+    for wrong in (dict(mapped_time_s=.5e-6), dict(mapped_position_m=points[::-1])):
+        with pytest.raises(ValueError, match="Mismatched"):
+            mirror.residuals(0., points, v, raw, **(target | wrong))
+
+
 def test_installed_bend_and_component_accuracy_follow_design():
     path = Path((Line((.01, -.02), (.01, 0.)), Arc((0., 0.), .01, 0., np.pi),
                  Line((-.01, 0.), (-.01, -.02))))

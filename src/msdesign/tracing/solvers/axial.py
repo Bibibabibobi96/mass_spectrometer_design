@@ -33,7 +33,7 @@ class Segment:
     def end_s(self):
         return self.end.time_s
 
-    def state(self, time_s):
+    def state_at(self, time_s):
         t = real64(time_s)
         if not self.start_s <= t <= self.end_s:
             raise ValueError("Cannot extrapolate analytical segment")

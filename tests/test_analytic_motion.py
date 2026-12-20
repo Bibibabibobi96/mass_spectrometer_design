@@ -8,7 +8,7 @@ import pytest
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign.fields.electric import AxialVoltages, UniformField
 from msdesign.fields.query import FieldSample, FieldStatus
-from msdesign.geometry.shapes import ObservationPlane, RadialSurface
+from msdesign.geometry.shapes import ObservationPlane, RadialSurface, RoundSide
 from msdesign.particles.release import ParticleRelease
 from msdesign.physics.kinematics import (cyclotron_angular_frequency_rad_s, electrostatic_work_j,
                                           gyroradius_m, kinetic_energy_j, momentum_kg_m_s, speed_m_s)
@@ -167,6 +167,8 @@ def test_gyro_circle_angle_matches_first_contact_even_with_a_later_return():
         trace = trace_field(beam(start), magnetic_field=magnet, max_step_s=2.,
                             duration_s=8., boundaries=(wall,))
         assert trace.contacts[0].incident.time_s == pytest.approx(angle, abs=1e-9)
+    short = RoundSide(ObservationPlane.axial("later", 2., radius_m=1.), 1.)
+    assert first_gyro_crossing(orbit, short).time_s == pytest.approx(5*pi/3, abs=1e-14)
     assert first_gyro_crossing(orbit, RadialSurface("tangent", ZERO, 2., (0., 0., 1.))) is None
     with pytest.raises(ValueError):
         uniform_crossings(orbit, tube)

@@ -4,7 +4,18 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable
+from ..physics.quantities import array64, immutable, real64
+
+
+def implicit_slope(*, derivative_x, derivative_p, derivative_x_error=0.):
+    """dx/dp for F(x,p)=0 on a proven smooth branch. Input partials use the same residual."""
+    dx, error = real64(derivative_x), real64(derivative_x_error)
+    if error < 0:
+        raise ValueError("Negative derivative error bound")
+    if abs(dx) <= error:
+        raise ArithmeticError("Cannot establish a simple root within the derivative uncertainty")
+    with np.errstate(over="raise"):
+        return -array64(derivative_p)/dx
 
 
 class Slopes(NamedTuple):

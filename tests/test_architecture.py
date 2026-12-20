@@ -117,6 +117,8 @@ def _check(source, target, families, where):
                 assert first == "gas" and group in {"grid", "query"}, where
             if first in {"drive", "wiring", "timing"}:
                 assert group in {"drive", "wiring"}, where
+            if first in {"harmonic", "radial", "multipole", "symmetry"}:
+                assert group in {"drive", "wiring", "query"}, where
             assert group != "gas", where
     if owner == other == "physics" and group == "collisions":
         assert first == "collisions", where

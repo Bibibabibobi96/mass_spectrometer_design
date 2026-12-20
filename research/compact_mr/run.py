@@ -26,6 +26,7 @@ from msdesign.store.workpoints import digest
 
 
 DURATION_S = 1.6341655525637068e-3
+DRIFT_SELECTION = "archived_bias_pair_v1"
 
 # Frozen regions in mm: origin, pitch, counts and active bounds (absolute x limit, y and z ranges).
 GRID = (
@@ -115,6 +116,8 @@ def problem(base, scale, *, step_s=4e-9, duration_s=DURATION_S, tuning=None, fie
 def stage_inputs(stage, config, *, identify, sealed=None, executable=None):
     base = Path(config["base"])
     resolved = {key: config[key] for key in ("base","scale")}
+    if stage == "drift_period":
+        resolved.update(drift_selection=DRIFT_SELECTION, slow_search_v=[4.,5.,6.,7.])
     if sealed is not None:
         # A detector re-extraction consumes the Stripe trajectory and birth table.
         # Compare declared upstream settings without opening inactive assets.
@@ -138,8 +141,6 @@ def stage_inputs(stage, config, *, identify, sealed=None, executable=None):
     paths = list(STAGE_FILES.get(stage, ()))
     if stage in NATIVE_STAGES or stage == "detector_measurement":
         resolved["extraction_method"] = simion.EXTRACTION_METHOD
-    if stage == "drift_period":
-        resolved["slow_search_v"] = [4.,5.,6.,7.]
     if stage in NATIVE_STAGES:
         paths += ["0870/tracing_protocol.json","0870/initial_states.parquet"]
         resolved["reference_id"] = integer(load(base/"run-0855/oa_focus.json")["reference_particle_id"])
@@ -190,7 +191,7 @@ def check_archived_inputs(point, expected):
     if any(DEFAULT_FIELD_VERSIONS[key]!=value for key,value in expected.get("field_versions", {}).items()):
         return False
     for key in ("base","scale","grid","step_s","slow_search_v","programs","family","prism_v","tuning",
-                "extraction_method", "reference_id"):
+                "extraction_method", "reference_id", "drift_selection"):
         if key in expected and archived.get(key) != expected[key]:
             return False
     if "duration_s" in expected and expected["duration_s"] != DURATION_S:
@@ -243,7 +244,7 @@ def _analytic(stage, inputs, parent, result):
     if stage=="drift_period":
         g = geometry.from_physical_model(load(base/"asset-0211/physical_model.json")).scaled(s)
         fit = load(base/"run-0860/drift_period.json")
-        if tuple(fit["voltages_v"]) != parent.result["voltages_v"]:
+        if tuple(fit["voltages_v"]) != tuple(parent.result["voltages_v"]):
             raise ValueError("Mirror voltage changed")
         selection = drift.select_stripe_drift(axial_energy_v=parent.result["axial_v"],
             mirror_reduced_period_m_v=parent.result["reduced_period_m_v"],entry_m=0,
@@ -251,13 +252,16 @@ def _analytic(stage, inputs, parent, result):
             bias_seed_v=fit["stripe_seed_biases_v"],quadrature_order=256,
             slow_search_v=inputs["slow_search_v"],target_k=fit["target_period_ratio"],
             energy_tolerance_v=1e-8,ratio_tolerance=1e-7)
-        if selection.status!="selected":
-            raise ValueError(selection.status)
-        candidate, = selection.candidates
+        # This replay is identified by the archived pair, not by global root uniqueness.
+        matches = [c for c in selection.candidates
+                   if np.allclose(c.biases_v, fit["stripe_seed_biases_v"], atol=1e-7, rtol=0)]
+        if selection.search.rejected or len(matches) != 1:
+            raise ValueError(f"Unresolved archived stripe match: {selection.search.status}, {len(matches)} matches")
+        candidate, = matches
         ideal = candidate.drift
-        np.testing.assert_allclose(candidate.biases_v,fit["stripe_seed_biases_v"],atol=1e-7,rtol=0)
         np.testing.assert_allclose(ideal.period_ratio,fit["target_period_ratio"],atol=1e-7,rtol=0)
         return dict(result,mode="hard_boundary",target_k=fit["target_period_ratio"],
+                    search=asdict(selection.search),
                     biases_v=fit["stripe_seed_biases_v"],**asdict(ideal))
 
     raise ValueError(f"Unknown analytical stage {stage}")

@@ -177,9 +177,9 @@ def test_coincident_backplate_contact_records_crossing_and_does_not_infer_absorp
         assert end.reason is StopReason.CONTACT and end.loss is None
         assert end.boundary.target == ("rear", "plate") and end.boundary.basis == "model"
         assert end.last.time_s == end.stop_s == trace.observation.time_s[0]
-        assert trace.segments[0].state(end.stop_s) == end.last
+        assert trace.segments[0].state_at(end.stop_s) == end.last
         with pytest.raises(ValueError, match="(?i)extrapolate"):
-            trace.segments[0].state(1e-5)
+            trace.segments[0].state_at(1e-5)
         assert final_transmission(source, trace.observation.select(plane=plane, direction=1)) == 1.
 
 
@@ -273,7 +273,7 @@ def test_cutoff_and_clock():
         final_transmission(source, arrivals)
     for segment in short.segments:
         full = next(s for s in long.segments if (s.particle_id,s.start_s)==(segment.particle_id,segment.start_s))
-        assert full.state(segment.end_s) == segment.state(segment.end_s)
+        assert full.state_at(segment.end_s) == segment.state_at(segment.end_s)
     delay = 50e-6
     shifted = coaxial_example(pulse_start_s=2e-6+delay, pulse_stop_s=12e-6+delay)
     assert shifted.drives.channels["oa", "exit_grid"] == instrument.drives.channels["oa", "exit_grid"] == StaticDrive(0)
@@ -488,7 +488,7 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
         result = replace(instrument, drives=table).trace(source, tracer=trace_axial, stop_s=60e-6)
 
         def state(pid, t):
-            return next(s.state(t) for s in result.segments if s.particle_id == pid and s.start_s <= t <= s.end_s)
+            return next(s.state_at(t) for s in result.segments if s.particle_id == pid and s.start_s <= t <= s.end_s)
 
         points = None
         if not controls:

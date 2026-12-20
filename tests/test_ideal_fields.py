@@ -13,6 +13,7 @@ from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.plates import Plate
 from msdesign.fields.query import FieldStatus
 from msdesign.fields.radial import RadialField
+from msdesign.fields.response import GridDomain
 from msdesign.geometry.placement import Placement
 from msdesign.particles.release import ParticleRelease
 from msdesign.physics.kinematics import circular_speed_m_s, kinetic_energy_j
@@ -76,11 +77,11 @@ def test_manufactured_gradients_and_boundary_only_convergence():
     expected, vector = plate.reference(points, axis=2)
     np.testing.assert_allclose(v, expected)
     np.testing.assert_allclose(e, np.broadcast_to(vector, e.shape))
-    errors = []
+    errors, interpolation = [], []
     for n in (9, 17, 33):
         grid = np.stack(np.meshgrid(*([np.linspace(0., 1., n)]*3), indexing="ij"), axis=-1)
         for field in (polynomial, mode):
-            potential, _ = field.reference(grid)
+            potential, vectors = field.reference(grid)
             boundary = potential.copy()
             interior = np.s_[1:-1, 1:-1, 1:-1]
             boundary[interior] = np.nan
@@ -89,7 +90,13 @@ def test_manufactured_gradients_and_boundary_only_convergence():
                 assert error < 1e-12
             else:
                 errors.append(error)
+                # Check the map away from nodes, separately from the boundary solver.
+                atlas = GridDomain("mode", (np.linspace(0., 1., n),)*3, vectors)
+                point = (.31, .46, .72)
+                actual = atlas.sample(point, .25).electric_v_m
+                interpolation.append(np.linalg.norm(actual-mode.reference(point)[1]))
     assert 3.5 < errors[0]/errors[1] < 4.5 and 3.5 < errors[1]/errors[2] < 4.5
+    assert interpolation[0] > interpolation[1] > interpolation[2] > 0.
     assert HarmonicMode(900., 1., 3.).reference((0, 0, 1))[0] == 3.
 
 

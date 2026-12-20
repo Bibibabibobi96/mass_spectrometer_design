@@ -43,14 +43,6 @@ def reflect(species, axial_velocity_m_s: float, distance_m, potential_v) -> Refl
     raise ValueError("the supplied axial profile does not turn the particle")
 
 
-def period_slopes_per_v(period_s, energies_v, *, step_v: float):
-    """Normalized period slopes at declared energy nodes, using the same profile."""
-    step_v = real64(step_v)
-    if step_v <= 0:
-        raise ValueError("mirror difference step must be positive")
-    return tuple((period_s(energy + step_v) - period_s(energy - step_v))
-                 / (2 * step_v * period_s(energy)) for energy in map(real64, energies_v))
-
 @dataclass(frozen=True)
 class SampledMirrorPeriod:
     reduced_period_m_v: float

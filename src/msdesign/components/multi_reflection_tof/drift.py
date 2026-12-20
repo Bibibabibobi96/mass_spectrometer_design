@@ -6,7 +6,7 @@ from math import atan, isfinite, sqrt
 import numpy as np
 from scipy.optimize import brentq
 
-from ...physics.quantities import real64
+from ...physics.quantities import integer, real64
 
 
 class OutsideBranch(ValueError):
@@ -17,69 +17,99 @@ class OutsideBranch(ValueError):
 class DriftSolution:
     status: str
     slow_energies_per_charge_v: tuple[float, ...]
+    ratio_residuals: tuple[float, ...]
+    unresolved_v: tuple[tuple[float, float], ...]
     rejected: tuple[tuple[float, float, str], ...]
 
 
+def _positive(*values):
+    numbers = tuple(map(real64, values))
+    if not numbers or min(numbers) <= 0:
+        raise ValueError("Require positive energies, lengths, shape factor, ratio and tolerances")
+    return numbers
+
+
 def injection_angle_rad(slow_energy_per_charge_v: float, axial_energy_per_charge_v: float) -> float:
-    if min(slow_energy_per_charge_v, axial_energy_per_charge_v) <= 0 or not all(
-            map(isfinite, (slow_energy_per_charge_v, axial_energy_per_charge_v))):
-        raise ValueError("drift and axial energies must be finite and positive")
-    return atan(sqrt(slow_energy_per_charge_v / axial_energy_per_charge_v))
+    slow, axial = _positive(slow_energy_per_charge_v, axial_energy_per_charge_v)
+    return atan(sqrt(slow/axial))
 
 
 def period_ratio(axial_energy_v: float, slow_energy_v: float, *, width_m: float,
                  drift_length_m: float, kappa: float) -> float:
     """Ideal stripe-on ratio with axial width W=T0*vz/2 and shape factor kappa."""
-    if not all(isfinite(x) and x > 0 for x in (width_m, drift_length_m, kappa)):
-        raise ValueError("invalid drift geometry or shape integral")
-    return kappa * drift_length_m / width_m / (slow_energy_v / axial_energy_v) ** 0.5
+    axial, slow, width, length, factor = _positive(axial_energy_v, slow_energy_v, width_m, drift_length_m, kappa)
+    return factor * length / width * sqrt(axial/slow)
+
+
+def ideal_slow_energy_v(axial_energy_v, *, width_m, drift_length_m, kappa, target_k):
+    """Unique positive solution for a fixed shape and axial energy."""
+    axial, width, length, factor, target = _positive(axial_energy_v, width_m, drift_length_m, kappa, target_k)
+    return axial*(factor*length/(width*target))**2
 
 
 def solve_slow_energy(period_ratio_at, search_nodes_v, *, target_k: float,
-                      energy_tolerance_v: float, ratio_tolerance: float) -> DriftSolution:
-    """Find roots on declared nodes and sign brackets of continuous branches.
-
-    A pair of adjacent nodes may bracket one sign-changing root. For a known
-    turning point or branch boundary include its energy in the search nodes.
+                      energy_tolerance_v: float, ratio_tolerance: float,
+                      branch_directions=None) -> DriftSolution:
+    """Search nodes and sign brackets. Only independently established continuous,
+    strictly monotone intervals (+1 or -1) certify coverage. Use 0 for an unknown interval.
+    Put known extrema at nodes. A small residual alone does not bracket a root.
     """
-    nodes = tuple(map(real64, search_nodes_v))
-    target_k, energy_tolerance_v, ratio_tolerance = map(real64, (target_k, energy_tolerance_v, ratio_tolerance))
+    nodes = _positive(*search_nodes_v)
+    target_k, energy_tolerance_v, ratio_tolerance = _positive(target_k, energy_tolerance_v, ratio_tolerance)
+    directions = ((0,)*(len(nodes)-1) if branch_directions is None
+                  else tuple(map(integer, branch_directions)))
     if (len(nodes) < 2 or any(b <= a for a, b in zip(nodes, nodes[1:]))
-            or not all(isfinite(x) and x > 0 for x in
-                       (*nodes, target_k, energy_tolerance_v, ratio_tolerance))):
-        raise ValueError("invalid drift root-search specification")
+            or len(directions) != len(nodes)-1 or any(d not in (-1, 0, 1) for d in directions)):
+        raise ValueError("Specify increasing energy nodes and one direction per interval")
 
     @cache
     def residual(energy):
         return real64(period_ratio_at(energy)) - target_k
 
-    roots, rejected, values = [], [], []
+    roots, rejected, values, unresolved = [], [], [], []
     for node in nodes:
         try:
             value = residual(node)
         except OutsideBranch as exc:
             rejected.append((node, node, str(exc)))
-            values.append(None)
-            continue
+            value = None
         values.append(value)
-        if abs(value) <= ratio_tolerance:
+        if value == 0:
             roots.append(node)
-    for lo, hi, a, b in zip(nodes, nodes[1:], values, values[1:]):
-        if a is None or b is None or (a < 0) == (b < 0) or min(abs(a), abs(b)) <= ratio_tolerance:
+
+    failed = False
+    for i, direction in enumerate(directions):
+        lo, hi = nodes[i:i+2]
+        a, b = values[i:i+2]
+        if a is None or b is None:
+            unresolved.append((lo, hi))
             continue
-        try:
-            root, info = brentq(residual, lo, hi, xtol=energy_tolerance_v, full_output=True, disp=False)
-            if info.converged and abs(residual(root)) <= ratio_tolerance:
-                roots.append(root)
-            else:
-                rejected.append((lo, hi, "unresolved_root"))
-        except OutsideBranch as exc:
-            rejected.append((lo, hi, str(exc)))
-    unique = tuple(sorted(set(roots)))
-    status = {0: "no_root", 1: "selected"}.get(len(unique), "selection_required")
+        if direction and direction*(b-a) <= 0:
+            raise ValueError("Endpoints contradict the declared strictly monotone branch")
+        if a and b and (a < 0) != (b < 0):
+            try:
+                root, info = brentq(residual, lo, hi, xtol=energy_tolerance_v, full_output=True, disp=False)
+                if info.converged and abs(residual(root)) <= ratio_tolerance:
+                    roots.append(root)
+                else:
+                    failed = True
+                    rejected.append((lo, hi, "unresolved_root"))
+                    direction = 0
+            except OutsideBranch as exc:
+                rejected.append((lo, hi, str(exc)))
+                direction = 0
+        if not direction:
+            unresolved.append((lo, hi))
+    roots.sort()
     if rejected:
-        status = "partial" if unique else "constraint_conflict"
-    return DriftSolution(status, unique, tuple(rejected))
+        status = "partial" if roots else ("numerical_failure" if failed else "unresolved")
+    elif len(roots) > 1:
+        status = "selection_required"
+    elif unresolved:
+        status = "candidate" if roots else "not_found"
+    else:
+        status = "unique" if roots else "no_root"
+    return DriftSolution(status, tuple(roots), tuple(map(residual, roots)), tuple(unresolved), tuple(rejected))
 
 
 @dataclass(frozen=True)
@@ -145,9 +175,8 @@ class StripeDriftCandidate:
 
 @dataclass(frozen=True)
 class StripeDriftSelection:
-    status: str
+    search: DriftSolution
     candidates: tuple[StripeDriftCandidate, ...]
-    rejected: tuple[tuple[float, float, str], ...]
 
 
 def select_stripe_drift(*, axial_energy_v, mirror_reduced_period_m_v, entry_m, turn_m, widths_m,
@@ -178,6 +207,4 @@ def select_stripe_drift(*, axial_energy_v, mirror_reduced_period_m_v, entry_m, t
     solution = solve_slow_energy(lambda energy: evaluate(energy).drift.period_ratio,
                                  slow_search_v, target_k=target_k,
                                  energy_tolerance_v=energy_tolerance_v, ratio_tolerance=ratio_tolerance)
-    return StripeDriftSelection(solution.status,
-                                tuple(evaluate(value) for value in solution.slow_energies_per_charge_v),
-                                solution.rejected)
+    return StripeDriftSelection(solution, tuple(map(evaluate, solution.slow_energies_per_charge_v)))

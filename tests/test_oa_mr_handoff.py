@@ -55,6 +55,21 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
         injection_from_oa(source, replace(oa_obs, ends=(replace(oa_obs.ends[0], complete=False),)), placement)
 
 
+def test_compact_mr_injection_uses_only_axial_energy(tmp_path, monkeypatch):
+    from research.compact_mr import run
+
+    species = physics.ion(524, 1)
+    vz = np.sqrt(2*species.charge_c*4000./species.mass_kg)
+    source = particles.ParticleRelease(species, [17], [1.], [0.], [[0., 0., 0.]], [[100., 500., vz]])
+    monkeypatch.setattr(run, "release", lambda base, scale: source)
+    monkeypatch.setattr(run, "load", lambda path: dict(
+        reference_state=dict(velocity_m_s=[100., 500., vz], position_mm=[0., -55., 0.]),
+        mirror_axial_energy_per_charge_v=4000., source_run_id="archived"))
+    result = run._analytic("oa_focus", dict(base=tmp_path, scale=.6), None, {})
+    assert result["axial_v"] == pytest.approx(4000.)
+    assert result["entry_m"] == pytest.approx([0., -.033, 0.])
+
+
 def test_seam_fields_use_only_shared_crossings_and_selected_pa_nodes(tmp_path, monkeypatch):
     import struct
 

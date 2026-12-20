@@ -120,13 +120,17 @@ def first_gyro_crossing(motion: UniformMotion, surface):
     if isinstance(surface, ObservationPlane) and not normal_component(n, surface.normal):
         a, b = u @ surface.normal, w @ surface.normal
         rhs = -surface.signed_distance_m(center)
-    elif (isinstance(surface, RadialSurface) and surface.axis is not None
-          and not np.any(np.cross(n, surface.axis))):
+    elif ((isinstance(surface, RadialSurface) and surface.axis is not None)
+          or (isinstance(surface, RoundSide) and not surface.slope)):
+        axis = surface.axis if isinstance(surface, RadialSurface) else surface.base.normal
+        radius = surface.radius_m if isinstance(surface, RadialSurface) else surface.base.radius_m
+        if np.any(np.cross(n, axis)):
+            raise ValueError("Require a cylinder parallel to the magnetic axis")
         r = surface.radial_m(center)
         a, b = r @ u, r @ w
-        rhs = (surface.radius_m**2-r @ r-u @ u)/2
+        rhs = (radius**2-r @ r-u @ u)/2
     else:
-        raise ValueError("Require a plane or infinite cylinder parallel to the magnetic axis")
+        raise ValueError("Require a plane or cylinder parallel to the magnetic axis")
     amplitude = hypot(a, b)
     if abs(rhs) >= amplitude:
         return None  # Disjoint, coincident or tangent.

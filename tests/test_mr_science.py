@@ -120,13 +120,66 @@ def test_drift_reports_multiple_no_and_incompatible_roots():
     multiple = drift.solve_slow_energy(lambda e: 2 + (e - 1) * (e - 3), nodes, **options)
     assert multiple.status == "selection_required"
     assert multiple.slow_energies_per_charge_v == pytest.approx((1., 3.))
-    assert drift.solve_slow_energy(lambda e: 2 + e, nodes, **options).status == "no_root"
-    assert drift.solve_slow_energy(lambda e: 1 if e < 2 else 3, nodes, **options).status == "constraint_conflict"
+    assert drift.solve_slow_energy(lambda e: 2 + e, nodes, **options).status == "not_found"
+    assert drift.solve_slow_energy(lambda e: 2 + e, nodes, branch_directions=(1, 1, 1),
+                                   **options).status == "no_root"
+    assert drift.solve_slow_energy(lambda e: 1 if e < 2 else 3, nodes, **options).status == "numerical_failure"
     partial = drift.solve_slow_energy(lambda e: 1 if e < 2 else 5-e, nodes, **options)
     assert partial.status == "partial" and partial.slow_energies_per_charge_v == pytest.approx((3.,))
     assert partial.rejected == ((1.5, 2.5, "unresolved_root"),)
     with pytest.raises(ValueError, match="bad data"):
         drift.solve_slow_energy(lambda e: float("bad data"), nodes, **options)
+
+
+def test_tangent_branch_exclusions_and_implicit_sensitivity():
+    from msdesign.analysis.sensitivity import implicit_slope
+
+    def tangent(e):
+        return 2 + (e-2)**2
+
+    options = dict(target_k=2., energy_tolerance_v=1e-12, ratio_tolerance=1e-10)
+    missed = drift.solve_slow_energy(tangent, [1, 3], **options)
+    assert missed.status == "not_found" and missed.unresolved_v == ((1., 3.),)
+    nodes = (1, 2, 3)
+    assert drift.solve_slow_energy(tangent, nodes, **options).status == "candidate"
+    found = drift.solve_slow_energy(tangent, nodes, branch_directions=(-1, 1), **options)
+    assert found.status == "unique" and found.slow_energies_per_charge_v == (2.,)
+    assert found.ratio_residuals == (0.,) and not found.unresolved_v
+    with pytest.raises(ValueError, match="contradict"):
+        drift.solve_slow_energy(tangent, nodes, branch_directions=(1, 1), **options)
+    with pytest.raises(ArithmeticError, match="simple root"):
+        implicit_slope(derivative_x=1e-11, derivative_p=1., derivative_x_error=1e-10)
+
+    def limited(energy):
+        if energy >= 3:
+            raise drift.OutsideBranch("non-transmitting")
+        return energy
+
+    partial = drift.solve_slow_energy(limited, nodes, branch_directions=(1, 0), **options)
+    assert partial.status == "partial" and partial.unresolved_v == ((2., 3.),)
+    assert partial.rejected == ((3., 3., "non-transmitting"),)
+    shape = dict(width_m=.04, drift_length_m=.08, kappa=.5)
+    slow = drift.ideal_slow_energy_v(100., **shape, target_k=2.)
+    assert slow == 25. and drift.period_ratio(100., slow, **shape) == 2.
+    # K proportional to E^(-1/2), so dE/dK = -2E/K.
+    assert implicit_slope(derivative_x=-1/25, derivative_p=-1.) == -25.
+    with pytest.raises(ValueError):
+        drift.period_ratio(100., -1., **shape)
+
+
+def test_stripe_reconstruction_retains_the_basis_for_an_archived_match():
+    # sqrt(100-(-21))-sqrt(100) = 1. The endpoint width difference is 1.
+    inputs = dict(axial_energy_v=100., mirror_reduced_period_m_v=2., entry_m=0.,
+                  turn_m=1., widths_m=(lambda y: 2-y,), quadrature_order=32)
+    seed = drift.stripe_drift(**inputs, biases_v=(-21.,))
+    assert seed.slow_energy_per_charge_v == pytest.approx(1.)
+    result = drift.select_stripe_drift(**inputs, bias_seed_v=(-21.,), slow_search_v=(.25, 2.),
+                                       target_k=seed.period_ratio, energy_tolerance_v=1e-10,
+                                       ratio_tolerance=1e-9)
+    assert result.search.status == "candidate"
+    assert result.search.unresolved_v == ((.25, 2.),)
+    candidate, = result.candidates
+    assert candidate.biases_v == pytest.approx((-21.,), abs=1e-8)
 
 
 def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
