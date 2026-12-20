@@ -1,6 +1,6 @@
 # 单反射飞行时间分析器
 
-[Reflectron](ion_mirror.py) 以 `drift_m`、各级长度 `stages_m` 和端点电势 `endpoint_voltages_v` 定义一级或两级反射镜。端点沿正 z 依次为入口、可选中栅、背板。每级有 n 个等间距分压环时，第 i 环取该级电势差的 i/(n+1) 加入口电势。改压用 `replace(mirror, endpoint_voltages_v=(0., 240.))`（一级例）。场、观测面、实体和完整电势表 `potentials_v` 由同一组输入按需生成。
+[Reflectron](ion_mirror.py) 由 `drift_m`、各级长度 `stages_m` 和可选实体尺寸定义。沿正 z 依次为入口、各中间栅和背板。`wiring(instance)` 给出端点到各组的固定关系。每级有 n 个等间距分压环时，第 i 环取该级电势差的 i/(n+1) 加入口电势。只改变端点电势时复用设计，例如 `mirror.field((0., 240.))`。独立追踪显式传入 `endpoint_voltages_v`。多级结构支持一般分段关系，未推定任意阶的聚焦条件。
 
 独立例沿正 z 入射，检测取 `detector` 负向穿面。轴向追踪由 `backplate` 给出端部电极。给定外环半径时限制背板接触区，未给时按理想无限平面。独立追踪中，给出 `detector_thickness_m` 建立实体探测器时，首次有效负向穿面即停算。仅有观测面时只记录。按每个 ID 核对进入镜区、转向、返回的先后次序。缺事件先查能量、孔径、背板和记录时限。
 

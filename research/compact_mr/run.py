@@ -6,7 +6,7 @@ from types import MappingProxyType
 import numpy as np
 
 from msdesign import physics, particles
-from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import (
+from msdesign.assemblies.designs.oa_mr.geometry import (
     detector_geometry, oa_placement, observation_planes, prism_geometry,
 )
 from msdesign.geometry.placement import scale_points

@@ -10,4 +10,4 @@
 
 [历史装配几何](geometry.py) 只解释已给出的记录。`oa_placement` 核对起止坐标系，恢复 OA 出口原点到 MR 的位姿。`observation_planes` 保留 MR 协议中的完整中心、法向和可选半径。`detector_geometry` 另核对实例、矩形两轴及入射面到撞击面的正间距。长度只在导入时由 mm 转 m。
 
-入口表没有描述接口外的运动，尤其不能据此推断持续碰撞的影响。[变换和配对样例](../../../../tests/test_oa_mr_handoff.py)
+入口表没有描述接口外的运动，尤其不能据此推断持续碰撞的影响。[变换和配对样例](../../../../../tests/test_oa_mr_handoff.py)

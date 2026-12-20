@@ -4,8 +4,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ...fields.drive import Ramp, Drive, RFDrive, StaticDrive, SumDrive
-from ...fields.wiring import Connection, DriveTable
+from ...fields.drive import Ramp, Drive, RFDrive, StaticDrive
+from ...fields.wiring import Connection, Wiring
 from ...fields.multipole import MultipoleField
 from ...fields.accuracy import Refinement, Resolution
 from ...geometry.extent import Extent
@@ -70,15 +70,26 @@ class CircularQuadrupole:
         region = Extent((-half, -half, self.rod_z_min_m-fringe), (half, half, self.rod_z_max_m+fringe))
         return (Refinement(("local", "rods"), region, Resolution.isotropic(h)),)
 
+    @property
+    def frames(self):
+        return {p.name: Placement(translation_m=p.center_m) for p in self.planes}
+
+    def wiring(self, instance, *, common_v=0.):
+        """A prescribed common reference and two separately adjustable inputs."""
+        return Wiring({key: Connection(common_v, {(instance, "rf"): sign, (instance, "dc"): sign})
+                       for key, sign in self.balanced_mode(instance).items()})
+
+    def balanced_response(self, instance):
+        """One spatial variation, retaining independent RF and differential DC controls."""
+        mode = (instance, "balanced")
+        rows = {k: Connection(0., {mode: sign}) for k, sign in self.balanced_mode(instance).items()}
+        return Wiring(rows), Wiring({mode: Connection(0., {(instance, "rf"): 1., (instance, "dc"): 1.})})
+
     def group_drives(self, instance, rf, *, common_v=0., differential_v=0.):
         if type(rf) is not RFDrive:
             raise ValueError("Explicit RF drive required")
         dc = differential_v if type(differential_v) is Ramp else StaticDrive(differential_v)
-        mode = (instance, "balanced")
-        signal = rf if type(dc) is StaticDrive and dc.amplitude_v == 0 else SumDrive((dc, rf))
-        return DriveTable({mode: signal}, {
-            key: Connection(common_v, {mode: sign}) for key, sign in self.balanced_mode(instance).items()
-        })
+        return self.wiring(instance, common_v=common_v).bind({(instance, "rf"): rf, (instance, "dc"): dc})
 
     def ratio_scan(self, instance, rf, *, dc_per_peak, common_v=0.):
         """One ramp sets the RF envelope and the signed differential DC during flight."""

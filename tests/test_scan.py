@@ -9,7 +9,7 @@ from msdesign.analysis.search import bisect, bounded_correction, local_search
 from msdesign.analysis.selection import Assessment, meets_limit, select
 from msdesign.analysis.sensitivity import central_slopes
 from msdesign.analysis.uncertainty import repeatability, scenarios
-from msdesign.components.rf_multipole import CircularQuadrupole
+from msdesign.components.multipole import CircularQuadrupole
 from msdesign.compute.iteration import iterate
 from msdesign.compute.scan import combinations, levels, scan, stratified
 from msdesign.fields.drive import StaticDrive

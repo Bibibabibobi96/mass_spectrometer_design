@@ -7,7 +7,7 @@ from scipy.integrate import solve_ivp
 
 from msdesign import particles, physics, tracing
 from msdesign.analysis.beam import transmission
-from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
+from msdesign.components.multipole import CircularQuadrupole, IdealQuadrupole
 from msdesign.fields.drive import PulseDrive, RFDrive, StaticDrive, SumDrive
 from msdesign.fields.wiring import DriveTable
 from msdesign.fields.electric import UniformField
@@ -213,16 +213,19 @@ def test_static_response_fixed_once_and_domains():
 def test_installed_quadrupoles_keep_independent_modes_and_rotate_their_fields():
     rods = CircularQuadrupole(.002, .001, 0., .01)
     rf = RFDrive(10., 1e6)
-    a, b = (rods.group_drives(name, rf) for name in ("A", "B"))
-    ka, kb = ("A", "balanced"), ("B", "balanced")
-    separate = DriveTable.assemble(a, b).updated({kb: StaticDrive(3.)})
-    linked = DriveTable.assemble(a, b, shared={kb: ka}).updated({ka: StaticDrive(3.)})
+    from msdesign.fields.wiring import Wiring
+    a, b = (rods.wiring(name) for name in ("A", "B"))
+    ka, kb = ("A", "rf"), ("B", "rf")
+    dc = {(name, "dc"): StaticDrive(0) for name in "AB"}
+    separate = Wiring.join(a, b).bind(dc | {ka: rf, kb: rf}).updated({kb: StaticDrive(3.)})
+    shared = Wiring.join(a, b, shared=((kb, ka),))
+    linked = shared.bind(dc | {ka: rf}).updated({ka: StaticDrive(3.)})
     assert separate.voltages_v(0.)[("A", "x")] == rf.voltage_v(0.)
     assert linked.voltages_v(0.) == {(name, g): v for name in "AB" for g, v in (("x", 3.), ("y", -3.))}
     with pytest.raises(ValueError, match="(?i)shared supply"):
-        DriveTable.assemble(a, b.updated({kb: StaticDrive(3.)}), shared={kb: ka})
+        Wiring.join(a, b, shared=((kb, ka), (ka, kb)))
     with pytest.raises(ValueError, match="(?i)duplicate"):
-        DriveTable.assemble(a, a)
+        Wiring.join(a, a)
     design = IdealQuadrupole(.002, 0., .01)
     pose = Placement([[0, 0, 1], [1, 0, 0], [0, 1, 0]], [.05, .02, 0.])
     ref = design.driven_by(StaticDrive(3.))
@@ -384,7 +387,9 @@ def test_rf_probe_translation_checks_coordinates_units_and_interpolation(tmp_pat
     for array in (potential, unit):
         with pytest.raises(ValueError):
             array.setflags(write=True)
-    field = _sampled_field(unit, xy, z, drive).driven_by(RODS.group_drives("rf_quad", drive))
+    _, projection = RODS.balanced_response("rf_quad")
+    field = _sampled_field(unit, xy, z).driven_by(
+        RODS.group_drives("rf_quad", drive), projection=projection)
     sample = field.sample([.0005, .00025, .001], .25e-6)
     assert sample.electric_v_m == pytest.approx((35000., -17500., 0.))
     path.write_text(json.dumps({"xyz_m_V_Exyz_V_m": raw[::-1]}))
@@ -970,7 +975,7 @@ def test_integrated_chirp_phase_reset_and_relative_clock():
     scan = rods.ratio_scan("filter", RFDrive(Ramp(0, 1, 0, 40, "linear"), 1), dc_per_peak=.2, common_v=3)
     assert scan.voltages_v(.25) == pytest.approx({("filter", "x"): 15, ("filter", "y"): -9})
     assert scan.voltages_v(.75) == pytest.approx({("filter", "x"): -21, ("filter", "y"): 27})
-    assert Timing(oscillator=("filter", "balanced"), cycles=.5).after(.25, scan.channels) == .75
+    assert Timing(oscillator=("filter", "rf"), cycles=.5).after(.25, scan.channels) == .75
 
 
 def test_independent_inputs_generate_joint_settings_and_one_background():
@@ -1007,7 +1012,7 @@ def test_independent_inputs_generate_joint_settings_and_one_background():
 
 def test_fixed_rf_flux_prefix_cone_and_charge_state_scan():
     from msdesign.analysis.population import mixture_weights
-    from msdesign.components.rf_multipole.source import disk_beam
+    from msdesign.components.multipole.source import disk_beam
     from msdesign.particles.distributions import uniform
     from msdesign.particles.sampling import sequence
 

@@ -5,8 +5,8 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof.coaxial import coaxial_example
-from msdesign.components.rf_multipole import CircularQuadrupole
+from msdesign.assemblies.designs.oa_reflectron.coaxial import coaxial_design
+from msdesign.components.multipole import CircularQuadrupole
 from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
 from msdesign.fields.coverage import Coverage, FieldWindow
 from msdesign.geometry.curves import Arc, Line, Path
@@ -37,7 +37,7 @@ def test_installed_bend_and_component_accuracy_follow_design():
     assert first.region.encloses(smaller.region)
     overall = Resolution.isotropic(.001)
     assert FieldAccuracy(overall).refinements == ()
-    instrument = coaxial_example(oa_placement=pose)
+    instrument = coaxial_design(oa_placement=pose)
     spec = instrument.accuracy(overall, oa_divisions=10, fringe_m=.0001, drift=overall, mirror_divisions=2)
     assert len(spec.refinements) == 5
     assert spec.at(pose.position([0., 0., .002]))[-1].spacing_m[0] <= .001
@@ -176,3 +176,99 @@ def test_continuous_replay_through_reversed_instances_and_refinement():
         propose=lambda f: (None, True)))).reason == "unverified"
     with pytest.raises(ValueError, match="(?i)effective drives"):
         result.flight.require(source, result.flight.basis, result.flight.controls, drives=resolve(()))
+
+
+def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
+    from msdesign.assemblies.assembly import Assembly, Mount
+    from msdesign.fields.drive import RFDrive, StaticDrive
+    from msdesign.fields.wiring import PhaseLock
+    from msdesign.geometry.placement import align
+
+    q = CircularQuadrupole(.002, .001, -.003, .007)
+    b = align(q.frames["entrance"], q.frames["exit"], gap_m=.002, roll_rad=np.pi/2)
+    a_rf, b_rf = ("a", "rf"), ("b", "rf")
+    mounts = (Mount("a", q), Mount("b", q, b))
+    pair = Assembly(mounts, shared=((b_rf, a_rf),))
+    parent = Placement([[0, 0, 1], [1, 0, 0], [0, 1, 0]], (.005, 0., 0.))
+    device = Assembly((Mount("left", pair, parent), Mount("right", pair)))
+    layout = device.layout("instrument", planes=True)
+    assert len(layout.electrode_geometry.members) == 16 and len(layout.planes) == 8
+    assert device.instances["left/b"][0] is device.instances["right/b"][0] is q
+    frame = device.frame("left/b", "entrance")
+    assert frame.translation_m == pytest.approx((.014, 0., 0.))
+    assert frame.rotation[:, 0] == pytest.approx(parent.vector([0., 1., 0.]))
+    assert layout.instance("left/b").placement == parent.compose(b)
+    r, = device.refinements("left/b", divisions=4, fringe_m=.001)
+    assert r.owner == ("left/b", "rods") and r.region.contains(frame.translation_m)
+    assert replace(device, mounts=device.mounts[::-1]).instances == device.instances
+    assert len(device.wiring().inputs) == 6
+    with pytest.raises(ValueError, match="exposed"):
+        replace(device, shared=((("right/b", "rf"), ("left/a", "rf")),)).wiring()
+    with pytest.raises(ValueError, match="Duplicate"):
+        Assembly((mounts[0], mounts[0]))
+    with pytest.raises(ValueError, match="local name"):
+        Mount("a/b", q)
+
+    locked = Assembly(mounts, locks=(PhaseLock(a_rf, b_rf, np.pi),)).wiring()
+    signals = dict.fromkeys(locked.inputs, StaticDrive(0))
+    table = locked.bind(signals | {a_rf: RFDrive(10, 1e6), b_rf: RFDrive(20, 1e6, np.pi)})
+    assert table.voltages_v(.25e-6)["b", "x"] == pytest.approx(-20)
+    with pytest.raises(ValueError, match="lock"):
+        table.updated({a_rf: RFDrive(10, 2e6)})
+
+
+def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
+    from msdesign.assemblies.assembly import Assembly, Mount
+    from msdesign.fields.drive import RFDrive, StaticDrive
+    from msdesign.fields.response import GridDomain, ResponseBasis
+    from msdesign.fields.wiring import Connection, Wiring
+    from msdesign.adapters.comsol.voltages import voltage_settings as fem
+    from msdesign.adapters.simion.voltages import voltage_settings as pa
+
+    q = CircularQuadrupole(.002, .001, 0., .01)
+    rf, da, db = ("a", "rf"), ("a", "dc"), ("b", "dc")
+    shared = ((("b", "rf"), rf),)
+    pair = Assembly((Mount("a", q), Mount("b", q, Placement(translation_m=(0., 0., .012)))), shared)
+    fixed = pair.wiring()
+    signals = {rf: RFDrive(100, 1e6), da: StaticDrive(5), db: StaticDrive(-3)}
+    table = fixed.bind(signals)
+    assert len(pair.layout("pair").electrode_geometry.members) == 8
+    assert set(table.groups) == {("a", "x"), ("a", "y"), ("b", "x"), ("b", "y")}
+    t = .25e-6
+    expected = {("a", "x"): 105., ("a", "y"): -105., ("b", "x"): 97., ("b", "y"): -97.}
+    assert table.voltages_v(t) == pytest.approx(expected)
+    off = table.updated({rf: StaticDrive(0)})
+    assert off.voltages_v(t)["a", "x"] == 5
+    with pytest.raises(ValueError, match="inputs differ"):
+        fixed.bind(signals | {("b", "rf"): signals[rf]})
+    with pytest.raises(ValueError, match="waveform"):
+        fixed.bind(signals | {db: None})
+
+    spatial, maps = zip(*(q.balanced_response(name) for name in "ab"))
+    modes, project = Wiring.join(*spatial), Wiring.join(*maps, shared=shared)
+    one = np.ones((2, 2, 2, 3))
+    # Independent joint reference E = 7 + 2*Ax - Ay + 5*Bx + By.
+    weights = dict(zip(sorted(expected), (2., -1., 5., 1.)))
+    unit = {("a", "balanced"): 3*one, ("b", "balanced"): 4*one}
+    basis = ResponseBasis((GridDomain("joint", ([0., 1.],)*3, 7*one, unit),), modes.rows)
+    for trial in (table, off, table.updated({db: StaticDrive(1.)})):
+        values = trial.voltages_v(t)
+        direct = 7 + sum(weights[k]*v for k, v in values.items())
+        actual = basis.driven_by(trial, projection=project).sample([.5]*3, t)
+        assert actual.electric_v_m == pytest.approx([direct]*3)
+    platform = ("pair", "platform")
+    raised = fixed.referenced_to(platform).bind(signals | {platform: StaticDrive(10)})
+    assert raised.voltages_v(t)["a", "y"] == pytest.approx(-95)
+    with pytest.raises(ValueError, match="full wiring"):
+        basis.driven_by(raised, projection=project)
+    trim = ("a", "trim")
+    extra = Connection(0, {da: 1, rf: 1, trim: 1e-19})
+    corrected = Wiring(fixed.rows | {("a", "x"): extra}).bind(signals | {trim: StaticDrive(0)})
+    with pytest.raises(ValueError, match="full wiring"):
+        basis.driven_by(corrected, projection=project)
+    groups = {k: i for i, k in enumerate(sorted(expected), 1)}
+    workbench = pa(table, groups, display_s=t)
+    model = fem(table, {k: f"pot{i}" for k, i in groups.items()}, epoch_s=0.)
+    assert workbench.inputs.keys() == model.inputs.keys() == signals.keys()
+    assert workbench.fast_adjust_v == pytest.approx({groups[k]: v for k, v in expected.items()})
+    assert len(model.potentials) == 4

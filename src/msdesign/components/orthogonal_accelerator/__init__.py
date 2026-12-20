@@ -1,3 +1,3 @@
-from .acceleration import focus_distance_m, two_zone_field, ThreeZone, three_zone
+from .acceleration import focus_distance_m, two_zone_field, Accelerator, axial_accelerator
 
-__all__ = ["focus_distance_m", "two_zone_field", "ThreeZone", "three_zone"]
+__all__ = ["focus_distance_m", "two_zone_field", "Accelerator", "axial_accelerator"]

@@ -91,3 +91,12 @@ class Placement:
             raise ValueError("Translation only, instance rotation cannot be ignored")
         return self.translation_m
 
+
+
+def align(local, target, *, gap_m=0., lateral_m=(0., 0.), roll_rad=0.):
+    """Place a local datum along the target axes, then roll about its forward axis."""
+    gap, angle = real64(gap_m), real64(roll_rad)
+    x, y = vector(lateral_m, 2)
+    c, s = np.cos(angle), np.sin(angle)
+    basis = target.rotation @ [[c, -s, 0.], [s, c, 0.], [0., 0., 1.]] @ local.rotation.T
+    return Placement(basis, target.position((x, y, gap)) - basis @ local.translation_m)

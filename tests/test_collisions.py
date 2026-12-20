@@ -8,7 +8,7 @@ import pytest
 
 from msdesign.components.apertured_tube_electron_impact_ion_source.ionization import AperturedTube
 from msdesign.components.ion_processor import dual_pressure
-from msdesign.components.rf_multipole import IdealQuadrupole
+from msdesign.components.multipole import IdealQuadrupole
 from msdesign.fields.drive import RFDrive
 from msdesign.fields.gas import AxialGas, GasField
 from msdesign.fields.query import FieldStatus, GasSample, Region

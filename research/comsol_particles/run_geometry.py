@@ -7,7 +7,7 @@ from pathlib import Path
 from msdesign.adapters.comsol.geometry import run_geometry
 from msdesign.execution import Run
 from msdesign.store.index import has_index
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
+from msdesign.assemblies.designs.oa_reflectron import coaxial_design
 
 
 if __name__ == "__main__":
@@ -20,7 +20,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not has_index(args.batch):
         parser.error("Provide the existing batch root.")
-    instrument = coaxial_example()
+    instrument = coaxial_design()
     kind = "read" if args.input_model is not None else "prepare"
     scope = Run(args.batch).scope(kind, compile_first=True)
     result, summary = run_geometry(scope, args.bin, args.version,

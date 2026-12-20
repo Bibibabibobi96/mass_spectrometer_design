@@ -4,8 +4,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ...geometry.placement import Placement
-from ...particles.release import ParticleRelease
+from ....geometry.placement import Placement
+from ....particles.release import ParticleRelease
 
 
 @dataclass(frozen=True)

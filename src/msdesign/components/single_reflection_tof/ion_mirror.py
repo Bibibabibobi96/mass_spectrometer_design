@@ -1,13 +1,12 @@
 """Independent one- or two-stage reflectron with a field-free flight interval."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from types import MappingProxyType
 
 import numpy as np
 
 from ...fields.electric import AxialField
+from ...fields.wiring import Connection, Wiring
 from ...geometry.electrodes import Body, Electrode, IdealGrid
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder, bored
@@ -19,11 +18,10 @@ from ...physics.quantities import integer, real64, vector
 
 @dataclass(frozen=True, kw_only=True)
 class Reflectron:
-    """Independent dimensions and endpoint potentials. All projections are derived."""
+    """Fixed dimensions and passive divider geometry, independent of endpoint voltages."""
 
     drift_m: float
     stages_m: tuple[float, ...]
-    endpoint_voltages_v: tuple[float, ...]
     entrance_z_m: float = 0.
     center_m: tuple[float, float] = (0., 0.)
     bore_radius_m: float | None = None
@@ -50,11 +48,9 @@ class Reflectron:
             if getattr(self, name) is not None:
                 object.__setattr__(self, name, real64(getattr(self, name)))
         stages = tuple(map(real64, self.stages_m))
-        if len(stages) not in (1, 2) or min(self.drift_m, *stages) <= 0:
-            raise ValueError("Specify positive drift and one or two positive stage lengths")
-        volts = vector(self.endpoint_voltages_v, len(stages) + 1)
+        if not stages or min(self.drift_m, *stages) <= 0:
+            raise ValueError("Specify positive drift and positive stage lengths")
         object.__setattr__(self, "stages_m", stages)
-        object.__setattr__(self, "endpoint_voltages_v", volts)
         object.__setattr__(self, "center_m", vector(self.center_m, 2))
         object.__setattr__(self, "detector_center_m", vector(self.detector_center_m, 2))
         if self.ring_counts is not None:
@@ -105,14 +101,13 @@ class Reflectron:
     def _detector_z(self):
         return self.entrance_z_m if self.detector_z_m is None else self.detector_z_m
 
-    @cached_property
-    def field(self) -> AxialField:
-        volts = self.endpoint_voltages_v
+    def field(self, endpoint_voltages_v) -> AxialField:
+        volts = vector(endpoint_voltages_v, len(self.stages_m)+1)
         return AxialField.from_potentials(self.edges_m, (volts[0], *volts))
 
     @cached_property
     def planes(self) -> tuple[ObservationPlane, ...]:
-        grids = ("mirror_entrance", "reflectron_midgrid")[:len(self.stages_m)]
+        grids = ("mirror_entrance", *self.endpoints[1:-1])
         mirror = tuple(ObservationPlane.axial(name, z, instance="tof", radius_m=self.bore_radius_m,
                                         center_xy_m=self.center_m)
                        for name, z in zip(grids, self.edges_m[1:-1], strict=True))
@@ -128,7 +123,7 @@ class Reflectron:
 
     @property
     def ideal_grids(self):
-        names = ("reflectron_entry_grid", "reflectron_midgrid")[:len(self.stages_m)]
+        names = self.endpoints[:-1]
         return tuple(IdealGrid(p, group) for p, group in zip(self.planes[:-1], names, strict=True))
 
     def _rings(self):
@@ -150,16 +145,25 @@ class Reflectron:
             items.append(Refinement(("local", f"stage{i}"), box, Resolution.isotropic(min(t, step-t)/n)))
         return tuple(items)
 
-    @cached_property
-    def potentials_v(self) -> Mapping[str, float]:
-        volts = self.endpoint_voltages_v
-        groups = {"common_ground": 0., "reflectron_entry_grid": volts[0],
-                  "reflectron_backplate": volts[-1]}
-        if len(self.stages_m) == 2:
-            groups["reflectron_midgrid"] = volts[1]
+    @property
+    def endpoints(self):
+        middle = tuple(f"reflectron_midgrid_{i}" for i in range(1, len(self.stages_m)))
+        return ("reflectron_entry_grid", *middle, "reflectron_backplate")
+
+    @property
+    def frames(self):
+        return {"entrance": Placement(translation_m=(*self.center_m, self.entrance_z_m)),
+                "mirror": Placement(translation_m=self.planes[0].center_m)}
+
+    def wiring(self, instance):
+        keys = tuple((instance, name) for name in self.endpoints)
+        rows = {k: Connection(0., {k: 1.}) for k in keys}
+        if self.shield_radius_m is not None or self.detector_thickness_m is not None:
+            rows[instance, "common_ground"] = Connection(0., {})
         for name, stage, index, divisions in self._rings():
-            groups[name] = volts[stage-1] + (volts[stage]-volts[stage-1]) * index / divisions
-        return MappingProxyType(groups)
+            fraction = index/divisions
+            rows[instance, name] = Connection(0., {keys[stage-1]: 1.-fraction, keys[stage]: fraction})
+        return Wiring(rows)
 
     @cached_property
     def electrodes(self) -> tuple[Electrode, ...]:
@@ -191,8 +195,8 @@ class Reflectron:
                   group="common_ground", center=self.detector_center_m)
         return tuple(solids)
 
-    def trace(self, source, *, tracer, stop_s):
+    def trace(self, source, *, endpoint_voltages_v, tracer, stop_s):
         has_detector = self.detector_thickness_m is not None
-        return tracer(source, self.field, planes=self.planes, stop_s=stop_s,
+        return tracer(source, self.field(endpoint_voltages_v), planes=self.planes, stop_s=stop_s,
                       end_electrodes=(self.backplate,),
                       stop_on=(("tof", "detector"), -1) if has_detector else None)

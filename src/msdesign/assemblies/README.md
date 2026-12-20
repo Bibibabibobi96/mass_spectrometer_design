@@ -8,6 +8,26 @@
 
 设计保留层次，使用时只提取所需事实。完整装配共同求场，从原始出生和统一时钟连续追踪。禁止子装配间重置、拼场或将预飞成员当成正式母群。电气对应见[电势与驱动](../fields/theory.md#谁给通道和电压)。
 
+## 安装和取用
+
+```python
+from msdesign.assemblies.assembly import Assembly, Mount
+from msdesign.components.multipole import CircularQuadrupole
+from msdesign.geometry.placement import align
+from msdesign.fields.drive import RFDrive, StaticDrive
+
+q = CircularQuadrupole(.002, .001, 0., .01)
+pose = align(q.frames["entrance"], q.frames["exit"], gap_m=.002)
+pair = Assembly((Mount("first", q), Mount("second", q, pose)),
+                shared=((("second", "rf"), ("first", "rf")),))
+geometry = pair.layout("pair").electrode_geometry
+table = pair.wiring().bind({("first", "rf"): RFDrive(100., 1e6),
+                            ("first", "dc"): StaticDrive(5.),
+                            ("second", "dc"): StaticDrive(-3.)})
+```
+
+[Mount 和 Assembly](assembly.py) 中省略位姿表示局部系和父系重合。局部名字不得含斜线。父级再次安装时按 `left/first` 等完整实例名使用 `instances`、`frame(instance, name)`、`refinements(instance, ...)`。对齐以目标参考系的横向偏移、轴向间隔和绕前向轴的转角确定。`layout(name, electrodes=False, planes=True)` 只取观测。向整个装配取某项能力时每件都要有明确结果，已知没有相应实体可返回空元组。仅需个别实例时直接取其设计和位姿。固定连接用从输入、主输入的有序对，主输入在父级仍可见。独立相锁用 `locks`。重复使用时保留原约束，禁止父级穿过子装配改写内部连接。固定接线的作用范围与场解是否适用分别核对。
+
 ## 何处维护
 
 - 具体结构、实际参照和专业角色由 designs 下的具名设计维护。参数变体和扫描点不建目录。稳定内部约束不能在重复安装时丢弃。

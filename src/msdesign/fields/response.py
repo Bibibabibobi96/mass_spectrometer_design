@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from fractions import Fraction
 from functools import cached_property, partial
 from math import fsum
 from types import MappingProxyType
@@ -15,7 +16,7 @@ from ..physics.quantities import array64, immutable, real64
 from .drive import StaticDrive
 from .coverage import Coverage
 from .grid import missing_cuts, nodes_at
-from .wiring import Channel, Connection, DriveTable, channel_key
+from .wiring import Channel, Connection, DriveTable, Wiring, channel_key
 from .query import FieldSample, FieldStatus, Region, sample_regions
 
 
@@ -228,8 +229,25 @@ class ResponseBasis:
             raise ValueError("Specify operating voltages by channel")
         return self.driven_by(DriveTable({k: StaticDrive(v) for k, v in voltages_v.items()}, self.wiring))
 
-    def driven_by(self, drives):
-        return SampledField(self, drives)
+    def driven_by(self, drives, *, projection=None):
+        return SampledField(self, drives, projection)
+
+
+def _require_projection(spatial, projection, physical):
+    """Prove equivalence for every possible input, including offsets and tiny corrections."""
+    if (type(projection) is not Wiring or projection.locks or spatial is None or physical is None
+            or spatial.keys() != physical.keys() or Wiring(spatial).inputs != projection.rows.keys()):
+        raise ValueError("Response projection must cover exactly the spatial modes and groups")
+    for key, row in spatial.items():
+        offset, gains = Fraction(row.offset_v), {}
+        for mode, factor in row.gains.items():
+            term = projection.rows[mode]
+            offset += Fraction(factor) * Fraction(term.offset_v)
+            for k, gain in term.gains.items():
+                gains[k] = gains.get(k, 0) + Fraction(factor) * Fraction(gain)
+        if (offset != physical[key].offset_v
+                or {k: v for k, v in gains.items() if v} != physical[key].gains):
+            raise ValueError(f"Spatial modes do not reproduce the full wiring for {key}")
 
 
 @dataclass(frozen=True)
@@ -238,13 +256,17 @@ class SampledField:
 
     basis: ResponseBasis
     drives: DriveTable
+    projection: Wiring | None = None
     _coefficients: DriveTable = field(init=False, repr=False)
 
     def __post_init__(self):
         if type(self.basis) is not ResponseBasis or type(self.drives) is not DriveTable:
             raise ValueError("Specify response basis and named drives")
         coefficients = self.drives
-        if self.basis.wiring is not None:
+        if self.projection is not None:
+            _require_projection(self.basis.wiring, self.projection, self.drives.wiring)
+            coefficients = self.projection.bind(self.drives.channels)
+        elif self.basis.wiring is not None:
             if self.drives.wiring != self.basis.wiring:
                 raise ValueError("Independent response wiring or common offset changed")
             # The spatial increments already contain the signed electrode gains.

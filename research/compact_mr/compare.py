@@ -15,7 +15,7 @@ from msdesign.components.orthogonal_accelerator import focus_distance_m
 
 def oa_reference(base):
     """Remove the standalone OA offset and check installed entry and birth times."""
-    from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import oa_placement
+    from msdesign.assemblies.designs.oa_mr.geometry import oa_placement
     oa = read_parameters(base/"run-0855/oa_focus.json")
     placement = oa_placement(oa)
 

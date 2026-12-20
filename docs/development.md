@@ -246,7 +246,7 @@ Markdown 正文可以用中文，示例代码及其他自主编写内容用英�
 
 | 需要表达什么 | 写法 | 例子 |
 |---|---|---|
-| 定义结构的独立参数 | 用不可变数据类保存，每个独立量只填一次。构造时检查结构约束 | [圆杆四极杆](../src/msdesign/components/rf_multipole/quadrupole.py)的 `CircularQuadrupole` 接收两个半径与轴向起止位置，检查相邻杆是否相交 |
+| 定义结构的独立参数 | 用不可变数据类保存，每个独立量只填一次。构造时检查结构约束 | [圆杆四极杆](../src/msdesign/components/multipole/quadrupole.py)的 `CircularQuadrupole` 接收两个半径与轴向起止位置，检查相邻杆是否相交 |
 | 由设计直接确定的量 | 用只读属性按需推导，避免再维护一份可单独修改的值 | `rod_centers_xy_m` 由两个半径给出杆心坐标，无需再填杆心距 |
 | 结构自身的操作 | 用少量对象方法表达，例如生成局部几何、确定电极分组或查询曲线上的点 | [灯丝几何](../src/msdesign/components/transverse_helical_filament_wehnelt_electron_gun/geometry.py)的 `GunGeometry.filament_center_m` 按绕行圈数和旋向求中心线上的位置 |
 | 能独立选择的科学算法 | 用普通函数，只传实际需要的量。部件专有公式留在该部件，通用算法归对应公共模块 | [OA 聚焦计算](../src/msdesign/components/orthogonal_accelerator/acceleration.py)的 `focus_distance_m` 用出生位置、出口飞行时间和速度求焦距，无需整套 OA 设计 |
@@ -272,11 +272,11 @@ Markdown 正文可以用中文，示例代码及其他自主编写内容用英�
 
 ## Python 包与导入
 
-先确定调用者需要的名字，再决定包入口。给实现文件取能说明职责的领域名。只有一个模型时可以只有一个实现文件，例如四极场在 `rf_multipole/quadrupole.py`。文档直接链接实现，读者无需从导出列表猜测位置。
+先确定调用者需要的名字，再决定包入口。给实现文件取能说明职责的领域名。只有一个模型时可以只有一个实现文件，例如四极场在 `multipole/quadrupole.py`。文档直接链接实现，读者无需从导出列表猜测位置。
 
 | 场景 | 做法 |
 |---|---|
-| 对外有稳定调用 | 在 `__init__.py` 明确导出需要的对象，用 `__all__` 标明公开范围。调用者可继续使用 `from msdesign.components.rf_multipole import IdealQuadrupole` |
+| 对外有稳定调用 | 在 `__init__.py` 明确导出需要的对象，用 `__all__` 标明公开范围。调用者可继续使用 `from msdesign.components.multipole import IdealQuadrupole` |
 | 纯分类目录或仅按专题使用 | 可省略入口文件，或只保留包说明。直接导入具体模块，例如 `from msdesign.analysis.beam import transmission` |
 | 包内协作 | 从定义处导入。共用能力放在双方都能单向依赖的模块，例如 COMSOL 的几何和平板都依赖 `batch.py`。子模块不从包入口取回函数 |
 

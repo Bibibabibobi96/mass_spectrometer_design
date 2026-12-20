@@ -75,6 +75,11 @@ def _check(source, target, families, where):
     if owner == other and owner in families and group in families[owner]:
         # A shared helper cannot call a concrete family, even as an intermediary.
         assert first == group, where
+    if owner == "assemblies":
+        if first != "designs":
+            assert other != "components", where
+        if other == "assemblies" and group == "designs":
+            assert first == group and local.split(".")[1:2] == item.split(".")[1:2], where
     if other == "particles" and group in {"sampling", "distributions"}:
         # Storage, backends, analysis and solvers receive realized births.
         assert owner in DESIGN | {"particles", "compute"}, where
@@ -95,7 +100,10 @@ def _check(source, target, families, where):
         # Only scientific owners and orchestration see unresolved controls.
         assert owner in DESIGN | {"fields", "compute"}, where
     if owner == "compute":
-        if other in DESIGN:
+        if other == "assemblies":
+            assert group in {"assembly", "models"} or (
+                group == "designs" and item.split(".")[1:2] == [first]), where
+        if other == "components":
             assert group == first and group in families[other], where
         if other == "compute" and any(group in families[d] for d in DESIGN):
             assert first == group, where
@@ -140,6 +148,8 @@ def test_module_dependencies():
     names.update(ATTEMPT_WRITES)
     families = {owner: {p.name for p in (root / owner).iterdir() if p.is_dir() and p.name != "__pycache__"}
                 for owner in DESIGN | {"adapters"}}
+    families["assemblies"].update(p.name for p in (root/"assemblies/designs").iterdir()
+                                  if p.is_dir() and p.name != "__pycache__")
     graph = TopologicalSorter()
     for name, path in files.items():
         package = name if path.name == "__init__.py" else name.rpartition(".")[0]

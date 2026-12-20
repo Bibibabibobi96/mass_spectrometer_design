@@ -205,7 +205,8 @@ print(first.particle_id.tolist(), first.tof_s()*1e9)
 以下两题分别给出初态，使用分段均匀的轴向电场。第一题的中段为漂移。第二题把负向返回作为探测事件。
 
 ```python
-from msdesign.components.orthogonal_accelerator import three_zone
+from msdesign.components.orthogonal_accelerator import axial_accelerator
+from msdesign.fields.drive import StaticDrive
 from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.tracing import trace_axial
 from msdesign.particles import ParticleRelease
@@ -215,11 +216,12 @@ def beam(z, speed):
     return ParticleRelease(species=ion(100., 1), particle_id=[19], weight=[1.],
         time_s=[0.], position_m=[[0., 0., z]], velocity_m_s=[[0., 0., speed]])
 
-oa = three_zone(edges_m=(0., .005, .01, .02), potentials_v=(100., 70., 70., 0.))
-a = oa.trace(beam(.002, 0.), tracer=trace_axial, stop_s=20e-6)
+oa = axial_accelerator(edges_m=(0., .005, .01, .02))
+drives = {p.name: StaticDrive(v) for p, v in zip(oa.planes, (100., 70., 70., 0.), strict=True)}
+a = oa.trace(beam(.002, 0.), drives=drives, tracer=trace_axial, stop_s=20e-6)
 print(a.observation.select(plane="exit_grid", direction=1).velocity_m_s)
-mirror = Reflectron(drift_m=.1, stages_m=(.08,), endpoint_voltages_v=(0., 160.))
-b = mirror.trace(beam(0., 13891.388135), tracer=trace_axial, stop_s=40e-6)
+mirror = Reflectron(drift_m=.1, stages_m=(.08,))
+b = mirror.trace(beam(0., 13891.388135), endpoint_voltages_v=(0., 160.), tracer=trace_axial, stop_s=40e-6)
 print(b.observation.select(plane="detector", direction=-1).time_s * 1e6)
 ```
 
@@ -232,14 +234,14 @@ print(b.observation.select(plane="detector", direction=-1).time_s * 1e6)
 ```python
 from research.oa_single_reflection_tof.run import run_case
 
-for grid_v, pitch in [(30., .0005), (70., .0004)]:
+for grid_v, pitch in [(30., .0005), (70., .00025)]:
     instrument, source, result, projection = run_case(
         potentials_v=(100., 70., grid_v, 0.), pulse_start_s=2e-6,
         drift_m=.1, pitch_m=pitch, stop_s=60e-6, plane=("tof", "detector"), delta_z_m=None)
     print(projection.nodes.size)
 ```
 
-格距只影响投影。`oa_edges_m`、`oa_placement`、`tof_placement`、`detector_center_m`、`pulse_stop_s` 和实验系 `source` 都可直接传入。用 `geometry = instrument.layout.electrode_geometry` 取实体，再调用 `export_step(geometry, path)` 或 `run_geometry(..., geometry=geometry)`。斜率用 `arrival_slope` 的 `delta_z_m` 或 `delta_vz_m_s`，分别得到 s/m 或 s²/m。
+格距只影响投影。`oa_edges_m`、`oa_placement`、`tof_placement`、`detector_center_m`、`pulse_stop_s` 和实验系 `source` 都可直接传入。用 `geometry = instrument.design.layout.electrode_geometry` 取实体，再调用 `export_step(geometry, path)` 或 `run_geometry(..., geometry=geometry)`。斜率用 `arrival_slope` 的 `delta_z_m` 或 `delta_vz_m_s`，分别得到 s/m 或 s²/m。
 
 这个例子同时展示两种输入的传递。实际做因果对照时固定其中一项。第二中间栅缺少实体，节点投影仅用于几何核对，不得直接用来生成有效场。
 

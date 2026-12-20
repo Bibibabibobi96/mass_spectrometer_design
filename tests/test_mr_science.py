@@ -198,7 +198,7 @@ def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity
 
 
 def test_archived_frame_and_signed_focus_after_oa_rotation():
-    from msdesign.assemblies.orthogonal_accelerator__multi_reflection_tof.geometry import (
+    from msdesign.assemblies.designs.oa_mr.geometry import (
         detector_geometry, oa_placement, observation_planes, prism_geometry,
     )
     from msdesign.components.multi_reflection_tof.detector import detector_focus

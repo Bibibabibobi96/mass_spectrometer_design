@@ -5,7 +5,7 @@ import json
 import numpy as np
 
 from msdesign.analysis.beam import ordered_arrivals
-from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import IP_COMPATIBLE_FRAME
+from msdesign.assemblies.designs.rf_ip_mr import IP_COMPATIBLE_FRAME
 from msdesign.compute.ion_processor import capture_replay
 from msdesign.compute.replay import ReplayPass, ReplayBasis
 from msdesign.particles import ParticleRelease

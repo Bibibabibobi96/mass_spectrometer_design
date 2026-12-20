@@ -7,14 +7,14 @@ import pytest
 
 from msdesign.adapters.simion import prepare_command
 from msdesign.adapters.simion.grid import project_grid
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
+from msdesign.assemblies.designs.oa_reflectron import coaxial_example
 from msdesign.tracing import trace_axial
 from research.oa_single_reflection_tof.run import demonstration
 
 
 def project(instrument, **options):
-    return project_grid(instrument.layout.electrode_geometry, drives=instrument.group_drives(),
-                        required_bores=instrument.required_bores, **options)
+    return project_grid(instrument.design.layout.electrode_geometry, drives=instrument.drives,
+                        required_bores=instrument.design.required_bores, **options)
 
 
 @pytest.fixture(scope="module")
@@ -27,7 +27,7 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     assert p.nodes.shape == (137, 137, 484)
     assert p.origin_m == pytest.approx((-.034, -.034, -.007))
     marker, header, *fills, owners = p.gem.splitlines()
-    layout = coaxial_example().layout.electrode_geometry
+    layout = coaxial_example().design.layout.electrode_geometry
     owners = json.loads(owners.removeprefix("; msdesign owners "))
     assert [(label, instance, body, kind) for label, instance, body, kind, *_ in owners] == [
                 (p.groups[key, e.group], key, e.body.name, "electrode") for key, e in layout.members]
@@ -71,7 +71,7 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     for ring in range(1, 4):
         assert p.open_bores["tof", f"reflectron_stage1_ring_{ring}"] == 3
     assert p.node_counts["tof", "detector"] == 591
-    detector, = [plane for plane in coaxial_example().planes if plane.name == "detector"]
+    detector, = [plane for plane in coaxial_example().design.planes if plane.name == "detector"]
     assert (detector.instance, detector.center_m, detector.radius_m) == (
         "tof", (.01, 0., .02), .004)
     assert set(p.unsupported_groups) == {("oa", "intermediate_grid_2"), ("oa", "exit_grid"),
@@ -110,7 +110,7 @@ def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
 def test_explicit_ideal_grids_include_ground_and_shared_metal_group(volts, tmp_path):
     from research.oa_single_reflection_tof.run import run_case
     instrument, _, _, p = run_case(potentials_v=(100.,70.,volts,0.), pitch_m=(.0005,.0005,.00025))
-    grids = instrument.ideal_grids
+    grids = instrument.design.ideal_grids
     p.require_field_support()
     assert len(p.grid_counts) == 4 and not p.unsupported_groups
     baseline, _ = p.drives.rectangular_basis()
@@ -197,8 +197,10 @@ def test_changed_grid_voltage_and_pitch(projection):
     assert changed.gem == projection.gem
     # The unprojected grid still has distinct scientific conditions.
     assert changed.drives != projection.drives
-    for key in projection.groups:
-        assert changed.drives.channels[key] == projection.drives.channels[key]
+    for time in (0., 4e-6):
+        actual, expected = (p.drives.voltages_v(time) for p in (changed, projection))
+        for key in projection.groups:
+            assert actual[key] == expected[key]
     with pytest.raises(ValueError, match="oa/intermediate_grid_2"):
         changed.require_field_support()
 

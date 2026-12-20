@@ -20,9 +20,9 @@
 
 ```python
 from pathlib import Path
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
+from msdesign.assemblies.designs.oa_reflectron import coaxial_design
 from msdesign.adapters.cadquery import export_step
-geometry = coaxial_example().layout.electrode_geometry
+geometry = coaxial_design().layout.electrode_geometry
 export_step(geometry, Path.home() / "oa_sr", mode="package")
 ```
 
@@ -30,9 +30,9 @@ export_step(geometry, Path.home() / "oa_sr", mode="package")
 
 ```python
 from pathlib import Path
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
+from msdesign.assemblies.designs.oa_reflectron import coaxial_design
 from msdesign.adapters.cadquery import cold_read, geometry_relations
-geometry = coaxial_example().layout.electrode_geometry
+geometry = coaxial_design().layout.electrode_geometry
 solids = cold_read(Path.home() / "oa_sr", geometry)
 print(len(solids), geometry_relations(solids, cross_instance_only=False))
 ```

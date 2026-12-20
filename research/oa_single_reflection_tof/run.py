@@ -10,9 +10,10 @@ from msdesign.analysis.population import moments
 from msdesign.analysis.search import local_search
 from msdesign.analysis.selection import Assessment, select
 from msdesign.analysis.uncertainty import error_budget
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof.instrument import pulse_intervals
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import Instrument, arrival_slope, coaxial_example
-from msdesign.components.orthogonal_accelerator import three_zone
+from msdesign.assemblies.designs.oa_reflectron.instrument import pulse_intervals
+from msdesign.assemblies.designs.oa_reflectron import Instrument, coaxial_example
+from msdesign.compute.oa_reflectron import arrival_slope
+from msdesign.components.orthogonal_accelerator import axial_accelerator
 from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
 from msdesign.compute.iteration import iterate
@@ -42,10 +43,8 @@ def historical():
     groups = case["oa_groups"]
     voltage = {name: entry.get("on_voltage_v", entry.get("voltage_v"))
                for name, entry in groups.items()}
-    oa = three_zone(edges_m=(repeller, g["grid1_z"], g["intermediate2_z"], g["grid2_z"]),
-                    potentials_v=tuple(voltage[name] for name in
-                                       ("repeller", "intermediate_grid_1", "intermediate_grid_2", "exit_grid")),
-                    electrodes=solids, required_bores=passages, other_potentials_v=voltage,
+    oa = axial_accelerator(edges_m=(repeller, g["grid1_z"], g["intermediate2_z"], g["grid2_z"]),
+                    electrodes=solids, required_bores=passages,
                     center_m=center, half_width_m=g["bore_width"]/2)
 
     tof_design = case["tof"]
@@ -54,7 +53,6 @@ def historical():
     c = tof_design["coordinate_convention"]
     n = tof_design["rings"]
     tof = Reflectron(drift_m=t["L_flight"], stages_m=(t["L_stage1"], t["L_stage2"]),
-                     endpoint_voltages_v=(v["entgrid"], v["midgrid"], v["backplate"]),
                      center_m=tuple(value*1e-3 for value in c["reflectron_axis"]),
                      bore_radius_m=t["bore_r"], ring_radius_m=t["ring_outer_r"],
                      ring_thickness_m=t["ring_thickness"], ring_counts=(n["stage1_count"], n["stage2_count"]),
@@ -64,15 +62,16 @@ def historical():
                      detector_center_m=(c["detector_x"]*1e-3, 0.),
                      detector_radius_m=t["detector_radius"], detector_thickness_m=t["detector_thickness"])
     off = {k: entry["off_voltage_v"] for k, entry in groups.items() if entry["kind"] == "pulse"}
-    return Instrument(oa, tof, name=HISTORICAL, drives=oa.pulse(off, start_s=start, stop_s=end))
+    return Instrument(oa, tof, name=HISTORICAL).bind(
+        oa.pulse(voltage, off, start_s=start, stop_s=end), (v["entgrid"], v["midgrid"], v["backplate"]))
 
 
 def demonstration(*, source=None, **parameters):
     """Pair coaxial_example(**parameters) with a world-frame source or a three-particle weighted example population."""
     instrument = coaxial_example(**parameters)
     if source is None:
-        oa, oa_placement = instrument.accelerator, instrument.oa_placement
-        repeller_z, first_grid_z = oa.field.edges_m[:2]
+        oa, oa_placement = instrument.design.accelerator, instrument.design.oa_placement
+        repeller_z, first_grid_z = oa.edges_m[:2]
         gap = first_grid_z - repeller_z
         birth_positions = [[0., 0., repeller_z+fraction*gap] for fraction in (.2, .4, .6)]
         source = ParticleRelease(
@@ -119,7 +118,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     """Run the baseline once. Set delta_z_m=None to skip the four perturbed flights."""
     instrument, source = demonstration(**parameters)
     source.require_population()
-    pulse = instrument.drives["repeller"]
+    pulse = instrument.drives.channels["oa", "repeller"]
     if type(pulse) is not PulseDrive or pulse.count != 1:
         raise ValueError("Pulse timing requires a unique extraction pulse")
     result = instrument.trace(source, tracer=tracer, stop_s=stop_s)
@@ -127,7 +126,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     totals = arrival_totals(source, arrival)
     if totals.parents.count != totals.events.count:
         raise ValueError("Spot and time spreads require one crossing per particle")
-    print(instrument.name)
+    print(instrument.design.name)
     birth_tof = arrival.tof_s()
     pulse_tof = arrival.time_s - pulse.start_s
     for pid, time, age, delay in zip(arrival.particle_id, arrival.time_s, birth_tof, pulse_tof, strict=True):
@@ -156,8 +155,8 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
     projection = None
     if pitch_m is not None:
         from msdesign.adapters.simion.grid import project_grid
-        projection = project_grid(instrument.layout.electrode_geometry, drives=instrument.group_drives(),
-                                  ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores,
+        projection = project_grid(instrument.design.layout.electrode_geometry, drives=instrument.drives,
+                                  ideal_grids=instrument.design.ideal_grids, required_bores=instrument.design.required_bores,
                                   pitch_m=pitch_m,
                                   max_memory_bytes=max_memory_bytes)
         print("pitch (m), grid, unsupported groups", pitch_m, projection.nodes.shape, projection.unsupported_groups)
@@ -166,4 +165,4 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
 
 if __name__ == "__main__":
     run_case()
-    print("historical conflict", historical().layout.containing((.058, 0., -.0005)))
+    print("historical conflict", historical().design.layout.containing((.058, 0., -.0005)))

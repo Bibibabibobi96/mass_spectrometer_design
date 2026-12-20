@@ -1,7 +1,6 @@
 """Install independent local designs in a common right-handed frame."""
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import cached_property
 
 from .electrodes import Electrode, ElectrodeSet
@@ -51,17 +50,6 @@ class Layout:
         if len({part.name for part in parts}) != len(parts):
             raise ValueError("Specify unique instance names")
         object.__setattr__(self, "instances", parts)
-
-    def mounted(self, placement: Placement, *, ids: Mapping[str, str]) -> tuple[Instance, ...]:
-        """Flatten one copy. Bind every leaf explicitly, independently of display or traversal order."""
-        if (type(placement) is not Placement or not isinstance(ids, Mapping)
-                or set(ids) != {part.name for part in self.instances}):
-            raise ValueError("Specify parent pose and complete child ID mapping")
-        installed = tuple(replace(part, name=ids[part.name], placement=placement.compose(part.placement))
-                          for part in self.instances)
-        if len({part.name for part in installed}) != len(installed):
-            raise ValueError("Repeated installation ID conflict")
-        return installed
 
     def instance(self, name: str) -> Instance:
         for part in self.instances:

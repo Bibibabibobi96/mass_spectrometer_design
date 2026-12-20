@@ -17,8 +17,8 @@ from msdesign.physics.quantities import real64
 from msdesign.analysis.beam import arrival_totals, terminal_counts
 from msdesign.analysis.comparison import paired_arrivals
 from msdesign.analysis.population import moments
-from msdesign.components.rf_multipole import CircularQuadrupole, IdealQuadrupole
-from msdesign.components.rf_multipole.transport import exit_statistics
+from msdesign.components.multipole import CircularQuadrupole, IdealQuadrupole
+from msdesign.components.multipole.transport import exit_statistics
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.drive import RFDrive
 from msdesign.fields.response import GridDomain, ResponseBasis
@@ -49,12 +49,12 @@ def sample_axes(geometry, pitch_m, center_m):
     return xy, np.linspace(.0005, end, ceil((end-.0005)/(.5*pitch_m))+1)
 
 
-def _sampled_field(unit, xy, z, drive, geometry=RODS):
+def _sampled_field(unit, xy, z, geometry=RODS):
     unit = unit.reshape(len(xy), len(xy), len(z), 3)
-    table = geometry.group_drives("rf_quad", drive)
-    mode, = table.channels
+    spatial, _ = geometry.balanced_response("rf_quad")
+    mode, = spatial.inputs
     domain = GridDomain("bore", (xy, xy, z), np.zeros_like(unit), {mode: unit})
-    return ResponseBasis((domain,), table.wiring)
+    return ResponseBasis((domain,), spatial.rows)
 
 
 def _clock_error(samples, drive, max_step_s, ids):
@@ -81,7 +81,8 @@ def _clock_error(samples, drive, max_step_s, ids):
 def _check_case(work, source, selected, drive, *, reference, tracks, geometry=RODS,
                 pitch_m=PITCH_M, center_m=CENTER_M, max_step_s=STEP_S, duration_s=DURATION_S):
     xy, z = sample_axes(geometry, pitch_m, center_m)
-    field = reference.driven_by(geometry.group_drives("rf_quad", drive))
+    _, projection = geometry.balanced_response("rf_quad")
+    field = reference.driven_by(geometry.group_drives("rf_quad", drive), projection=projection)
     simion.require_tracks(work, source, tracks)
     clock = _clock_error(drive_samples(tracks), drive, max_step_s, source.particle_id)
     peak = pi/2 if drive.waveform == "sine" else 0.
@@ -176,7 +177,7 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
         xy, z = sample_axes(geometry, pitch_m, center_m)
         probes = np.array(list(product(xy, xy, z)))
         _, response = sample_pa(run.scope("read", upstream=field.parent.name), executable, field, probes)
-        reference = _sampled_field(response, xy, z, drives[0], geometry)
+        reference = _sampled_field(response, xy, z, geometry)
 
     def measure(rf, *, fresh):
         flight = trace(source, run=run, tracer=simion, planes=planes,

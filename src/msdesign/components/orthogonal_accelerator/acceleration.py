@@ -1,14 +1,13 @@
 """Piecewise axial OA fields and independent first-order focus."""
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
-from types import MappingProxyType
 
 import numpy as np
 
 from ...analysis.population import moments
 from ...fields.timing import Trigger
+from ...fields.wiring import Connection, Wiring
 from ...fields.accuracy import Refinement, Resolution
 from ...geometry.extent import transition
 from ...geometry.placement import Placement
@@ -21,7 +20,10 @@ from ...geometry.shapes import ObservationPlane
 from ...physics.quantities import array64, integer, real64, vector
 
 
-_ZONE_GROUPS = ("repeller", "intermediate_grid_1", "intermediate_grid_2", "exit_grid")
+def _groups(count):
+    if count < 2:
+        raise ValueError("An accelerator needs at least two boundaries")
+    return ("repeller", *(f"intermediate_grid_{i}" for i in range(1, count-1)), "exit_grid")
 
 
 def focus_distance_m(birth_z_m, exit_tof_s, outward_speed_m_s):
@@ -53,27 +55,22 @@ def two_zone_field(*, gaps_m, potentials_v, drift_m):
 
 
 @dataclass(frozen=True)
-class ThreeZone:
+class Accelerator:
     electrodes: tuple[Electrode, ...]
-    potentials_v: Mapping[str, float]
     planes: tuple[ObservationPlane, ...]
     required_bores: tuple[str, ...] = ()
 
     def __post_init__(self):
         planes = tuple(self.planes)
         electrodes = tuple(self.electrodes)
-        groups = {name: real64(value) for name, value in self.potentials_v.items()}
-        if (tuple(p.name for p in planes) != _ZONE_GROUPS
-                or any(p.instance != "oa" or p.normal != (0., 0., 1.) for p in planes)):
-            raise ValueError("Three-zone OA requires four ordered axial planes")
-        if not set(_ZONE_GROUPS).issubset(groups) or any(e.group not in groups for e in electrodes):
-            raise ValueError("Specify all grid and solid potentials")
-        if any(a.z_m >= b.z_m for a, b in zip(planes, planes[1:])):
-            raise ValueError("Three-zone OA axial coordinates must increase")
+        if (tuple(p.name for p in planes) != _groups(len(planes))
+                or any(p.normal != (0., 0., 1.) for p in planes)
+                or any(a.z_m >= b.z_m for a, b in zip(planes, planes[1:]))):
+            raise ValueError("Specify ordered axial OA boundaries with increasing coordinates")
+        if any(type(e) is not Electrode for e in electrodes):
+            raise ValueError("Specify solid OA electrodes")
         object.__setattr__(self, "electrodes", electrodes)
         object.__setattr__(self, "planes", planes)
-        object.__setattr__(self, "potentials_v", MappingProxyType(groups))
-
         names = tuple(self.required_bores)
         holes = {e.body.name for e in electrodes if bore(e.body.shape) is not None}
         if not set(names) <= holes:
@@ -96,24 +93,32 @@ class ThreeZone:
     def edges_m(self):
         return tuple(p.z_m for p in self.planes)
 
-    @cached_property
-    def field(self) -> AxialField:
-        values = [self.potentials_v[name] for name in _ZONE_GROUPS]
-        return AxialField.from_potentials(self.edges_m, values)
+    @property
+    def frames(self):
+        return {p.name: Placement(translation_m=p.center_m) for p in self.planes}
 
-    def trace(self, source, *, tracer, stop_s, drives=None):
-        field = AxialVoltages(self.edges_m, self.voltage_drives(drives)) if drives else self.field
-        return tracer(source, field, planes=self.planes, stop_s=stop_s)
+    @property
+    def groups(self):
+        return dict.fromkeys([*(p.name for p in self.planes), *(e.group for e in self.electrodes)]).keys()
 
-    def pulse(self, off_v, *, start_s, stop_s, period_s=None, count=1):
-        """One shared time window. Unlisted groups retain their nominal potentials."""
-        if not off_v or not off_v.keys() <= self.potentials_v.keys():
-            raise ValueError("Specify off voltages for actual potential groups")
-        result = {}
+    def wiring(self, instance):
+        return Wiring({(instance, g): Connection(0., {(instance, g): 1.}) for g in self.groups})
+
+    def pulse(self, on_v, off_v, *, start_s, stop_s, period_s=None, count=1):
+        """One shared time window. Groups absent from off_v stay at the specified on voltage."""
+        if on_v.keys() != self.groups or not off_v or not off_v.keys() <= self.groups:
+            raise ValueError("Specify every group once and identify the pulsed subset")
+        result = {k: StaticDrive(v) for k, v in on_v.items()}
         for k, v in off_v.items():
-            pulse = PulseDrive(self.potentials_v[k]-real64(v), start_s, stop_s, v, period_s, count)
+            pulse = PulseDrive(real64(on_v[k])-real64(v), start_s, stop_s, v, period_s, count)
             result[k] = pulse if pulse.amplitude_v else StaticDrive(v)
         return result
+
+    def trace(self, source, *, drives, tracer, stop_s):
+        if drives.keys() != {p.name for p in self.planes}:
+            raise ValueError("Ideal axial model requires exactly the ordered plane drives")
+        field = AxialVoltages(self.edges_m, tuple(drives[p.name] for p in self.planes))
+        return tracer(source, field, planes=self.planes, stop_s=stop_s)
 
     def extraction_trigger(self, snapshots, *, window_s, placement=Placement()):
         """Rank only first-zone particles by count, normalized spread, centering, then time."""
@@ -147,33 +152,11 @@ class ThreeZone:
         if best is not None:
             return Trigger("retrospective", best[-1], snapshots.time_s[candidates[-1]])
 
-    def require_drives(self, drives):
-        if not drives.keys() <= self.potentials_v.keys() or any(
-            type(d) not in (StaticDrive, PulseDrive) for d in drives.values()
-        ):
-            raise ValueError("Specify static or pulse drives for existing OA groups")
 
-    def group_drives(self, drives):
-        self.require_drives(drives)
-        return {k: drives[k] if k in drives else StaticDrive(v) for k, v in self.potentials_v.items()}
-
-    def voltage_drives(self, drives):
-        unsupported = set(drives) - set(_ZONE_GROUPS)
-        if unsupported:
-            raise ValueError(f"Unbound axial OA groups {', '.join(sorted(unsupported))}")
-        groups = self.group_drives(drives)
-        return tuple(groups[k] for k in _ZONE_GROUPS)
-
-
-def three_zone(*, edges_m, potentials_v, electrodes=(), required_bores=(), center_m=(0., 0.), half_width_m=None,
-               other_potentials_v=None):
-    """Three absolute axial intervals. Ideal grids are planes; frames may be supplied."""
+def axial_accelerator(*, edges_m, electrodes=(), required_bores=(), center_m=(0., 0.), half_width_m=None):
+    """N axial gaps. The number of ordered boundary planes determines the structure."""
+    edges = tuple(edges_m)
     widths = None if half_width_m is None else (half_width_m, half_width_m)
-    planes = tuple(ObservationPlane.axial(name, z, instance="oa", center_xy_m=center_m, half_widths_m=widths)
-                   for name, z in zip(_ZONE_GROUPS, edges_m, strict=True))
-    groups = dict(other_potentials_v or {})
-    for name, value in zip(_ZONE_GROUPS, potentials_v, strict=True):
-        if name in groups and real64(groups[name]) != real64(value):
-            raise ValueError(f"Conflicting potential for {name}")
-        groups[name] = value
-    return ThreeZone(electrodes, groups, planes, required_bores)
+    planes = tuple(ObservationPlane.axial(name, z, center_xy_m=center_m, half_widths_m=widths)
+                   for name, z in zip(_groups(len(edges)), edges, strict=True))
+    return Accelerator(electrodes, planes, required_bores)

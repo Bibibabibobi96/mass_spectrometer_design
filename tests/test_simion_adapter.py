@@ -489,7 +489,7 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
 def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path):
     from msdesign.adapters.simion.grid import grid_problem, project_grid
     from msdesign.adapters.simion.windows import TRANSFER, native_windows, plan_windows
-    from msdesign.components.rf_multipole import CircularQuadrupole
+    from msdesign.components.multipole import CircularQuadrupole
     from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
     from msdesign.geometry.extent import Extent
     from msdesign.geometry.layout import Instance, Layout

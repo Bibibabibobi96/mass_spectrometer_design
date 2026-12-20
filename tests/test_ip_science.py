@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from msdesign.analysis.beam import ordered_arrivals
-from msdesign.assemblies.rf_multipole__ion_processor__multi_reflection_tof import IP_COMPATIBLE_FRAME
+from msdesign.assemblies.designs.rf_ip_mr import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import (
     electrode_drives, functional_checks, occupancy_trigger, outcomes, dual_pressure,
 )

@@ -7,7 +7,7 @@ import pytest
 
 from msdesign.adapters.comsol.geometry import projection
 from msdesign.adapters.simion.grid import project_grid
-from msdesign.assemblies.orthogonal_accelerator__single_reflection_tof import coaxial_example
+from msdesign.assemblies.designs.oa_reflectron import coaxial_design
 from msdesign.geometry.curves import Arc, BSplineCurve, Helix, Line, Path, Polynomial, bezier_spans, polyline_m
 from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
 from msdesign.geometry.layout import Instance, Layout
@@ -66,7 +66,7 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     with pytest.raises(ValueError):
         Placement(np.diag([-1, 1, 1]))
 
-    device = coaxial_example()
+    device = coaxial_design()
     assert device.planes == device.layout.planes
     front, _ = device.layout.instances
     other = replace(front, name="second", placement=pose)
@@ -75,13 +75,12 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     with pytest.raises(ValueError, match="(?i)independent observation"):
         Instance("bad", planes=(device.accelerator,))
     layout = Layout("double", [front, other])
-    mounted = layout.mounted(parent, ids={"second": "B2", "oa": "B1"})
-    pair = Layout("two channels", (*layout.instances, *reversed(mounted)))
-    assert pair.instance("B2").placement == parent.compose(pose)
-    assert pair.instance("B1").electrodes is front.electrodes
-    for invalid in ({"oa": "B"}, {"oa": "B", "second": "B"}):
-        with pytest.raises(ValueError):
-            layout.mounted(parent, ids=invalid)
+    from msdesign.assemblies.assembly import Assembly, Mount
+    section = Assembly((Mount("oa", device.accelerator), Mount("second", device.accelerator, pose)))
+    pair = Assembly((Mount("A", section), Mount("B", section, parent))).layout("two channels")
+    assert pair.instance("B/second").placement == parent.compose(pose)
+    assert pair.instance("B/oa").electrodes is front.electrodes
+    assert set(name for name, _ in pair.electrode_geometry.members) == {"A/oa", "B/oa", "A/second", "B/second"}
     slit = ObservationPlane.axial("slit", 0., half_widths_m=(.003, .001))
     turned = replace(slit, width_axis=(0., 1., 0.))
     limits = dict(position_tolerance_m=0., angular_tolerance_rad=0.)
@@ -122,7 +121,7 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
 def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(tmp_path):
     pytest.importorskip("cadquery")
     from msdesign.adapters.cadquery import cold_read, export_step, export_stl, placed_solids, surface_meshes
-    from msdesign.components.rf_multipole import CircularQuadrupole
+    from msdesign.components.multipole import CircularQuadrupole
 
     rods = CircularQuadrupole(.004, .0045, .001, .009)
     one = Instance("first", electrodes=rods.electrodes)

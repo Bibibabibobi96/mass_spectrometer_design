@@ -7,7 +7,7 @@ from types import MappingProxyType
 from typing import get_args
 
 from ..physics.quantities import real64
-from .drive import Drive, PulseDrive, StaticDrive, breaks_s
+from .drive import Drive, PulseDrive, RFDrive, StaticDrive, breaks_s
 
 
 Channel = tuple[str, str]
@@ -35,11 +35,98 @@ class Connection:
 
 
 @dataclass(frozen=True)
+class PhaseLock:
+    """Independent carriers on the same oscillator epoch, with a fixed phase difference."""
+
+    reference: Channel
+    follower: Channel
+    phase_rad: float = 0.
+
+    def __post_init__(self):
+        if channel_key(self.reference) == channel_key(self.follower):
+            raise ValueError("Phase lock needs two distinct inputs")
+        object.__setattr__(self, "phase_rad", real64(self.phase_rad))
+
+    def require(self, channels):
+        a, b = channels.get(self.reference), channels.get(self.follower)
+        if (type(a) is not RFDrive or type(b) is not RFDrive
+                or a.frequency_hz != b.frequency_hz or a.time_zero_s != b.time_zero_s
+                or a.phase_rad + self.phase_rad != b.phase_rad):
+            raise ValueError("RF frequency, epoch or phase violates fixed oscillator lock")
+
+
+@dataclass(frozen=True)
+class Wiring:
+    """Fixed affine rows. Keys in the input and group spaces can coincide only for direct wiring."""
+
+    rows: Mapping[Channel, Connection]
+    locks: tuple[PhaseLock, ...] = ()
+
+    def __post_init__(self):
+        if not isinstance(self.rows, Mapping) or not self.rows:
+            raise ValueError("Specify nonempty wiring by potential group")
+        rows = {channel_key(k): v for k, v in self.rows.items()}
+        if any(type(r) is not Connection for r in rows.values()):
+            raise ValueError("Expected fixed connections")
+        object.__setattr__(self, "rows", MappingProxyType(rows))
+        object.__setattr__(self, "locks", tuple(self.locks))
+        inputs = self.inputs
+        if any(rows[k] != Connection(0., {k: 1.}) for k in rows.keys() & inputs):
+            raise ValueError("Distinguish potential groups from independent inputs")
+        if any(type(lock) is not PhaseLock or not {lock.reference, lock.follower} <= inputs
+               for lock in self.locks):
+            raise ValueError("Phase lock requires exposed inputs")
+
+    @property
+    def inputs(self):
+        return {k for row in self.rows.values() for k in row.gains}
+
+    def bind(self, channels):
+        return DriveTable(channels, self.rows, self.locks)
+
+    def referenced_to(self, platform):
+        """Add one adjustable platform input to every local potential."""
+        if channel_key(platform) in self.inputs or platform in self.rows:
+            raise ValueError("Platform must be distinct from all local channels")
+        return Wiring({k: Connection(r.offset_v, r.gains | {platform: 1.}) for k, r in self.rows.items()},
+                      self.locks)
+
+    @classmethod
+    def join(cls, *parts, shared=(), locks=()):
+        """Resolve explicit (target, source) pairs once, before a waveform is supplied."""
+        rows, inputs, inherited = {}, set(), []
+        for part in parts:
+            if rows.keys() & part.rows.keys() or inputs & part.inputs:
+                raise ValueError("Duplicate installed input or group")
+            rows.update(part.rows)
+            inputs.update(part.inputs)
+            inherited.extend(part.locks)
+        shared = tuple(shared)
+        aliases = dict(shared)
+        if (len(aliases) != len(shared) or not aliases.keys() <= inputs
+                or not set(aliases.values()) <= inputs - aliases.keys()):
+            raise ValueError("Shared supply must point directly to an exposed input")
+
+        def source(k):
+            return aliases.get(k, k)
+
+        for key, row in rows.items():
+            gains = {source(k): gain for k, gain in row.gains.items()}
+            if len(gains) != len(row.gains):
+                raise ValueError("Duplicate shared supply connection, combine gains explicitly")
+            rows[key] = Connection(row.offset_v, gains)
+        constraints = tuple(PhaseLock(source(t.reference), source(t.follower), t.phase_rad)
+                            for t in inherited)
+        return cls(rows, constraints + tuple(locks))
+
+
+@dataclass(frozen=True)
 class DriveTable:
     """Direct voltages, or one nonrecursive layer of named linear connections."""
 
     channels: Mapping[Channel, Drive]
     wiring: Mapping[Channel, Connection] | None = None
+    locks: tuple[PhaseLock, ...] = ()
 
     def __post_init__(self):
         if not isinstance(self.channels, Mapping):
@@ -48,40 +135,16 @@ class DriveTable:
         if any(type(d) not in get_args(Drive) for d in items.values()):
             raise ValueError("Explicit voltage waveform required, use StaticDrive(0) for ground")
         object.__setattr__(self, "channels", MappingProxyType(items))
+        object.__setattr__(self, "locks", tuple(self.locks))
         if self.wiring is not None:
-            if not isinstance(self.wiring, Mapping):
-                raise ValueError("Specify wiring by potential group")
-            rows = {channel_key(k): v for k, v in self.wiring.items()}
-            if (any(type(row) is not Connection for row in rows.values())
-                    or any(rows[k] != Connection(0., {k: 1.}) for k in rows.keys() & items.keys())):
-                raise ValueError("Distinguish potential groups from independent inputs")
-            if {k for row in rows.values() for k in row.gains} != items.keys():
-                raise ValueError("Wiring must match all independent inputs")
-            object.__setattr__(self, "wiring", MappingProxyType(rows))
-
-    @classmethod
-    def assemble(cls, *tables, shared: Mapping[Channel, Channel] | None = None):
-        """Join installed wiring once. An explicit alias means one physical supply."""
-        inputs, rows = {}, {}
-        for table in tables:
-            if inputs.keys() & table.channels.keys() or rows.keys() & table.groups:
-                raise ValueError("Duplicate installed input or group")
-            inputs.update(table.channels)
-            rows.update(table.wiring if table.wiring is not None else
-                        {k: Connection(0., {k: 1.}) for k in table.channels})
-        if not rows:
-            raise ValueError("Assembly lacks drives")
-        if not shared:
-            return cls(inputs, rows if any(t.wiring is not None for t in tables) else None)
-        if (not shared.keys() <= inputs.keys() or not set(shared.values()) <= inputs.keys() - shared.keys()
-                or any(inputs[k] != inputs[v] for k, v in shared.items())):
-            raise ValueError("Shared supply must point directly to identical effective waveform")
-        for group, row in rows.items():
-            gains = {shared.get(k, k): gain for k, gain in row.gains.items()}
-            if len(gains) != len(row.gains):
-                raise ValueError("Duplicate shared supply connection, combine gains explicitly")
-            rows[group] = Connection(row.offset_v, gains)
-        return cls({k: d for k, d in inputs.items() if k not in shared}, rows)
+            fixed = Wiring(self.wiring, self.locks)
+            if fixed.inputs != items.keys():
+                raise ValueError(f"Wiring and inputs differ {sorted(fixed.inputs ^ items.keys())}")
+            object.__setattr__(self, "wiring", fixed.rows)
+        for lock in self.locks:
+            if type(lock) is not PhaseLock:
+                raise ValueError("Expected oscillator lock")
+            lock.require(items)
 
     @property
     def groups(self):
