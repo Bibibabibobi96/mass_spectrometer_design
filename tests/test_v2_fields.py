@@ -156,7 +156,16 @@ def test_static_response_fixed_once_and_domains():
     coverage = Coverage(domain, (parent, inner))
     with pytest.raises(ValueError, match="(?i)joint problem"):
         ResponseBasis((guard, gap))
+    from msdesign.fields.accuracy import FieldAccuracy, Resolution
     basis = ResponseBasis((gap, guard), coverage=coverage)
+    accuracy = FieldAccuracy(Resolution.isotropic(.001))
+    basis.require_reuse("plates:1", accuracy=accuracy)
+    with pytest.raises(ValueError, match="resolution"):
+        basis.require_reuse("plates:1", accuracy=FieldAccuracy(Resolution.isotropic(.0009)))
+    with pytest.raises(ValueError, match="coverage"):
+        ResponseBasis((gap,)).require_reuse("plates:1", accuracy=accuracy)
+    with pytest.raises(ValueError, match="revision"):
+        ResponseBasis((replace(gap, problem=None),)).require_reuse(None)
     for wrong in (None, "separate-plate:1"):
         with pytest.raises(ValueError, match="(?i)revision"):
             ResponseBasis((gap, replace(guard, problem=wrong)), coverage=coverage)
@@ -388,7 +397,11 @@ def test_rf_probe_translation_checks_coordinates_units_and_interpolation(tmp_pat
         with pytest.raises(ValueError):
             array.setflags(write=True)
     _, projection = RODS.balanced_response("rf_quad")
-    field = _sampled_field(unit, xy, z).driven_by(
+    reference = _sampled_field(unit, xy, z, problem="rods:1")
+    reference.require_reuse("rods:1")
+    with pytest.raises(ValueError, match="revision"):
+        reference.require_reuse("rods:moved")
+    field = reference.driven_by(
         RODS.group_drives("rf_quad", drive), projection=projection)
     sample = field.sample([.0005, .00025, .001], .25e-6)
     assert sample.electric_v_m == pytest.approx((35000., -17500., 0.))
@@ -838,6 +851,9 @@ def test_ideal_rf_with_independent_rk45(amplitude, phase):
     table = circular.group_drives("quad", wave, common_v=3., differential_v=2.)
     t = clock_zero + (.5*pi-phase)/(2*pi*frequency)
     assert table.voltages_v(t) == pytest.approx({("quad", "x"): 5+amplitude, ("quad", "y"): 1-amplitude})
+    zero = table.updated({("quad", "common"): StaticDrive(0.)})
+    assert zero.wiring is table.wiring
+    assert zero.voltages_v(t) == pytest.approx({("quad", "x"): 2+amplitude, ("quad", "y"): -2-amplitude})
     assert field.sample([radius, 0, .002], t).status is FieldStatus.OUTSIDE
     mass, q = 100 * 1.66053906660e-27, 1.602176634e-19
     vz = sqrt(2 * 2.0 * q / mass)
@@ -979,12 +995,12 @@ def test_integrated_chirp_phase_reset_and_relative_clock():
 
 
 def test_independent_inputs_generate_joint_settings_and_one_background():
-    from msdesign.fields.wiring import Connection
+    from msdesign.fields.wiring import Connection, Wiring
 
     u, v = ("a", "drive"), ("b", "drive")
     x, y = ("a", "rod"), ("b", "rod")
     rows = {x: Connection(10, {u: 1, v: 1}), y: Connection(10, {v: 1, u: -1})}
-    table = DriveTable({u: PulseDrive(2, 1, 2, period_s=2, count=2), v: StaticDrive(3)}, rows)
+    table = DriveTable({u: PulseDrive(2, 1, 2, period_s=2, count=2), v: StaticDrive(3)}, Wiring(rows))
     base, windows = table.rectangular_basis()
     assert base == {x: 13., y: 13.}
     assert windows == {(1., 2.): {x: 2., y: -2.}, (3., 4.): {x: 2., y: -2.}}
@@ -1004,10 +1020,10 @@ def test_independent_inputs_generate_joint_settings_and_one_background():
     assert table.updated({v: StaticDrive(0)}).voltages_v(1.) == {x: 12, y: 8}
     assert table.voltages_v(1.) == {x: 15, y: 11}
     with pytest.raises(ValueError):
-        modes.driven_by(replace(table, wiring=rows | {x: Connection(0, {v: 1})}))
+        modes.driven_by(replace(table, wiring=Wiring(rows | {x: Connection(0, {v: 1})})))
     for wrong in ({u: Connection(1, {v: 1})}, {x: Connection(0, {u: 1})}, {y: Connection(0, {x: 1})}):
         with pytest.raises(ValueError):
-            replace(table, wiring=wrong)
+            replace(table, wiring=Wiring(wrong))
 
 
 def test_fixed_rf_flux_prefix_cone_and_charge_state_scan():

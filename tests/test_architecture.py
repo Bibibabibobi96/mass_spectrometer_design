@@ -78,6 +78,8 @@ def _check(source, target, families, where):
     if owner == "assemblies":
         if first != "designs":
             assert other != "components", where
+        if first == "models" and other == "assemblies":
+            assert group == "models", where
         if other == "assemblies" and group == "designs":
             assert first == group and local.split(".")[1:2] == item.split(".")[1:2], where
     if other == "particles" and group in {"sampling", "distributions"}:

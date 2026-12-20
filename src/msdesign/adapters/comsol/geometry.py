@@ -113,9 +113,11 @@ def _ruled_volume(s):
 
 
 def _names(instance, name, group):
-    if not all(re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (instance, name, group)):
+    path = instance.split("/")
+    if not all(re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (*path, name, group)):
         raise ValueError("Native geometry requires ASCII identifiers.")
-    stem = f"i{len(instance)}_{instance}_"
+    # Prefix lengths preserve segment boundaries even for a/b_c and a_b/c.
+    stem = f"i{len(path)}_" + "".join(f"{len(v)}_{v}_" for v in path)
     return dict(name=stem+name, group=stem+group)
 
 

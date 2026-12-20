@@ -10,7 +10,7 @@
 
 `Instrument.accuracy` 按本装配直漂移的假设，自动合并 OA 的各个栅间隙、TOF 实体镜各级和出口到镜入口的有限通道。OA 按间距、实体镜按环厚和环净距的较小者分别除以显式分段数。尺寸、安装位置改变时从局部定义重新构造。工况给整体、漂移区尺度及端部余量，需另验网格和时间聚焦收敛。弯曲通道应单独给出依据。
 
-只取共轴示例仪器时，调用 [coaxial_design](coaxial.py)。`case = coaxial_example()` 附加示例工况，`instrument = case.design`。只取观测面用 `instrument.planes`，无需生成电极。`instrument.layout` 交付与部件分离的安装几何。用 `geometry = instrument.layout.electrode_geometry` 取得 STEP、COMSOL 和 SIMION 共用的实体。需要带驱动和通孔检查的离散投影时用 `project_grid(geometry, drives=case.drives, ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores)`。共轴解析计算要求两件只平移，OA 出口中心与 TOF 漂移入口中心的三维偏差不超过 10⁻¹² m。单独移动一件后不能仅凭轴向间隔为零认定共轴。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个示例粒子，权重为 1、2、1。它们组成示例的完整统计母群，额外的灵敏度扰动分别追踪。
+只取共轴示例仪器时，调用 [coaxial_design](coaxial.py)。`case = coaxial_example()` 附加示例工况，`instrument = case.design`。只取观测面用 `instrument.planes`，无需生成电极。`instrument.layout` 交付与部件分离的安装几何。用 `geometry = instrument.layout.electrode_geometry` 取得 STEP、COMSOL 和 SIMION 共用的实体。需要带驱动和通孔检查的离散投影时用 `project_grid(geometry, drives=case.drives, ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores)`。共轴解析计算只接收 OA 各轴向边界的驱动。单独供电的辅助环、屏蔽等另需实体求场，不得静默略去。要求两件只平移，OA 出口中心与 TOF 漂移入口中心的三维偏差不超过 10⁻¹² m。单独移动一件后不能仅凭轴向间隔为零认定共轴。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个示例粒子，权重为 1、2、1。它们组成示例的完整统计母群，额外的灵敏度扰动分别追踪。
 
 **改压时保留基准。** `Instrument` 固定两个实例和各自位姿，按 OA 已定义的组名保存只读驱动表。显式驱动给出该组实际电压，未绑定的组使用部件静态电势。只改部件静态值不会改写已绑定的脉冲。共轴示例要联动两者时重新传入 `potentials_v` 构造。仅扫描一路脉冲时用 `dataclasses.replace`，其余驱动、实例与原出生均可复用。
 

@@ -185,7 +185,7 @@ def _native_member(instance, electrode, label, frame, extent, deflection_m, surf
     try:
         terms = _terms(body.shape, frame.compose(body.placement), deflection_m)
     except ValueError as error:
-        raise ValueError(f"{instance}/{body.name}，{error}") from error
+        raise ValueError(f"{instance}/{body.name}, {error}") from error
     # Plain within in surface=none expands the electrode by up to half a grid step.
     include = "within_inside_or_on" if surface == "none" else "within"
     for term in terms:

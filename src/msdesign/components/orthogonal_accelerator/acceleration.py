@@ -114,10 +114,13 @@ class Accelerator:
             result[k] = pulse if pulse.amplitude_v else StaticDrive(v)
         return result
 
-    def trace(self, source, *, drives, tracer, stop_s):
+    def axial_drives(self, drives):
         if drives.keys() != {p.name for p in self.planes}:
             raise ValueError("Ideal axial model requires exactly the ordered plane drives")
-        field = AxialVoltages(self.edges_m, tuple(drives[p.name] for p in self.planes))
+        return tuple(drives[p.name] for p in self.planes)
+
+    def trace(self, source, *, drives, tracer, stop_s):
+        field = AxialVoltages(self.edges_m, self.axial_drives(drives))
         return tracer(source, field, planes=self.planes, stop_s=stop_s)
 
     def extraction_trigger(self, snapshots, *, window_s, placement=Placement()):

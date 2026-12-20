@@ -36,7 +36,7 @@ def voltage_settings(table, groups, *, display_s, window_s=None, record=False, s
     if not dynamic:
         return VoltageSettings(panel, MappingProxyType({}), (), "")
     if table.wiring is not None:
-        dynamic = {k for k, row in table.wiring.items() if dynamic.intersection(row.gains)}
+        dynamic = {k for k, row in table.wiring.rows.items() if dynamic.intersection(row.gains)}
 
     lookups, switches = [], {}
     breaks = table.breaks_s

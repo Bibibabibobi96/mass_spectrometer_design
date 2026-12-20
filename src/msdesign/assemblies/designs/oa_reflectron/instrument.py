@@ -89,7 +89,7 @@ class OperatingPoint:
     drives: DriveTable
 
     def __post_init__(self):
-        if type(self.drives) is not DriveTable or self.drives.wiring != self.design.wiring.rows:
+        if type(self.drives) is not DriveTable or self.drives.wiring != self.design.wiring:
             raise ValueError("Drives must match the installed OA and mirror connections")
 
     def trace(self, source, *, tracer, stop_s):
@@ -100,15 +100,15 @@ class OperatingPoint:
     def axial_inputs(self):
         design = self.design
         oa, tof = design.accelerator, design.downstream
+        inputs = self.drives.channels
+        front = oa.axial_drives({k: v for (owner, k), v in inputs.items() if owner == "oa"})
         oa_edges = np.asarray(oa.edges_m) + design.oa_placement.require_translation()[2]
         tof_edges = np.asarray(tof.edges_m) + design.tof_placement.require_translation()[2]
         exit_grid = next(p for p in design.planes if p.key == ("oa", "exit_grid"))
         entrance = ObservationPlane.axial("drift_entrance", tof_edges[0], "tof",
                                           center_xy_m=np.add(tof.center_m, design.tof_placement.translation_m[:2]))
         check_connection(exit_grid, entrance, position_tolerance_m=1e-12, angular_tolerance_rad=0.)
-        inputs = self.drives.channels
-        boundaries = (*(inputs["oa", p.name] for p in oa.planes),
-                      *(inputs["tof", key] for key in tof.endpoints))
+        boundaries = (*front, *(inputs["tof", key] for key in tof.endpoints))
         field = AxialVoltages(np.r_[oa_edges, tof_edges[1:]], boundaries)
         plate = tof.backplate.placed(design.tof_placement, instance="tof")
         return field, dict(planes=design.planes, end_electrodes=(plate,),

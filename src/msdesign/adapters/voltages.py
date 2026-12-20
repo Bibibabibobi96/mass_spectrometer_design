@@ -102,7 +102,7 @@ def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, i
         return v if d.stop_s is None else choose(d.stop_s, v, "0")
 
     keys = table.groups if groups is None else groups
-    needed = keys if table.wiring is None else {k for g in keys for k in table.wiring[g].gains}
+    needed = keys if table.wiring is None else {k for g in keys for k in table.wiring.rows[g].gains}
     names = {key: f"{prefix}u{i}" for i, key in enumerate(sorted(needed), 1)}
     for key, name in names.items():
         inputs[name] = formula(table.channels[key], name)
@@ -110,7 +110,7 @@ def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, i
         outputs.update(names)
     else:
         for i, key in enumerate(sorted(keys), 1):
-            row = table.wiring[key]
+            row = table.wiring.rows[key]
             terms = [parameter(f"{prefix}b{i}_v", row.offset_v)]
             terms.extend(f"({gain})*{names[k]}" for k, gain in sorted(row.gains.items()))
             outputs[key] = "("+"+".join(terms)+")"

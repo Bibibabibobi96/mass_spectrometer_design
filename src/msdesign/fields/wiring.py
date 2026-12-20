@@ -51,13 +51,14 @@ class PhaseLock:
         a, b = channels.get(self.reference), channels.get(self.follower)
         if (type(a) is not RFDrive or type(b) is not RFDrive
                 or a.frequency_hz != b.frequency_hz or a.time_zero_s != b.time_zero_s
+                or a.waveform != b.waveform
                 or a.phase_rad + self.phase_rad != b.phase_rad):
-            raise ValueError("RF frequency, epoch or phase violates fixed oscillator lock")
+            raise ValueError("RF frequency, epoch, convention or phase violates fixed oscillator lock")
 
 
 @dataclass(frozen=True)
 class Wiring:
-    """Fixed affine rows. Keys in the input and group spaces can coincide only for direct wiring."""
+    """One affine row per group. A same-name input must enter its own row at unit gain."""
 
     rows: Mapping[Channel, Connection]
     locks: tuple[PhaseLock, ...] = ()
@@ -71,7 +72,7 @@ class Wiring:
         object.__setattr__(self, "rows", MappingProxyType(rows))
         object.__setattr__(self, "locks", tuple(self.locks))
         inputs = self.inputs
-        if any(rows[k] != Connection(0., {k: 1.}) for k in rows.keys() & inputs):
+        if any(rows[k].gains.get(k) != 1. for k in rows.keys() & inputs):
             raise ValueError("Distinguish potential groups from independent inputs")
         if any(type(lock) is not PhaseLock or not {lock.reference, lock.follower} <= inputs
                for lock in self.locks):
@@ -82,7 +83,7 @@ class Wiring:
         return {k for row in self.rows.values() for k in row.gains}
 
     def bind(self, channels):
-        return DriveTable(channels, self.rows, self.locks)
+        return DriveTable(channels, self)
 
     @classmethod
     def direct(cls, instance, groups):
@@ -118,6 +119,8 @@ class Wiring:
             return aliases.get(k, k)
 
         for key, row in rows.items():
+            if aliases.keys().isdisjoint(row.gains):
+                continue
             gains = {source(k): gain for k, gain in row.gains.items()}
             if len(gains) != len(row.gains):
                 raise ValueError("Duplicate shared supply connection, combine gains explicitly")
@@ -132,8 +135,7 @@ class DriveTable:
     """Direct voltages, or one nonrecursive layer of named linear connections."""
 
     channels: Mapping[Channel, Drive]
-    wiring: Mapping[Channel, Connection] | None = None
-    locks: tuple[PhaseLock, ...] = ()
+    wiring: Wiring | None = None
 
     def __post_init__(self):
         if not isinstance(self.channels, Mapping):
@@ -142,20 +144,18 @@ class DriveTable:
         if any(type(d) not in get_args(Drive) for d in items.values()):
             raise ValueError("Explicit voltage waveform required, use StaticDrive(0) for ground")
         object.__setattr__(self, "channels", MappingProxyType(items))
-        object.__setattr__(self, "locks", tuple(self.locks))
         if self.wiring is not None:
-            fixed = Wiring(self.wiring, self.locks)
-            if fixed.inputs != items.keys():
-                raise ValueError(f"Wiring and inputs differ {sorted(fixed.inputs ^ items.keys())}")
-            object.__setattr__(self, "wiring", fixed.rows)
-        for lock in self.locks:
-            if type(lock) is not PhaseLock:
-                raise ValueError("Expected oscillator lock")
-            lock.require(items)
+            if type(self.wiring) is not Wiring:
+                raise ValueError("Expected fixed wiring")
+            missing = self.wiring.inputs ^ items.keys()
+            if missing:
+                raise ValueError(f"Wiring and inputs differ {sorted(missing)}")
+            for lock in self.wiring.locks:
+                lock.require(items)
 
     @property
     def groups(self):
-        return (self.channels if self.wiring is None else self.wiring).keys()
+        return (self.channels if self.wiring is None else self.wiring.rows).keys()
 
     def require_channels(self, keys):
         difference = self.groups ^ set(keys)
@@ -177,7 +177,7 @@ class DriveTable:
             return values
         return {key: real64(fsum([0. if increment else row.offset_v,
                                   *(gain*values[k] for k, gain in row.gains.items())]))
-                for key, row in self.wiring.items()}
+                for key, row in self.wiring.rows.items()}
 
     def voltages_v(self, time_s):
         t = real64(time_s)

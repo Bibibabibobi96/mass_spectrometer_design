@@ -327,7 +327,7 @@ def _result(work, cfg, source, *, trial=None):
     count = int(cfg["bodies"])
     walls = tuple(WallBinding(f"impact{i}", tuple(faces), "Freeze",
                               "electrode" if i < count else "outer",
-                              tuple(cfg[f"wall{i}"].split("/")) if i < count else ("vacuum", "outer"))
+                              tuple(cfg[f"wall{i}"].rsplit("/", 1)) if i < count else ("vacuum", "outer"))
                   for i, faces in enumerate(data["faces"]))
     gas = "density" in cfg
     clock = "collision_clock" in cfg

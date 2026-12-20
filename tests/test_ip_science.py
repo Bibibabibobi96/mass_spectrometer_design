@@ -6,7 +6,7 @@ import pytest
 from msdesign.analysis.beam import ordered_arrivals
 from msdesign.assemblies.designs.rf_ip_mr import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import (
-    electrode_drives, functional_checks, occupancy_trigger, outcomes, dual_pressure,
+    Extraction, extraction_wiring, functional_checks, occupancy_trigger, outcomes, dual_pressure,
 )
 from msdesign.geometry.shapes import ObservationPlane, check_connection
 from msdesign.geometry.placement import Placement
@@ -26,17 +26,18 @@ def release():
 
 
 def test_ip_quench_uses_the_same_clock_for_scalar_types():
-    baseline = dict(electric=dict(rf_frequency_hz=np.float32(1e6), rf_quench_alignment="requested_time",
-                                  rf_peak_to_peak_v=100, guide_rf_peak_to_peak_v=40,
-                                  rf_quench_delay_cycles=1),
-                    clock=dict(epoch_us=0, rf_phase_rad=0),
-                    schedule=dict(capture_end_us=0, transfer_end_us=1, lift_end_us=2))
+    from msdesign.fields.drive import RFDrive, StaticDrive
+    from msdesign.fields.wiring import Wiring
+
+    rf = RFDrive(50, np.float32(1e6), waveform="cosine")
     point = dict(capture_hp_offset_v=8, hp_aux_capture_relative_v=3, hp_transfer_offset_v=0, capture_lp_offset_v=0, lift_v=10, guide_offset_v=0,
                  extraction_pull_relative_v=-300, extraction_push_relative_v=300,
                  hp_aux_transfer_relative_v=0, lp_outer_relative_v=0, lp_inner_relative_v=0,
                  entrance_lens_v=0, end_lens_relative_v=0, extraction_shield_relative_v=0)
     t = np.float32(2e-6)
-    table, pulse = electrode_drives(baseline, point, instance="trap", quench_s=1e-6)
+    conditions = Extraction(rf=rf, guide_peak_v=20, delay_cycles=1, capture_end_s=0.,
+                            transfer_end_s=1e-6, lift_end_s=2e-6, **point)
+    table, pulse = conditions.resolve("trap", quench_s=1e-6)
     assert pulse == 2e-6
     before = table.voltages_v(t)
     assert before == table.voltages_v(float(t))
@@ -45,7 +46,7 @@ def test_ip_quench_uses_the_same_clock_for_scalar_types():
     assert table.voltages_v(pulse)["trap", "E05"] == table.voltages_v(pulse)["trap", "E07"] == -290.
     assert table.voltages_v(1.25e-6)["trap", "E10"] == pytest.approx(1.5625)
     assert table.voltages_v(-1e-6)["trap", "E09"] == 11.
-    control, time = electrode_drives(baseline, point, instance="trap", quench_s=None)
+    control, time = conditions.resolve("trap", quench_s=None)
     assert time is None and control.voltages_v(pulse)["trap", "E05"] == pytest.approx(60.)
     # A zero crossing alone cannot prove the gate was applied.
     for when, on, off in ((1e-6, 50., 0.), (1.25e-6, 1.5625, 1.5625), (2e-6, 60., -290.)):
@@ -54,11 +55,22 @@ def test_ip_quench_uses_the_same_clock_for_scalar_types():
     assert table.voltages_v(2e-6)["trap", "E02"] == pytest.approx(-20.)
     assert table.voltages_v(2e-6)["trap", "E04"] == pytest.approx(-50.)
     assert table.voltages_v(2e-6)["trap", "E08"] == pytest.approx(310.)
-    assert len(table.channels) == 10 and len(table.groups) == 15
-    baseline["electric"].update(rf_frequency_hz=3.7e6, rf_peak_to_peak_v=1000, rf_quench_delay_cycles=.5)
-    baseline["schedule"].update(capture_end_us=1500, transfer_end_us=6000, lift_end_us=7500)
-    point.update(lift_v=4000, extraction_push_relative_v=900, extraction_pull_relative_v=-900)
-    working, kick = electrode_drives(baseline, point, instance="trap", quench_s=.0075)
+    assert len(table.channels) == len(table.groups) == 15
+    with pytest.raises(ValueError, match="lock"):
+        table.updated({("trap", "hp_rf"): replace(rf, frequency_hz=2e6)})
+    changed = table.updated({("trap", "outer"): StaticDrive(3.)})
+    assert changed.voltages_v(pulse)["trap", "E10"] == 13.
+    assert table.voltages_v(pulse)["trap", "E10"] == 10.
+    other, _ = conditions.resolve("second", quench_s=None)
+    pair = Wiring.join(extraction_wiring("trap"), extraction_wiring("second"))
+    combined = pair.bind(table.channels | other.channels)
+    assert combined.voltages_v(pulse)["second", "E05"] == 60.
+    assert combined.voltages_v(pulse)["trap", "E05"] == -290.
+    retuned = replace(conditions, rf=RFDrive(500, 3.7e6, waveform="cosine"), delay_cycles=.5,
+                      capture_end_s=.0015, transfer_end_s=.006, lift_end_s=.0075, lift_v=4000,
+                      extraction_push_relative_v=900, extraction_pull_relative_v=-900)
+    working, kick = retuned.resolve("trap", quench_s=.0075)
+    assert working.wiring == table.wiring
     assert (kick-.0075)*1e9 == pytest.approx(135.135135135, abs=1e-8)
     assert working.voltages_v(.0075)["trap", "E07"] == pytest.approx(3500.)
     assert working.voltages_v(.0075001)["trap", "E06"] == 4000.

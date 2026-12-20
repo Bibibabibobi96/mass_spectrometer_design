@@ -31,7 +31,7 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
     repeller = ("oa", "repeller")
     backplate = ("tof", "reflectron_backplate")
     table = instrument.drives
-    for mapping in (table.channels, table.wiring, table.wiring[backplate].gains):
+    for mapping in (table.channels, table.wiring.rows, table.wiring.rows[backplate].gains):
         with pytest.raises(TypeError):
             mapping[repeller] = 101.
     def ez(case, z):
@@ -344,7 +344,10 @@ def test_retune_per_geometry_keeps_incomplete_search_out_of_final_comparison():
 
 
 def test_historical_membership():
-    assert historical().design.layout.containing((.058,0.,-.0005)) == (("oa","shield_wall"),("tof","detector"))
+    case = historical()
+    assert case.design.layout.containing((.058,0.,-.0005)) == (("oa","shield_wall"),("tof","detector"))
+    with pytest.raises(ValueError, match="plane drives"):
+        case.axial_inputs()
 
 
 @pytest.mark.parametrize("tracer", [trace_axial, trace_axial_reference])

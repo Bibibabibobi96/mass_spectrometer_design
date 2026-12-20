@@ -37,6 +37,24 @@ GRID = (
 )
 
 
+def historical_prism_basis(record, *, instance):
+    """Decode the frozen zero-based field vector. Keep every other boundary for validation."""
+    axes = ("15", "16")
+    if record.get("phase") != "steady" or tuple(record.get("axes", ())) != axes:
+        raise ValueError("Historical steady responses require prism electrodes 16 and 17 in path order")
+    baseline, first, second = record["voltages"]
+    keys = set(map(str, range(len(baseline))))
+    if not set(axes) <= keys or any(row.keys() != keys for row in (baseline, first, second)):
+        raise ValueError("Incomplete historical electrode voltage vectors")
+    names = dict(zip(axes, ("P1", "P2"), strict=True))
+
+    def named(row):
+        return {(instance, names.get(k, f"fixed_{k}")): value for k, value in row.items()}
+
+    endpoints = {(instance, "P1"): named(first), (instance, "P2"): named(second)}
+    return named(baseline), endpoints
+
+
 def regions(base, stage, settings, *, grid=GRID, field_versions=None):
     versions = field_versions or DEFAULT_FIELD_VERSIONS
     boundary = base/versions["first_prism"] if stage == "second_prism" else None
@@ -311,10 +329,13 @@ def _native(stage, inputs, parent, run, recent, result):
             **{k: tuning[k] for k in ("max_flights", "active_axes") if k in tuning})
         field_id = digest({k: v for k, v in inputs.items() if k not in ("tuning", "prism_voltages_v")})
         basis = load(base/inputs["field_versions"][stage]/"cache_manifest.json")["identity"]["basis_namespace"]
+        baseline_v, endpoints_v = historical_prism_basis(basis, instance="mr_entry")
+
         @lru_cache(maxsize=1)
         def response(pair):
             weights = prism.prism_response_weights(
-                basis, pair, reference_charge_state=polarity["reference_charge_state_e"])
+                pair, instance="mr_entry", baseline_v=baseline_v, endpoints_v=endpoints_v,
+                reference_charge_state=polarity["reference_charge_state_e"])
             return response_settings_v(weights, settings_v=settings if pair == tuple(inputs["prism_v"]) else None)
         response(policy.seed_v)
 

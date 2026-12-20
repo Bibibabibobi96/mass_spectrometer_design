@@ -11,7 +11,7 @@ from msdesign.adapters.simion.geometry import native_gem
 from msdesign.adapters.simion.probes import sample_pa
 from msdesign.adapters.simion.voltages import drive_samples
 from msdesign.compute.scan import scan
-from msdesign.geometry.layout import Instance, Layout
+from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.geometry.placement import Placement
 from msdesign.physics.quantities import real64
 from msdesign.analysis.beam import arrival_totals, terminal_counts
@@ -49,12 +49,12 @@ def sample_axes(geometry, pitch_m, center_m):
     return xy, np.linspace(.0005, end, ceil((end-.0005)/(.5*pitch_m))+1)
 
 
-def _sampled_field(unit, xy, z, geometry=RODS):
+def _sampled_field(unit, xy, z, geometry=RODS, *, problem):
     unit = unit.reshape(len(xy), len(xy), len(z), 3)
     spatial, _ = geometry.balanced_response("rf_quad")
     mode, = spatial.inputs
-    domain = GridDomain("bore", (xy, xy, z), np.zeros_like(unit), {mode: unit})
-    return ResponseBasis((domain,), spatial.rows)
+    domain = GridDomain("bore", (xy, xy, z), np.zeros_like(unit), {mode: unit}, problem=problem)
+    return ResponseBasis((domain,), spatial)
 
 
 def _clock_error(samples, drive, max_step_s, ids):
@@ -151,7 +151,7 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
     if center_m <= geometry.inscribed_radius_m + 2 * geometry.rod_radius_m:
         raise ValueError("Quadrupole rods outside field domain")
     pose = Placement(translation_m=(center_m, center_m, 0.))
-    layout = Layout("rf", (Instance("rf_quad", pose, electrodes=geometry.electrodes, planes=geometry.planes),))
+    layout = Assembly((Mount("rf_quad", geometry, pose),)).layout("rf")
     gem = native_gem(layout.electrode_geometry, surface="none", ideal_grids=(), pitch_m=pitch_m,
                                extent_m=(2*center_m, 2*center_m, geometry.rod_z_max_m+.002))
     if exit_plane is None:
@@ -177,7 +177,8 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
         xy, z = sample_axes(geometry, pitch_m, center_m)
         probes = np.array(list(product(xy, xy, z)))
         _, response = sample_pa(run.scope("read", upstream=field.parent.name), executable, field, probes)
-        reference = _sampled_field(response, xy, z, geometry)
+        reference = _sampled_field(response, xy, z, geometry,
+                                   problem=fixed["dependencies"][str(field.resolve())])
 
     def measure(rf, *, fresh):
         flight = trace(source, run=run, tracer=simion, planes=planes,

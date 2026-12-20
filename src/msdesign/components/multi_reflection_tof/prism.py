@@ -7,7 +7,7 @@ import numpy as np
 
 from ...analysis.search import bounded_correction
 from ...fields.response import endpoint_weights
-from ...physics.quantities import array64, integer, real64, vector
+from ...physics.quantities import integer, real64, vector
 from ...tracing.crossings import linear_transitions, sampled_crossings
 
 Pair = tuple[float, float]
@@ -107,20 +107,17 @@ def forward_angle_rad(vy_m_s: float, vz_m_s: float) -> float:
     return atan2(vy_m_s, vz_m_s)
 
 
-def prism_response_weights(basis, voltages_v, *, reference_charge_state):
-    """Validate path-ordered P1/P2 and return dimensionless steady-state weights."""
-    axes = ("15", "16")  # zero-based analyzer vector entries for electrodes 16 and 17
-    pair = array64(voltages_v)
-    reference_charge_state = integer(reference_charge_state)
-    if (reference_charge_state not in (-1, 1) or pair.shape != (2,)
-            or pair[0] * reference_charge_state <= 0 or pair[1] * reference_charge_state >= 0):
-        raise ValueError("prism electrode polarity disagrees with the reference ion")
-    if basis.get("phase") != "steady" or tuple(basis.get("axes", ())) != axes:
-        raise ValueError("response basis disagrees with path-ordered prism electrodes")
-    baseline, *rows = basis["voltages"]
-    if len(rows) != len(axes) or set(baseline) != set(map(str, range(len(baseline)))):
-        raise ValueError("invalid electrode voltage vectors")
-    return endpoint_weights(baseline, dict(zip(axes, rows, strict=True)), dict(zip(axes, pair, strict=True)))
+def prism_response_weights(voltages_v, *, reference_charge_state, instance, baseline_v, endpoints_v):
+    """Steady responses in path order P1, P2, independent of software electrode numbering."""
+    axes = ((instance, "P1"), (instance, "P2"))
+    pair = vector(voltages_v, 2)
+    charge = integer(reference_charge_state)
+    if charge not in (-1, 1) or pair[0]*charge <= 0 or pair[1]*charge >= 0:
+        raise ValueError("Prism electrode polarity disagrees with the reference ion")
+    if set(endpoints_v) != set(axes) or not set(axes) <= baseline_v.keys():
+        raise ValueError("Response basis must cover both installed prism electrodes")
+    ordered = {k: endpoints_v[k] for k in axes}
+    return endpoint_weights(baseline_v, ordered, dict(zip(axes, pair, strict=True)))
 
 
 def _voltage_step(policy, bounds, center, error, active, jacobian, column):

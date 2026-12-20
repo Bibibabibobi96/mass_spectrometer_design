@@ -711,10 +711,10 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     from msdesign.particles import ParticleRelease
     from msdesign.physics import ion
 
-    geo = ElectrodeSet.local("pair", [
+    geo = ElectrodeSet.local("stage/pair", [
         Electrode(Body(name, Box(.1, .2, .4), Placement(translation_m=[x,0,0])), "u")
         for name, x in [("left", -.55), ("right", .55)]])
-    drives = DriveTable({("pair", "u"): StaticDrive(10)})
+    drives = DriveTable({("stage/pair", "u"): StaticDrive(10)})
     src = ParticleRelease(ion(100, 1), [83,17], [1.,1.], [5.,5.], [[0,0,.2]]*2, [[1,0,0],[0,0,0]])
     args = dict(bounds_m=[[-1]*3, [1]*3], mesh_level=5, probes_m=[[0,0,0]], times_s=[0,1], max_step_s=.25)
     cfg = _inputs(geo, drives, src, **args)
@@ -723,8 +723,8 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     from msdesign.geometry.extent import Extent
     center = Extent((-.2,)*3, (.2,)*3)
     target = FieldAccuracy(Resolution.isotropic(.1), (
-        Refinement(("pair","gap"), center, Resolution.isotropic(.02)),
-        Refinement(("pair","beam"), Extent((0.,)*3, (.3,)*3), Resolution.isotropic(.04))))
+        Refinement(("stage/pair","gap"), center, Resolution.isotropic(.02)),
+        Refinement(("stage/pair","beam"), Extent((0.,)*3, (.3,)*3), Resolution.isotropic(.04))))
     with pytest.raises(ValueError, match="(?i)Choose"):
         _inputs(geo, drives, src, **args, accuracy=target)
     sized = _inputs(geo, drives, src, **dict(args, mesh_level=None), accuracy=target)
@@ -748,8 +748,8 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         _inputs(geo, drives, src, **dict(args, bounds_m=[[-1.01, -1, -1], [1]*3]), axial_half_turn=True)
     with pytest.raises(ValueError, match="(?i)half-turn"):
         _inputs(ElectrodeSet("half", geo.members[:1]), drives, src, **args, axial_half_turn=True)
-    split = ElectrodeSet.local("pair", [geo.members[0][1], Electrode(geo.members[1][1].body, "other")])
-    equal = DriveTable({("pair", name): StaticDrive(10) for name in ("u", "other")})
+    split = ElectrodeSet.local("stage/pair", [geo.members[0][1], Electrode(geo.members[1][1].body, "other")])
+    equal = DriveTable({("stage/pair", name): StaticDrive(10) for name in ("u", "other")})
     with pytest.raises(ValueError, match="(?i)half-turn"):
         _inputs(split, equal, src, **args, axial_half_turn=True)
     settings = tmp_path/"input.properties"
@@ -797,7 +797,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     assert positions.velocity_m_s is None
     assert positions.status[:, 0].tolist() == [SampleStatus.PRESENT, SampleStatus.STOPPED]
     assert positions.unresolved[:, 0].tolist() == [False, True]
-    assert (hit.particle_id, hit.end.boundary.target) == (83, ("pair", "right"))
+    assert (hit.particle_id, hit.end.boundary.target) == (83, ("stage/pair", "right"))
     assert hit.end.complete and hit.time_s[-1] == 5.5 and live.end.stop_s == 6.
     rows[11,0] = rows[12,0] = 0
     with pytest.raises(ValueError, match="(?i)wall"):

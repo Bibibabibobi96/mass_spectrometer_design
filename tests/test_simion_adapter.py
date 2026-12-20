@@ -855,7 +855,7 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     from msdesign.adapters.simion.geometry import plate_gem
     from msdesign.adapters.simion.voltages import _clock_s, voltage_settings
     from msdesign.fields.drive import PulseDrive, Ramp, StaticDrive, Sweep
-    from msdesign.fields.wiring import Connection, DriveTable
+    from msdesign.fields.wiring import Connection, DriveTable, Wiring
 
     mode, gate = ("A", "mode"), ("B", "gate")
     x, y, z = ("A", "x"), ("A", "y"), ("B", "shield")
@@ -863,7 +863,8 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     assert groups == {z: 2, y: 1, x: 3}
     assert "box3d(0,0,10,4,4,10)" in gem and "box3d(0,0,20,4,4,21)" in gem
     table = DriveTable({mode: RFDrive(70., 1e6, stop_s=2e-6), gate: PulseDrive(3., 1e-6, 2e-6)},
-                       {x: Connection(4, {gate: 1, mode: 1}), y: Connection(4, {mode: -1}), z: Connection(-5, {})})
+                       Wiring({x: Connection(4, {gate: 1, mode: 1}), y: Connection(4, {mode: -1}),
+                               z: Connection(-5, {})}))
     plan = voltage_settings(table, groups, display_s=.25e-6)
     assert plan.fast_adjust_v == pytest.approx({1: -66., 2: -5., 3: 74.})
     with pytest.raises(TypeError):

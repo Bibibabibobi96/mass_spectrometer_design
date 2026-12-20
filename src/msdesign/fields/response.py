@@ -16,7 +16,7 @@ from ..physics.quantities import array64, immutable, real64
 from .drive import StaticDrive
 from .coverage import Coverage
 from .grid import missing_cuts, nodes_at
-from .wiring import Channel, Connection, DriveTable, Wiring, channel_key
+from .wiring import Channel, DriveTable, Wiring, channel_key
 from .query import FieldSample, FieldStatus, Region, sample_regions
 
 
@@ -191,7 +191,7 @@ class ResponseBasis:
     """Multiple grids require an explicit, independently checked joint coverage."""
 
     domains: tuple[GridDomain, ...]
-    wiring: Mapping[Channel, Connection] | None = None
+    wiring: Wiring | None = None
     coverage: Coverage | None = None
 
     def __post_init__(self):
@@ -221,8 +221,17 @@ class ResponseBasis:
                     raise ValueError("Extent or declared resolution differs from grid")
         object.__setattr__(self, "domains", domains)
         if self.wiring is not None:
-            zero = dict.fromkeys(domains[0].per_volt, StaticDrive(0))
-            object.__setattr__(self, "wiring", DriveTable(zero, self.wiring).wiring)
+            if type(self.wiring) is not Wiring or self.wiring.inputs != domains[0].per_volt.keys():
+                raise ValueError("Spatial wiring must match the solved responses")
+
+    def require_reuse(self, problem, *, accuracy=None):
+        """Check a requested revision once per reuse, before binding new voltages."""
+        if problem is None or problem != self.domains[0].problem:
+            raise ValueError("Reuse requires the same confirmed field problem revision")
+        if accuracy is not None:
+            if self.coverage is None:
+                raise ValueError("Checking requested accuracy requires trusted field coverage")
+            self.coverage.require(accuracy)
 
     def at_voltages(self, voltages_v):
         if not isinstance(voltages_v, Mapping):
@@ -236,17 +245,17 @@ class ResponseBasis:
 def _require_projection(spatial, projection, physical):
     """Prove equivalence for every possible input, including offsets and tiny corrections."""
     if (type(projection) is not Wiring or projection.locks or spatial is None or physical is None
-            or spatial.keys() != physical.keys() or Wiring(spatial).inputs != projection.rows.keys()):
+            or spatial.rows.keys() != physical.rows.keys() or spatial.inputs != projection.rows.keys()):
         raise ValueError("Response projection must cover exactly the spatial modes and groups")
-    for key, row in spatial.items():
+    for key, row in spatial.rows.items():
         offset, gains = Fraction(row.offset_v), {}
         for mode, factor in row.gains.items():
             term = projection.rows[mode]
             offset += Fraction(factor) * Fraction(term.offset_v)
             for k, gain in term.gains.items():
                 gains[k] = gains.get(k, 0) + Fraction(factor) * Fraction(gain)
-        if (offset != physical[key].offset_v
-                or {k: v for k, v in gains.items() if v} != physical[key].gains):
+        if (offset != physical.rows[key].offset_v
+                or {k: v for k, v in gains.items() if v} != physical.rows[key].gains):
             raise ValueError(f"Spatial modes do not reproduce the full wiring for {key}")
 
 
@@ -267,7 +276,7 @@ class SampledField:
             _require_projection(self.basis.wiring, self.projection, self.drives.wiring)
             coefficients = self.projection.bind(self.drives.channels)
         elif self.basis.wiring is not None:
-            if self.drives.wiring != self.basis.wiring:
+            if self.drives.wiring is None or self.drives.wiring.rows != self.basis.wiring.rows:
                 raise ValueError("Independent response wiring or common offset changed")
             # The spatial increments already contain the signed electrode gains.
             coefficients = DriveTable(self.drives.channels)

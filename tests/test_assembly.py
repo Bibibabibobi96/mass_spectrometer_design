@@ -179,6 +179,7 @@ def test_continuous_replay_through_reversed_instances_and_refinement():
 
 
 def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
+    from msdesign.adapters.comsol.geometry import projection
     from msdesign.assemblies.assembly import Assembly, Mount
     from msdesign.fields.drive import RFDrive, StaticDrive
     from msdesign.fields.wiring import PhaseLock
@@ -193,6 +194,9 @@ def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
     device = Assembly((Mount("left", pair, parent), Mount("right", pair)))
     layout = device.layout("instrument", planes=True)
     assert len(layout.electrode_geometry.members) == 16 and len(layout.planes) == 8
+    config, _ = projection(layout.electrode_geometry)
+    assert len({config[f"b{i}.name"] for i in range(16)}) == 16
+    assert len({config[f"b{i}.group"] for i in range(16)}) == 8
     assert device.instances["left/b"][0] is device.instances["right/b"][0] is q
     frame = device.frame("left/b", "entrance")
     assert frame.translation_m == pytest.approx((.014, 0., 0.))
@@ -215,6 +219,32 @@ def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
     assert table.voltages_v(.25e-6)["b", "x"] == pytest.approx(-20)
     with pytest.raises(ValueError, match="lock"):
         table.updated({a_rf: RFDrive(10, 2e6)})
+    with pytest.raises(ValueError, match="lock"):
+        table.updated({a_rf: RFDrive(10, 1e6, waveform="cosine")})
+
+
+def test_local_wiring_and_platform_reference_preserve_distinct_equal_groups():
+    from dataclasses import dataclass
+    from msdesign.assemblies.assembly import Assembly, Mount
+    from msdesign.fields.drive import StaticDrive
+    from msdesign.fields.wiring import Wiring
+
+    @dataclass(frozen=True)
+    class Miswired:
+        def wiring(self, instance):
+            return Wiring.direct("elsewhere", ("ring",))
+
+    with pytest.raises(ValueError, match="local to installed instance"):
+        Assembly((Mount("lens", Miswired()),)).wiring()
+    lens = Wiring.direct("lens", ("left", "middle", "right"))
+    platform = ("platform", "offset")
+    fixed = lens.referenced_to(platform)
+    point = fixed.bind(dict.fromkeys(lens.inputs, StaticDrive(0)) | {platform: StaticDrive(12)})
+    changed = point.updated({("lens", "middle"): StaticDrive(3)})
+    assert point.voltages_v(0) == dict.fromkeys(lens.inputs, 12.)
+    assert changed.voltages_v(0) == point.voltages_v(0) | {("lens", "middle"): 15.}
+    with pytest.raises(ValueError, match="distinct"):
+        fixed.referenced_to(platform)
 
 
 def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
@@ -232,13 +262,14 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
     fixed = pair.wiring()
     signals = {rf: RFDrive(100, 1e6), da: StaticDrive(5), db: StaticDrive(-3)}
     table = fixed.bind(signals)
+    assert table.wiring is fixed
     assert len(pair.layout("pair").electrode_geometry.members) == 8
     assert set(table.groups) == {("a", "x"), ("a", "y"), ("b", "x"), ("b", "y")}
     t = .25e-6
     expected = {("a", "x"): 105., ("a", "y"): -105., ("b", "x"): 97., ("b", "y"): -97.}
     assert table.voltages_v(t) == pytest.approx(expected)
     off = table.updated({rf: StaticDrive(0)})
-    assert off.voltages_v(t)["a", "x"] == 5
+    assert off.wiring is fixed and off.voltages_v(t)["a", "x"] == 5
     with pytest.raises(ValueError, match="inputs differ"):
         fixed.bind(signals | {("b", "rf"): signals[rf]})
     with pytest.raises(ValueError, match="waveform"):
@@ -250,7 +281,7 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
     # Independent joint reference E = 7 + 2*Ax - Ay + 5*Bx + By.
     weights = dict(zip(sorted(expected), (2., -1., 5., 1.)))
     unit = {("a", "balanced"): 3*one, ("b", "balanced"): 4*one}
-    basis = ResponseBasis((GridDomain("joint", ([0., 1.],)*3, 7*one, unit),), modes.rows)
+    basis = ResponseBasis((GridDomain("joint", ([0., 1.],)*3, 7*one, unit),), modes)
     for trial in (table, off, table.updated({db: StaticDrive(1.)})):
         values = trial.voltages_v(t)
         direct = 7 + sum(weights[k]*v for k, v in values.items())

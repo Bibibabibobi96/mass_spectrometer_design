@@ -74,9 +74,9 @@ class CircularQuadrupole:
     def frames(self):
         return {p.name: Placement(translation_m=p.center_m) for p in self.planes}
 
-    def wiring(self, instance, *, common_v=0.):
-        """A prescribed common reference and two separately adjustable inputs."""
-        return Wiring({key: Connection(common_v, {(instance, "rf"): sign, (instance, "dc"): sign})
+    def wiring(self, instance):
+        """Two independent differential controls relative to the local reference."""
+        return Wiring({key: Connection(0., {(instance, "rf"): sign, (instance, "dc"): sign})
                        for key, sign in self.balanced_mode(instance).items()})
 
     def balanced_response(self, instance):
@@ -85,13 +85,19 @@ class CircularQuadrupole:
         rows = {k: Connection(0., {mode: sign}) for k, sign in self.balanced_mode(instance).items()}
         return Wiring(rows), Wiring({mode: Connection(0., {(instance, "rf"): 1., (instance, "dc"): 1.})})
 
-    def group_drives(self, instance, rf, *, common_v=0., differential_v=0.):
+    def group_drives(self, instance, rf, *, common_v=None, differential_v=0.):
         if type(rf) is not RFDrive:
             raise ValueError("Explicit RF drive required")
         dc = differential_v if type(differential_v) is Ramp else StaticDrive(differential_v)
-        return self.wiring(instance, common_v=common_v).bind({(instance, "rf"): rf, (instance, "dc"): dc})
+        fixed = self.wiring(instance)
+        drives = {(instance, "rf"): rf, (instance, "dc"): dc}
+        if common_v is not None:
+            common = instance, "common"
+            fixed = fixed.referenced_to(common)
+            drives[common] = StaticDrive(common_v)
+        return fixed.bind(drives)
 
-    def ratio_scan(self, instance, rf, *, dc_per_peak, common_v=0.):
+    def ratio_scan(self, instance, rf, *, dc_per_peak, common_v=None):
         """One ramp sets the RF envelope and the signed differential DC during flight."""
         if type(rf) is not RFDrive or type(rf.amplitude_v) is not Ramp or rf.stop_s is not None:
             raise ValueError("Ratio scan requires untruncated RF amplitude ramp")

@@ -45,8 +45,21 @@ def test_response_mapping_checks_physical_electrodes_and_polarity():
     basis = dict(phase="steady", axes=["15", "16"], voltages=[base, axis1, axis2])
     pair = 215.25287172805082, -201.58302392270267
     settings = [-76957.14716796936, 76264.3586402541, 10692.78852771527]
-    def weights(values):
-        return prism.prism_response_weights(basis, values, reference_charge_state=1)
+    from research.compact_mr.run import historical_prism_basis
+
+    def weights(values, instance="first"):
+        baseline, endpoints = historical_prism_basis(basis, instance="first")
+        return prism.prism_response_weights(values, reference_charge_state=1, instance=instance,
+                                             baseline_v=baseline, endpoints_v=dict(reversed(endpoints.items())))
+
+    with pytest.raises(ValueError, match="installed"):
+        weights(pair, instance="second")
+    for bad in (dict(basis, axes=["16", "15"]), dict(basis, phase="switch")):
+        with pytest.raises(ValueError, match="steady"):
+            historical_prism_basis(bad, instance="first")
+    baseline, endpoints = historical_prism_basis(basis, instance="first")
+    assert set(endpoints) == {("first", "P1"), ("first", "P2")}
+    assert baseline["first", "P1"] == 200
 
     assert sum(weights(pair)) == pytest.approx(1.)
     assert response_settings_v(weights(pair), settings_v=settings) == pytest.approx(settings)

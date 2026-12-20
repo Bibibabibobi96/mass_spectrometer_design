@@ -8,7 +8,8 @@ from pathlib import Path
 import numpy as np
 
 from msdesign.analysis.population import moments
-from msdesign.components.ion_processor import dual_pressure, electrode_drives
+from msdesign.components.ion_processor import Extraction, dual_pressure
+from msdesign.fields.drive import RFDrive
 from msdesign.components.ion_processor.source import thermal_cloud
 from msdesign.particles import ParticleRelease
 from msdesign.particles.sampling import sequence, uniforms
@@ -25,6 +26,22 @@ from msdesign.store.archive import find_references
 REFERENCE = "20261016_121423__sim__simion__ion-processor-thermal-n100-auto"
 REFERENCE_SUMMARY_SHA256 = "64ae5fa03a1865c761392c6455190bf22ff05282827e49c62c60df2731839049"
 SAMPLE_GROUP = "ip-extraction"
+
+
+def historical_extraction(baseline, point):
+    """Decode legacy microseconds and single-electrode peak-to-peak voltages exactly once."""
+    electric, clock, schedule = (baseline[k] for k in ("electric", "clock", "schedule"))
+    if electric["rf_quench_alignment"] != "requested_time" or point.get("schema_version") != 1:
+        raise ValueError("Unknown historical IP point or quench convention")
+    epoch = real64(clock["epoch_us"]) / 1e6
+    rf = RFDrive.from_peak_to_peak(electric["rf_peak_to_peak_v"], electric["rf_frequency_hz"],
+                                    measurement="single", phase_rad=clock["rf_phase_rad"],
+                                    time_zero_s=epoch, waveform="cosine")
+    times = {key + "_s": epoch + real64(schedule[key + "_us"])/1e6
+             for key in ("capture_end", "transfer_end", "lift_end")}
+    return Extraction(rf=rf, guide_peak_v=real64(electric["guide_rf_peak_to_peak_v"])/2,
+                      delay_cycles=electric["rf_quench_delay_cycles"], **times,
+                      **{k: v for k, v in point.items() if k != "schema_version"})
 
 
 def historical_source(source_config):
@@ -95,8 +112,9 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
         primary_s = (baseline["clock"]["epoch_us"] + baseline["schedule"]["extraction_start_us"]) / 1e6
     else:
         primary_s = real64(primary_s)
-    active, pulse = electrode_drives(baseline, point, instance="ip", quench_s=primary_s)
-    control, _ = electrode_drives(baseline, point, instance="ip", quench_s=None)
+    conditions = historical_extraction(baseline, point)
+    active, pulse = conditions.resolve("ip", quench_s=primary_s)
+    control, _ = conditions.resolve("ip", quench_s=None)
 
     def row(table, t):
         values = table.voltages_v(t)
