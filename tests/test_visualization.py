@@ -3,6 +3,8 @@
 import numpy as np
 import pytest
 
+from msdesign.analysis.acceptance import Outcomes, acceptance_map
+from msdesign.analysis.peaks import histogram
 from msdesign.fields.drive import StaticDrive
 from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.query import sample_vectors
@@ -12,10 +14,12 @@ from msdesign.geometry.placement import Placement
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.motion import SampledTrack
+from msdesign.tracing.snapshots import SampleStatus, Snapshots
 from msdesign.tracing.terminal import State, StopReason, TrackEnd
 from msdesign.visualization import scene, style
 from msdesign.visualization.plots.spatial import Section
-from msdesign.visualization.selection import trajectories
+from msdesign.visualization.plots.series import acceptance, density, history, profile
+from msdesign.visualization.selection import events, snapshot, trajectories
 
 
 @pytest.fixture
@@ -79,6 +83,8 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     idx = mesh.find_closest_point([2.,3.,4.])
     assert mesh["V"][idx] == values[1,1,2]
     assert scene.isosurface(mesh, quantity="V", levels=[10.]).n_cells > 0
+    missing = scene.grid(axes, np.full_like(values, np.nan), quantity="V", association="point")
+    assert scene.isosurface(missing, quantity="V", levels=[10.]).n_cells == 0
     with pytest.raises(ValueError):
         scene.grid(axes, values, quantity="V", association="cell")
     mesh.point_data["V"][0] = 7.
@@ -93,3 +99,55 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     with pytest.raises(ValueError, match="original sample"):
         scene.pick_sample(motion, 2, rows)
     np.testing.assert_array_equal(track.position_m[2], [1.,0.,0.])
+
+
+def test_linked_selection_is_by_trial_birth_and_id_even_when_a_frame_is_empty(rays):
+    source, track = rays
+    absent = [np.nan]*3
+    frames = Snapshots(source, [0., 1., 2.], [107, 17],
+                       [[absent, [0.,0.,0.]], [[0.,0.,0.], absent], [absent, absent]])
+    assert frames.status[0,0] == SampleStatus.NOT_BORN and frames.status[1,1] == SampleStatus.MISSING
+    current = snapshot("flight", frames, 1.)
+    picked = current.pick(0)
+    assert picked.particle_id == 107 and not current.position_m.flags.writeable
+    assert not snapshot("flight", frames, 1., particle_ids=[17]).particle_id.size
+    assert not snapshot("flight", frames, 2.).matching(picked).size
+    with pytest.raises(ValueError, match="recorded frame"):
+        snapshot("flight", frames, 1.5)
+    other = trajectories("replay", source, [track], max_gap_s=1.)
+    with pytest.raises(ValueError, match="unpaired"):
+        other.matching(picked)
+    assert len(other.matching(picked, paired=True)) == 5
+    with pytest.raises(ValueError, match="population"):
+        other.matching(picked._replace(population="elsewhere"), paired=True)
+    crossings = events("flight", source, event=("A","exit","forward"), particle_ids=[107,107],
+                       position_m=track.position_m[1:3],
+                       time_s=[2.,2.], ordinals=[3,7])
+    assert crossings.pick(0) != crossings.pick(1) and crossings.pick(1).sample == 7
+    assert crossings.points([1]).pick(0) == crossings.pick(1)
+    assert not other.points([0,2,4]).paths
+
+
+def test_history_and_weighted_layers_keep_clock_integrals_and_sparse_membership(rays):
+    pytest.importorskip("matplotlib")
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    source, track = rays
+    fig = style.figure()
+    a, b, c = fig.subplots(1, 3)
+    path = history(a, track.time_s, track.position_m[:,0], label="Position",
+                   unit="ms", origin_s=1., max_gap_s=1.)
+    np.testing.assert_equal(path.get_xdata(), [0.,1000.,np.nan,1000.,2000.,np.nan,6000.])
+    result = histogram(source.time_s, weights=source.weight, edges=[0.,.5,2.])
+    data = profile(b, result, factor=1000., label="Weight per ms").get_data()
+    assert np.dot(data.values, np.diff(data.edges)) == pytest.approx(result.sample.weight)
+    outcomes = Outcomes(source=source, passed_ids=[107], failed_ids=[], pending_ids=[17], missing_ids=[])
+    cells = acceptance_map(outcomes, [[.5,2.],[1.5,.1]], particle_ids=[107,17],
+                           edges=([0.,1.,2.],[0.,.5,3.]), sample_weights=[3.,1.])
+    layer = acceptance(c, cells, bound="lower", label="Lower bound", scale=style.Scale("P", (0.,1.)))
+    assert len(layer.get_paths()) == 2 and list(layer.get_array()) == [1.,0.]
+    assert source.particle_id[cells.sample_cells == 0].tolist() == [107]
+    tiles = density(c, [0.,1.,2.], [0.,1.], [[1.],[np.nan]],
+                    scale=style.Scale("Weight", (0.,1.), "density"), label="Density")
+    assert tiles.get_array().shape == (1, 2) and tiles.get_array().mask[0,1]
+    FigureCanvasAgg(fig).draw()

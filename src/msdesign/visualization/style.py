@@ -21,6 +21,8 @@ ORDER = {name: n for n, name in enumerate(
 LENGTH = {"m": 1., "mm": 1e3, "µm": 1e6, "nm": 1e9}
 TIME = {"s": 1., "ms": 1e3, "µs": 1e6, "ns": 1e9, "ps": 1e12}
 WIDTH_MM = {"report": 160, "single": 89, "double": 183, "presentation": 300}
+OPACITY = {"solid": 1., "interior": .28, "plane": .2, "gas": .15, "birth": .15,
+           "refinement": .1, "selected": 1., "event": 1.}
 
 
 @dataclass(frozen=True)

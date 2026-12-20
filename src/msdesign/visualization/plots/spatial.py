@@ -6,13 +6,6 @@ from ...physics.quantities import array64, real64
 from .. import style as s
 
 
-def _grid(u, v, values):
-    a = array64(values, allow_missing=True)
-    if a.shape != (len(v), len(u)):
-        raise ValueError("Expected section rows v, columns u")
-    return np.ma.masked_invalid(a)
-
-
 class Section:
     """One view on caller-owned axes. Supply local section arrays or project world points."""
 
@@ -31,17 +24,19 @@ class Section:
         u, v = array64(u_m), array64(v_m)
         if any(a.ndim != 1 or len(a) < 2 or np.any(np.diff(a) <= 0) for a in (u, v)):
             raise ValueError("Provide two strictly increasing axes with at least two nodes")
-        return u*self.factor, v*self.factor, _grid(u, v, values)
+        a = array64(values, allow_missing=True)
+        if a.shape != (len(v), len(u)):
+            raise ValueError("Expected section rows v, columns u")
+        return u*self.factor, v*self.factor, np.ma.masked_invalid(a)
 
     def scalar(self, u_m, v_m, values, *, scale, label, **style):
         """Sample tiles. Keep missing locations transparent and bounded by the sample domain."""
         x, y, field = self._grid(u_m, v_m, values)
         def edges(a):
             return np.r_[a[0], a[:-1]+np.diff(a)*.5, a[-1]]
-        options = dict(cmap=scale.cmap, vmin=scale.limits[0], vmax=scale.limits[1],
-                       rasterized=True, zorder=s.ORDER["field"])
-        return self.ax.pcolormesh(edges(x), edges(y), field, shading="flat",
-                                  label=label, **(options | style))
+        options = dict(rasterized=True, zorder=s.ORDER["field"])
+        return self.ax.pcolormesh(edges(x), edges(y), field, shading="flat", cmap=scale.cmap,
+                                  vmin=scale.limits[0], vmax=scale.limits[1], label=label, **(options | style))
 
     def contours(self, u_m, v_m, values, *, levels, label, **style):
         options = dict(colors=s.EDGE, linewidths=.9, zorder=s.ORDER["vector"])

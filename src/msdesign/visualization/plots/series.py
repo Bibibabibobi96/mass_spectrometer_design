@@ -1,0 +1,58 @@
+"""Time and analysis layers. Input ordering, bin membership and statistics belong to the caller."""
+
+import numpy as np
+
+from ...physics.quantities import array64, real64, vector
+from .. import style as s
+from ..selection import breaks
+
+
+def history(ax, time_s, values, *, label, max_gap_s, unit="µs", origin_s=0.,
+            role="recorded", hold=False, **style):
+    """Absolute clock unless explicitly offset. Hold only for known piecewise-constant inputs."""
+    t, y = array64(time_s), array64(values, allow_missing=True)
+    if t.ndim != 1 or t.shape != y.shape:
+        raise ValueError("Expected one value per experiment time")
+    cuts = breaks(t, max_gap_s)
+    x = (t-real64(origin_s))*s.TIME[unit]
+    options = dict(color=s.TRACK, linewidth=1.4, linestyle=s.LINE[role],
+                   drawstyle="steps-post" if hold else "default")
+    return ax.plot(np.insert(x, cuts, np.nan), np.insert(y, cuts, np.nan),
+                   label=label, **(options | style))[0]
+
+
+def profile(ax, result, *, label, factor=1., **style):
+    """Plot an existing weighted density. Axis conversion must preserve the bin integrals."""
+    k = real64(factor)
+    if k <= 0:
+        raise ValueError("Expected a positive axis conversion factor")
+    options = dict(color=s.TRACK, linewidth=1.4, baseline=None)
+    return ax.stairs(result.density/k, result.edges*k, label=label, **(options | style))
+
+
+def density(ax, x_edges, y_edges, values, *, scale, label, **style):
+    """Already computed values in display units indexed [x bin, y bin]. No rebinning."""
+    x, y = array64(x_edges), array64(y_edges)
+    a = array64(values, allow_missing=True)
+    if (any(e.ndim != 1 or len(e) < 2 or np.any(np.diff(e) <= 0) for e in (x, y))
+            or a.shape != (len(x)-1, len(y)-1)):
+        raise ValueError("Supply increasing bin edges and one value per (x, y) bin")
+    options = dict(rasterized=True, picker=True)
+    return ax.pcolormesh(x, y, a.T, shading="flat", cmap=scale.cmap, label=label,
+                         vmin=scale.limits[0], vmax=scale.limits[1], **(options | style))
+
+
+def acceptance(ax, result, *, bound, scale, label, factors=(1., 1.), **style):
+    """One polygon per occupied cell. Pick index i maps to result.sample_cells == i."""
+    from matplotlib.collections import PolyCollection
+
+    kx, ky = vector(factors, 2)
+    if len(result.edges) != 2 or min(kx, ky) <= 0 or bound not in ("lower", "upper"):
+        raise ValueError("Specify a 2D acceptance bound and positive axis factors")
+    x, y = result.edges
+    i, j = result.cells.T
+    vertices = np.stack((x[i[:, None]+[0, 1, 1, 0]]*kx, y[j[:, None]+[0, 0, 1, 1]]*ky), axis=-1)
+    options = dict(picker=True, edgecolors="none", rasterized=True)
+    layer = PolyCollection(vertices, array=getattr(result, bound), cmap=scale.cmap,
+                           clim=scale.limits, label=label, **(options | style))
+    return ax.add_collection(layer)

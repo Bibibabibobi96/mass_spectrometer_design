@@ -62,6 +62,8 @@ def trajectory_mesh(rows):
         mesh.lines = np.concatenate([np.r_[b-a, a:b] for a, b in rows.paths])
     mesh.field_data["trial"] = [rows.trial]
     mesh.field_data["population"] = [rows.population]
+    if rows.event:
+        mesh.field_data["event"] = list(rows.event)
     mesh.point_data["time_s"] = rows.time_s.copy()
     mesh.point_data["particle_id"] = rows.particle_id.copy()
     mesh.point_data["row"] = np.arange(mesh.n_points)
@@ -79,7 +81,9 @@ def pick_sample(mesh, point_id, rows):
     row = integer(mesh.point_data["row"][i])
     pick = rows.pick(row)
     if (mesh.field_data["trial"][0] != pick.trial or mesh.field_data["population"][0] != pick.population
+            or tuple(mesh.field_data.get("event", ())) != (pick.event or ())
             or mesh.point_data["particle_id"][i] != pick.particle_id or mesh.point_data["time_s"][i] != pick.time_s
+            or ("sample" in mesh.point_data) != (pick.sample is not None)
             or (pick.sample is not None and mesh.point_data["sample"][i] != pick.sample)
             or not np.array_equal(mesh.points[i], rows.position_m[row])):
         raise ValueError("Picked vertex does not match an original sample")

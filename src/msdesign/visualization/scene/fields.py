@@ -60,10 +60,14 @@ def arrows(positions_m, vectors, *, reference, length_m):
 
 def isosurface(mesh, *, quantity, levels):
     """Only continuous point values. Drop every cell touching an unknown vertex."""
+    import pyvista as pv
+
     data = mesh.point_data[quantity]
     levels = array64(levels)
     if data.ndim != 1 or levels.ndim != 1 or not levels.size:
         raise ValueError("Specify scalar point data and explicit isovalues")
     if not np.all(np.isfinite(data)):
         mesh = mesh.extract_points(np.isfinite(data), adjacent_cells=False)
+        if not mesh.n_cells:
+            return pv.PolyData()
     return mesh.contour(isosurfaces=levels.tolist(), scalars=quantity)

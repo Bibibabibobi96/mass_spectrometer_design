@@ -85,7 +85,7 @@ def sample_vectors(field: Field, positions_m, time_s, *, quantity):
         raise ValueError("须指定电场或磁场分量组")
     p, t = xyz(positions_m), real64(time_s)
     values = np.full(p.shape, np.nan)
-    status = np.empty(p.shape[:-1], dtype="U7")
+    status = np.empty(p.shape[:-1], dtype=f"U{max(map(len, FieldStatus))}")
     for i in np.ndindex(status.shape):
         sample = field.sample(p[i], t)
         value = getattr(sample, quantity)

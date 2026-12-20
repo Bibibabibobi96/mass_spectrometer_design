@@ -6,16 +6,22 @@ from typing import NamedTuple
 import numpy as np
 
 from ..particles.release import ids
-from ..physics.quantities import integer, real64
+from ..physics.quantities import array64, immutable, integer, real64
 from ..tracing.snapshots import SampleStatus
 
 
-def segments(track, max_gap_s):
+def breaks(time_s, max_gap_s):
+    """First row after each gap or same-time action. Never sort recorded samples."""
     gap = real64(max_gap_s)
-    if gap <= 0:
-        raise ValueError("Set a positive maximum gap between connected samples")
-    dt = np.diff(track.time_s)
-    return np.split(np.arange(len(track.time_s)), 1+np.flatnonzero((dt > gap) | (dt == 0)))
+    dt = np.diff(time_s)
+    if gap <= 0 or np.any(dt < 0):
+        raise ValueError("Expected ordered samples and a positive maximum gap")
+    return 1+np.flatnonzero((dt > gap) | (dt == 0))
+
+
+def segments(track, max_gap_s):
+    edges = [0, *breaks(track.time_s, max_gap_s).tolist(), len(track.time_s)]
+    return tuple(zip(edges, edges[1:]))
 
 
 class Pick(NamedTuple):
@@ -24,6 +30,7 @@ class Pick(NamedTuple):
     particle_id: int
     sample: int | None
     time_s: float
+    event: tuple[str, ...] | None
 
 
 @dataclass(frozen=True, eq=False)
@@ -36,8 +43,14 @@ class ParticleRows:
     time_s: np.ndarray
     sample: np.ndarray | None = None
     paths: tuple = ()
+    event: tuple[str, ...] | None = None
 
     def __post_init__(self):
+        object.__setattr__(self, "particle_id", ids(self.particle_id))
+        for key in ("position_m", "time_s"):
+            object.__setattr__(self, key, immutable(array64(getattr(self, key))))
+        if self.sample is not None:
+            object.__setattr__(self, "sample", ids(self.sample))
         n = len(self.particle_id)
         if not self.trial.strip() or not self.population.strip() or (
                 self.position_m.shape != (n, 3) or self.time_s.shape != (n,)
@@ -49,7 +62,15 @@ class ParticleRows:
         if not 0 <= i < len(self.particle_id):
             raise IndexError(i)
         return Pick(self.trial, self.population, int(self.particle_id[i]),
-                    None if self.sample is None else int(self.sample[i]), float(self.time_s[i]))
+                    None if self.sample is None else int(self.sample[i]), float(self.time_s[i]), self.event)
+
+    def points(self, indices):
+        """Gather or thin a point cloud. Preserve source ordinals, never draw shortcut lines."""
+        i = ids(indices)
+        if np.any(i < 0):
+            raise IndexError("Point indices must be nonnegative")
+        return ParticleRows(self.trial, self.population, self.particle_id[i], self.position_m[i],
+                            self.time_s[i], None if self.sample is None else self.sample[i], event=self.event)
 
     def matching(self, pick, *, paired=False):
         """Whole particle, not a row number. Across trials require explicit pairing."""
@@ -69,13 +90,22 @@ def trajectories(trial, source, tracks, *, max_gap_s):
     sizes = [len(t.time_s) for t in tracks]
     offset = 0
     for t in tracks:
-        for part in segments(t, max_gap_s):
-            if len(part) >= 2:
-                paths.append((offset+int(part[0]), offset+int(part[-1])+1))
+        paths.extend((offset+a, offset+b) for a, b in segments(t, max_gap_s) if b-a > 1)
         offset += len(t.time_s)
     return ParticleRows(trial, source.birth_digest, np.repeat(keys, sizes),
                         np.concatenate([t.position_m for t in tracks]), np.concatenate([t.time_s for t in tracks]),
                         np.concatenate([np.arange(n) for n in sizes]), tuple(paths))
+
+
+def events(trial, source, *, event, particle_ids, position_m, time_s, ordinals):
+    """Keep the original event ordinals, including repeated crossings of one surface."""
+    keys, t = ids(particle_ids), array64(time_s)
+    rows = source.rows_for(keys, coverage="events")
+    if t.shape != rows.shape or np.any(t < source.time_s[rows]):
+        raise ValueError("Event times must match particles and respect their births")
+    if not isinstance(event, tuple) or not event or not all(isinstance(s, str) and s.strip() for s in event):
+        raise ValueError("Identify the event and its scope")
+    return ParticleRows(trial, source.birth_digest, keys, position_m, t, ids(ordinals), event=event)
 
 
 def snapshot(trial, frames, time_s, *, particle_ids=None):
