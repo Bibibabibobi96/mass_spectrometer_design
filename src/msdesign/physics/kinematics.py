@@ -1,13 +1,49 @@
 """Nonrelativistic SI transforms. The calling model chooses the distribution."""
 
-from math import sqrt
+from math import hypot, sqrt
 
 import numpy as np
 
-from .quantities import array64, real64
+from .quantities import array64, real64, vector
 from .species import Species
 
 BOLTZMANN_J_K = 1.380649e-23
+
+
+def kinetic_energy_j(species: Species, velocity_m_s):
+    """A signed scalar component, one 3-vector or rows of 3-vectors."""
+    v = array64(velocity_m_s)
+    if not v.ndim:
+        return .5 * species.mass_kg * float(v)**2
+    if v.shape[-1] != 3:
+        raise ValueError("Specify a scalar or 3D velocities")
+    return .5 * species.mass_kg * np.sum(v*v, axis=-1)
+
+
+def momentum_kg_m_s(species: Species, velocity_m_s):
+    v = array64(velocity_m_s)
+    if v.shape[-1:] != (3,):
+        raise ValueError("Specify 3D velocities")
+    return species.mass_kg * v
+
+
+def electrostatic_work_j(species: Species, initial_v, final_v):
+    """Work of a static potential difference, including the sign of the charge."""
+    return species.charge_c * (array64(initial_v) - array64(final_v))
+
+
+def cyclotron_angular_frequency_rad_s(species: Species, magnetic_t):
+    """Signed coefficient of v cross the magnetic unit vector."""
+    return species.charge_to_mass_c_kg * hypot(*vector(magnetic_t, 3))
+
+
+def gyroradius_m(species: Species, velocity_m_s, magnetic_t):
+    """Velocity in the guiding-centre frame for a magnetic orbit."""
+    b = vector(magnetic_t, 3)
+    omega = cyclotron_angular_frequency_rad_s(species, b)
+    if not omega:
+        raise ValueError("No cyclotron motion")
+    return hypot(*np.cross(vector(velocity_m_s, 3), np.asarray(b)/hypot(*b))) / abs(omega)
 
 
 def speed_m_s(species: Species, energy_j):

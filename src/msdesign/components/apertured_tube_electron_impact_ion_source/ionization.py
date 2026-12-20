@@ -14,7 +14,7 @@ from ...particles.provenance import Production
 from ...particles.sampling import uniforms
 from ...physics.collisions.scattering import ion_pair
 from ...physics.gas import first_event_probability
-from ...physics.kinematics import velocity_m_s
+from ...physics.kinematics import kinetic_energy_j, velocity_m_s
 from ...physics.quantities import boolean, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 from .geometry import AperturedTube
@@ -56,7 +56,7 @@ class VolumeSource:
 
     @property
     def initial_energy_j(self):
-        return 0.5 * electron().mass_kg * self.release_speed_m_s**2
+        return kinetic_energy_j(electron(), self.release_speed_m_s)
 
     def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None):
         particle_ids, time_s = ids(particle_ids), real64(time_s)

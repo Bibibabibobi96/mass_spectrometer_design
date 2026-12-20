@@ -8,11 +8,11 @@ import numpy as np
 
 from ...fields.electric import AxialField, AxialVoltages
 from ...geometry.shapes import ObservationPlane
-from ...physics.quantities import array64, real64
+from ...physics.quantities import real64
 from ..motion import MotionOrigin
 from ..observations import Observation
-from ..snapshots import Snapshots
-from .propagation import Crossings, cutoffs, stop_key
+from .propagation import Crossings, cutoffs, segment_snapshots, stop_key
+from .uniform import constant_acceleration
 from ..terminal import Attribution, BoundaryEvent, BoundaryKind, State, StopReason
 
 
@@ -42,14 +42,15 @@ class Segment:
         p, v = ballistic(self.start, self.acceleration_m_s2, t-self.start_s)
         return State(t, p, v)
 
+    def _states(self, times):
+        p, v = ballistic(self.start, self.acceleration_m_s2, times-self.start_s)
+        if times[-1] == self.end_s:
+            p[-1], v[-1] = self.end.position_m, self.end.velocity_m_s
+        return p, v
+
 
 def ballistic(start, acceleration, dt):
-    dt = np.asarray(dt, dtype=float)
-    velocity = np.broadcast_to(start.velocity_m_s, dt.shape+(3,)).copy()
-    position = np.array(start.position_m) + velocity*dt[..., None]
-    position[..., 2] += acceleration*dt*dt/2
-    velocity[..., 2] += acceleration*dt
-    return position, velocity
+    return constant_acceleration(start, (0., 0., acceleration), dt)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,36 +73,8 @@ class AxialTrace:
 
     def snapshots_at(self, time_s, *, velocity_side=None, max_gap_s=None):
         """Use the original constant-acceleration solution on (start, end], including turns."""
-        if max_gap_s is not None:
-            raise ValueError("Analytical segments do not accept interpolation intervals")
-        times = array64(time_s)
-        if times.ndim != 1 or not times.size or np.any(np.diff(times) <= 0):
-            raise ValueError("Specify strictly increasing experiment times")
-        if velocity_side not in (None, "before", "after"):
-            raise ValueError("Select before or after")
-        source, ends = self.observation.source, self.observation.ends
-        columns = {int(pid): i for i, pid in enumerate(source.particle_id)}
-        points = np.full((len(times), len(columns), 3), np.nan)
-        velocity = None if velocity_side is None else np.full_like(points, np.nan)
-        for segment in self.segments:
-            col = columns[segment.particle_id]
-            start, stop = np.searchsorted(times, [segment.start_s, segment.end_s], side="right")
-            if start == stop:
-                continue
-            p, v = ballistic(segment.start, segment.acceleration_m_s2, times[start:stop]-segment.start_s)
-            if times[stop-1] == segment.end_s:
-                p[-1], v[-1] = segment.end.position_m, segment.end.velocity_m_s
-            points[start:stop, col] = p
-            if velocity is not None:
-                velocity[start:stop, col] = v
-        # A particle can terminate on its birth surface without any finite segment.
-        rows = np.searchsorted(times, source.time_s)
-        born = np.flatnonzero(times[rows.clip(max=len(times)-1)] == source.time_s)
-        points[rows[born], born] = source.position_m[born]
-        if velocity is not None:
-            velocity[rows[born], born] = source.velocity_m_s[born]
-        return Snapshots(source, times, source.particle_id, points, ends, origin=self.observation.origin,
-                         velocity_m_s=velocity, velocity_side=velocity_side)
+        return segment_snapshots(self.observation, self.segments, time_s, velocity_side,
+                                 max_gap_s, "analytic")
 
     def require_conditions(self, field, *, planes=(), stop_s=None, duration_s=None,
                            end_electrodes=(), stop_on=None):

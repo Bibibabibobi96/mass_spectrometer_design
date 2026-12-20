@@ -14,6 +14,10 @@
 
 **先选简单解。** 自由漂移与匀强静电优先直接计算，轴向分段题优先闭式解。轴向端点默认开放。实际有端部电极时，按 `end_electrodes=(plate,)` 传入安装后的面，面名和实例对应电极。每端至多一个，区内接触优先于同刻停算或转向，同时保留有效穿面。区外离域。理想无限平面不能证明三维实体碰撞。
 
+**单粒子匀强场。** 从 [uniform](solvers/uniform.py) 直接用 `advance_uniform(initial, species, field, duration_s=…)` 求一个状态，或用 `UniformMotion(initial, species, field, duration_s=…).state_at(t)` 在闭区间按实验时刻查询。初值为 `State`。必须给出同时明确 E、B 的 `UniformField`，没有的作用显式填零向量。只适用于无边界、无碰撞、恒定质量和电荷。已知零时长原样返回，不外推。
+
+从 $\dot v=q(E+v\times B)/m$ 出发，沿磁场方向匀加速，垂直方向按有符号角速度旋转。令 $C v=v\times\hat b$，垂直旋转算子为 $I\cos\theta+C\sin\theta$。对初速度积分一次、对电加速度积分两次得位移。小角处用半角与级数避免相消，零磁场退化为与轴向共用的抛物线。用[长相位、速度选择和脉冲跨区算例](../../../tests/test_analytic_motion.py)核对，初末速度相同本身不能证明中途漂移正确。
+
 ## 三维边界与步内事件
 
 同一几何可同时参与场区、边界及观测。部件或装配先给出条件，追踪逐项执行。只观察时给 `planes`，研究停算另给 `stop_on`，用 `boundaries` 传入[规定的作用与限制](boundaries.py)。
@@ -86,7 +90,9 @@ counts = run.collisions.counts
 
 **时间间隔和时刻分开判。** [gap_exceeded](motion.py) 仅在比较采样间隔上限时计入两个端点各自朝内半个浮点间距。时钟间距已大于要求时，不能靠舍入放行超限。精确查询、同刻跳变、脉冲先后和停止时间始终按原始时刻。首次弦段接触、插值、时间曲线和分段共用此判断。`track.segments(max_gap_s)` 给出左闭右开的样本行区间，单点不连线。记录不完整时只可取原样本，返回空段集。
 
-**按需取状态。** 用 `Snapshots.from_motion(result, times_s, …)` 接轴向追踪结果、带采样的 `FieldTrace`、SIMION 的 `FlightTracks`、COMSOL 的 `ElectrodeResult` 或已有快照。查询不启动求解。解析段直接按原解取值，保留转向和段端状态，不传离散间隔。离散运动遵守上述间隔规则。已存快照只取已有时刻。COMSOL 有隐藏碰撞时只取保存帧，取速度给 `velocity_side="recorded"`。没有轨迹时禁止从终态补造。
+**按需取状态。** 用 `Snapshots.from_motion(result, times_s, …)` 接轴向结果、`FieldTrace`、SIMION 的 `FlightTracks`、COMSOL 的 `ElectrodeResult` 或已有快照。查询不启动求解。快照的 `evaluation` 区分解析段内求值 `analytic`、连续数值解 `dense` 和离散记录 `recorded`。离散记录仅在显式给出间隔条件时允许线性插值，`interpolated` 逐点标出实际插值，缺省表示没有插值。已存快照只取已有时刻。COMSOL 有隐藏碰撞时只取保存帧，取速度给 `velocity_side="recorded"`。
+
+反复查询三维数值轨迹时显式传 `trace_field(..., retain_dense=True)`。只保留进程内已接受步的局部表达及有效区间，作用处按指定侧取值，不延伸至试步末端。若同时取样，统一查询使用连续解，离散记录另由 `from_tracks` 显式查询。连续解与解析段都不接受插值间隔。缺轨迹和连续解时禁止从终态补造。
 
 [Snapshots](snapshots.py) 的位置形状为「共同实验时刻 × 母粒子 × 3」。时刻严格递增，粒子列按 ID 完整对应，允许换序。已有位置可直接构造，已有同源同序离散记录也可用 `from_tracks`。仅需位置时不取速度。需要速度时给 `from_tracks` 传 `velocity_side="before"` 或 `"after"`，位置和速度共用一次查询，不跨作用插值。直接提供 `velocity_m_s` 时要求与位置逐项对应，原生记录不区分作用两侧时标为 `"recorded"`，不能据此认定入射或出射状态。取不到位置填三个 NaN，按以下顺序解释 `status`。
 

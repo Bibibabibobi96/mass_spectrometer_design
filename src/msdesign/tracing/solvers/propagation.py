@@ -2,9 +2,45 @@
 
 import numpy as np
 
-from ...physics.quantities import integer, real64
+from ...physics.quantities import array64, integer, real64
 from ..observations import Observation, recording_planes, resolve_plane_index
+from ..snapshots import Snapshots
 from ..terminal import ParticleStatus, StopReason, TrackEnd
+
+
+def segment_snapshots(observation, segments, time_s, velocity_side, max_gap_s, evaluation):
+    """Evaluate only accepted intervals. Shared endpoints belong to the requested side."""
+    if max_gap_s is not None:
+        raise ValueError("Analytical segments and dense solutions do not accept interpolation intervals")
+    times = array64(time_s)
+    if times.ndim != 1 or not times.size or np.any(np.diff(times) <= 0):
+        raise ValueError("Specify strictly increasing experiment times")
+    if velocity_side not in (None, "before", "after"):
+        raise ValueError("Select before or after")
+    source, ends = observation.source, observation.ends
+    columns = {int(pid): i for i, pid in enumerate(source.particle_id)}
+    points = np.full((len(times), len(columns), 3), np.nan)
+    velocity = None if velocity_side is None else np.full_like(points, np.nan)
+    for segment in segments:
+        col = columns[segment.particle_id]
+        a = np.searchsorted(times, segment.start_s)
+        b = np.searchsorted(times, segment.end_s, side="right")
+        if a < b and velocity_side != "after" and np.isfinite(points[a, col, 0]):
+            a += 1
+        if a < b:
+            p, v = segment._states(times[a:b])
+            points[a:b, col] = p
+            if velocity is not None:
+                velocity[a:b, col] = v
+    # Include immediate stops and the outgoing side of a final instantaneous jump.
+    for i, end in enumerate(ends):
+        row = np.searchsorted(times, end.last.time_s)
+        if row < len(times) and times[row] == end.last.time_s:
+            points[row, i] = end.last.position_m
+            if velocity is not None and (velocity_side == "after" or np.isnan(velocity[row, i, 0])):
+                velocity[row, i] = end.last.velocity_m_s
+    return Snapshots(source, times, source.particle_id, points, ends, origin=observation.origin,
+                     velocity_m_s=velocity, velocity_side=velocity_side, evaluation=evaluation)
 
 
 def cutoffs(source, stop_s, duration_s):

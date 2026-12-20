@@ -201,7 +201,7 @@ def named_groups(releases):
 
 def reference_probes(center, *, cohort, particle_ids, offsets_m, energy_changes_j):
     """Local position and kinetic energy probes with the central direction and clock."""
-    from ..physics.kinematics import velocity_m_s
+    from ..physics.kinematics import kinetic_energy_j, velocity_m_s
 
     p = ids(particle_ids)
     if len(center.particle_id) != 1 or not cohort or cohort == center.cohort or not len(p):
@@ -210,7 +210,7 @@ def reference_probes(center, *, cohort, particle_ids, offsets_m, energy_changes_
     if offsets.shape != (len(p), 3) or changes.shape != p.shape:
         raise ValueError("Align probe position and energy perturbations")
     v = center.velocity_m_s[0]
-    energy = .5 * center.species.mass_kg * (v @ v) + changes
+    energy = kinetic_energy_j(center.species, v) + changes
     velocity = np.tile(v, (len(p), 1))
     changed = changes != 0
     if np.any(changed):

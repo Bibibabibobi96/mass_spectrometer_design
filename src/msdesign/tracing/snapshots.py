@@ -44,6 +44,8 @@ class Snapshots:
     velocity_m_s: np.ndarray | None = field(default=None, kw_only=True)
     velocity_side: str | None = field(default=None, kw_only=True)
     origin: MotionOrigin | None = field(default=None, kw_only=True, repr=False)
+    evaluation: str = field(default="recorded", kw_only=True)
+    interpolated: np.ndarray | None = field(default=None, kw_only=True, repr=False)
     status: np.ndarray = field(init=False, repr=False)
     parent_rows: np.ndarray = field(init=False, repr=False)
 
@@ -58,6 +60,14 @@ class Snapshots:
                 or p.shape != (len(t), len(rows), 3)):
             raise ValueError("Align snapshots to increasing common times and original population")
         present = np.isfinite(p).all(axis=2)
+        if self.evaluation not in ("recorded", "analytic", "dense"):
+            raise ValueError("Specify snapshot evaluation method")
+        if self.interpolated is not None:
+            mask = np.asarray(self.interpolated)
+            if (self.evaluation != "recorded" or mask.dtype.kind != "b"
+                    or mask.shape != present.shape or np.any(mask & ~present)):
+                raise ValueError("Mark only interpolated positions between discrete samples")
+            object.__setattr__(self, "interpolated", immutable(mask.astype(np.uint8)).view(bool))
         if np.any(~present & ~np.isnan(p).all(axis=2)):
             raise ValueError("Missing position requires full NaN triple")
         if self.velocity_m_s is not None:
@@ -109,6 +119,8 @@ class Snapshots:
             raise ValueError("Preflight lacks complete candidate time coverage")
         velocity = None if self.velocity_m_s is None else self.velocity_m_s[rows]
         return Snapshots(self.source, times, self.particle_ids, self.position_m[rows], self.ends,
+                         evaluation=self.evaluation,
+                         interpolated=None if self.interpolated is None else self.interpolated[rows],
                          velocity_m_s=velocity, velocity_side=self.velocity_side, origin=self.origin)
 
     @classmethod
@@ -134,6 +146,7 @@ class Snapshots:
         if times.ndim != 1:
             raise ValueError("Specify one column of experiment times")
         points = np.empty((len(times), len(tracks), 3))
+        interpolated = None if max_gap_s is None else np.zeros(points.shape[:2], dtype=bool)
         velocity = None if velocity_side is None else np.empty_like(points)
         for column, track in enumerate(tracks):
             if velocity is None:
@@ -141,5 +154,7 @@ class Snapshots:
             else:
                 points[:, column], velocity[:, column] = track.states_at(
                     times, side=velocity_side, max_gap_s=max_gap_s)
+            if interpolated is not None:
+                interpolated[:, column] = np.isfinite(points[:, column, 0]) & ~np.isin(times, track.time_s)
         return cls(source, times, source.particle_id, points, ends, origin=tracks[0].origin if tracks else None,
-                   velocity_m_s=velocity, velocity_side=velocity_side)
+                   velocity_m_s=velocity, velocity_side=velocity_side, interpolated=interpolated)

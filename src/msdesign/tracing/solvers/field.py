@@ -11,15 +11,37 @@ from ...fields.query import Field, FieldStatus, GasSample, local_branch, regions
 from ...geometry.material import entering, occupies
 from ...geometry.shapes import ObservationPlane, boundary_distance_m, normal_at, normal_component
 from ...physics.interfaces import potential_step, specular
-from ...physics.quantities import array64, real64
+from ...physics.quantities import array64, boolean, real64
 from ..boundaries import Limit, PotentialStep, Wall
 from ..collisions import CollisionHistory, Collisions
 from ..motion import MotionOrigin, SampledTrack
 from ..observations import Observation
+from ..snapshots import Snapshots
 from ..terminal import Attribution, BoundaryEvent, BoundaryKind, Contact, Loss, State, StopReason
 from .collisions import Clock, CollisionLog
 from .intersections import intersections
-from .propagation import Crossings, cutoffs
+from .propagation import Crossings, cutoffs, segment_snapshots
+
+
+@dataclass(frozen=True, slots=True)
+class _DenseStep:
+    particle_id: int
+    epoch_s: float
+    start_s: float
+    end: State
+    curve: object
+
+    @property
+    def end_s(self):
+        return self.end.time_s
+
+    def _states(self, times):
+        values = self.curve(times-self.epoch_s)[:6].T
+        if times[0] == self.start_s:
+            values[0] = self.curve(self.curve.t_old)[:6]
+        if times[-1] == self.end_s:
+            values[-1, :3], values[-1, 3:] = self.end.position_m, self.end.velocity_m_s
+        return values[:, :3], values[:, 3:]
 
 
 @dataclass(frozen=True)
@@ -30,10 +52,20 @@ class FieldTrace:
     collisions: CollisionHistory | None = None
     _environment: tuple = ()
     contacts: tuple[Contact, ...] = ()
+    _steps: tuple[_DenseStep, ...] | None = None
 
     @property
     def source(self):
         return self.observation.source
+
+    def snapshots_at(self, time_s, *, velocity_side=None, max_gap_s=None):
+        if self._steps is not None:
+            return segment_snapshots(self.observation, self._steps, time_s, velocity_side,
+                                     max_gap_s, "dense")
+        if self.tracks is None:
+            raise ValueError("No track to sample, cannot infer motion from final state")
+        return Snapshots.from_tracks(self.source, self.tracks, time_s, velocity_side=velocity_side,
+                                     max_gap_s=max_gap_s)
 
 
 class FieldUnavailable(ValueError):
@@ -225,7 +257,7 @@ def _steps(pid, derivative, start, end, state, surfaces, cuts, max_step, precisi
 
 
 def _advance(pid, state, birth, limit, breaks, fields, qm, max_step, precision, events, boundaries,
-             times, samples, clock, boundary, contacts):
+             times, samples, clock, boundary, contacts, retained):
     previous = None
     start = birth
     for end in [*(t for t in breaks if birth < t < limit), limit]:
@@ -247,7 +279,7 @@ def _advance(pid, state, birth, limit, breaks, fields, qm, max_step, precision, 
 
             initial = state if clock is None else np.append(state, 0.)
             steps = _steps(pid, derivative, start, end, initial, surfaces, cuts,
-                           max_step, precision, times is not None or clock is not None)
+                           max_step, precision, times is not None or clock is not None or retained is not None)
             for lo, hi, y, curve, dense, hits, cut in steps:
                 due = None if clock is None else clock.crossing(lo, hi, y[6], curve)
                 # Stencil changes restart integration, but have no physical action
@@ -266,6 +298,8 @@ def _advance(pid, state, birth, limit, breaks, fields, qm, max_step, precision, 
                 t = end if dt == end-start else start+dt
                 if dt <= lo or (t <= start+lo and (t != end or hit)):
                     raise ArithmeticError("Clock cannot resolve integration steps")
+                if retained is not None and t > start+lo:
+                    retained.append(_DenseStep(int(pid), start, start+lo, State(t, state[:3], state[3:]), curve))
                 if times is not None:
                     a, b = np.searchsorted(times, (start+lo, t), side="right")
                     if b > a:
@@ -314,7 +348,7 @@ def _advance(pid, state, birth, limit, breaks, fields, qm, max_step, precision, 
 
 def trace_field(source, field: Field | None = None, *, magnetic_field: Field | None = None,
                 max_step_s, planes=(), boundaries=(), stop_s=None, duration_s=None, stop_on=None,
-                sample_times_s=None, trial=None, rtol=2e-11, position_atol_m=1e-14, velocity_atol_m_s=1e-9,
+                sample_times_s=None, retain_dense=False, trial=None, rtol=2e-11, position_atol_m=1e-14, velocity_atol_m_s=1e-9,
                 event_resolution_s=0., collisions: Collisions | None = None, resume=None, max_products=None):
     """Pass the electric and/or magnetic providers explicitly. Times are absolute per particle."""
     max_step, rtol = real64(max_step_s), real64(rtol)
@@ -355,6 +389,7 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
         if resume.collisions.pending.keys() != set(source.particle_id):
             raise ValueError("Missing pending collisions for continuation")
     tracks, contacts = [], []
+    retained = [] if boolean(retain_dense) else None
     origin = MotionOrigin(source, trial)
     if sample_times_s is not None:
         if not isinstance(sample_times_s, Mapping):
@@ -382,7 +417,7 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
         samples = [(birth, initial)]
         t, y, reason, loss, boundary = _advance(pid, initial, birth, limit, breaks, fields,
                                               qm, max_step, precision, events, boundaries, times, samples,
-                                              clock, boundary, contacts)
+                                              clock, boundary, contacts, retained)
         if clock is not None and reason is StopReason.DURATION:
             log.pending[int(pid)] = clock.number, clock.remaining
         events.finish(pid, reason, t, y[:3], y[3:], boundary=boundary, loss=loss)
@@ -398,4 +433,5 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
         method = (method if electric or magnetic else "free") + "_gas"
     return FieldTrace(events.observation(source, method=method+"_dop853_v3", origin=origin),
                       None if sample_times_s is None else tuple(tracks), max_step,
-                      log.result() if log else None, environment, tuple(contacts))
+                      log.result() if log else None, environment, tuple(contacts),
+                      None if retained is None else tuple(retained))

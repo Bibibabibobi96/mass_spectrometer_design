@@ -4,6 +4,7 @@ from math import sqrt
 
 import numpy as np
 
+from ...physics.kinematics import electrostatic_work_j, kinetic_energy_j
 from ...physics.quantities import array64, integer, real64
 
 
@@ -13,10 +14,6 @@ class Reflection:
     round_trip_s: float
     return_velocity_m_s: float
     entrance_axial_energy_j: float
-
-
-def axial_energy_j(species, velocity_m_s: float) -> float:
-    return 0.5 * species.mass_kg * real64(velocity_m_s) ** 2
 
 
 def reflect(species, axial_velocity_m_s: float, distance_m, potential_v) -> Reflection:
@@ -32,8 +29,8 @@ def reflect(species, axial_velocity_m_s: float, distance_m, potential_v) -> Refl
             or distance[0] != 0 or np.any(np.diff(distance) <= 0)
             or axial_velocity_m_s <= 0):
         raise ValueError("invalid axial mirror profile or incoming velocity")
-    energy = axial_energy_j(species, axial_velocity_m_s)
-    remaining = energy - species.charge_c * (potential - potential[0])
+    energy = kinetic_energy_j(species, axial_velocity_m_s)
+    remaining = energy + electrostatic_work_j(species, potential[0], potential)
     time_s = 0.
     for index, length in enumerate(np.diff(distance)):
         vin = sqrt(2 * remaining[index] / species.mass_kg)

@@ -23,13 +23,16 @@ def write_snapshots(path, snapshots, *, frame, basis):
             times = snapshots.time_s[sl]
             data = dict(time_s=np.repeat(times, n), particle_id=np.tile(snapshots.particle_ids, len(times)),
                         status=snapshots.status[sl].ravel())
+            data["interpolated"] = (np.zeros(len(times)*n, dtype=bool) if snapshots.interpolated is None
+                                    else snapshots.interpolated[sl].ravel())
             for name in ("position_m", "velocity_m_s"):
                 values = getattr(snapshots, name)
                 if values is not None:
                     data[name] = vector_column(pa, values[sl])
             yield pa.table(data)
 
-    write_particle_table(path, batches(), "snapshots", version=3, times=len(snapshots.time_s),
+    write_particle_table(path, batches(), "snapshots", version=4, times=len(snapshots.time_s),
+                         evaluation=snapshots.evaluation,
                          trial=None if snapshots.origin is None else snapshots.origin.trial,
                          velocity_side=snapshots.velocity_side,
                          **motion_binding(snapshots.source, snapshots.ends, frame, basis))
@@ -39,7 +42,7 @@ def read_snapshots(path, source, *, frame, basis, ends=None, quantities, times_s
     """Require the original stops if present. Never reconstruct lost particles from NaNs."""
     if quantities not in ("position", "state"):
         raise ValueError("Specify position or state")
-    columns = ["time_s", "particle_id", "status", "position_m"]
+    columns = ["time_s", "particle_id", "status", "position_m", "interpolated"]
     if quantities == "state":
         columns.append("velocity_m_s")
     select = None
@@ -49,7 +52,7 @@ def read_snapshots(path, source, *, frame, basis, ends=None, quantities, times_s
             raise ValueError("Specify increasing snapshot times")
         select = "time_s", times_s
     ends = None if ends is None else tuple(ends)
-    table, m = read_particle_table(path, "snapshots", version=3, columns=columns, select=select,
+    table, m = read_particle_table(path, "snapshots", version=4, columns=columns, select=select,
                                    expected=motion_binding(source, ends, frame, basis))
     shape = m["times"] if times_s is None else len(times_s), len(source.particle_id)
     if not shape[1] or len(table) != shape[0]*shape[1]:
@@ -66,7 +69,9 @@ def read_snapshots(path, source, *, frame, basis, ends=None, quantities, times_s
     velocity = {}
     if quantities == "state":
         velocity = dict(velocity_m_s=vector("velocity_m_s"), velocity_side=m["velocity_side"])
+    mask = table["interpolated"].to_numpy().reshape(shape)
     result = Snapshots(source, t[:, 0], ids[0], vector("position_m"), ends,
+                       evaluation=m["evaluation"], interpolated=mask if mask.any() else None,
                        origin=MotionOrigin(source, m["trial"]), **velocity)
     if not np.array_equal(table["status"].to_numpy(), result.status.ravel()):
         raise ValueError("Missing or lost snapshot status inconsistent with evidence")

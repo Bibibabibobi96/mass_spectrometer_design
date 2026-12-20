@@ -123,7 +123,8 @@ def _check(source, target, families, where):
     if owner == "geometry" and other == "physics":
         assert group == "quantities", where
     if owner == "tracing" and other == "fields":
-        assert group == "query" or (source == "tracing.solvers.axial" and group == "electric"), where
+        assert group == "query" or (group == "electric" and source in {
+            "tracing.solvers.axial", "tracing.solvers.uniform"}), where
     if owner == other == "store":
         assert (first == "codecs") == (group == "codecs"), where
     if owner == "store" and other != "store":
