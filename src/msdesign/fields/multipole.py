@@ -48,18 +48,30 @@ class MultipoleField:
     def regions(self):
         return (Region(self.faces, self._analytic, open_faces=self.faces[2:]),)
 
-    def potential_v(self, position_m, time_s):
-        x, y, _ = self.placement.local_position(position_m)
-        return self.drive.voltage_v(time_s) * ((complex(x, y)/self.radius_m)**self.order).real
+    def _require_domain(self, position_m):
+        if not self.regions[0].covers(position_m):
+            raise ValueError("Outside ideal multipole aperture or axial range")
 
-    def electric_v_m(self, position_m, time_s):
-        """Analytic continuation for trial steps when locating an aperture crossing."""
+    def potential_v(self, position_m, time_s):
+        self._require_domain(position_m)
+        x, y, _ = self.placement.local_position(position_m)
+        return self.drive.voltage_v(real64(time_s)) * ((complex(x, y)/self.radius_m)**self.order).real
+
+    def _unit_gradient(self, position_m):
         x, y, _ = self.placement.local_position(position_m)
         derivative = self.order/self.radius_m * (complex(x, y)/self.radius_m)**(self.order-1)
-        return self.drive.voltage_v(real64(time_s))*self.placement.vector((-derivative.real, derivative.imag, 0.))
+        return self.placement.vector((derivative.real, -derivative.imag, 0.))
+
+    def unit_electric_per_m(self, position_m):
+        self._require_domain(position_m)
+        return -self._unit_gradient(position_m)
+
+    def electric_v_m(self, position_m, time_s):
+        return self.drive.voltage_v(real64(time_s))*self.unit_electric_per_m(position_m)
 
     def _analytic(self, position_m, time_s):
-        return FieldSample(FieldStatus.VALID, self.electric_v_m(position_m, time_s))
+        # Only the integrator may extend the selected branch to locate its first exit.
+        return FieldSample(FieldStatus.VALID, -self.drive.voltage_v(time_s)*self._unit_gradient(position_m))
 
     def sample(self, position_m, time_s):
         return sample_regions(self.regions, position_m, time_s)

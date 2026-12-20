@@ -8,7 +8,7 @@ import pytest
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign.fields.electric import AxialVoltages, UniformField
 from msdesign.fields.query import FieldSample, FieldStatus
-from msdesign.geometry.shapes import ObservationPlane
+from msdesign.geometry.shapes import ObservationPlane, RadialSurface
 from msdesign.particles.release import ParticleRelease
 from msdesign.physics.kinematics import (cyclotron_angular_frequency_rad_s, electrostatic_work_j,
                                           gyroradius_m, kinetic_energy_j, momentum_kg_m_s, speed_m_s)
@@ -16,6 +16,7 @@ from msdesign.physics.species import Species, electron
 from msdesign.tracing import trace_axial, trace_field
 from msdesign.tracing.boundaries import Wall
 from msdesign.tracing.snapshots import SampleStatus, Snapshots
+from msdesign.tracing.solvers.intersections import first_gyro_crossing, uniform_crossings
 from msdesign.tracing.solvers.uniform import UniformMotion, advance_uniform
 from msdesign.tracing.terminal import BoundaryKind, State
 
@@ -133,3 +134,39 @@ def test_retained_intervals_do_not_continue_through_a_reflection(tmp_path):
         saved = read_snapshots(path, source, ends=item.ends, quantities="position", times_s=[t, 2.], **binding)
         assert saved.evaluation == item.evaluation
         np.testing.assert_equal(saved.interpolated, item.at_times([t, 2.]).interpolated)
+
+
+def test_directed_parabolic_and_straight_contacts_include_returns_but_not_touches():
+    motion = UniformMotion(State(2., ZERO, (0., 0., 2.)), UNIT, uniform((0, 0, -2)), 2.)
+    for surface in (ObservationPlane.axial("probe", .75), RadialSurface("sphere", ZERO, .75)):
+        forward, backward = uniform_crossings(motion, surface)
+        assert [forward.time_s, backward.time_s] == pytest.approx([2.5, 3.5])
+        assert [forward.velocity_m_s[2], backward.velocity_m_s[2]] == pytest.approx([1., -1.])
+    assert not uniform_crossings(motion, RadialSurface("touch", ZERO, 1.))
+    # C1-0 dimensions, with forces deliberately removed for this geometrical reference.
+    ray = UniformMotion(State(0., (.0085, .008, .003), (20000., 0., 0.)), UNIT, uniform(), 1.e-7)
+    rod = RadialSurface("rod", (.012296, .008, .003), .002296, (0., 0., 1.))
+    hit, = uniform_crossings(ray, rod)
+    assert hit.time_s == pytest.approx(75e-9, abs=1e-21)
+    assert hit.position_m[0] == pytest.approx(.010, abs=1e-17)
+    for radius, count in ((.0004, 0), (.0005, 1)):
+        plate = ObservationPlane("hole", (.010, .0085, .003), normal=(1., 0., 0.), radius_m=radius)
+        assert len(uniform_crossings(ray, plate)) == count
+
+
+def test_gyro_circle_angle_matches_first_contact_even_with_a_later_return():
+    start = State(0., ZERO, (1., 0., .5))
+    magnet = uniform(b=(0., 0., 1.))
+    orbit = UniformMotion(start, UNIT, magnet, 8.)
+    plane = ObservationPlane("cut", (.5, 0., 0.), normal=(1., 0., 0.))
+    tube = RadialSurface("wall", ZERO, 1., (0., 0., 1.))
+    for surface, angle in ((plane, pi/6), (tube, pi/3)):
+        hit = first_gyro_crossing(orbit, surface)
+        assert hit.time_s == pytest.approx(angle, abs=1e-14)
+        wall = Wall(surface, BoundaryKind.WALL, "stop")
+        trace = trace_field(beam(start), magnetic_field=magnet, max_step_s=2.,
+                            duration_s=8., boundaries=(wall,))
+        assert trace.contacts[0].incident.time_s == pytest.approx(angle, abs=1e-9)
+    assert first_gyro_crossing(orbit, RadialSurface("tangent", ZERO, 2., (0., 0., 1.))) is None
+    with pytest.raises(ValueError):
+        uniform_crossings(orbit, tube)

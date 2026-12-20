@@ -1,5 +1,6 @@
-"""Intersections of one accepted DOP853 continuous step, open left, closed right."""
+"""Directed crossings of continuous paths, open left and closed right."""
 
+from math import acos, atan2, hypot, tau
 from typing import NamedTuple
 
 import numpy as np
@@ -8,15 +9,18 @@ from scipy.optimize import brentq
 
 from ...geometry.electrodes import members
 from ...geometry.material import entering, occupies, supporting_faces
-from ...geometry.shapes import RoundSide, normal_at, normal_component
+from ...geometry.shapes import ObservationPlane, RadialSurface, RoundSide, normal_at, normal_component
+from ...physics.kinematics import cyclotron_angular_frequency_rad_s
 from ...physics.quantities import real64
 from ..motion import gap_exceeded
+from ..terminal import State
+from .uniform import UniformMotion, constant_acceleration
 
 
-# Position has degree 7. A cylinder's squared radial equation has degree 14.
+# A ray, parabola and DOP853 step have degrees 1, 2 and 7. Squaring doubles them.
 # Change basis on [-1, 1] instead of fitting powers of the experiment clock.
-_NODES = np.cos(np.pi*np.arange(15)/14)
-_INVERSE = {n: np.linalg.inv(cheb.chebvander(_NODES[::14//n], n)) for n in (7, 14)}
+_NODES = {n: np.cos(np.pi*np.arange(n+1)/n) for n in (1, 2, 4, 7, 14)}
+_INVERSE = {n: np.linalg.inv(cheb.chebvander(x, n)) for n, x in _NODES.items()}
 _EPS = np.finfo(float).eps
 
 
@@ -41,19 +45,19 @@ def _brackets(values, noise):
             yield 1., 1.
 
 
-def intersections(surfaces, dense, lo, hi):
+def intersections(surfaces, dense, lo, hi, *, degree=7):
     """Find directed intersections with supporting surfaces before aperture selection."""
     if not surfaces:
         return
     def time(x):
         return lo + (hi-lo)*(.5 + .5*x)
 
-    stride = 1 if any(isinstance(s, RoundSide) for s in surfaces) else 2
-    path = dense(time(_NODES[::stride])).T
+    stride = 1 if any(not isinstance(s, ObservationPlane) for s in surfaces) else 2
+    path = dense(time(_NODES[2*degree//stride])).T
     for face in surfaces:
-        if isinstance(face, RoundSide):
+        if not isinstance(face, ObservationPlane):
             radial = face.radial_m(path[:, :3])
-            radius = face.radius_m(path[:, :3])
+            radius = face.radius_m(path[:, :3]) if isinstance(face, RoundSide) else face.radius_m
             values = np.sum(radial*radial, axis=1) - radius**2
             scale = np.max(abs(values)) + np.max(radius**2)
         else:
@@ -76,6 +80,72 @@ def intersections(surfaces, dense, lo, hi):
             yield dt, face, y, vn > 0
 
 
+def uniform_crossings(motion: UniformMotion, surface):
+    """All directed intersections within an unforced or constant-acceleration flight."""
+    dt = motion.duration_s
+    qm = motion.species.charge_to_mass_c_kg
+    if qm and np.any(motion.field.value.magnetic_t):
+        raise ValueError("Magnetic motion is not a polynomial path")
+    if not dt:
+        return ()
+    acceleration = qm*motion.field.value.electric_v_m
+
+    def path(t):
+        p, v = constant_acceleration(motion.initial, acceleration, t)
+        return np.concatenate((p, v), axis=-1).T
+
+    hits = intersections((surface,), path, 0., dt, degree=2 if np.any(acceleration) else 1)
+    states = []
+    for elapsed, _, y, _ in hits:
+        if surface.in_aperture(y[:3]):
+            time = motion.initial.time_s+elapsed
+            if time <= (states[-1].time_s if states else motion.initial.time_s):
+                raise ArithmeticError("Clock cannot resolve consecutive crossings")
+            states.append(State(time, y[:3], y[3:]))
+    return tuple(states)
+
+
+def first_gyro_crossing(motion: UniformMotion, surface):
+    """Pure magnetic helix against a longitudinal plane or parallel circular cylinder."""
+    b = motion.field.value.magnetic_t
+    omega = cyclotron_angular_frequency_rad_s(motion.species, b)
+    if not omega or np.any(motion.field.value.electric_v_m):
+        raise ValueError("Require pure magnetic gyration")
+    n = b/hypot(*b)
+    v = np.asarray(motion.initial.velocity_m_s)
+    u = -np.cross(v, n)/omega
+    w = (v - (v @ n)*n)/abs(omega)
+    center = motion.initial.position_m-u
+    # The transverse orbit about center is u cos(phi) + w sin(phi).
+    if isinstance(surface, ObservationPlane) and not normal_component(n, surface.normal):
+        a, b = u @ surface.normal, w @ surface.normal
+        rhs = -surface.signed_distance_m(center)
+    elif (isinstance(surface, RadialSurface) and surface.axis is not None
+          and not np.any(np.cross(n, surface.axis))):
+        r = surface.radial_m(center)
+        a, b = r @ u, r @ w
+        rhs = (surface.radius_m**2-r @ r-u @ u)/2
+    else:
+        raise ValueError("Require a plane or infinite cylinder parallel to the magnetic axis")
+    amplitude = hypot(a, b)
+    if abs(rhs) >= amplitude:
+        return None  # Disjoint, coincident or tangent.
+    phase, span = atan2(b, a), acos(rhs/amplitude)
+    phases = sorted(((phase+sign*span) % tau) or tau for sign in (-1, 1))
+    for cycle in range(1+int(abs(omega)*motion.duration_s/tau)):
+        for angle in phases:
+            dt = (cycle*tau+angle)/abs(omega)
+            if dt > motion.duration_s:
+                return None
+            t = motion.initial.time_s+dt
+            if t <= motion.initial.time_s:
+                raise ArithmeticError("Clock cannot resolve gyro crossing")
+            state = motion.state_at(t)
+            if surface.in_aperture(state.position_m):
+                return state
+    return None
+
+
 class ChordEntry(NamedTuple):
     particle_id: int
     bracket_s: tuple[float, float]
@@ -89,7 +159,7 @@ def _first_entry(body, faces, start, delta):
         point = start + np.asarray(u)[..., None]*delta
         return np.concatenate((point, np.broadcast_to(delta, point.shape)), axis=-1).T
 
-    for u, face, y, _ in sorted(intersections(faces, segment, 0., 1.), key=lambda h: h[0]):
+    for u, face, y, _ in sorted(intersections(faces, segment, 0., 1., degree=1), key=lambda h: h[0]):
         if face.in_aperture(y[:3]) and entering(body, y[:3], delta):
             return u, face.key, tuple(y[:3])
     return None

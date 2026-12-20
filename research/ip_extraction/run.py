@@ -14,7 +14,7 @@ from msdesign.components.ion_processor.source import thermal_cloud
 from msdesign.particles import ParticleRelease
 from msdesign.particles.sampling import sequence, uniforms
 from msdesign.particles.streams import particle_rng
-from msdesign.physics.kinematics import speed_m_s
+from msdesign.physics.kinematics import kinetic_energy_j, speed_m_s
 from msdesign.physics.gas import Gas
 from msdesign.physics.collisions.rates import Channel, collision_rate
 from msdesign.physics import Species
@@ -171,7 +171,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     uniform = particle_rng(rng_seed, 1, "fixed_relative_speed_free_flight",
                            sample_group=sample_group).random(10000)
     unit_depth = -np.log1p(-uniform)
-    source_energy = 0.5 * species.mass_kg * np.sum(source.velocity_m_s**2, axis=1)
+    source_energy = kinetic_energy_j(species, source.velocity_m_s)
     history = None
     if summary_digest == REFERENCE_SUMMARY_SHA256:
         history = {

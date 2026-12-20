@@ -153,13 +153,52 @@ class RoundSide:
         return (depth >= -err) & (depth-self.length_m <= err)
 
 
-Surface = ObservationPlane | RoundSide
+@dataclass(frozen=True)
+class RadialSurface:
+    """Sphere, or an infinite cylinder when a unit axis is supplied."""
+    name: str
+    center_m: tuple[float, float, float]
+    radius_m: float
+    axis: tuple[float, float, float] | None = None
+    instance: str = "default"
+    inward: bool = False
+
+    def __post_init__(self):
+        object.__setattr__(self, "center_m", vector(self.center_m, 3))
+        object.__setattr__(self, "radius_m", real64(self.radius_m))
+        if self.axis is not None:
+            object.__setattr__(self, "axis", unit_vector(self.axis))
+        if (self.radius_m <= 0 or type(self.inward) is not bool
+                or not all(isinstance(s, str) and s.strip() for s in self.key)):
+            raise ValueError("Specify a named, oriented surface of positive radius")
+
+    @property
+    def key(self):
+        return self.instance, self.name
+
+    def radial_m(self, positions):
+        delta = xyz(positions)-self.center_m
+        if self.axis is None:
+            return delta
+        return delta - np.expand_dims(delta @ self.axis, -1)*self.axis
+
+    def signed_distance_m(self, positions):
+        d = np.linalg.norm(self.radial_m(positions), axis=-1)-self.radius_m
+        return -d if self.inward else d
+
+    def in_aperture(self, positions):
+        return np.ones(xyz(positions).shape[:-1], dtype=bool)
+
+
+Surface = ObservationPlane | RoundSide | RadialSurface
 
 
 def normal_at(surface: Surface, point_m):
     if isinstance(surface, ObservationPlane):
         return np.asarray(surface.normal)
     radial = surface.radial_m(point_m)
+    if isinstance(surface, RadialSurface):
+        return radial / np.linalg.norm(radial) * (-1 if surface.inward else 1)
     n = radial / np.linalg.norm(radial) - surface.slope*np.asarray(surface.base.normal)
     return (-n if surface.inward else n) / np.hypot(1., surface.slope)
 
@@ -172,6 +211,10 @@ def _zero_within_roundoff(value, error):
 
 def boundary_distance_m(face: Surface, points):
     """Classify a sampled point. Continuous root finding uses raw signed distances."""
+    if isinstance(face, RadialSurface):
+        axes = (1, 1, 1) if face.axis is None else np.any(np.cross(np.eye(3), face.axis), axis=1)
+        err = projection_roundoff(points, axes, face.center_m)
+        return _zero_within_roundoff(face.signed_distance_m(points), err)
     plane = face.base if isinstance(face, RoundSide) else face
     err = projection_roundoff(points, plane.normal, plane.center_m)
     if isinstance(face, RoundSide):

@@ -52,6 +52,10 @@
 
 已知全程无力时可用 [ballistic_entries](solvers/intersections.py) 按出生顺序独立计算每条射线的首次材料进入，返回飞行秒、安装实体、位置或无进入。与已有采样的弦段估计共用线段求交。受力、反射或碰撞后不得沿用原射线预测。程序控制的实际接触记 `control`，连续积分记 `model`，各自保留原有证据。
 
+对无磁偏转的 `UniformMotion` 用 [uniform_crossings](solvers/intersections.py) 取时段内的有向穿面状态，左开右闭，首项为首次穿越。平面、有限柱面及锥面、[RadialSurface](../geometry/shapes.py) 的球面或无限柱面共用几何。按实际位置多项式次数定位内部极值，直线和抛物线的径向平方方程最多二和四次。相切不算穿入。直线、弦段与数值路径共用部分求交步骤，三者不能互作求交算法的独立证明。
+
+纯磁螺旋对平行于磁轴的平面或无限圆柱，`first_gyro_crossing` 把横向圆轨道代入面方程，直接解 $a\cos\theta+b\sin\theta=c$，按时间检查实际孔径。其他组合用连续积分并另查步长收敛。运动公式精确不保证根和时钟可分辨。对照用手算飞行距离、圆心角、相切及步内回转，不用曲线采样后的弦段代替。
+
 ## 逐次碰撞和级联
 
 不传 `collisions` 明确做真空追踪。给定气体条件时，使用 [Collisions](collisions.py) 和同一个 `trace_field`，可只传气浴，或同时传电磁场。使用已知出生 `source`、气体分布 `bath` 和分项模型 `channels` 时可直接调用。

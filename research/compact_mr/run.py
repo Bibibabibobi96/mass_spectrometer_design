@@ -11,6 +11,7 @@ from msdesign.assemblies.designs.oa_mr.geometry import (
 )
 from msdesign.geometry.placement import scale_points
 from msdesign.geometry.shapes import ObservationPlane
+from msdesign.physics.kinematics import kinetic_energy_j
 from msdesign.physics.quantities import array64, integer, real64, vector
 from msdesign.components.multi_reflection_tof import geometry, mirror, drift, prism, stripe, detector
 from msdesign.compute.multi_reflection_tof import operating_point, tune_prism
@@ -221,7 +222,7 @@ def _analytic(stage, inputs, parent, result):
         source = release(base,s)
         oa = load(base/"run-0855/oa_focus.json")
         v = oa["reference_state"]["velocity_m_s"][2]
-        energy = mirror.axial_energy_j(source.species,v)/source.species.charge_c
+        energy = kinetic_energy_j(source.species,v)/source.species.charge_c
         np.testing.assert_allclose(energy,oa["mirror_axial_energy_per_charge_v"],atol=1e-8,rtol=0)
         return dict(result,mode="archived_injection",axial_v=energy,source=oa["source_run_id"],
                     entry_m=(np.array(oa["reference_state"]["position_mm"])*.001*s).tolist())

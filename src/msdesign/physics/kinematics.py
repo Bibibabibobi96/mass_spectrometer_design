@@ -1,6 +1,6 @@
 """Nonrelativistic SI transforms. The calling model chooses the distribution."""
 
-from math import hypot, sqrt
+from math import hypot, sqrt, tau
 
 import numpy as np
 
@@ -51,6 +51,24 @@ def speed_m_s(species: Species, energy_j):
     if np.any(energy < 0):
         raise ValueError("Negative kinetic energy")
     return np.sqrt(2 * energy / species.mass_kg)
+
+
+def circular_speed_m_s(species: Species, radius_m, radial_electric_v_m):
+    """Transverse circular orbit with electric field positive outwards."""
+    radius = real64(radius_m)
+    inward = -species.charge_to_mass_c_kg * real64(radial_electric_v_m)
+    if radius <= 0 or inward <= 0:
+        raise ValueError("Circular motion requires positive radius and inward acceleration")
+    return sqrt(radius * inward)
+
+
+def rf_pseudopotential_j(species: Species, peak_electric_v_m, frequency_hz):
+    """Cycle-averaged energy for a single sinusoid with a common spatial phase."""
+    frequency = real64(frequency_hz)
+    if frequency <= 0:
+        raise ValueError("Positive carrier frequency required")
+    amplitude = hypot(*vector(peak_electric_v_m, 3))
+    return (species.charge_c * amplitude / (tau*frequency))**2 / (4*species.mass_kg)
 
 
 def velocity_m_s(species: Species, energy_j, direction):
