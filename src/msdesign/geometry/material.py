@@ -1,0 +1,80 @@
+"""Supporting surfaces and one-sided membership of installed material."""
+
+from dataclasses import replace
+
+import numpy as np
+
+from .electrodes import Body
+from .shapes import ObservationPlane, inside_faces
+from .solids import Boolean, Box, ConvexPolyhedron, Cylinder, Frustum, Moved
+
+
+def section(body, frame, u_m, v_m):
+    """Sample material on the local z=0 plane. No projected off-plane geometry."""
+    u, v = np.meshgrid(u_m, v_m)
+    points = frame.position(np.stack((u, v, np.zeros_like(u)), axis=-1))
+    if isinstance(body.shape, (Box, Cylinder, Frustum)):
+        return clearance_m(body, points)
+    return np.where(body.contains(points), -1., 1.)  # signs only
+
+
+def clearance_m(body, points_m):
+    """Signed Euclidean distance to a finite solid. Negative inside, positive outside."""
+    shape = body.shape
+    p = body.placement.local_position(points_m)
+    if isinstance(shape, Box):
+        half = np.array([shape.width_m, shape.depth_m, shape.length_m]) / 2
+        d = np.abs(p - (0., 0., half[2])) - half
+        return np.linalg.norm(np.maximum(d, 0), axis=-1) + np.minimum(np.max(d, axis=-1), 0)
+    if not isinstance(shape, (Cylinder, Frustum)):
+        raise ValueError("该实体尚无可靠的表面距离，请用材料占据")
+    # Distance to a meridian segment or either of the two finite end disks.
+    r, z = np.hypot(p[..., 0], p[..., 1]), p[..., 2]
+    h = shape.length_m
+    a, b = (shape.bottom_m, shape.top_m) if isinstance(shape, Frustum) else (shape.radius_m,)*2
+    u = np.clip(((r-a)*(b-a) + z*h)/((b-a)**2+h*h), 0., 1.)
+    side = np.hypot(r-a-u*(b-a), z-u*h)
+    ends = np.minimum(np.hypot(np.maximum(r-a, 0.), z), np.hypot(np.maximum(r-b, 0.), z-h))
+    d = np.minimum(side, ends)
+    return np.where(body.contains(points_m), -d, d)
+
+
+def _parts(body):
+    shape = body.shape
+    if isinstance(shape, Moved):
+        yield replace(body, shape=shape.shape, placement=body.placement.compose(shape.placement))
+    elif isinstance(shape, Boolean):
+        for i, piece in enumerate((shape.base, *shape.tools)):
+            yield replace(body, name=f"{body.name}/{i}", shape=piece)
+
+
+def supporting_faces(body):
+    """Candidates only. Boolean cuts, seams and overlapping leaves require membership."""
+    shape = body.shape
+    if isinstance(shape, (Moved, Boolean)):
+        for part in _parts(body):
+            yield from supporting_faces(part)
+    elif isinstance(shape, ConvexPolyhedron):
+        for i, (x, y, z, d) in enumerate(dict.fromkeys(shape.planes)):
+            n = np.asarray((x, y, z))
+            yield ObservationPlane(str(i), -d*n, normal=n).placed(body.placement, instance=body.name)
+    else:
+        yield from body.faces
+
+
+def occupies(body: Body, point_m, towards):
+    """Material on the specified side of a boundary, without displacing the point."""
+    shape = body.shape
+    if isinstance(shape, Moved):
+        return occupies(next(_parts(body)), point_m, towards)
+    if isinstance(shape, Boolean):
+        sides = (occupies(part, point_m, towards) for part in _parts(body))
+        if shape.operation == "difference":
+            return next(sides) and not any(sides)
+        return any(sides) if shape.operation == "union" else all(sides)
+    return inside_faces(supporting_faces(body), point_m, towards)
+
+
+def entering(body, point_m, velocity_m_s):
+    return (occupies(body, point_m, velocity_m_s)
+            and not occupies(body, point_m, np.negative(velocity_m_s)))

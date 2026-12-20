@@ -8,6 +8,7 @@ import numpy as np
 from scipy.integrate import DOP853
 
 from ...fields.query import Field, FieldStatus, GasSample, local_branch, regions_of
+from ...geometry.material import entering, occupies
 from ...geometry.shapes import ObservationPlane, normal_at
 from ...physics.interfaces import potential_step, specular
 from ...physics.quantities import array64, real64
@@ -15,7 +16,7 @@ from ..boundaries import Limit, PotentialStep, Wall
 from ..collisions import CollisionHistory, Collisions
 from ..motion import SampledTrack
 from ..observations import Observation
-from ..terminal import Attribution, BoundaryEvent, BoundaryKind, Loss, State, StopReason
+from ..terminal import Attribution, BoundaryEvent, BoundaryKind, Contact, Loss, State, StopReason
 from .collisions import Clock, CollisionLog
 from .intersections import intersections
 from .propagation import Crossings, cutoffs
@@ -28,6 +29,7 @@ class FieldTrace:
     max_step_s: float
     collisions: CollisionHistory | None = None
     _environment: tuple = ()
+    contacts: tuple[Contact, ...] = ()
 
 
 class FieldUnavailable(ValueError):
@@ -120,11 +122,13 @@ def _event(pid, events, start, hits, interfaces, boundaries, resolution, previou
         for rule in boundaries:
             if rule.surface not in group:
                 continue
-            _, outward = group[rule.surface]
+            state, outward = group[rule.surface]
             applies = rule.surface in inside
             if isinstance(rule, Wall) and rule.outside_aperture:
                 applies = not applies
             if not applies:
+                continue
+            if isinstance(rule, Wall) and rule.body and not entering(rule.body, state[:3], state[3:]):
                 continue
             if isinstance(rule, Limit):
                 if outward:
@@ -217,7 +221,7 @@ def _steps(pid, derivative, start, end, state, surfaces, cuts, max_step, precisi
 
 
 def _advance(pid, state, birth, limit, breaks, fields, qm, max_step, precision, events, boundaries,
-             times, samples, clock, boundary):
+             times, samples, clock, boundary, contacts):
     previous = None
     start = birth
     for end in [*(t for t in breaks if birth < t < limit), limit]:
@@ -270,11 +274,16 @@ def _advance(pid, state, birth, limit, breaks, fields, qm, max_step, precision, 
                         return t, state, StopReason.REACTION, None, boundary
                 elif isinstance(rule, Wall):
                     reflected = rule.action == "reflect"
-                    boundary = BoundaryEvent(t, rule.kind, Attribution.MODEL, rule.surface.key, reflected)
+                    boundary = BoundaryEvent(t, rule.kind, Attribution.MODEL, rule.target, reflected)
+                    n = normal_at(rule.surface, state[:3])
+                    if rule.body and n @ state[3:] > 0:
+                        n = -n  # The wall is the inside of a cut.
+                    contacts.append(Contact(pid, boundary, State(t, state[:3], state[3:]),
+                                            rule.surface.key, n, rule.action))
                     if not reflected:
                         loss = Loss.ABSORBED if rule.action == "absorb" else None
                         return t, state, StopReason.CONTACT, loss, boundary
-                    after = specular(state[3:], normal_at(rule.surface, state[:3]))
+                    after = specular(state[3:], n)
                 elif isinstance(rule, PotentialStep):
                     after = potential_step(state[3:], rule.surface.normal, qm, rule.delta_v)
                 else:
@@ -325,6 +334,7 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
     boundaries = tuple(boundaries)
     if any(not isinstance(b, (Wall, Limit, PotentialStep)) for b in boundaries):
         raise ValueError("边界须指定独立的物理作用或停止条件")
+    solids = tuple(dict.fromkeys(b.body for b in boundaries if isinstance(b, Wall) and b.body))
     limits = cutoffs(source, stop_s, duration_s)
     events = Crossings(planes, stop_on)
     log = None if collisions is None else CollisionLog(collisions, source, max_products)
@@ -340,7 +350,7 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
         source.require_same_births(resume.collisions.source)
         if resume.collisions.pending.keys() != set(source.particle_id):
             raise ValueError("续算缺少未完成的碰撞条件")
-    tracks = []
+    tracks, contacts = [], []
     if sample_times_s is not None:
         if not isinstance(sample_times_s, Mapping):
             raise ValueError("采样时刻须按原粒子 ID 指定")
@@ -361,10 +371,13 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
         if times is not None and (times.ndim != 1 or np.any(np.diff(times) <= 0) or np.any(times < birth)):
             raise ValueError("采样须按粒子给出从出生起严格递增的实验时刻")
         initial = np.concatenate((p, v))
+        for body in solids:
+            if occupies(body, p, v):
+                raise ValueError(f"粒子 {pid} 起点在材料内或指向材料内部，须明确表面出生条件 {body.name}")
         samples = [(birth, initial)]
         t, y, reason, loss, boundary = _advance(pid, initial, birth, limit, breaks, fields,
                                               qm, max_step, precision, events, boundaries, times, samples,
-                                              clock, boundary)
+                                              clock, boundary, contacts)
         if clock is not None and reason is StopReason.DURATION:
             log.pending[int(pid)] = clock.number, clock.remaining
         events.finish(pid, reason, t, y[:3], y[3:], boundary=boundary, loss=loss)
@@ -380,4 +393,4 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
         method = (method if electric or magnetic else "free") + "_gas"
     return FieldTrace(events.observation(source, method=method+"_dop853_v2"),
                       None if sample_times_s is None else tuple(tracks), max_step,
-                      log.result() if log else None, environment)
+                      log.result() if log else None, environment, tuple(contacts))

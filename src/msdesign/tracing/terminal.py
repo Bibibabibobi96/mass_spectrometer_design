@@ -96,6 +96,26 @@ class BoundaryEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class Contact:
+    """Incident state, distinct from the outgoing state or the last reported sample."""
+    particle_id: int
+    event: BoundaryEvent
+    incident: State
+    surface: tuple[str, str]
+    normal: tuple[float, float, float]
+    action: str
+
+    def __post_init__(self):
+        object.__setattr__(self, "particle_id", id64(self.particle_id))
+        object.__setattr__(self, "surface", boundary_key(self.surface))
+        object.__setattr__(self, "normal", vector(self.normal, 3))
+        if (self.incident.time_s != self.event.time_s or self.action not in ("stop", "reflect", "absorb")
+                or self.event.reflected != (self.action == "reflect")
+                or abs(sum(x*x for x in self.normal)-1) > 1e-12):
+            raise ValueError("接触时刻、单位法向或表面作用不一致")
+
+
+@dataclass(frozen=True, slots=True)
 class TrackEnd:
     """Independent evidence. Stop time can be unknown or later than the last reliable state."""
 

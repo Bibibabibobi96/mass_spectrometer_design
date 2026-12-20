@@ -16,6 +16,7 @@ ALLOWED = {
     "fields": {"physics", "geometry"},
     "tracing": {"physics", "geometry", "particles", "fields"},
     "analysis": {"physics", "particles", "tracing"},
+    "visualization": {"physics", "geometry", "tracing", "analysis"},
     "components": SCIENCE,
     "assemblies": SCIENCE | {"components"},
     "invocations": set(),
@@ -50,6 +51,8 @@ def _check(source, target, families, where):
     assert external not in {"tests", "research", "msplatform", "src"} and target != "importlib", where
     if external == "subprocess":
         assert owner == "execution", where
+    if external in {"matplotlib", "pyvista", "vtk", "vtkmodules"}:
+        assert owner == "visualization", where
     if external == "sqlite3":
         assert owner == "store" and first != "codecs", where
     if external in {"pyarrow", "h5py"}:
@@ -73,7 +76,7 @@ def _check(source, target, families, where):
     if other == "particles" and group in {"sampling", "distributions"}:
         # Storage, backends, analysis and solvers receive realized births.
         assert owner in DESIGN | {"particles", "compute"}, where
-    if owner == "analysis" and other == "tracing":
+    if owner in {"analysis", "visualization"} and other == "tracing":
         # Consume motion records only. Event extraction and propagation stay in tracing.
         assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
     if source in {"analysis.search", "analysis.selection", "analysis.sensitivity"}:

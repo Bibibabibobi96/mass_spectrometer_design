@@ -5,6 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..physics.quantities import array64, immutable, vector
+from ..tracing.terminal import StopReason, TrackEnd
 from .population import Tally, tally
 
 
@@ -141,6 +142,33 @@ def flight_changes(left, right):
     stops = [y.stop_s-x.stop_s for x, y in zip(left.ends, other, strict=True)]
     delta = np.subtract([e.last.position_m for e in other], [e.last.position_m for e in left.ends])
     return FlightChanges(immutable(dt), immutable(np.asarray(stops)), immutable(np.linalg.norm(delta, axis=1)))
+
+
+class StopPair(NamedTuple):
+    particle_id: int
+    left: TrackEnd
+    right: TrackEnd
+    delta_time_s: float | None
+    distance_m: float | None
+
+
+def compare_stops(left, right):
+    """Keep the original denominator. Only compare co-identified contacts at observed stops."""
+    rows = right.source.rows_for(left.source.particle_id, coverage="complete")
+    left.source.require_same_births(right.source.batch(left.source.particle_id))
+    pairs = []
+    for x, row in zip(left.ends, rows, strict=True):
+        y = right.ends[row]
+        dt = distance = None
+        if (x.complete and y.complete and x.reason == y.reason == StopReason.CONTACT
+                and x.boundary and y.boundary and x.boundary.target is not None
+                and x.boundary.target == y.boundary.target and x.boundary.kind == y.boundary.kind
+                and all(e.stop_s == e.boundary.time_s and e.last and e.last.time_s == e.stop_s
+                        for e in (x, y))):
+            dt = y.stop_s-x.stop_s
+            distance = float(np.linalg.norm(np.subtract(y.last.position_m, x.last.position_m)))
+        pairs.append(StopPair(x.particle_id, x, y, dt, distance))
+    return tuple(pairs)
 
 
 class Difference(NamedTuple):

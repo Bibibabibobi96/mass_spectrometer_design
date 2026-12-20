@@ -41,10 +41,12 @@ class Body:
         hole = bore(shape)
         if isinstance(hole, Cylinder) and len(shape.tools) == 1:
             shape = shape.base
-        if isinstance(shape, Cylinder):
-            base = ObservationPlane.axial("radius", 0., radius_m=shape.radius_m,
+        if isinstance(shape, (Cylinder, Frustum)):
+            bottom = shape.bottom_m if isinstance(shape, Frustum) else shape.radius_m
+            top = shape.top_m if isinstance(shape, Frustum) else None
+            base = ObservationPlane.axial("radius", 0., radius_m=bottom,
                                           inner_radius_m=hole.radius_m if hole else 0.)
-            return cylinder_faces(base.placed(self.placement, instance=self.name), shape.length_m)
+            return cylinder_faces(base.placed(self.placement, instance=self.name), shape.length_m, top_radius_m=top)
         raise ValueError(f"{type(shape).__name__} 尚不支持连续求交，不能仅按离散点排除穿透")
 
     def placed(self, parent):

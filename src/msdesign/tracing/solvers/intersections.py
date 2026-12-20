@@ -1,10 +1,14 @@
 """Intersections of one accepted DOP853 continuous step, open left, closed right."""
 
+from typing import NamedTuple
+
 import numpy as np
 from numpy.polynomial import chebyshev as cheb
 from scipy.optimize import brentq
 
-from ...geometry.shapes import CylindricalSide, normal_at
+from ...geometry.material import entering, supporting_faces
+from ...geometry.shapes import RoundSide, normal_at
+from ...physics.quantities import real64
 
 
 # Position has degree 7. A cylinder's squared radial equation has degree 14.
@@ -42,13 +46,14 @@ def intersections(surfaces, dense, lo, hi):
     def time(x):
         return lo + (hi-lo)*(.5 + .5*x)
 
-    stride = 1 if any(isinstance(s, CylindricalSide) for s in surfaces) else 2
+    stride = 1 if any(isinstance(s, RoundSide) for s in surfaces) else 2
     path = dense(time(_NODES[::stride])).T
     for face in surfaces:
-        if isinstance(face, CylindricalSide):
+        if isinstance(face, RoundSide):
             radial = face.radial_m(path[:, :3])
-            values = np.sum(radial*radial, axis=1) - face.base.radius_m**2
-            scale = np.max(abs(values)) + face.base.radius_m**2
+            radius = face.radius_m(path[:, :3])
+            values = np.sum(radial*radial, axis=1) - radius**2
+            scale = np.max(abs(values)) + np.max(radius**2)
         else:
             points = path[::2//stride, :3]
             values = face.signed_distance_m(points)
@@ -59,9 +64,43 @@ def intersections(surfaces, dense, lo, hi):
             if dt <= lo:
                 raise ArithmeticError("无法区分相邻交点，请细化积分步")
             y = dense(dt)
+            if isinstance(face, RoundSide) and not face.in_aperture(y[:3]):
+                continue
             n = normal_at(face, y[:3])
             vn = y[3:] @ n
             if abs(vn) <= 64*_EPS*np.max(abs(path[:, 3:] @ n)):
                 continue  # tangency, including a turn exactly at the right endpoint
             y[:3] -= face.signed_distance_m(y[:3])*n
             yield dt, face, y, vn > 0
+
+
+class ChordEntry(NamedTuple):
+    particle_id: int
+    bracket_s: tuple[float, float]
+    time_s: float
+    position_m: tuple[float, float, float]
+    surface: tuple[str, str]
+
+
+def first_chord_entry(track, body, *, max_gap_s):
+    """First chord crossing, never a proof of contact or clearance of a curved path."""
+    limit = real64(max_gap_s)
+    if limit <= 0 or not track.end.complete:
+        raise ValueError("须指定正的采样间隔上限并提供完整记录")
+    points, t = track.position_m, track.time_s
+    if np.any(np.diff(t) > limit):
+        raise ValueError("存在超出允许间隔的缺测，不能跨越缺口估计首次穿入")
+    faces = tuple(supporting_faces(body))
+    low, high = body.bounds_m
+    possible = (np.maximum(points[:-1], points[1:]) >= low) & (np.minimum(points[:-1], points[1:]) <= high)
+    for i in np.flatnonzero(possible.all(axis=1) & (np.diff(t) > 0)):
+        delta = points[i+1]-points[i]
+        def segment(u):
+            point = points[i] + np.asarray(u)[..., None]*delta
+            return np.concatenate((point, np.broadcast_to(delta, point.shape)), axis=-1).T
+
+        for u, face, y, _ in sorted(intersections(faces, segment, 0., 1.), key=lambda h: h[0]):
+            if face.in_aperture(y[:3]) and entering(body, y[:3], delta):
+                return ChordEntry(track.particle_id, (t[i], t[i+1]), t[i]+u*(t[i+1]-t[i]),
+                                  tuple(y[:3]), face.key)
+    return None

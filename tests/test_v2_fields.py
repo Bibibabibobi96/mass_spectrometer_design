@@ -527,10 +527,10 @@ def test_hidden_invalid_stencils_and_masked_solids_are_not_impacts():
 
 
 def test_temporary_radial_exit_and_aperture_plate_are_separate_conditions():
-    from msdesign.geometry.shapes import CylindricalSide
+    from msdesign.geometry.shapes import RoundSide
 
     disk = ObservationPlane("hole", (0., 0., 0.), radius_m=.000375)
-    side = CylindricalSide(disk, .004)
+    side = RoundSide(disk, .004)
     src = replace(_beam(), velocity_m_s=[[1000., 0., 1000.]])
     field = UniformField(FieldSample(FieldStatus.VALID, [-1e9/src.species.charge_to_mass_c_kg, 0., 0.]))
     opts = dict(duration_s=2e-6, max_step_s=2e-6)
@@ -568,6 +568,67 @@ def test_finite_bore_entry_inner_wall_and_exterior_in_one_step():
                                   max_step_s=3e-6, duration_s=3e-6).observation.ends[0]
         assert (end.boundary.target if end.boundary else None) == (face.key if face else None)
         assert end.stop_s == pytest.approx(us*1e-6, abs=1e-19)
+
+
+def test_installed_material_first_hit_with_two_crossings_and_hole():
+    from msdesign.geometry.electrodes import Body
+    from msdesign.geometry.material import clearance_m
+    from msdesign.geometry.solids import Boolean, Box, Cylinder, Frustum, Moved
+
+    def fly(body, position, velocity, action="stop"):
+        beam = replace(_beam(), position_m=[position], velocity_m_s=[velocity])
+        walls = Wall.on_body("A", body, kind="electrode", action=action)
+        return tracing.trace_field(beam, _uniform(), boundaries=walls,
+                                   duration_s=1e-6, max_step_s=1e-6)
+
+    # Native ID 107 missed this rod. Both endpoints of the trial step are in vacuum.
+    rod = Body("x_plus", Cylinder(.0005, .002), Placement(translation_m=(.0015, 0, -.0025)))
+    result = fly(rod, [0, .000375, -.0015], [3000, 0, 0])
+    hit, = result.contacts
+    assert hit.event.target == ("A", "x_plus") and hit.surface == ("x_plus", "radius")
+    assert hit.incident.time_s == pytest.approx((.0015-sqrt(.0005**2-.000375**2))/3000, abs=1e-19)
+    assert hit.normal == pytest.approx((-sqrt(7)/4, .75, 0))
+    assert clearance_m(rod, hit.incident.position_m) == pytest.approx(0, abs=1e-17)
+    assert not fly(rod, [0, .0005, -.0015], [3000, 0, 0]).contacts  # tangent
+    with pytest.raises(ValueError, match="起点"):
+        fly(rod, [.0015, 0, -.0015], [3000, 0, 0])
+    assert not fly(rod, [.001, 0, -.0015], [-3000, 0, 0]).contacts
+
+    # Offset, through-cut cone. Its cap and the cut-out part of the box are transparent.
+    tool = Moved(Frustum(.0002, .0004, .001), Placement(translation_m=(.0001, 0, 0)))
+    plate = Body("lens", Boolean("difference", Box(.003, .003, .001), (tool,)))
+    assert not fly(plate, [.0001, 0, -.0005], [0, 0, 2000]).contacts
+    hit, = fly(plate, [.0001, 0, .0005], [1000, 0, 0], "absorb").contacts
+    assert hit.incident.time_s == pytest.approx(3e-7, abs=1e-19)
+    assert hit.normal == pytest.approx(np.array([-1, 0, .2])/np.hypot(1, .2))
+    assert hit.event.target == ("A", "lens")
+    sliver = Body("foil", Box(.002, .002, 2e-7))
+    hit, = fly(sliver, [0, 0, -.0005], [0, 0, 1000]).contacts
+    assert hit.incident.time_s == pytest.approx(5e-7, abs=1e-19)
+
+
+def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
+    from msdesign.analysis.comparison import compare_stops
+    from msdesign.geometry.electrodes import Body
+    from msdesign.geometry.solids import Box
+    from msdesign.tracing.solvers.intersections import first_chord_entry
+    from msdesign.visualization.diagnostics import segments
+
+    beam = _beam()
+    body = Body("thin", Box(.002, .002, 2e-7), Placement(translation_m=(0, 0, .002)))
+    free = tracing.trace_field(beam, _uniform(), duration_s=2e-6, max_step_s=2e-6,
+                               sample_times_s={17: []})
+    solid = tracing.trace_field(beam, _uniform(), duration_s=2e-6, max_step_s=2e-6,
+                                boundaries=Wall.on_body("B", body, kind="wall", action="stop"))
+    track, = free.tracks
+    assert len(segments(track, 1e-6)) == 2
+    with pytest.raises(ValueError, match="缺测"):
+        first_chord_entry(track, body, max_gap_s=1e-6)
+    entry = first_chord_entry(track, body, max_gap_s=2e-6)
+    assert entry.bracket_s == (0., 2e-6) and entry.time_s == pytest.approx(1e-6, abs=1e-19)
+    assert track.end.reason is StopReason.DURATION
+    assert compare_stops(free.observation, solid.observation)[0].distance_m is None
+    assert compare_stops(solid.observation, solid.observation)[0].distance_m == 0.
 
 
 def test_standing_on_an_interface_and_unresolved_events():

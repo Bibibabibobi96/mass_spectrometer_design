@@ -96,20 +96,25 @@ class ObservationPlane:
 
 
 @dataclass(frozen=True)
-class CylindricalSide:
-    """Finite lateral surface along the positive normal of a circular base."""
+class RoundSide:
+    """Finite cylinder or conical frustum along the base normal."""
 
     base: ObservationPlane
     length_m: float
     inward: bool = False
+    top_radius_m: float | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "length_m", real64(self.length_m))
         if type(self.inward) is not bool:
-            raise ValueError("须指定圆柱面的法向")
+            raise ValueError("须指定侧面的法向")
+        if self.top_radius_m is not None:
+            object.__setattr__(self, "top_radius_m", real64(self.top_radius_m))
+            if self.top_radius_m <= 0:
+                raise ValueError("锥台顶端半径须为正")
         if (type(self.base) is not ObservationPlane or self.base.radius_m is None
                 or self.base.inner_radius_m or self.length_m <= 0):
-            raise ValueError("圆柱侧面需要圆形底面和正长度")
+            raise ValueError("旋转侧面需要圆形底面和正长度")
 
     @property
     def key(self):
@@ -119,8 +124,17 @@ class CylindricalSide:
         delta = xyz(positions) - self.base.center_m
         return delta - np.expand_dims(delta @ self.base.normal, -1) * self.base.normal
 
+    @property
+    def slope(self):
+        return 0. if self.top_radius_m is None else (self.top_radius_m-self.base.radius_m)/self.length_m
+
+    def radius_m(self, positions):
+        return self.base.radius_m + self.slope*self.base.signed_distance_m(positions)
+
     def signed_distance_m(self, positions):
-        d = np.linalg.norm(self.radial_m(positions), axis=-1) - self.base.radius_m
+        # The squared equation also finds the opposite cone. Clip by depth before use.
+        d = (np.linalg.norm(self.radial_m(positions), axis=-1) - np.abs(self.radius_m(positions)))
+        d /= np.hypot(1., self.slope)
         return -d if self.inward else d
 
     def in_aperture(self, positions):
@@ -128,14 +142,15 @@ class CylindricalSide:
         return (depth >= 0.) & (depth <= self.length_m)
 
 
-Surface = ObservationPlane | CylindricalSide
+Surface = ObservationPlane | RoundSide
 
 
 def normal_at(surface: Surface, point_m):
     if isinstance(surface, ObservationPlane):
         return np.asarray(surface.normal)
     radial = surface.radial_m(point_m)
-    return (-radial if surface.inward else radial) / np.linalg.norm(radial)
+    n = radial / np.linalg.norm(radial) - surface.slope*np.asarray(surface.base.normal)
+    return (-n if surface.inward else n) / np.hypot(1., surface.slope)
 
 
 def inside_faces(faces, point, towards=None):
@@ -144,20 +159,20 @@ def inside_faces(faces, point, towards=None):
         d = face.signed_distance_m(point)
         if towards is not None and abs(d) <= 16*np.finfo(float).eps*np.linalg.norm(point):
             speed = np.dot(towards, normal_at(face, point))
-            if speed > 0 or (speed == 0 and isinstance(face, CylindricalSide)):
+            if speed > 0 or (speed == 0 and isinstance(face, RoundSide)):
                 return False
-        elif d > 0 or (d == 0 and isinstance(face, CylindricalSide)):
+        elif d > 0 or (d == 0 and isinstance(face, RoundSide)):
             return False
     return True
 
 
-def cylinder_faces(base, length_m):
-    sides = (CylindricalSide(replace(base, inner_radius_m=0.), length_m),)
+def cylinder_faces(base, length_m, *, top_radius_m=None):
+    sides = (RoundSide(replace(base, inner_radius_m=0.), length_m, top_radius_m=top_radius_m),)
     if base.inner_radius_m:
         hole = replace(base, name="bore", radius_m=base.inner_radius_m, inner_radius_m=0.)
-        sides += (CylindricalSide(hole, length_m, inward=True),)
+        sides += (RoundSide(hole, length_m, inward=True),)
     return (replace(base, name="z-", normal=np.negative(base.normal)),
-            replace(base, name="z+", center_m=base.center_m+length_m*np.asarray(base.normal)), *sides)
+            replace(base, name="z+", radius_m=top_radius_m or base.radius_m, center_m=base.center_m+length_m*np.asarray(base.normal)), *sides)
 
 
 def box_faces(axes_m, placement, instance):
