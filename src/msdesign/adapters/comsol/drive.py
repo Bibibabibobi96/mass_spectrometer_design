@@ -236,9 +236,7 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
             raise ValueError("Particle step limit must be positive and within field step limit")
         settings["step"] = step
     if boolean(axial_half_turn):
-        if not np.array_equal(lo[:2], -hi[:2]):
-            raise ValueError("Domain lacks half-turn symmetry about lab z")
-        require_axial_half_turn(geometry)
+        require_axial_half_turn(geometry, center_xy_m=lo[:2]+(hi[:2]-lo[:2])/2)
         settings["half_turn"] = "z"
     if collision_argument is not None:
         if elastic is None or not 0 <= integer(collision_argument) < 2**31:

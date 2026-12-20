@@ -616,6 +616,7 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
     assert settings.events_s == (0., 1., 2., 3., 4.)
     assert settings.variables["ms_t"] == "t/1[s]+(1.0)"
     mode = settings.inputs[b]
+    assert mode.endswith("_second_x") and settings.inputs[a].endswith("_first_x")
     assert settings.potentials["pot1"] == f"({mode})*1[V]"
     assert settings.parameters[mode+"_stop_hz"] == 5
     with pytest.raises(TypeError):
@@ -630,17 +631,17 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
     short = Segments((1.,), (sampled, StaticDrive(0)))
     settings = voltage_settings(table.updated({b: short}), {a: "pot1", b: "pot2"},
                                 epoch_s=0., window_s=(0., 4.))
-    assert settings.tables["ms_u2_0_samples"] == ((0., 1.), (1., 0.))
-    assert "if(t/1[s]<(1.0)" in settings.variables["ms_u2"]
+    assert settings.tables[mode+"_0_samples"] == ((0., 1.), (1., 0.))
+    assert "if(t/1[s]<(1.0)" in settings.variables[mode]
     # A measured RF envelope is only required up to the quench, also inside a segment.
     gated = Segments((2.,), (RFDrive(sampled, 1e6, stop_s=1.), StaticDrive(0)))
     settings = voltage_settings(table.updated({b: gated}), {a: "pot1", b: "pot2"},
                                 epoch_s=0., window_s=(0., 4.))
-    assert "ms_u2_0_env_samples" in settings.tables
+    assert mode+"_0_env_samples" in settings.tables
     repeated = SampledDrive([0, .1, 1], [1, 2, 0], 5, 1, 4, "linear", "zero", 2)
     settings = voltage_settings(table.updated({b: repeated}), {a: "pot1", b: "pot2"}, epoch_s=5.)
-    assert settings.variables["ms_u2"].count("ms_u2_samples(") == 2
-    assert "t/1[s]<=(2.0)" in settings.variables["ms_u2"]
+    assert settings.variables[mode].count(mode+"_samples(") == 2
+    assert "t/1[s]<=(2.0)" in settings.variables[mode]
 
 
 def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):

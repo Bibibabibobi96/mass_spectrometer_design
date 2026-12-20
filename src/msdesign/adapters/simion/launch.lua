@@ -32,7 +32,10 @@ end
 mark('MSDESIGN_LOADING_SEED')
 simion.command(string.format('%q', seed))
 local wb = assert(simion.wb)
-assert(#wb.instances == #cfg.domains, 'workbench slots and domains differ')
+if #wb.instances ~= #cfg.domains then
+  mark('MSDESIGN_SEED_REJECTED')
+  error(string.format('Workbench has %d slots, require %d PA domains', #wb.instances, #cfg.domains))
+end
 for slot, domain in ipairs(cfg.domains) do
   domain.pa = here..domain.pa
   local instance = wb.instances[slot]

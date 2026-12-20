@@ -398,6 +398,9 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         seed = local_seed
     dynamic = program.program if program is not None else ""
     program = files(__package__).joinpath("flight.lua").read_text(encoding="ascii")
+    if adjustable:
+        labels = (f"-- Fast Adjust {index}: {json.dumps(key)}" for key, index in groups.items())
+        dynamic = "\n".join((*labels, dynamic))
     program = program.replace("-- voltage program", dynamic)
     if regional:
         program = program.replace("-- region settings", stage_regions(work, regions, values, evidence))
@@ -666,6 +669,6 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
             names += ("regions.lua", "regional.lua")
         return Files(names + copied + adjusted, copied + adjusted)
 
-    return Operation(method="simion.driven.v3" if drives is not None else "simion.fly.v3", kind="fly", key=f"{namespace}/{key}",
+    return Operation(method="simion.driven.v4" if drives is not None else "simion.fly.v4", kind="fly", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="fly"), collect=collect,
                      peak_bytes=peak, exclusive=EXCLUSIVE_PROCESSES, check_inputs=check_inputs)

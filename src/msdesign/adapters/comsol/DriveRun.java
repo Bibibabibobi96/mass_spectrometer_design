@@ -346,7 +346,7 @@ public class DriveRun {
         pt.feature("pp1").set("Z",get("charge"));
         var force = pt.create("ef1","ElectricForce",3);
         force.selection().all();
-        if (get("half_turn")!=null) force.label("Electric Force (180 degree symmetry about z)");
+        if (get("half_turn")!=null) force.label("Electric Force (180 degrees about the box centerline, parallel to z)");
         force.set("E",electricField(true));
         m.study().create("std1");
         var study = m.study("std1");
@@ -425,16 +425,25 @@ public class DriveRun {
             throw new IllegalStateException("Plot does not use the measured data: "+tag);
     }
 
+    private static String samplePoint(String axis, int i, boolean opposite) {
+        double center = numbers(get("origin"))[i]+numbers(get("size"))[i]/2;
+        String c = "("+center+"[m])";
+        // Round the displacement once so the two queries coincide exactly on the axis.
+        String offset = center == 0 ? axis : "("+axis+"-"+c+")";
+        String delta = "round("+offset+"/1e-15[m])*1e-15[m]";
+        if (center == 0) return opposite ? "-"+delta : delta;
+        return c + (opposite ? "-" : "+") + delta;
+    }
+
     private static String[] electricField(boolean particle) {
         String[] field = {"es.Ex","es.Ey","es.Ez"};
-        // Stabilize the inverse finite-element coordinate map at roundoff scale.
-        String x = "round(x/1e-15[m])*1e-15[m]", y = "round(y/1e-15[m])*1e-15[m]";
         for (int i=0; i<3; i++) {
             String v = field[i];
             if (get("half_turn")!=null) {
                 if (!"z".equals(get("half_turn"))) throw new IllegalArgumentException("Invalid half turn");
-                v = "(comp1.at3("+x+","+y+",z,"+v+")"+(i==2 ? "+" : "-")
-                    +"comp1.at3(-"+x+",-"+y+",z,"+v+"))/2";
+                v = "(comp1.at3("+samplePoint("x",0,false)+","+samplePoint("y",1,false)+",z,"+v+")"
+                    +(i==2 ? "+" : "-")
+                    +"comp1.at3("+samplePoint("x",0,true)+","+samplePoint("y",1,true)+",z,"+v+"))/2";
             }
             field[i] = particle ? "withsol('sol2',"+v+",setval(t,t))" : v;
         }

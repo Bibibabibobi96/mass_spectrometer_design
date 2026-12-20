@@ -434,6 +434,7 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     driven.mkdir()
     request.prepare(driven)
     program = (driven/"run.lua").read_text()
+    assert '-- Fast Adjust 1: ["A", "g"]' in program
     limits = (driven/"config.lua").read_text()
     assert '["zl"]=-24' in limits and '["zr"]=24' in limits and '["xr"]=4.25' in limits
     assert '["xl"]=-0.75' in limits
@@ -653,7 +654,9 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     assert launch.index("MSDESIGN_LOADING_SEED") < launch.index("simion.command(")
     assert launch.index("MSDESIGN_LOADING_PA") < launch.index(":load(domain.pa)") < launch.index("MSDESIGN_WORKBENCH_DOMAIN")
     assert launch.index(":fast_adjust(") < launch.index(":save(domain.pa)") < launch.index("wb:save(")
-    assert "fast_adjust" not in (work/"run.lua").read_text()
+    program = (work/"run.lua").read_text()
+    assert "fast_adjust" not in program
+    assert '-- Fast Adjust 1: ["A", "g"]' in program and '-- Fast Adjust 2: ["B", "g"]' in program
     (work/"run.iob").write_bytes(b"fixture")
     (work/"fly_completed").write_bytes(b"completed\n")
     target = tmp_path/"desktop"
@@ -836,6 +839,10 @@ def test_native_callbacks_report_one_start_and_require_ordered_completion(tmp_pa
     log.write_bytes(b"lua: IOB file loading failed: bad program\n")
     assert observe(tmp_path, 1, action="fly") == Evidence(False, "fly", 0)
     assert observe(tmp_path, 0, action="fly") == Evidence(False, "fly", None)
+    log.write_bytes(b"MSDESIGN_LOADING_SEED\nMSDESIGN_SEED_REJECTED\n")
+    assert observe(tmp_path, 1, action="fly") == Evidence(False, "fly", 0)
+    log.write_bytes(log.read_bytes() + b"MSDESIGN_FLY_REQUESTED\n")
+    assert observe(tmp_path, 1, action="fly") == Evidence(False, "fly", None)
     log.write_bytes(b"MSDESIGN_REFINE_STARTED file\n")
     assert not observe(tmp_path, 0, action="refine").complete
     log.write_bytes(log.read_bytes() + b"MSDESIGN_FIELD_COMPLETED\n")
@@ -872,7 +879,9 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     assert plan.breaks_us == (1., 2.)
     assert "adj_elect02" not in plan.program and "adj_elect03" in plan.program and "adj_elect01" in plan.program
     assert "local ms_t = ion_time_of_flight*1e-6" in plan.program
-    assert "adjustable _ms_b" in plan.program
+    assert "adjustable _ms_b" not in plan.program
+    assert "adj_elect03 = (4.0+" in plan.program
+    assert plan.inputs[mode].endswith("_A_mode")
     assert all(line.startswith("adjustable _") for line in plan.program.splitlines() if line.startswith("adjustable "))
     assert "return {_ms_switch1_us,_ms_switch2_us}" in plan.program
     assert f"adjustable {plan.inputs[mode]}_peak_v = 70" in plan.program

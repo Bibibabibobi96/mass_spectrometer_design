@@ -1,6 +1,7 @@
 """Lower a fixed voltage table to scalar formulas, without loading a model or a PA."""
 
 from math import tau
+import re
 
 from ..fields.drive import PulseDrive, RFDrive, Ramp, SampledDrive, Segments, StaticDrive, SumDrive, Sweep
 from ..fields.wiring import DriveTable
@@ -103,15 +104,18 @@ def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, i
 
     keys = table.groups if groups is None else groups
     needed = keys if table.wiring is None else {k for g in keys for k in table.wiring.rows[g].gains}
-    names = {key: f"{prefix}u{i}" for i, key in enumerate(sorted(needed), 1)}
+    # The ordinal separates paths that collapse to the same legal native spelling.
+    names = {key: f"{prefix}u{i}_" + re.sub(r"[^a-zA-Z0-9_]", "_", "_".join(key))
+             for i, key in enumerate(sorted(needed), 1)}
     for key, name in names.items():
         inputs[name] = formula(table.channels[key], name)
     if table.wiring is None:
         outputs.update(names)
     else:
-        for i, key in enumerate(sorted(keys), 1):
+        for key in sorted(keys):
             row = table.wiring.rows[key]
-            terms = [parameter(f"{prefix}b{i}_v", row.offset_v)]
+            # An immutable wiring offset has no independent adjustment in either UI.
+            terms = [str(row.offset_v)] if row.offset_v or not row.gains else []
             terms.extend(f"({gain})*{names[k]}" for k, gain in sorted(row.gains.items()))
             outputs[key] = "("+"+".join(terms)+")"
     return names, parameters, inputs, outputs

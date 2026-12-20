@@ -197,6 +197,15 @@ def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
     config, _ = projection(layout.electrode_geometry)
     assert len({config[f"b{i}.name"] for i in range(16)}) == 16
     assert len({config[f"b{i}.group"] for i in range(16)}) == 8
+    from msdesign.geometry.electrodes import require_axial_half_turn
+    with pytest.raises(ValueError, match="tilted"):
+        require_axial_half_turn(layout.electrode_geometry, center_xy_m=(0., 0.))
+    center = (.008, .008)
+    installed = Assembly((Mount("pair", pair, Placement(translation_m=(*center, 0.))),))
+    geometry = installed.layout("laboratory").electrode_geometry
+    require_axial_half_turn(geometry, center_xy_m=center)
+    with pytest.raises(ValueError, match="domain axis"):
+        require_axial_half_turn(geometry, center_xy_m=(np.nextafter(.008, 1.), .008))
     assert device.instances["left/b"][0] is device.instances["right/b"][0] is q
     frame = device.frame("left/b", "entrance")
     assert frame.translation_m == pytest.approx((.014, 0., 0.))
@@ -287,11 +296,18 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
         direct = 7 + sum(weights[k]*v for k, v in values.items())
         actual = basis.driven_by(trial, projection=project).sample([.5]*3, t)
         assert actual.electric_v_m == pytest.approx([direct]*3)
-    platform = ("pair", "platform")
-    raised = fixed.referenced_to(platform).bind(signals | {platform: StaticDrive(10)})
-    assert raised.voltages_v(t)["a", "y"] == pytest.approx(-95)
+    # A local platform shifts both B rods without moving the A reference.
+    platform = ("b", "platform")
+    wired = Wiring.join(q.wiring("a"), q.wiring("b").referenced_to(platform), shared=shared)
+    raised = wired.bind(signals | {platform: StaticDrive(10)})
+    assert raised.voltages_v(t) == expected | {("b", "x"): 107., ("b", "y"): -87.}
     with pytest.raises(ValueError, match="full wiring"):
         basis.driven_by(raised, projection=project)
+    complete = Wiring.join(spatial[0], spatial[1].referenced_to(platform))
+    mapping = Wiring.join(project, Wiring.direct("b", ["platform"]))
+    grid = GridDomain("joint", ([0., 1.],)*3, 7*one, unit | {platform: 6*one})
+    field = ResponseBasis((grid,), complete).driven_by(raised, projection=mapping)
+    assert field.sample([.5]*3, t).electric_v_m == pytest.approx([7 + 3*105 + 4*97 + 6*10]*3)
     trim = ("a", "trim")
     extra = Connection(0, {da: 1, rf: 1, trim: 1e-19})
     corrected = Wiring(fixed.rows | {("a", "x"): extra}).bind(signals | {trim: StaticDrive(0)})
@@ -303,3 +319,15 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
     assert workbench.inputs.keys() == model.inputs.keys() == signals.keys()
     assert workbench.fast_adjust_v == pytest.approx({groups[k]: v for k, v in expected.items()})
     assert len(model.potentials) == 4
+    for key in signals:
+        assert workbench.inputs[key] == "_" + model.inputs[key]
+        assert model.inputs[key].endswith("_".join(key))
+    assert not any(name.startswith("ms_b") for name in model.parameters)
+    # A nested path and a flat identifier must not alias in either formula language.
+    left, right = ("a/b", "dc"), ("a_b", "dc")
+    original = Wiring.join(Wiring.direct("a/b", ("dc",)), Wiring.direct("a_b", ("dc",)))
+    table = original.bind({left: signals[rf], right: signals[rf]})
+    for settings in (pa(table, {left: 1, right: 2}, display_s=0.),
+                     fem(table, {left: "pot1", right: "pot2"}, epoch_s=0.)):
+        assert settings.inputs[left] != settings.inputs[right]
+        assert all(name.endswith("a_b_dc") for name in settings.inputs.values())

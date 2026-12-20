@@ -1,10 +1,11 @@
 """Named local bodies and their electrical use. No instrument or software state."""
 
-from collections import Counter
+from collections import defaultdict
 from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from ..physics.quantities import vector
 from .placement import Placement
 from .shapes import ObservationPlane, box_faces, cylinder_faces
 from .solids import Box, Cylinder, EllipticCylinder, Frustum, Solid, bore, bounds_m, inside, require_solid
@@ -99,20 +100,30 @@ def members(geometry):
     return geometry.members
 
 
-def require_axial_half_turn(geometry):
-    """Prove invariance under (x, y, z) -> (-x, -y, z), including the wiring."""
-    bodies = Counter()
+def require_axial_half_turn(geometry, *, center_xy_m):
+    """Prove half-turn symmetry of the installed solids and wiring about a z-parallel axis."""
+    cx, cy = vector(center_xy_m, 2)
+    bodies = defaultdict(list)
     for instance, electrode in members(geometry):
         body = electrode.body
-        x, y, z = body.placement.require_translation()
+        x, y, z = body.placement.translation_m
+        rotation = body.placement.rotation
+        if np.any(rotation[2, :2]) or np.any(rotation[:2, 2]):
+            raise ValueError("Cannot prove half-turn symmetry for a tilted solid")
         shape = body.shape
         if (not isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum))
                 and not (bore(shape) and len(shape.tools) == 1)):
             raise ValueError("Unverified half-turn shape symmetry about lab z")
-        bodies[instance, electrode.group, shape, x, y, z] += 1
-    for (instance, group, shape, x, y, z), count in bodies.items():
-        if bodies[instance, group, shape, -x, -y, z] != count:
-            raise ValueError("Body or wiring lacks half-turn symmetry about lab z")
+        # The supported local solids are invariant about their own z axis.
+        key = instance, electrode.group, shape, tuple(rotation.flat), z
+        bodies[key].append((x, y))
+    for positions in bodies.values():
+        # A half turn reverses lexicographic order. Compare represented midpoints,
+        # since subtracting the axis separately can round two equal offsets differently.
+        positions.sort()
+        for (x, y), (u, v) in zip(positions, reversed(positions)):
+            if (x+u)/2 != cx or (y+v)/2 != cy:
+                raise ValueError("Body or wiring lacks half-turn symmetry about the domain axis")
 
 
 @dataclass(frozen=True)
