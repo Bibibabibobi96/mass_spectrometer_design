@@ -10,7 +10,7 @@ import numpy as np
 
 from ..geometry.electrodes import Body
 from ..geometry.placement import xyz
-from ..geometry.shapes import Surface, inside_faces, normal_at
+from ..geometry.shapes import Surface, inside_faces
 from ..physics.quantities import immutable, real64, vector
 from ..physics.gas import Gas
 
@@ -131,10 +131,7 @@ class Region:
         return tuple(s.faces for s in self.solids)
 
     def covers(self, point, towards=None):
-        if not inside_faces(self.faces, point, towards):
-            return False
-        return not any(f.signed_distance_m(point) == 0 and
-                       (towards is None or np.dot(towards, normal_at(f, point)) == 0) for f in self.open_faces)
+        return inside_faces(self.faces, point, towards, open_faces=self.open_faces)
 
 
 def regions_of(field: Field | GasProvider):

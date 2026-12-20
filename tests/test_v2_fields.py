@@ -61,6 +61,38 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
             read_grid(path, quantity=quantity, frame="assembly", basis="other")
 
 
+def test_installed_boundaries_and_stencils_survive_round_trip():
+    from msdesign.fields.multipole import MultipoleField
+    from msdesign.fields.query import sample_vectors
+    from msdesign.geometry.electrodes import Body
+    from msdesign.geometry.solids import Cylinder
+
+    axes = (np.linspace(-.001, .001, 5),)*3
+    grid = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1)
+    for angle in np.deg2rad([0., 15., 30., 45., 90.]):
+        c, s = np.cos(angle), np.sin(angle)
+        pose = Placement([[c, -s, 0], [s, c, 0], [0, 0, 1]], [.1, .05, .01])
+        domain = GridDomain("grid", axes, grid, placement=pose)
+        samples = sample_vectors(domain, pose.position(grid), 0., quantity="electric_v_m")
+        np.testing.assert_allclose(samples.values, pose.vector(grid), atol=1e-18, rtol=0.)
+        edge = pose.position([[x, y, .0005] for x, y in
+                              ((.001, 0), (-.001, 0), (0, .001), (0, -.001), (.001-1e-9, 0), (.001+1e-9, 0))])
+        rod = Body("rod", Cylinder(.001, .002), pose)
+        aperture = ObservationPlane.axial("entrance", 0., radius_m=.001).placed(pose, instance="a")
+        field = MultipoleField(2, .001, 0., .002, StaticDrive(1.), placement=pose)
+        assert rod.contains(edge).tolist() == [False]*4 + [True, False]
+        assert [field.sample(p, 0.).status is FieldStatus.VALID for p in edge] == rod.contains(edge).tolist()
+        assert aperture.in_aperture(edge).tolist() == [True]*5 + [False]
+        zero = np.zeros_like(grid)
+        zero[-1] = np.nan
+        gap = GridDomain("gap", axes, zero, placement=pose)
+        p = pose.position([[.0005+d, 0., 0.] for d in (-1e-9, 0., 1e-9)])
+        assert [gap.sample(q, 0.).status for q in p] == [FieldStatus.VALID]*2 + [FieldStatus.MISSING]
+        src = particles.ParticleRelease(physics.ion(100, 1), [1], [1.], [0.], p[1:2], [[0., 0., 1000.]])
+        flight = tracing.trace_field(src, gap, duration_s=1e-7, max_step_s=1e-8, sample_times_s={1: [0., 1e-7]})
+        np.testing.assert_allclose(flight.tracks[0].position_m[-1], p[1]+[0., 0., 1e-4], atol=1e-16, rtol=0.)
+
+
 def test_vacuum_uses_only_dirichlet_faces():
     from msdesign.fields.grid import harmonic_interior
 

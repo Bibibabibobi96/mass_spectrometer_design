@@ -9,7 +9,7 @@ from scipy.integrate import DOP853
 
 from ...fields.query import Field, FieldStatus, GasSample, local_branch, regions_of
 from ...geometry.material import entering, occupies
-from ...geometry.shapes import ObservationPlane, normal_at
+from ...geometry.shapes import ObservationPlane, boundary_distance_m, normal_at, normal_component
 from ...physics.interfaces import potential_step, specular
 from ...physics.quantities import array64, real64
 from ..boundaries import Limit, PotentialStep, Wall
@@ -65,7 +65,7 @@ def _branches(fields, y, t, qm):
 
     initial = choose(v)
     for face in initial[1]:
-        if not isinstance(face, ObservationPlane) or v @ face.normal or face.signed_distance_m(p):
+        if not isinstance(face, ObservationPlane) or normal_component(v, face.normal) or boundary_distance_m(face, p):
             continue
         if not face.in_aperture(p):
             continue
@@ -166,9 +166,9 @@ def _shorter_step(h, surfaces, state):
     times = []
     for face in surfaces:
         if isinstance(face, ObservationPlane):
-            vn = state[3:6] @ face.normal
-            distance = face.signed_distance_m(state[:3])
-            if vn and abs(distance) > 16*np.finfo(float).eps*np.linalg.norm(state[:3]):
+            vn = normal_component(state[3:6], face.normal)
+            distance = boundary_distance_m(face, state[:3])
+            if vn and distance:
                 dt = -distance/vn
                 if 0 < dt < h:
                     times.append(dt)

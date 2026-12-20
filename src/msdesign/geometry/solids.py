@@ -261,33 +261,41 @@ def local_xyz(pose, x, y, z):
     return tuple(sum(c*q for c, q in zip(axis, values) if c) for axis in pose.rotation.T)
 
 
-def inside(shape, x, y, z, *, tolerance_m=None):
-    """Strict interior by default. A nonnegative tolerance includes grid boundary nodes."""
+def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
+    """Strict interior. Projection roundoff is separate from deliberate grid coverage."""
     if isinstance(shape, Moved):
-        return inside(shape.shape, *local_xyz(shape.placement, x, y, z), tolerance_m=tolerance_m)
+        pose = shape.placement
+        if error_m is not None:
+            error_m = error_m @ np.abs(pose.rotation) + pose.local_roundoff_m(np.stack((x, y, z), axis=-1))
+        return inside(shape.shape, *local_xyz(pose, x, y, z), tolerance_m=tolerance_m, error_m=error_m)
     if isinstance(shape, Boolean):
-        result = inside(shape.base, x, y, z, tolerance_m=tolerance_m)
+        result = inside(shape.base, x, y, z, tolerance_m=tolerance_m, error_m=error_m)
         for tool in shape.tools:
             if shape.operation == "difference":
                 # Preserve the bore wall on the grid, but clear both ends of a flush cut.
                 if tool is bore(shape):
-                    remove = inside(tool, x, y, tool.length_m/2, tolerance_m=-(tolerance_m or 0.))
+                    remove = inside(tool, x, y, tool.length_m/2, tolerance_m=-(tolerance_m or 0.), error_m=error_m)
                 else:
-                    remove = inside(tool, x, y, z, tolerance_m=tolerance_m or 0.)
+                    remove = inside(tool, x, y, z, tolerance_m=tolerance_m or 0., error_m=error_m)
                 result = result & np.logical_not(remove)
             else:
-                other = inside(tool, x, y, z, tolerance_m=tolerance_m)
+                other = inside(tool, x, y, z, tolerance_m=tolerance_m, error_m=error_m)
                 result = result | other if shape.operation == "union" else result & other
         return result
+    ex, ey, ez = (0., 0., 0.) if error_m is None else np.moveaxis(error_m, -1, 0)
     if isinstance(shape, ConvexPolyhedron):
         result = True
         for a, b, c, d in shape.planes:
             depth = a*x + b*y + c*z + d
-            result = result & ((depth < 0) if tolerance_m is None else (depth <= tolerance_m))
+            err = abs(a)*ex + abs(b)*ey + abs(c)*ez
+            result = result & ((depth < -err) if tolerance_m is None else (depth <= tolerance_m+err))
         return result
     tol = 0. if tolerance_m is None else tolerance_m
     if isinstance(shape, Box):
-        radial = np.maximum(abs(x)-shape.width_m/2, abs(y)-shape.depth_m/2)
+        dx, dy = abs(x)-shape.width_m/2, abs(y)-shape.depth_m/2
+        if tolerance_m is None:
+            return (dx < -ex) & (dy < -ey) & (z > ez) & (z < shape.length_m-ez)
+        return (dx <= tol+ex) & (dy <= tol+ey) & (z >= -tol-ez) & (z <= shape.length_m+tol+ez)
     elif isinstance(shape, EllipticCylinder):
         radial = (np.hypot(x/shape.x_radius_m, y/shape.y_radius_m)-1)*min(shape.x_radius_m, shape.y_radius_m)
     elif isinstance(shape, (Cylinder, Frustum)):
@@ -296,6 +304,9 @@ def inside(shape, x, y, z, *, tolerance_m=None):
         radial = np.hypot(x, y)-radius
     else:
         raise ValueError(f"{type(shape).__name__} 的空间查询需使用精确造型内核")
+    err = ex + ey
+    if isinstance(shape, Frustum):
+        err = err + abs(shape.top_m-shape.bottom_m)/shape.length_m*ez
     if tolerance_m is None:
-        return (radial < 0) & (z > 0) & (z < shape.length_m)
-    return (radial <= tol) & (z >= -tol) & (z <= shape.length_m+tol)
+        return (radial < -err) & (z > ez) & (z < shape.length_m-ez)
+    return (radial <= tol+err) & (z >= -tol-ez) & (z <= shape.length_m+tol+ez)

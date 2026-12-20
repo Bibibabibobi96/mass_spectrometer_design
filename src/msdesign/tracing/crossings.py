@@ -4,6 +4,7 @@ from itertools import chain
 
 import numpy as np
 
+from ..geometry.shapes import boundary_distance_m, normal_component
 from ..physics.quantities import array64
 from .motion import SampledTrack, checked_tracks
 from .observations import Observation
@@ -43,12 +44,12 @@ def linear_transitions(track: SampledTrack, values, *, include_final=False):
 
 
 def sampled_crossings(track: SampledTrack, plane, *, include_cutoff=False):
-    distance = plane.signed_distance_m(track.position_m)
+    distance = boundary_distance_m(plane, track.position_m)
     include_final = (include_cutoff and track.end.reason is StopReason.DURATION
                      and track.end.stop_s == track.time_s[-1])
     for time, point, velocity, sign in linear_transitions(track, distance, include_final=include_final):
         point = point - plane.signed_distance_m(point)*np.asarray(plane.normal)
-        if sign*(velocity @ plane.normal) > 0 and plane.in_aperture(point):
+        if sign*normal_component(velocity, plane.normal) > 0 and plane.in_aperture(point):
             yield float(time), point, velocity, sign
 
 

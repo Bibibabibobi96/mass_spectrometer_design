@@ -62,11 +62,12 @@ class GasField:
 
         def read(p, t):
             xyz = placement.local_position(p)
+            error = placement.local_roundoff_m(p)
             if dim == 2:
                 x, y, z = xyz
                 r = hypot(x, y)
-            scale = np.linalg.norm(p) + np.linalg.norm(placement.translation_m)
-            nodes = nodes_at(axes, xyz if dim == 3 else (r, z), scale)
+                error = (hypot(*error[:2]), error[2])
+            nodes = nodes_at(axes, xyz if dim == 3 else (r, z), error)
             if not nodes:
                 return GasSample(FieldStatus.OUTSIDE)
             rows = sum(w*data[i] for i, w in nodes)

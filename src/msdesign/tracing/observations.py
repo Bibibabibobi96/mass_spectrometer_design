@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from ..geometry.shapes import ObservationPlane
+from ..geometry.shapes import ObservationPlane, boundary_distance_m, normal_component
 from ..particles.release import ParticleRelease, ids, numeric
 from ..physics.quantities import immutable, integer
 from .terminal import BoundaryKind, Loss, StopReason, TrackEnd, boundary_key, checked_ends
@@ -111,10 +111,9 @@ class Observation:
             plane = self.planes[plane_i]
             mask = self.plane_index == plane_i
             p = self.position_m[mask]
-            scale = np.max(np.abs(p) + np.abs(plane.center_m), axis=1)
-            if (np.any(abs(plane.signed_distance_m(p)) > 16*np.finfo(float).eps*scale)
+            if (np.any(boundary_distance_m(plane, p))
                     or not np.all(plane.in_aperture(p))
-                    or np.any((self.velocity_m_s[mask] @ plane.normal)*self.direction[mask] <= 0)):
+                    or np.any(normal_component(self.velocity_m_s[mask], plane.normal)*self.direction[mask] <= 0)):
                 raise ValueError("穿面须在有效面内且法向速度与方向相符")
         previous = {}
         for row, plane, direction, n, t in zip(self.parent_rows, self.plane_index, self.direction,

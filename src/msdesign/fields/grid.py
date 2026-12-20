@@ -6,24 +6,23 @@ from math import prod
 import numpy as np
 
 
-def _stencil(axis, x):
-    hi = np.searchsorted(axis, x)
-    if x == axis[hi]:
-        return ((hi, 1.),)
+def _stencil(axis, x, error):
+    # A represented node has only its own weight, even next to missing data.
+    hi = int(np.searchsorted(axis, x))
+    for i in (hi, hi-1):
+        if 0 <= i < len(axis) and abs(x-axis[i]) <= error:
+            if ((i and abs(x-axis[i-1]) <= error)
+                    or (i+1 < len(axis) and abs(x-axis[i+1]) <= error)):
+                raise ValueError("坐标变换精度不足以唯一识别网格节点")
+            return ((i, 1.),)
+    if hi == 0 or hi == len(axis):
+        return ()
     f = (x-axis[hi-1]) / (axis[hi]-axis[hi-1])
     return ((hi-1, 1-f), (hi, f))
 
 
-def nodes_at(axes, point, scale):
-    choices = []
-    for axis, x in zip(axes, point, strict=True):
-        if not axis[0] <= x <= axis[-1]:
-            # Inverse placement can round a projected face just past its end node.
-            bound = axis[0] if x < axis[0] else axis[-1]
-            if abs(x-bound) > 8*np.finfo(float).eps*scale:
-                return ()
-            x = bound
-        choices.append(_stencil(axis, x))
+def nodes_at(axes, point, error):
+    choices = [_stencil(*args) for args in zip(axes, point, error, strict=True)]
     return tuple((tuple(i for i, _ in cell), prod(w for _, w in cell))
                  for cell in product(*choices))
 

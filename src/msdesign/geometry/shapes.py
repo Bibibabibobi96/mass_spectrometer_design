@@ -6,7 +6,7 @@ from math import atan2
 import numpy as np
 
 from ..physics.quantities import real64, vector
-from .placement import scale_points, unit_vector, xyz
+from .placement import position_roundoff_m, scale_points, unit_vector, xyz
 
 
 @dataclass(frozen=True)
@@ -88,11 +88,17 @@ class ObservationPlane:
         if self.width_axis is not None:
             u, v = self.width_axis, np.cross(self.normal, self.width_axis)
             a, b = self.half_widths_m
-            return (np.abs(delta @ u) <= a) & (np.abs(delta @ v) <= b)
+            err = position_roundoff_m(positions, self.center_m)
+            return (np.abs(delta @ u)-a <= err @ np.abs(u)) & (np.abs(delta @ v)-b <= err @ np.abs(v))
         if self.radius_m is not None:
             r = np.linalg.norm(np.cross(delta, self.normal), axis=-1)
-            return (self.inner_radius_m <= r) & (r <= self.radius_m)
+            err = self.radial_roundoff_m(positions)
+            return (self.inner_radius_m-r <= err) & (r-self.radius_m <= err)
         return np.ones(delta.shape[:-1], dtype=bool)
+
+    def radial_roundoff_m(self, positions):
+        err = position_roundoff_m(positions, self.center_m)
+        return err @ np.linalg.norm(np.cross(np.eye(3), self.normal), axis=1)
 
 
 @dataclass(frozen=True)
@@ -139,7 +145,8 @@ class RoundSide:
 
     def in_aperture(self, positions):
         depth = self.base.signed_distance_m(positions)
-        return (depth >= 0.) & (depth <= self.length_m)
+        err = position_roundoff_m(positions, self.base.center_m) @ np.abs(self.base.normal)
+        return (depth >= -err) & (depth-self.length_m <= err)
 
 
 Surface = ObservationPlane | RoundSide
@@ -153,15 +160,33 @@ def normal_at(surface: Surface, point_m):
     return (-n if surface.inward else n) / np.hypot(1., surface.slope)
 
 
-def inside_faces(faces, point, towards=None):
+def boundary_distance_m(face: Surface, points):
+    """Classify a sampled point. Continuous root finding uses raw signed distances."""
+    plane = face.base if isinstance(face, RoundSide) else face
+    err = position_roundoff_m(points, plane.center_m) @ np.abs(plane.normal)
+    if isinstance(face, RoundSide):
+        err = (plane.radial_roundoff_m(points) + abs(face.slope)*err) / np.hypot(1., face.slope)
+    d = face.signed_distance_m(points)
+    if np.ndim(d) == 0:
+        return 0. if abs(d) <= err else d
+    return np.where(np.abs(d) <= err, 0., d)
+
+
+def normal_component(direction, normal):
+    value = np.dot(direction, normal)
+    err = 8*np.finfo(float).eps*np.abs(np.multiply(direction, normal)).sum(axis=-1)
+    if np.ndim(value) == 0:
+        return 0. if abs(value) <= err else value
+    return np.where(np.abs(value) <= err, 0., value)
+
+
+def inside_faces(faces, point, towards=None, *, open_faces=()):
     """Intersect inward regions. At shared faces use the side entered without moving the point."""
     for face in faces:
-        d = face.signed_distance_m(point)
-        if towards is not None and abs(d) <= 16*np.finfo(float).eps*np.linalg.norm(point):
-            speed = np.dot(towards, normal_at(face, point))
-            if speed > 0 or (speed == 0 and isinstance(face, RoundSide)):
-                return False
-        elif d > 0 or (d == 0 and isinstance(face, RoundSide)):
+        d = boundary_distance_m(face, point)
+        if d == 0 and towards is not None:
+            d = normal_component(towards, normal_at(face, point))
+        if d > 0 or (d == 0 and (isinstance(face, RoundSide) or face in open_faces)):
             return False
     return True
 

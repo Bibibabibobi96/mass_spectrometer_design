@@ -28,7 +28,7 @@ class Body:
     def contains(self, point_m):
         """Strict interior of each supplied position. Never infer between samples."""
         xyz = self.placement.local_position(point_m)
-        mask = inside(self.shape, *np.moveaxis(xyz, -1, 0))
+        mask = inside(self.shape, *np.moveaxis(xyz, -1, 0), error_m=self.placement.local_roundoff_m(point_m))
         return bool(mask) if xyz.ndim == 1 else mask
 
     @property

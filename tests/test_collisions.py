@@ -110,6 +110,10 @@ def test_dual_cone_rz_and_rotated_xyz_do_not_fill_missing_or_exterior():
     assert rz.sample([0., -.0005, .001], 0).gases[0].velocity_m_s == pytest.approx((0, -50, 500))
     assert rz.sample([0., .002, .001], 0).status == FieldStatus.OUTSIDE
     pose = Placement([[0, -1, 0], [1, 0, 0], [0, 0, 1]], [.02, .01, 0])
+    missing = np.concatenate((data, np.full_like(data[:1], np.nan)))
+    rz = GasField.grid("jet", (N2,), ([0., .001, .002], axes[1]), missing, placement=pose)
+    assert rz.sample(pose.position([0., .001, .001]), 0).status == FieldStatus.VALID
+    assert rz.sample(pose.position([0., .001+1e-9, .001]), 0).status == FieldStatus.MISSING
     data = np.broadcast_to([1e20, 300., 20., 0., 0.], (2, 2, 2, 1, 5)).copy()
     data[-1, ..., 0] = np.nan
     flow = GasField.grid("pump", (N2,), (*axes, axes[0]), data, placement=pose)

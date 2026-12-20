@@ -161,8 +161,7 @@ class GridDomain:
 
     def _sample(self, position_m, time_s, *, drives):
         point = self.placement.local_position(position_m)
-        scale = np.linalg.norm(position_m) + np.linalg.norm(self.placement.translation_m)
-        nodes = nodes_at(self.axes_m, point, scale)
+        nodes = nodes_at(self.axes_m, point, self.placement.local_roundoff_m(position_m))
         if not nodes:
             return FieldSample(FieldStatus.OUTSIDE)
 
