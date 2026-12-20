@@ -7,8 +7,8 @@ import numpy as np
 
 from ..particles.release import ParticleRelease, ids
 from ..physics.quantities import array64, immutable
-from .motion import checked_tracks
-from .terminal import TrackEnd, checked_ends
+from .motion import MotionOrigin, checked_tracks
+from .terminal import ParticleStatus, StopReason, TrackEnd, checked_ends
 
 
 class SampleStatus(IntEnum):
@@ -16,6 +16,20 @@ class SampleStatus(IntEnum):
     PRESENT = 1
     NOT_BORN = 2
     LOST = 3
+    STOPPED = 4
+    NOT_COMPUTED = 5
+    UNKNOWN = 6
+
+
+def _after_stop(end):
+    if end.loss is not None:
+        return SampleStatus.LOST
+    if (end.status in (ParticleStatus.STOPPED, ParticleStatus.FROZEN, ParticleStatus.STUCK, ParticleStatus.DISAPPEARED)
+            or end.reason in (StopReason.CONTACT, StopReason.STATIONARY, StopReason.REACTION, StopReason.APERTURE)):
+        return SampleStatus.STOPPED
+    if end.reason in (StopReason.DURATION, StopReason.PLANE, StopReason.DOMAIN_EXIT):
+        return SampleStatus.NOT_COMPUTED
+    return SampleStatus.UNKNOWN
 
 
 @dataclass(frozen=True, eq=False)
@@ -29,10 +43,13 @@ class Snapshots:
     ends: tuple[TrackEnd, ...] | None = None
     velocity_m_s: np.ndarray | None = field(default=None, kw_only=True)
     velocity_side: str | None = field(default=None, kw_only=True)
+    origin: MotionOrigin | None = field(default=None, kw_only=True, repr=False)
     status: np.ndarray = field(init=False, repr=False)
     parent_rows: np.ndarray = field(init=False, repr=False)
 
     def __post_init__(self):
+        if self.origin is not None:
+            self.source.require_same_births(self.origin.source)
         t = array64(self.time_s)
         particles = ids(self.particle_ids)
         rows = self.source.rows_for(particles, coverage="complete")
@@ -59,12 +76,13 @@ class Snapshots:
             for column, row in enumerate(rows):
                 end = ends[row]
                 if end.stop_s is None:
+                    if end.last is not None and end.reason in (StopReason.UNKNOWN, StopReason.SOLVER_FAILURE):
+                        status[t > end.last.time_s, column] = SampleStatus.UNKNOWN
                     continue
                 after = np.searchsorted(t, end.stop_s, side="right")
                 if present[after:, column].any():
                     raise ValueError("快照不能晚于本次追踪的停止时刻")
-                if end.loss is not None:
-                    status[after:, column] = SampleStatus.LOST
+                status[after:, column] = _after_stop(end)
         if np.any(present & (status == SampleStatus.NOT_BORN)):
             raise ValueError("快照早于出生")
         status[present] = SampleStatus.PRESENT
@@ -73,6 +91,11 @@ class Snapshots:
         object.__setattr__(self, "parent_rows", immutable(rows))
         object.__setattr__(self, "position_m", immutable(p))
         object.__setattr__(self, "status", immutable(status))
+
+    @property
+    def unresolved(self):
+        """Only known absence or an actual position resolves population membership."""
+        return ~np.isin(self.status, (SampleStatus.PRESENT, SampleStatus.NOT_BORN, SampleStatus.LOST))
 
     def at_times(self, time_s):
         """Reuse only exact candidate instants. Never interpolate a missing column."""
@@ -86,7 +109,21 @@ class Snapshots:
             raise ValueError("预飞采样未覆盖指定的完整候选时刻")
         velocity = None if self.velocity_m_s is None else self.velocity_m_s[rows]
         return Snapshots(self.source, times, self.particle_ids, self.position_m[rows], self.ends,
-                         velocity_m_s=velocity, velocity_side=self.velocity_side)
+                         velocity_m_s=velocity, velocity_side=self.velocity_side, origin=self.origin)
+
+    @classmethod
+    def from_motion(cls, result, time_s, *, velocity_side=None, max_gap_s=None):
+        """Ask the original result for states on the experiment clock. Never run a solver."""
+        if isinstance(result, cls):
+            if max_gap_s is not None or velocity_side not in (None, result.velocity_side):
+                raise ValueError("已有快照只能按原侧精确取样")
+            return result.at_times(time_s)
+        if hasattr(result, "snapshots_at"):
+            return result.snapshots_at(time_s, velocity_side=velocity_side, max_gap_s=max_gap_s)
+        if getattr(result, "tracks", None) is None:
+            raise ValueError("没有可供取样的轨迹，不能用终态推算")
+        return cls.from_tracks(result.source, result.tracks, time_s,
+                               max_gap_s=max_gap_s, velocity_side=velocity_side)
 
     @classmethod
     def from_tracks(cls, source, tracks, time_s, *, max_gap_s=None, velocity_side=None):
@@ -104,5 +141,5 @@ class Snapshots:
             else:
                 points[:, column], velocity[:, column] = track.states_at(
                     times, side=velocity_side, max_gap_s=max_gap_s)
-        return cls(source, times, source.particle_id, points, ends,
+        return cls(source, times, source.particle_id, points, ends, origin=tracks[0].origin if tracks else None,
                    velocity_m_s=velocity, velocity_side=velocity_side)

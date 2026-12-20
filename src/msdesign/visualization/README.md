@@ -6,8 +6,8 @@
 
 - [二维空间视图](plots/spatial.py) 使用调用者的坐标轴，`Section` 在初始化时一次设置观察范围与单位。`material` 画给定截面符号，`scalar` 画限于采样范围的色块，`contours` 画指定等值线，`vectors` 旋转实验系矢量到局部平面并按指定比例绘制。`region` 画给定的局部相交多边形。`points` 与 `tracks` 都是投影。每次添加只返回自己的 Matplotlib 图元。
 - [三维视图](scene/layers.py) 可接现有 Plotter。用 `scene.surface` 接安装后实体，`scene.region` 接覆盖盒，`scene.trajectory_mesh` 接所选运动行。[场显示](scene/fields.py) 用 `plane` 接实际截面位置和标量，用 `grid` 接 xyz 递增轴和对应的节点或单元标量，用 `arrows` 接实验系矢量，`isosurface` 仅使用连续节点值。缺测相邻单元不用于等值面。`scene.add` 返回独立 actor，由调用者统一设相机、色条和渲染时机。
-- [粒子行与身份](selection.py) 用 `trajectories(trial, source, tracks, max_gap_s=…)` 接已经核对归属的完整轨迹或明确子集，`snapshot(trial, frames, time_s, particle_ids=…)` 只从指定时刻取在场记录。用二维散点的原行 `rows.pick(i)` 或三维 `scene.pick_sample(mesh, i, rows)` 回查。跨试次只有明确配对且原母群一致时才能用 `rows.matching(pick, paired=True)`。[stop_table](diagnostics.py) 在单独的表格面板显示已配对终点，横线表示不具备可比的接触状态。
-- [时间与分析图](plots/series.py) 的 `history` 保持输入次序，在同刻作用和过长间隔处断线。只有确定为保持波形时用 `hold=True`。指定 `origin_s` 后标明相对哪个事件。加权分布用 `profile`，换横轴单位同步换算密度。已分箱二维图用 `density`，按 x、y 顺序给边界和格值。稀疏接受图用 `acceptance` 并注明上下界。一般散点、沿程曲线和误差棒在 `style.axes` 设置的坐标轴上用 `scatter`、`plot` 和 `errorbar`，调用者提供已算好的结果与单位。
+- [粒子行与身份](selection.py) 用 `trajectories(tracks, max_gap_s=…)` 接完整轨迹或明确子集，`snapshot(frames, time_s, particle_ids=…)` 只从指定时刻取在场记录。二者从[运动证据](../tracing/README.md)取得母群和试次，缺少身份时不能联查。用二维散点的原行 `rows.pick(i)` 或三维 `scene.pick_sample(mesh, i, rows)` 回查。跨试次只有明确配对且原母群一致时才能用 `rows.matching(pick, paired=True)`。[stop_table](diagnostics.py) 在单独的表格面板显示已配对终点，横线表示不具备可比的接触状态。
+- [时间与分析图](plots/series.py) 的 `history(ax, track, values, …)` 直接接原轨迹，非运动信号才传时间列。沿用追踪层的断点，同刻作用不连线，不完整轨迹只画点。只有确定为保持波形时用 `hold=True`。指定 `origin_s` 后标明相对哪个事件。加权分布用 `profile`，换横轴单位同步换算密度。已分箱二维图用 `density`，按 x、y 顺序给边界和格值。稀疏接受图用 `acceptance` 并注明上下界。一般散点、沿程曲线和误差棒在 `style.axes` 设置的坐标轴上用 `scatter`、`plot` 和 `errorbar`，调用者提供已算好的结果与单位。
 
 ```python
 from msdesign.visualization import style
@@ -20,7 +20,7 @@ panel = Section(fig.subplots(), frame, u_limits_m=(u[0], u[-1]),
 scale = style.Scale("Ex (V/m)", (-1000., 1000.), "signed")
 field = panel.scalar(u, v, ex, scale=scale, label="Field")
 edge = panel.region(box.section_m(frame), role="active", label="Active region")
-paths = panel.tracks(rows, label="Projected samples")
+paths, isolated = panel.tracks(rows, label="Projected samples")
 fig.colorbar(field, ax=panel.ax, label=scale.label, extend="both")
 edge.set_visible(False)
 ```
@@ -65,10 +65,10 @@ finally:
 
 固定对象、固定事件、固定成员和随时间变化的条件选择分别处理。例如跟踪触发时 IP 内的成员，应冻结当时的身份。观察当前占据则使用各时刻对应结果。跨试次联查须有明确对应依据。
 
-同一时刻的图按实验时钟对齐。年龄、相对事件时差和动画播放时间各自标明。区分未出生、有记录、缺测、已停止与尚未计算。只在已确认的连续区间使用显式标注的显示插值，不跨事件、不外推、不为播放改变积分步序。
+同一时刻的图按实验时钟对齐。年龄、相对事件时差和动画播放时间各自标明。区分未出生、有记录、缺测、已停止与尚未计算。复用追踪层的状态与连续区间，禁止另建运动模型、自行插值或为播放改变积分步序。`Section.tracks` 分别返回线和孤立点图元，缺少时为 `None`。孤立点用 `rows.pick(rows.isolated[i])` 回查，三维使用同一批原始顶点。
 
-- 选中事件用 `events` 指明事件种类和对象范围，如实例、平面和方向，传入原始事件序号。取子集用 `rows.points(indices)` 保留原身份，只画点。接受图点中第 i 个多边形时，用 `result.sample_cells == i` 取原母群成员。候选散点按该次绘制顺序绑定候选与评价的原始键，重排或换帧时一起替换，丢弃旧视图的回调。
-- 播放由调用者按已记录时刻逐帧请求。将当前 `snapshot` 的 `position_m` 经 `panel.project` 传给原散点的 `set_offsets`，把同一行集的 `scene.trajectory_mesh` 交给原三维图元的 `mapper.dataset`，时间竖线按本轴单位更新。零在场时清空相应图元。若首帧为空，`scene.plotter` 已允许空网格，外部窗口可设置自己的 `view.theme.allow_empty_mesh`。颜色随帧变化时同步替换色值。一次更新后统一重绘，保留原相机、坐标范围与固定色标。
+- 选中事件用 `events(origin, …)` 传原结果的来源并指明事件种类和对象范围，如实例、平面和方向，传入原始事件序号。取子集用 `rows.points(indices)` 保留原身份，只画点。接受图点中第 i 个多边形时，用 `result.sample_cells == i` 取原母群成员。候选散点按该次绘制顺序绑定候选与评价的原始键，重排或换帧时一起替换，丢弃旧视图的回调。
+- 播放前用 `Snapshots.from_motion(result, times_s, …)` 取所需帧。`frame_summary(frames, t)` 为整帧各状态计数，空帧也保留原因。将当前 `snapshot` 的 `position_m` 经 `panel.project` 传给原散点的 `set_offsets`，把同一行集的 `scene.trajectory_mesh` 交给原三维图元的 `mapper.dataset`，时间竖线按本轴单位更新。零在场时清空相应图元。若首帧为空，`scene.plotter` 已允许空网格，外部窗口可设置自己的 `view.theme.allow_empty_mesh`。颜色随帧变化时同步替换色值。一次更新后统一重绘，保留原相机、坐标范围与固定色标。
 - 时间、身份、截面、相机和色标分别选择是否联动。共用相机只在同坐标同尺度的空间视图之间进行。保存布局只需视角、图层显示条件与科学数据引用。更换设计后旧窗口仍绑定原版本和试次。
 
 ## 共用样式与成本
@@ -77,12 +77,12 @@ finally:
 
 诊断标题说明关键工况和对照对象，报告图注给出试次与范围。按物理顺序共用图例，连续量标单位，选中对象单独高亮。以英文区分 Experiment time、Time of flight 和相对事件时差。原始编号和单位符号不翻译。对数轴须交代非正值，局部放大须标出观察范围。三维用右手系并标明方向。默认不透明度见 `style.OPACITY`。
 
-只传当前需要的数据。调用者从已有存储入口按粒子或局部范围取数。只需稀疏点云时给 `trajectories` 指定 `point_stride`，转换前按连续段抽点，保留每段首尾、跳变两侧及原样本号。抽点不会减少已发生的读取。缺测用 NaN 或显式掩码，实体和域外按原状态分别加层，禁用零值填补。
+只传当前需要的数据。调用者从已有存储入口按粒子或局部范围取数。只需稀疏点云时给 `trajectories` 指定 `point_stride`，转换前按连续段抽点，保留每段首尾、跳变两侧及原样本号。记录不完整时全部作为孤立证据保留。抽点不会减少已发生的读取。缺测用 NaN 或显式掩码，实体和域外按原状态分别加层，禁用零值填补。
 
 三维拾取实体从网格 `user_dict` 取 `instance` 和 `body`，由调用者绑定装配版本。引用原名与英文图例分开。显示转换不修改共享输入。多个窗口可共享只读表面，变换用各自图元的位姿，不能原地改共享网格。会话可有限缓存可重建的图元，结束时释放，不预制多套场图或完整轨迹副本。
 
 ## 已核对范围
 
 - 重读 B8.1 双四极杆 `74ff4c0ad9b1` 与 `e058d39cb3b5`。107 号的 SIMION 网格停止、COMSOL 冻结和 SIMION 弦段估计分别为 448.203、426.102 和 426.036 ns。同步显示时仍保留三种依据。另用 `f9e5de9a1bec` 与 `c4c1b6362762` 的 125 个同位置静电场探针核对分量、截面方向和共用色标。这些是显示验证，未改变原判碰结论。
-- 已在同一临时桌面窗口嵌入 Matplotlib 与 PyVista，核对点选、三维拾取、修改输入后旧试次归属及 461 个实验时刻的更新。用已有轨迹生成显示快照，空帧清除在场点。正式工作台、远程渲染、异步任务和长时间交互运行未验。
+- 已在同一临时桌面窗口嵌入 Matplotlib 与 PyVista，核对点选、三维拾取、修改输入后旧试次归属及 461 个实验时刻的更新。用 2 ns 原间隔上限重读上述两试次的 1,193 和 784 个样本，位置、速度逐项一致。两者在 390 ns 都只有 107 号有位置，其余三粒已停止。460 ns 四粒都停止，未确认吸收，空帧清除在场点。正式工作台、远程渲染、异步任务和长时间交互运行未验。
 - Windows 独立进程，PyVista 0.49.3、VTK 9.6.2，900 × 600 离屏。合成直线轨迹 1,000 条，每条 1,000 点。完整路径峰值工作集约 665 MiB，逐段每百点取一并保留首尾后约 510 MiB。两者都读完全部记录。关闭完整视图并释放对象后进程仍约 498 MiB。只看单条时先按 ID 读取。同机合成场图 192 × 192 × 128，按 64 × 64 × 2 局部读取只交付 192 KiB 三分量数值。性能只作量级参考，不设为门禁。

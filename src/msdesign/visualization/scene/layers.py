@@ -66,10 +66,7 @@ def trajectory_mesh(rows):
         mesh = pv.PolyData()
         mesh.points = rows.position_m.copy()
         mesh.lines = np.concatenate([np.r_[b-a, a:b] for a, b in rows.paths])
-        isolated = np.ones(mesh.n_points, dtype=bool)
-        for a, b in rows.paths:
-            isolated[a:b] = False
-        indices = np.flatnonzero(isolated)
+        indices = rows.isolated
         if indices.size:
             mesh.verts = np.column_stack((np.ones_like(indices), indices)).ravel()
     else:

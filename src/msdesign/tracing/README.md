@@ -82,29 +82,39 @@ counts = run.collisions.counts
 
 [State](terminal.py) 绑定实验时刻、位置与速度。解析段 `Segment.state(t)` 只接受段内时刻。转向取 `turn.state` 和所在段号 `turn.zone`。[SampledTrack](motion.py) 保存一个粒子的只读时间列、两组 N×3 状态列和 `end`。同一时刻只允许同位置、不同速度的一对作用前后状态。此时查询须指定 `side="before"` 或 `"after"`。一般查询默认只取实测点，只有明确给出正的 `max_gap_s` 且记录完整时才在线性区间内插值。越界、超间隔或无法插值返回 `None`。只查位置时用 `positions_at` 批量取值，瞬时作用两侧位置相同，无需指定先后。需要连续轨迹的算法用 `continuous_columns()` 拒绝跳变与缺测。
 
-[Snapshots](snapshots.py) 的位置形状为「共同实验时刻 × 母粒子 × 3」。时刻严格递增，粒子列按 ID 完整对应，允许换序。已有位置可直接构造，已有同序采样轨迹用 `from_tracks` 按需查询。仅需位置时不取速度。需要速度时给 `from_tracks` 传 `velocity_side="before"` 或 `"after"`，位置和速度共用一次查询，不跨作用插值。直接提供 `velocity_m_s` 时要求与位置逐项对应，原生记录不区分作用两侧时标为 `"recorded"`，不能据此认定入射或出射状态。取不到位置填三个 NaN，按以下顺序解释 `status`。
+**一份运动只绑定一次。** 产生或核对记录时，同一结果共用一个 `MotionOrigin(source, trial)`，只引用不可变的出生母群与试次。独立调用追踪器或重读原生证据时，需联查就传 `trial=…`。原生试次取自已核对的执行记录，内存试次由调用者指定唯一键。没有试次键时只在同一来源对象内使用。不从目录、粒子 ID 相同或末状态相近推断同次运动。独立曲线可不带来源，不能拼成母群、入库或联查。轨迹子集只作按 ID 的局部读取和显示。续算首点可以晚于出生，仍引用原母群。
+
+**时间间隔和时刻分开判。** [gap_exceeded](motion.py) 仅在比较采样间隔上限时计入两个端点各自朝内半个浮点间距。时钟间距已大于要求时，不能靠舍入放行超限。精确查询、同刻跳变、脉冲先后和停止时间始终按原始时刻。首次弦段接触、插值、时间曲线和分段共用此判断。`track.segments(max_gap_s)` 给出左闭右开的样本行区间，单点不连线。记录不完整时只可取原样本，返回空段集。
+
+**按需取状态。** 用 `Snapshots.from_motion(result, times_s, …)` 接轴向追踪结果、带采样的 `FieldTrace`、SIMION 的 `FlightTracks`、COMSOL 的 `ElectrodeResult` 或已有快照。查询不启动求解。解析段直接按原解取值，保留转向和段端状态，不传离散间隔。离散运动遵守上述间隔规则。已存快照只取已有时刻。COMSOL 有隐藏碰撞时只取保存帧，取速度给 `velocity_side="recorded"`。没有轨迹时禁止从终态补造。
+
+[Snapshots](snapshots.py) 的位置形状为「共同实验时刻 × 母粒子 × 3」。时刻严格递增，粒子列按 ID 完整对应，允许换序。已有位置可直接构造，已有同源同序离散记录也可用 `from_tracks`。仅需位置时不取速度。需要速度时给 `from_tracks` 传 `velocity_side="before"` 或 `"after"`，位置和速度共用一次查询，不跨作用插值。直接提供 `velocity_m_s` 时要求与位置逐项对应，原生记录不区分作用两侧时标为 `"recorded"`，不能据此认定入射或出射状态。取不到位置填三个 NaN，按以下顺序解释 `status`。
 
 | 证据 | 状态 |
 |---|---|
 | 早于该粒子出生 | `NOT_BORN` |
 | 该粒子已确认损失，且查询严格晚于已知停止时刻 | `LOST` |
 | 有对应时刻的有限位置 | `PRESENT` |
-| 其余情况，包括到时限后没有位置 | `MISSING` |
+| 严格晚于已知停止，原生报告停止、冻结、粘附、消失或已知接触等，没有损失判据 | `STOPPED` |
+| 仍在飞行时按时限、指定面等截断，查询晚于计算窗口 | `NOT_COMPUTED` |
+| 失败或原因未知，已超出已知停止时刻或无停止时刻时的末记录 | `UNKNOWN` |
+| 其余缺位置、缺括区间或不允许插值 | `MISSING` |
 
-出生前、已知停止后出现位置，或只缺部分坐标都拒绝。位置是否在目标区域由部件判断。以直线运动为例，下面只取一个中间时刻，同时独立提取穿面。
+停止时刻恰有位置仍为 `PRESENT`，终态详情按 `ends[parent_rows[列]]` 查。占据和触发只按 `unresolved` 判断是否缺依据，只有在场、未出生或已确认损失能确定成员关系。出生前、已知停止后出现位置，或只缺部分坐标都拒绝。位置是否在目标区域由部件判断。以直线运动为例，下面只取一个中间时刻，同时独立提取穿面。
 
 ```python
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.crossings import observe_tracks
-from msdesign.tracing.motion import SampledTrack
+from msdesign.tracing.motion import MotionOrigin, SampledTrack
 from msdesign.tracing.snapshots import Snapshots
 from msdesign.tracing.terminal import StopReason, TrackEnd
 
 beam = ParticleRelease(ion(100, 1), [17], [1], [0.], [[0, 0, 0]], [[0, 0, 1000]])
 end = TrackEnd(17, StopReason.DURATION, complete=True, stop_s=2e-6)
-track = SampledTrack([0., 2e-6], [[0, 0, 0], [0, 0, .002]], [[0, 0, 1000]] * 2, end)
+track = SampledTrack([0., 2e-6], [[0, 0, 0], [0, 0, .002]], [[0, 0, 1000]] * 2, end,
+                     origin=MotionOrigin(beam, "drift-1"))
 grid = Snapshots.from_tracks(beam, [track], [1e-6], max_gap_s=2e-6)
 plane = ObservationPlane.axial("probe", .001)
 obs = observe_tracks(beam, [track], [plane], method="linear")

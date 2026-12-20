@@ -162,7 +162,7 @@ def local_branch(regions, point, towards):
         interfaces.extend(region.faces)
         if region.covers(point, towards):
             for faces in region.exclusions:
-                if inside_faces(faces, point, towards):
+                if inside_faces(faces, point, towards, open_faces=faces):
                     return FieldStatus.SOLID
                 interfaces.extend(faces)
             cuts = region.cuts(point) if callable(region.cuts) else region.cuts

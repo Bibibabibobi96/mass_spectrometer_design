@@ -72,5 +72,5 @@ class Crossings:
                                            boundary=boundary))
         self.counts.clear()
 
-    def observation(self, source, method):
-        return Observation.from_crossings(source, self.planes, self.rows, self.ends, method=method)
+    def observation(self, source, method, *, origin=None):
+        return Observation.from_crossings(source, self.planes, self.rows, self.ends, method=method, origin=origin)

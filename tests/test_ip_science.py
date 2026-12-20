@@ -15,7 +15,7 @@ from msdesign.particles.streams import particle_rng, particle_rngs
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.tracing.crossings import observe_tracks
 from msdesign.tracing.observations import Observation
-from msdesign.tracing.motion import PrefixCheck, SampledTrack
+from msdesign.tracing.motion import MotionOrigin, PrefixCheck, SampledTrack
 from msdesign.tracing.terminal import Loss, State, StopReason, TrackEnd
 from msdesign.tracing.snapshots import Snapshots, SampleStatus
 
@@ -156,15 +156,17 @@ def test_occupancy_no_birth_before_clock_and_no_default_trigger():
 def test_common_clock_snapshots_distinguish_loss_cutoff_and_missing(tmp_path):
     source = release()
     def samples(loss):
+        origin = MotionOrigin(source)
         first = SampledTrack([0, 1], [[0,0,0], [1,0,0]], [[0,0,0], [1,0,0]],
-                             TrackEnd(11, StopReason.CONTACT, complete=True, stop_s=1., loss=loss))
+                             TrackEnd(11, StopReason.CONTACT, complete=True, stop_s=1., loss=loss), origin=origin)
         second = SampledTrack([2, 3], [[0,0,0], [3,0,0]], [[0,0,0], [3,0,0]],
-                              TrackEnd(23, StopReason.DURATION, complete=True, stop_s=4.))
+                              TrackEnd(23, StopReason.DURATION, complete=True, stop_s=4.), origin=origin)
         with pytest.raises(ValueError, match="覆盖出生"):
             observe_tracks(source, (first, second), [ObservationPlane.axial("probe", 1.)], method="linear")
         return Snapshots.from_tracks(source, (first, second), [0., 1., 2., 2.5, 3., 4.], max_gap_s=1.)
 
     grid = samples(Loss.ABSORBED)
+    assert samples(None).status[2, 0] == SampleStatus.STOPPED
     assert grid.status[0, 1] == SampleStatus.NOT_BORN
     assert grid.status[1, 0] == SampleStatus.PRESENT
     assert grid.status[2, 0] == SampleStatus.LOST
@@ -206,6 +208,13 @@ def test_replay_needs_complete_preflight_and_keeps_original_samples():
 
     basis = ReplayBasis("clock", "fixture-v1", "field-v1", None)
     stops = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=4.) for pid in (11, 23))
+    from msdesign.tracing.observations import Observation
+    beam = release()
+    observed = Observation.from_ends(beam, stops, method="fixture", origin=MotionOrigin(beam, "preview"))
+    other = Snapshots(beam, [2.], beam.particle_id, np.ones((1, 2, 3)), ends=stops,
+                      origin=MotionOrigin(beam, "replay"))
+    with pytest.raises(ValueError, match="试次"):
+        ReplayPass(beam, basis, (), (), observation=observed, snapshots=other)
 
     def trace(source, *, controls):
         quench_s = controls[0].actions[0].effective_s if controls else None

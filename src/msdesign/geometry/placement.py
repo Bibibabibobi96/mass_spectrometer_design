@@ -17,9 +17,10 @@ def xyz(values, *, allow_absent=False):
     return points
 
 
-def position_roundoff_m(points, origin):
-    """Component scales for subtraction and a 3D projection, before cancellation."""
-    return 8*np.finfo(float).eps * (np.abs(points) + np.abs(origin))
+def projection_roundoff(values, axes, origin=0.):
+    """Include cancellation in a rotated axis itself, excluding unrelated coordinates."""
+    scale = np.abs(np.asarray(values, dtype=float)) + np.abs(origin)
+    return 8*np.finfo(float).eps * (scale @ np.not_equal(axes, 0.))
 
 
 def scale_factor(value):
@@ -76,7 +77,7 @@ class Placement:
         return (xyz(values, allow_absent=allow_absent) - self.translation_m) @ self.rotation
 
     def local_roundoff_m(self, values):
-        return position_roundoff_m(values, self.translation_m) @ np.abs(self.rotation)
+        return projection_roundoff(values, self.rotation, self.translation_m)
 
     def local_vector(self, values, *, allow_absent=False):
         return xyz(values, allow_absent=allow_absent) @ self.rotation

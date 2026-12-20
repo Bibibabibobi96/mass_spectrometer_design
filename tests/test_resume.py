@@ -129,12 +129,13 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
 
     source = ParticleRelease(ion(524,1),[11,22,33],[1,1,1],[0,0,0],
                              [[0,0,z] for z in (.9,1,1.1)],[[0,0,-1]]*3)
-    from msdesign.tracing.motion import SampledTrack
+    from msdesign.tracing.motion import MotionOrigin, SampledTrack
     from msdesign.tracing.terminal import StopReason, TrackEnd
 
+    origin = MotionOrigin(source, "stripe")
     tracks = mr.simion.FlightTracks(tmp_path/"stripe", source, tuple(
         SampledTrack([0., 2.], [position, [0., 0., -.1]], source.velocity_m_s[:2],
-                     TrackEnd(pid, StopReason.CONTACT, complete=True, stop_s=2.))
+                     TrackEnd(pid, StopReason.CONTACT, complete=True, stop_s=2.), origin=origin)
         for pid, position in zip(source.particle_id, source.position_m, strict=True)))
     stripe = SimpleNamespace(result={"attempt":"stripe","field":"published.pa","target_k":1.})
     (tmp_path/"stripe").mkdir()

@@ -3,7 +3,7 @@
 import numpy as np
 
 from ...particles.release import ids
-from ...tracing.motion import SampledTrack, checked_tracks
+from ...tracing.motion import MotionOrigin, SampledTrack, checked_tracks
 from ...tracing.terminal import checked_ends
 from .tables import MOTION_ROWS, motion_binding, read_particle_table, vector_column, vectors, write_particle_table
 
@@ -41,7 +41,7 @@ def write_tracks(path, source, tracks, *, frame, basis):
     if not tracks:
         raise ValueError("空母群没有轨迹可保存")
     binding = motion_binding(source, (t.end for t in tracks), frame, basis)
-    write_particle_table(path, _batches(tracks), "tracks", **binding)
+    write_particle_table(path, _batches(tracks), "tracks", version=2, trial=tracks[0].origin.trial, **binding)
 
 
 def read_tracks(path, source, *, frame, basis, ends, particle_ids=None):
@@ -52,22 +52,20 @@ def read_tracks(path, source, *, frame, basis, ends, particle_ids=None):
     if not len(rows):
         raise ValueError("须指定至少一条轨迹")
     select = None if particle_ids is None else ("particle_id", np.sort(wanted))
-    table, _ = read_particle_table(path, "tracks", select=select,
-                                  expected=motion_binding(source, ends, frame, basis))
+    binding = motion_binding(source, ends, frame, basis)
+    table, metadata = read_particle_table(path, "tracks", version=2, select=select, expected=binding)
     keys = table["particle_id"].to_numpy()
     if np.any(keys[1:] < keys[:-1]):
         raise ValueError("轨迹粒子行序不符")
     result = []
+    origin = MotionOrigin(source, metadata["trial"])
     for pid, row in zip(wanted, rows, strict=True):
         a, b = np.searchsorted(keys, pid), np.searchsorted(keys, pid, side="right")
         part = table.slice(a, b-a)
         if a == b or not np.array_equal(part["sample"].to_numpy(), np.arange(b-a)):
             raise ValueError("轨迹缺失或同一粒子的采样行序不符")
         p, v = vectors(part["position_m"]), vectors(part["velocity_m_s"])
-        track = SampledTrack(part["time_s"].to_numpy(), p, v, ends[row])
-        if track.time_s[0] < source.time_s[row]:
-            raise ValueError("轨迹样本早于粒子出生")
-        result.append(track)
+        result.append(SampledTrack(part["time_s"].to_numpy(), p, v, ends[row], origin=origin))
     if sum(len(t.time_s) for t in result) != len(keys):
         raise ValueError("轨迹包含多余粒子")
-    return tuple(result)
+    return checked_tracks(source, result, subset=True)

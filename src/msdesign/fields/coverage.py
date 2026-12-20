@@ -1,8 +1,11 @@
 """One physical problem. Numerical handoffs take place inside overlapping trusted domains."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
 from ..geometry.extent import Extent
+from ..geometry.placement import Placement
+from ..geometry.shapes import box_faces, inside_faces
 from ..physics.quantities import vector
 
 
@@ -22,6 +25,11 @@ class FieldWindow:
         if (not self.computed.encloses(self.reliable) or not self.reliable.encloses(self.active)):
             raise ValueError("取场范围须在可信内区内，可信内区须在已解范围内")
         object.__setattr__(self, "spacing_m", h)
+
+    @cached_property
+    def active_faces(self):
+        axes = tuple(zip(self.active.low_m, self.active.high_m))
+        return tuple(box_faces(axes, Placement(), self.source))
 
 
 @dataclass(frozen=True)
@@ -56,7 +64,8 @@ class Coverage:
         object.__setattr__(self, "windows", tuple(ordered))
 
     def source_at(self, point_m):
-        return next((w.source for w in self.windows if w.active.contains(point_m)), None)
+        p = vector(point_m, 3)
+        return next((w.source for w in self.windows if inside_faces(w.active_faces, p)), None)
 
     def require(self, accuracy):
         base, local = accuracy.cartesian_limits(self.domain)

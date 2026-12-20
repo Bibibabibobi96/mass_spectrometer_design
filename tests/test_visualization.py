@@ -1,5 +1,7 @@
 """Check the numbers underneath independent display layers without starting a GUI."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
@@ -13,13 +15,13 @@ from msdesign.geometry.material import section_points
 from msdesign.geometry.placement import Placement
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
-from msdesign.tracing.motion import SampledTrack
+from msdesign.tracing.motion import MotionOrigin, SampledTrack
 from msdesign.tracing.snapshots import SampleStatus, Snapshots
 from msdesign.tracing.terminal import State, StopReason, TrackEnd
 from msdesign.visualization import scene, style
 from msdesign.visualization.plots.spatial import Section
 from msdesign.visualization.plots.series import acceptance, density, history, profile
-from msdesign.visualization.selection import events, snapshot, trajectories
+from msdesign.visualization.selection import events, frame_summary, snapshot, trajectories
 
 
 @pytest.fixture
@@ -30,7 +32,7 @@ def rays():
     p = np.array([[0., 0., 0.], [1., 0., 0.], [1., 0., 0.], [1., 1., 0.], [1., 5., 0.]])
     v = np.eye(3)[[0, 0, 1, 1, 1]]
     end = TrackEnd(107, StopReason.DURATION, complete=True, last=State(t[-1], p[-1], v[-1]))
-    return source, SampledTrack(t, p, v, end)
+    return source, SampledTrack(t, p, v, end, origin=MotionOrigin(source, "replay"))
 
 
 def test_rotated_sampling_keeps_zero_outside_and_missing_distinct():
@@ -56,12 +58,20 @@ def test_layers_do_not_reset_axes_or_change_other_layers(rays):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
 
     source, track = rays
-    rows = trajectories("first", source, (track,), max_gap_s=1.)
+    rows = trajectories((track,), max_gap_s=1.)
     assert rows.paths == ((0,2), (2,4))
     fig = style.figure()
     ax = fig.subplots()
     v = Section(ax, Placement(), u_limits_m=(-1.,2.), v_limits_m=(-1.,6.), title="Test", unit="m")
-    lines = v.tracks(rows, label="Projected")
+    lines, dots = v.tracks(rows, label="Projected")
+    assert rows.isolated.tolist() == [4]
+    np.testing.assert_equal(dots.get_offsets().data, [[1., 5.]])
+    incomplete = replace(track, end=replace(track.end, complete=False))
+    isolated = trajectories([incomplete], max_gap_s=4.)
+    missing_lines, samples = v.tracks(isolated, label="Incomplete")
+    assert missing_lines is None and len(samples.get_offsets()) == len(track.time_s)
+    curve = history(ax, incomplete, incomplete.position_m[:, 0], label="Partial", max_gap_s=4.)
+    assert curve.get_linestyle() == "None"
     field = v.scalar([0.,1.,2.], [0.,1.], [[1.,0.,0.],[0.,np.nan,1.]],
                      scale=style.Scale("V (V)", (0,1)), label="Probe")
     a, b = [v.region(Extent((-d,)*3, (d,)*3).section_m(v.frame), label=str(d), role="active")
@@ -92,12 +102,15 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     mesh.point_data["V"][0] = 7.
     assert values[0,0,0] == 0.
     source, track = rays
-    rows = trajectories("试次-α", source, [track], max_gap_s=1.)
+    rows = trajectories([track], max_gap_s=1.)
     motion = scene.trajectory_mesh(rows)
     np.testing.assert_array_equal(motion.verts, [1,4])
     np.testing.assert_array_equal(motion.lines, [2,0,1,2,2,3])
     assert scene.pick_sample(motion, 2, rows) == rows.pick(2)
-    stale = trajectories("other", source, [track], max_gap_s=1.)
+    stale = trajectories([replace(track, origin=MotionOrigin(source, "试次-α"))], max_gap_s=1.)
+    partial = trajectories([replace(track, end=replace(track.end, complete=False))], max_gap_s=4.)
+    cloud = scene.trajectory_mesh(partial)
+    assert not cloud.n_lines and cloud.n_verts == len(track.time_s)
     with pytest.raises(ValueError, match="original sample"):
         scene.pick_sample(motion, 2, stale)
     assert rows.pick(2).sample == 2 and rows.pick(2).particle_id == 107
@@ -111,29 +124,39 @@ def test_linked_selection_is_by_trial_birth_and_id_even_when_a_frame_is_empty(ra
     source, track = rays
     absent = [np.nan]*3
     frames = Snapshots(source, [0., 1., 2.], [107, 17],
-                       [[absent, [0.,0.,0.]], [[0.,0.,0.], absent], [absent, absent]])
+                       [[absent, [0.,0.,0.]], [[0.,0.,0.], absent], [absent, absent]],
+                       origin=MotionOrigin(source, "flight"))
+    assert frame_summary(frames, 2.) == "Missing 2"
+    with pytest.raises(ValueError, match="producer"):
+        snapshot(replace(frames, origin=None), 1.)
     assert frames.status[0,0] == SampleStatus.NOT_BORN and frames.status[1,1] == SampleStatus.MISSING
-    current = snapshot("flight", frames, 1.)
+    current = snapshot(frames, 1.)
     picked = current.pick(0)
     assert picked.particle_id == 107 and not current.position_m.flags.writeable
-    assert not snapshot("flight", frames, 1., particle_ids=[17]).particle_id.size
-    assert not snapshot("flight", frames, 2.).matching(picked).size
+    assert not snapshot(frames, 1., particle_ids=[17]).particle_id.size
+    assert not snapshot(frames, 2.).matching(picked).size
     with pytest.raises(ValueError, match="recorded frame"):
-        snapshot("flight", frames, 1.5)
-    other = trajectories("replay", source, [track], max_gap_s=1.)
+        snapshot(frames, 1.5)
+    other = trajectories([track], max_gap_s=1.)
     with pytest.raises(ValueError, match="unpaired"):
         other.matching(picked)
     assert len(other.matching(picked, paired=True)) == 5
     with pytest.raises(ValueError, match="population"):
         other.matching(picked._replace(population="elsewhere"), paired=True)
-    crossings = events("flight", source, event=("A","exit","forward"), particle_ids=[107,107],
+    crossings = events(frames.origin, event=("A","exit","forward"), particle_ids=[107,107],
                        position_m=track.position_m[1:3],
                        time_s=[2.,2.], ordinals=[3,7])
     assert crossings.pick(0) != crossings.pick(1) and crossings.pick(1).sample == 7
     assert crossings.points([1]).pick(0) == crossings.pick(1)
     assert not other.points([0,2,4]).paths
-    sparse = trajectories("replay", source, [track], max_gap_s=1., point_stride=100)
+    sparse = trajectories([track], max_gap_s=1., point_stride=100)
     assert not sparse.paths and list(sparse.sample) == [0,1,2,3,4]
+    with pytest.raises(ValueError, match="producer"):
+        trajectories([replace(track, origin=None)], max_gap_s=1.)
+    with pytest.raises(ValueError, match="试次"):
+        trajectories([track, replace(track, origin=frames.origin)], max_gap_s=1.)
+    with pytest.raises(ValueError, match="出生母群"):
+        Snapshots.from_tracks(source.shifted(position_m=(.001, 0., 0.)), [track], [1.])
 
 
 def test_history_and_weighted_layers_keep_clock_integrals_and_sparse_membership(rays):
@@ -143,7 +166,7 @@ def test_history_and_weighted_layers_keep_clock_integrals_and_sparse_membership(
     source, track = rays
     fig = style.figure()
     a, b, c = fig.subplots(1, 3)
-    path = history(a, track.time_s, track.position_m[:,0], label="Position",
+    path = history(a, track, track.position_m[:,0], label="Position",
                    unit="ms", origin_s=1., max_gap_s=1.)
     np.testing.assert_equal(path.get_xdata(), [0.,1000.,np.nan,1000.,2000.,np.nan,6000.])
     result = histogram(source.time_s, weights=source.weight, edges=[0.,.5,2.])

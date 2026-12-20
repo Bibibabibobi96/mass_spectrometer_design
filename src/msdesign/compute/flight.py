@@ -31,7 +31,7 @@ def trace(source, *, run, tracer, planes, namespace, fresh=False, upstream=None,
     if op.kind != "fly":
         raise ValueError("粒子追踪请求与动作不符")
     work = run.submit(op, fresh=fresh, upstream=upstream, space=space)
-    tracks = tracer.read_trajectories(work, source) if with_tracks else None
+    tracks = tracer.read_trajectories(work, source, trial=work.name) if with_tracks else None
     obs = extract(work, source, planes, tracer=tracer, tracks=tracks)
     return Flight(work, obs, tracks)
 
@@ -46,9 +46,9 @@ def extract(work, source, planes, *, tracer, tracks=None):
         existing = None
     if existing is not None:
         if tracks is not None:
-            tracer.require_tracks(work, source, tracks)
+            tracer.require_tracks(work, source, tracks, trial=work.name)
         return existing
-    obs = tracer.read_flight(work, source, planes, tracks=tracks)
+    obs = tracer.read_flight(work, source, planes, tracks=tracks, trial=work.name)
     if obs.method != method or not obs.covers(planes):
         raise ValueError("新提取的观测与请求方法、观测面或完整覆盖不符")
     publish_observations(work, source, obs)

@@ -14,7 +14,7 @@ from ...physics.interfaces import potential_step, specular
 from ...physics.quantities import array64, real64
 from ..boundaries import Limit, PotentialStep, Wall
 from ..collisions import CollisionHistory, Collisions
-from ..motion import SampledTrack
+from ..motion import MotionOrigin, SampledTrack
 from ..observations import Observation
 from ..terminal import Attribution, BoundaryEvent, BoundaryKind, Contact, Loss, State, StopReason
 from .collisions import Clock, CollisionLog
@@ -30,6 +30,10 @@ class FieldTrace:
     collisions: CollisionHistory | None = None
     _environment: tuple = ()
     contacts: tuple[Contact, ...] = ()
+
+    @property
+    def source(self):
+        return self.observation.source
 
 
 class FieldUnavailable(ValueError):
@@ -310,7 +314,7 @@ def _advance(pid, state, birth, limit, breaks, fields, qm, max_step, precision, 
 
 def trace_field(source, field: Field | None = None, *, magnetic_field: Field | None = None,
                 max_step_s, planes=(), boundaries=(), stop_s=None, duration_s=None, stop_on=None,
-                sample_times_s=None, rtol=2e-11, position_atol_m=1e-14, velocity_atol_m_s=1e-9,
+                sample_times_s=None, trial=None, rtol=2e-11, position_atol_m=1e-14, velocity_atol_m_s=1e-9,
                 event_resolution_s=0., collisions: Collisions | None = None, resume=None, max_products=None):
     """Pass the electric and/or magnetic providers explicitly. Times are absolute per particle."""
     max_step, rtol = real64(max_step_s), real64(rtol)
@@ -351,6 +355,7 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
         if resume.collisions.pending.keys() != set(source.particle_id):
             raise ValueError("续算缺少未完成的碰撞条件")
     tracks, contacts = [], []
+    origin = MotionOrigin(source, trial)
     if sample_times_s is not None:
         if not isinstance(sample_times_s, Mapping):
             raise ValueError("采样时刻须按原粒子 ID 指定")
@@ -387,10 +392,10 @@ def trace_field(source, field: Field | None = None, *, magnetic_field: Field | N
             samples.append((t, y))
             stamps, states = zip(*samples, strict=True)
             data = np.asarray(states)
-            tracks.append(SampledTrack(stamps, data[:, :3], data[:, 3:], events.ends[-1]))
+            tracks.append(SampledTrack(stamps, data[:, :3], data[:, 3:], events.ends[-1], origin=origin))
     method = "electric" if not magnetic else ("lorentz" if electric else "magnetic")
     if log is not None:
         method = (method if electric or magnetic else "free") + "_gas"
-    return FieldTrace(events.observation(source, method=method+"_dop853_v2"),
+    return FieldTrace(events.observation(source, method=method+"_dop853_v3", origin=origin),
                       None if sample_times_s is None else tuple(tracks), max_step,
                       log.result() if log else None, environment, tuple(contacts))

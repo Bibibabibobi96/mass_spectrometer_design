@@ -56,8 +56,9 @@ def sampled_crossings(track: SampledTrack, plane, *, include_cutoff=False):
 def observe_tracks(source, tracks, planes, *, method):
     """Extract passive crossings from ordered SI histories, without touching a solver."""
     planes, tracks = tuple(planes), checked_tracks(source, tracks)
+    origin = tracks[0].origin if tracks else None
     if not planes:
-        return Observation.from_ends(source, (t.end for t in tracks), method=method)
+        return Observation.from_ends(source, (t.end for t in tracks), method=method, origin=origin)
     rows = []
     for track, birth in zip(tracks, source.time_s, strict=True):
         if (track.time_s[0] != birth
@@ -68,4 +69,4 @@ def observe_tracks(source, tracks, planes, *, method):
             for time, point, velocity, sign in sampled_crossings(track, plane, include_cutoff=True):
                 counts[sign] += 1
                 rows.append((track.particle_id, time, point, velocity, index, sign, counts[sign]))
-    return Observation.from_crossings(source, planes, rows, (t.end for t in tracks), method=method)
+    return Observation.from_crossings(source, planes, rows, (t.end for t in tracks), method=method, origin=origin)

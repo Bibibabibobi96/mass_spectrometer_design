@@ -91,6 +91,8 @@ def test_two_zone(scale, birth):
                                                (physics.ion(100, -1), 100 * U, -1),
                                                (physics.electron(), ME, -1)])
 def test_signed_uniform(species, mass, sign):
+    from msdesign.tracing.snapshots import SampleStatus, Snapshots
+
     release = source(species)
     plane = ObservationPlane.axial("probe", sign * 0.0001)
     obs = tracing.trace_axial_reference(release, AxialField([-.001, .001], [100.]),
@@ -100,6 +102,16 @@ def test_signed_uniform(species, mass, sign):
     assert obs.direction.tolist() == [sign]
     assert obs.time_s[0] == pytest.approx(expected_tof, rel=1e-6)
     assert obs.velocity_m_s[0, 2] == pytest.approx(sign * 100.0 * E * expected_tof / mass, rel=1e-6)
+    ideal = tracing.trace_axial(release, AxialField([-.001, .001], [100.]), duration_s=expected_tof)
+    times = [-1., 0., expected_tof/2, expected_tof, np.nextafter(expected_tof, np.inf)]
+    frames = Snapshots.from_motion(ideal, times, velocity_side="after")
+    assert frames.status[:, 0].tolist() == [SampleStatus.NOT_BORN, *[SampleStatus.PRESENT]*3,
+                                          SampleStatus.NOT_COMPUTED]
+    assert frames.position_m[2, 0, 2] == pytest.approx(sign*.0001/4, rel=1e-8)
+    assert frames.velocity_m_s[2, 0, 2] == pytest.approx(sign*100*E*expected_tof/(2*mass), rel=1e-8)
+    assert frames.unresolved[:, 0].tolist() == [False]*4 + [True]
+    with pytest.raises(ValueError, match="解析段"):
+        Snapshots.from_motion(ideal, times, max_gap_s=1.)
 
 
 def test_birth_on_plane_and_boundary_crossing():
@@ -175,8 +187,37 @@ def test_batch_rows_preserve_exact_ids_and_original_denominator():
     assert release.birth_digest != release.batch([low, 0, high]).birth_digest
 
 
+def test_interval_rounding_does_not_change_exact_samples_or_join_real_gaps():
+    from msdesign.tracing.motion import MotionOrigin, SampledTrack, gap_exceeded
+    from msdesign.tracing.snapshots import SampleStatus, Snapshots
+
+    dt = 2e-9
+    assert gap_exceeded(0., np.nextafter(dt, np.inf), dt)
+    assert gap_exceeded(1e12, np.nextafter(1e12, np.inf), dt)
+    for epoch in (0., 1e-4):
+        beam = source(physics.ion(100, 1), birth=epoch, vz=1000.)
+        t = epoch + np.arange(225)*dt
+        assert np.any(np.diff(t) > dt)
+        p = np.zeros((len(t), 3))
+        p[:, 2] = 1000.*(t-epoch)
+        end = TrackEnd(17, StopReason.DURATION, complete=True, stop_s=t[-1])
+        track = SampledTrack(t, p, np.broadcast_to([0., 0., 1000.], p.shape), end, origin=MotionOrigin(beam))
+        mid = (t[:-1]+t[1:])/2
+        assert track.segments(dt) == ((0, len(t)),)
+        assert track.state_at(np.nextafter(t[1], t[2])) is None
+        frames = Snapshots.from_tracks(beam, [track], mid, max_gap_s=dt)
+        assert np.all(frames.status == SampleStatus.PRESENT)
+        assert np.array_equal(track.time_s, t)
+        shorter = dt-1e-15
+        assert track.state_at(mid[0], max_gap_s=shorter) is None
+        assert len(track.segments(shorter)) == len(t)
+        failed = replace(track, end=TrackEnd(17, StopReason.SOLVER_FAILURE, complete=False))
+        frames = Snapshots.from_tracks(beam, [failed], [mid[0], t[-1], t[-1]+dt], max_gap_s=dt)
+        assert frames.status[:, 0].tolist() == [SampleStatus.MISSING, SampleStatus.PRESENT, SampleStatus.UNKNOWN]
+
+
 def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path, monkeypatch):
-    from msdesign.tracing.motion import SampledTrack
+    from msdesign.tracing.motion import MotionOrigin, SampledTrack
     from msdesign.tracing.crossings import sampled_crossings
     from msdesign.tracing.terminal import State
 
@@ -196,13 +237,14 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path
                             [2., 1., np.nan, 1., np.nan])
     from msdesign.tracing.snapshots import Snapshots
     group = particles.ParticleRelease(physics.ion(100, 1), [17], [1], [0], [[0]*3], [[0, 0, 2]])
+    track = replace(track, origin=MotionOrigin(group, "bounce"))
     from msdesign.store.codecs.tracks import read_tracks, write_tracks
     # Split exactly between the two states at t=1.
     monkeypatch.setattr("msdesign.store.codecs.tracks.MOTION_ROWS", 2)
     path = tmp_path / "jumps.parquet"
     write_tracks(path, group, (track,), frame="lab", basis="reflection")
     track, = read_tracks(path, group, frame="lab", basis="reflection", ends=(track.end,), particle_ids=[17])
-    assert track.has_jumps
+    assert track.has_jumps and track.origin.trial == "bounce" and track.origin.source is group
     for side, expected in (("before", 2.), ("after", -2.)):
         grid = Snapshots.from_tracks(group, [track], [.5, 1., 1.5, 3.], velocity_side=side, max_gap_s=1.)
         np.testing.assert_equal(grid.velocity_m_s[:, 0, 2], [2., expected, -2., np.nan])
@@ -211,6 +253,7 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path
         binding = dict(frame="lab", basis=side)
         write_snapshots(path, grid, **binding)
         loaded = read_snapshots(path, group, quantities="state", ends=grid.ends, **binding)
+        track.origin.require_same(loaded.origin)
         assert loaded.velocity_side == side and loaded.at_times([1.]).velocity_m_s[0, 0, 2] == expected
         assert read_snapshots(path, group, quantities="position", ends=grid.ends, **binding).velocity_m_s is None
         with pytest.raises(ValueError, match="对应"):
@@ -423,7 +466,7 @@ from msdesign.analysis.beam import transmission
 from msdesign.analysis.comparison import paired_arrivals
 del sys.modules['msdesign.store']
 from msdesign.store.codecs.observations import read_observations
-from msdesign.tracing.motion import SampledTrack
+from msdesign.tracing.motion import MotionOrigin, SampledTrack
 from msdesign.tracing.snapshots import Snapshots
 from msdesign.tracing.crossings import observe_tracks
 source, obs = read_observations(sys.argv[1])
@@ -434,7 +477,7 @@ assert moments(pairs.delta_time_s, weights=pairs.members.weights).mean[0] == 0.
 first = source.batch([obs.ends[0].particle_id])
 end = obs.ends[0]
 track = SampledTrack([first.time_s[0], end.stop_s], [first.position_m[0], end.last.position_m],
-                     [first.velocity_m_s[0], end.last.velocity_m_s], end)
+                     [first.velocity_m_s[0], end.last.velocity_m_s], end, origin=MotionOrigin(first))
 grid = Snapshots.from_tracks(first, [track], [end.stop_s])
 assert grid.position_m[0, 0, 2] == .01
 assert not observe_tracks(first, [track], obs.planes, method="linear").time_s.size

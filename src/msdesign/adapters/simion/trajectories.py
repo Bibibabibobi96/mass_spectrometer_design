@@ -9,7 +9,7 @@ import numpy as np
 
 from ...particles.release import ParticleRelease
 from ...tracing.crossings import observe_tracks
-from ...tracing.motion import SampledTrack, checked_tracks
+from ...tracing.motion import MotionOrigin, SampledTrack, checked_tracks
 from .inputs import birth_binding, selected_window
 from .terminal import TerminalEvidence, terminal
 
@@ -56,7 +56,7 @@ def occupied_nodes(work, source, *, slot, axis, index):
     return evidence.occupied_nodes(slot, axis, index)
 
 
-def read_trajectories(work, source):
+def read_trajectories(work, source, *, trial=None):
     """验证完整原生证据和真实初始相空间，按母粒子顺序返回 SI 轨迹。"""
     work = Path(work).absolute()
     evidence = _evidence(work, source)
@@ -131,6 +131,7 @@ def read_trajectories(work, source):
                 raise ValueError("SIMION particle callback kind differs")
 
     result = []
+    origin = MotionOrigin(source, trial)
     for i, raw in enumerate(tracks):
         if len(raw) < 14 or endpoints[i] is None:
             raise ValueError("SIMION source or termination callback missing")
@@ -159,22 +160,23 @@ def read_trajectories(work, source):
                     or not np.allclose(position, path, atol=1e-14, rtol=2e-12)):
                 raise ValueError("实际运动偏离直线，接触控制无效")
         end = terminal(evidence, i, source.particle_id[i], endpoints[i], time, points, terminal_us[i], velocity[-1])
-        result.append(SampledTrack(time, points, velocity[keep], end))
+        result.append(SampledTrack(time, points, velocity[keep], end, origin=origin))
     return FlightTracks(work, source, tuple(result))
 
 
-EXTRACTION_METHOD = "simion_accepted_step_linear_v9"
+EXTRACTION_METHOD = "simion_accepted_step_linear_v10"
 
 
-def require_tracks(work, source, tracks):
-    if tracks.work != Path(work).absolute():
+def require_tracks(work, source, tracks, *, trial=None):
+    if (tracks.work != Path(work).absolute()
+            or trial is not None and tracks.tracks and tracks.tracks[0].origin.trial != trial):
         raise ValueError("轨迹与所选试次不符")
     source.require_same_births(tracks.source)
 
 
-def read_flight(work, source, planes, *, tracks=None):
+def read_flight(work, source, planes, *, tracks=None, trial=None):
     if tracks is None:
-        tracks = read_trajectories(work, source)
+        tracks = read_trajectories(work, source, trial=trial)
     else:
-        require_tracks(work, source, tracks)
+        require_tracks(work, source, tracks, trial=trial)
     return observe_tracks(source, tracks.tracks, planes, method=EXTRACTION_METHOD)

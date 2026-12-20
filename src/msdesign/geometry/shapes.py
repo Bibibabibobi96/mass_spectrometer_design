@@ -1,12 +1,13 @@
 """Oriented surfaces in local or experiment coordinates."""
 
 from dataclasses import dataclass, replace
+from functools import cached_property
 from math import atan2
 
 import numpy as np
 
 from ..physics.quantities import real64, vector
-from .placement import position_roundoff_m, scale_points, unit_vector, xyz
+from .placement import projection_roundoff, scale_points, unit_vector, xyz
 
 
 @dataclass(frozen=True)
@@ -88,17 +89,20 @@ class ObservationPlane:
         if self.width_axis is not None:
             u, v = self.width_axis, np.cross(self.normal, self.width_axis)
             a, b = self.half_widths_m
-            err = position_roundoff_m(positions, self.center_m)
-            return (np.abs(delta @ u)-a <= err @ np.abs(u)) & (np.abs(delta @ v)-b <= err @ np.abs(v))
+            return ((np.abs(delta @ u)-a <= projection_roundoff(positions, u, self.center_m)) &
+                    (np.abs(delta @ v)-b <= projection_roundoff(positions, v, self.center_m)))
         if self.radius_m is not None:
             r = np.linalg.norm(np.cross(delta, self.normal), axis=-1)
             err = self.radial_roundoff_m(positions)
             return (self.inner_radius_m-r <= err) & (r-self.radius_m <= err)
         return np.ones(delta.shape[:-1], dtype=bool)
 
+    @cached_property
+    def _transverse(self):
+        return tuple(np.any(np.cross(np.eye(3), self.normal), axis=1))
+
     def radial_roundoff_m(self, positions):
-        err = position_roundoff_m(positions, self.center_m)
-        return err @ np.linalg.norm(np.cross(np.eye(3), self.normal), axis=1)
+        return projection_roundoff(positions, self._transverse, self.center_m)
 
 
 @dataclass(frozen=True)
@@ -145,7 +149,7 @@ class RoundSide:
 
     def in_aperture(self, positions):
         depth = self.base.signed_distance_m(positions)
-        err = position_roundoff_m(positions, self.base.center_m) @ np.abs(self.base.normal)
+        err = projection_roundoff(positions, self.base.normal, self.base.center_m)
         return (depth >= -err) & (depth-self.length_m <= err)
 
 
@@ -160,24 +164,23 @@ def normal_at(surface: Surface, point_m):
     return (-n if surface.inward else n) / np.hypot(1., surface.slope)
 
 
+def _zero_within_roundoff(value, error):
+    if np.ndim(value) == 0:
+        return 0. if abs(value) <= error else value
+    return np.where(np.abs(value) <= error, 0., value)
+
+
 def boundary_distance_m(face: Surface, points):
     """Classify a sampled point. Continuous root finding uses raw signed distances."""
     plane = face.base if isinstance(face, RoundSide) else face
-    err = position_roundoff_m(points, plane.center_m) @ np.abs(plane.normal)
+    err = projection_roundoff(points, plane.normal, plane.center_m)
     if isinstance(face, RoundSide):
         err = (plane.radial_roundoff_m(points) + abs(face.slope)*err) / np.hypot(1., face.slope)
-    d = face.signed_distance_m(points)
-    if np.ndim(d) == 0:
-        return 0. if abs(d) <= err else d
-    return np.where(np.abs(d) <= err, 0., d)
+    return _zero_within_roundoff(face.signed_distance_m(points), err)
 
 
 def normal_component(direction, normal):
-    value = np.dot(direction, normal)
-    err = 8*np.finfo(float).eps*np.abs(np.multiply(direction, normal)).sum(axis=-1)
-    if np.ndim(value) == 0:
-        return 0. if abs(value) <= err else value
-    return np.where(np.abs(value) <= err, 0., value)
+    return _zero_within_roundoff(np.dot(direction, normal), projection_roundoff(direction, normal))
 
 
 def inside_faces(faces, point, towards=None, *, open_faces=()):
@@ -186,7 +189,7 @@ def inside_faces(faces, point, towards=None, *, open_faces=()):
         d = boundary_distance_m(face, point)
         if d == 0 and towards is not None:
             d = normal_component(towards, normal_at(face, point))
-        if d > 0 or (d == 0 and (isinstance(face, RoundSide) or face in open_faces)):
+        if d > 0 or (d == 0 and face in open_faces):
             return False
     return True
 

@@ -62,10 +62,13 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
 
 
 def test_installed_boundaries_and_stencils_survive_round_trip():
+    from scipy.spatial.transform import Rotation
+
     from msdesign.fields.multipole import MultipoleField
     from msdesign.fields.query import sample_vectors
     from msdesign.geometry.electrodes import Body
     from msdesign.geometry.solids import Cylinder
+    from msdesign.geometry.shapes import boundary_distance_m, normal_component
 
     axes = (np.linspace(-.001, .001, 5),)*3
     grid = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1)
@@ -91,6 +94,31 @@ def test_installed_boundaries_and_stencils_survive_round_trip():
         src = particles.ParticleRelease(physics.ion(100, 1), [1], [1.], [0.], p[1:2], [[0., 0., 1000.]])
         flight = tracing.trace_field(src, gap, duration_s=1e-7, max_step_s=1e-8, sample_times_s={1: [0., 1e-7]})
         np.testing.assert_allclose(flight.tracks[0].position_m[-1], p[1]+[0., 0., 1e-4], atol=1e-16, rtol=0.)
+
+    tilted = Placement(Rotation.from_euler("zyx", [0., 45., 89.999], degrees=True).as_matrix())
+    plane = ObservationPlane.axial("probe", 0.).placed(tilted, instance="a")
+    tangent = tilted.vector([0., .001, 0.])
+    assert boundary_distance_m(plane, tangent) == normal_component(tangent, plane.normal) == 0.
+    assert boundary_distance_m(plane, tangent+1e-9*np.array(plane.normal)) > 0.
+    for dz, count in ((0., 0), (1e-9, 1)):
+        beam = particles.ParticleRelease(physics.ion(100, 1), [1], [1.], [0.],
+                                         [tilted.position([0., -.001, -dz])], [tilted.vector([0., 1000., dz*1e6])])
+        step = tracing.trace_field(beam, UniformField(FieldSample(FieldStatus.VALID, (0., 0., 0.))),
+                                   duration_s=2e-6, max_step_s=2e-6, planes=(plane,))
+        assert step.observation.direction.tolist() == [1]*count
+    translated = Placement(translation_m=(.1, .05, .01))
+    extent = Extent((-.001,)*3, (.001,)*3).placed(translated)
+    window = FieldWindow("v1", "grid", extent, extent, extent, (.0005,)*3)
+    coverage = Coverage(extent, (window,))
+    data = GridDomain("grid", axes, grid, placement=translated, problem="v1")
+    installed = ResponseBasis((data,), coverage=coverage).at_voltages({})
+    for d, key in [(0., "grid"), (1e-9, None)]:
+        p = np.add(extent.high_m, [d, 0., 0.])
+        assert coverage.source_at(p) == key
+        assert (installed.sample(p, 0.).status is FieldStatus.VALID) == (key is not None)
+    unresolved = GridDomain("tiny", ([0., 1e-18], *axes[1:]), grid[:2], placement=translated)
+    with pytest.raises(ValueError, match="唯一识别"):
+        unresolved.sample(translated.translation_m, 0.)
 
 
 def test_vacuum_uses_only_dirichlet_faces():
@@ -649,7 +677,6 @@ def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
     from msdesign.geometry.electrodes import Body
     from msdesign.geometry.solids import Box
     from msdesign.tracing.solvers.intersections import first_chord_entry
-    from msdesign.visualization.selection import segments
 
     beam = _beam()
     body = Body("thin", Box(.002, .002, 2e-7), Placement(translation_m=(0, 0, .002)))
@@ -658,7 +685,11 @@ def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
     solid = tracing.trace_field(beam, _uniform(), duration_s=2e-6, max_step_s=2e-6,
                                 boundaries=Wall.on_body("B", body, kind="wall", action="stop"))
     track, = free.tracks
-    assert len(segments(track, 1e-6)) == 2
+    from msdesign.tracing.snapshots import Snapshots
+    assert np.isnan(Snapshots.from_motion(free, [1e-6]).position_m).all()
+    frame = Snapshots.from_motion(free, [1e-6], max_gap_s=2e-6)
+    assert frame.position_m[0, 0, 2] == pytest.approx(.002)
+    assert len(track.segments(1e-6)) == 2
     with pytest.raises(ValueError, match="缺测"):
         first_chord_entry(track, body, max_gap_s=1e-6)
     entry = first_chord_entry(track, body, max_gap_s=2e-6)

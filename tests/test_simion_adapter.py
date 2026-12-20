@@ -15,7 +15,7 @@ from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.store.assets import Inputs, fingerprint
-from msdesign.tracing.motion import SampledTrack
+from msdesign.tracing.motion import MotionOrigin, SampledTrack
 from msdesign.tracing.terminal import StopReason, TrackEnd
 
 
@@ -107,7 +107,7 @@ def test_oblique_rectangle_preserves_orientation_and_crossing_direction(tmp_path
     v = np.array([2., 0., -1.])
     beam = ParticleRelease(ion(100, 1), [17], [1.], [0.], [point-.001*v], [v])
     track = SampledTrack([0., .002], [point-.001*v, point+.001*v], [v, v],
-                         TrackEnd(17, StopReason.DURATION, complete=True, stop_s=.002))
+                         TrackEnd(17, StopReason.DURATION, complete=True, stop_s=.002), origin=MotionOrigin(beam))
     rotated = replace(plane, instance="other", width_axis=(0, 1, 0))
     obs = simion.read_flight(tmp_path, beam, (plane, rotated), tracks=simion.FlightTracks(tmp_path, beam, (track,)))
     assert obs.direction.tolist() == [1] and obs.plane_index.tolist() == [0]
@@ -176,9 +176,10 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         trace(mother, planes=requested, fresh="false", **fixed)
     assert not keys
-    trajectories = simion.read_trajectories(work, mother)
+    trajectories = simion.read_trajectories(work, mother, trial=work.name)
     loaded = []
-    def read_once(*args):
+    def read_once(*args, trial):
+        assert trial == work.name
         loaded.append(args)
         return trajectories
     monkeypatch.setattr(simion, "read_trajectories", read_once)
@@ -188,6 +189,10 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     existing = trace(mother, planes=requested, **fixed)
     assert isinstance(changed, Flight) and isinstance(existing, Flight)
     assert changed.tracks is trajectories and existing.tracks is None and len(loaded) == 1
+    assert changed.observation.origin is trajectories.tracks[0].origin
+    existing.observation.origin.require_same(changed.observation.origin)
+    with pytest.raises(ValueError, match="试次"):
+        write_observations(tmp_path/"mismatch", mother, existing.observation, attempt="another")
     assert keys[0] == keys[1] and existing.observation.planes == requested
     before = set(folder.parent.iterdir())
     with pytest.raises(ValueError, match="母群"):

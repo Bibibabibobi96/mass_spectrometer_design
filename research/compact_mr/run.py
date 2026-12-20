@@ -323,7 +323,7 @@ def _native(stage, inputs, parent, run, recent, result):
                                          regions=field_regions(response(pair)),**options)
 
         def analyze(pair,path):
-            tracks = simion.read_trajectories(path,source)
+            tracks = simion.read_trajectories(path,source,trial=path.name)
             observation = extract(path,source,planes,tracer=simion,tracks=tracks)
             data = evidence(path,field_regions(response(pair)),observation)
             try:

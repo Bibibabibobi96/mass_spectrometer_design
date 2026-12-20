@@ -227,6 +227,8 @@ def test_oa_divided_energy_focus_and_signed_particle():
 
 
 def test_cutoff_and_clock():
+    from msdesign.tracing.snapshots import Snapshots
+
     instrument, source = demonstration()
     long = instrument.trace(source, tracer=trace_axial, stop_s=60e-6)
     check = instrument.trace(source, tracer=trace_axial_reference, stop_s=60e-6)
@@ -235,6 +237,18 @@ def test_cutoff_and_clock():
         np.testing.assert_array_equal(getattr(check.observation, column), getattr(long.observation, column))
     np.testing.assert_allclose(check.observation.time_s, long.observation.time_s, rtol=0, atol=1e-16)
     assert [t.zone for t in check.turns] == [t.zone for t in long.turns]
+    mids = np.unique([(s.start_s+s.end_s)/2 for s in long.segments])
+    frames = Snapshots.from_motion(long, mids, velocity_side="after")
+    reference = Snapshots.from_motion(check, mids, velocity_side="after")
+    np.testing.assert_allclose(frames.position_m, reference.position_m, atol=1e-14, rtol=0.)
+    np.testing.assert_allclose(frames.velocity_m_s, reference.velocity_m_s, atol=1e-8, rtol=0.)
+    deviations = []
+    for s in long.segments:
+        i = np.searchsorted(mids, (s.start_s+s.end_s)/2)
+        col, = np.flatnonzero(frames.particle_ids == s.particle_id)
+        chord = (s.start.position_m[2]+s.end.position_m[2])/2
+        deviations.append(abs(chord-frames.position_m[i, col, 2]))
+    assert max(deviations) == pytest.approx(.01175, abs=1e-14, rel=0.)
     with pytest.raises(ValueError, match="追踪方法"):
         arrival_slope(instrument, source, tracer=trace_axial, stop_s=60e-6, base_trace=check, delta_z_m=1e-5)
     assert all(e.reason is StopReason.PLANE for e in long.observation.ends)

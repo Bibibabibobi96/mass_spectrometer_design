@@ -8,7 +8,7 @@ import numpy as np
 from ..geometry.shapes import ObservationPlane
 from ..physics.quantities import array64, immutable, real64, vector
 from .drive import PulseDrive, StaticDrive, breaks_s
-from .query import FieldSample, FieldStatus, Region
+from .query import FieldSample, FieldStatus, Region, sample_regions
 
 
 @dataclass(frozen=True)
@@ -48,13 +48,7 @@ def _regions(field):
 
 
 def _sample(field, position_m, time_s):
-    _, _, z = vector(position_m, 3)
-    t = real64(time_s)
-    edges = field.edges_m
-    if not edges[0] <= z <= edges[-1]:
-        return FieldSample(FieldStatus.OUTSIDE)
-    zone = min(np.searchsorted(edges, z, side="right")-1, len(edges)-2)
-    return _axial_value(field, zone, position_m, t)
+    return sample_regions(field.regions, position_m, time_s)
 
 
 @dataclass(frozen=True, eq=False)

@@ -9,7 +9,6 @@ from types import MappingProxyType
 import numpy as np
 
 from ..geometry.electrodes import Body
-from ..geometry.extent import Extent
 from ..geometry.placement import Placement
 from ..geometry.shapes import ObservationPlane, box_faces
 from ..physics.quantities import array64, immutable, real64
@@ -143,11 +142,10 @@ class GridDomain:
             planes.append(face.placed(self.placement, instance=self.name))
         object.__setattr__(self, "_cuts", tuple(planes))
 
-    def _region(self, drives=None, active=None):
+    def _region(self, drives=None, window=None):
         if drives is None and self.per_volt:
             raise ValueError("电压响应须先绑定全部驱动")
-        faces = (box_faces(self.axes_m, self.placement, self.name) if active is None else
-                 box_faces(tuple(zip(active.low_m, active.high_m)), Placement(), self.name))
+        faces = box_faces(self.axes_m, self.placement, self.name) if window is None else window.active_faces
         return Region(tuple(faces),
                       partial(self._sample, drives=drives),
                       tuple(s.placed(self.placement) for s in self.solids), self._cuts)
@@ -159,9 +157,12 @@ class GridDomain:
     def sample(self, position_m, time_s):
         return sample_regions(self.regions, position_m, time_s)
 
-    def _sample(self, position_m, time_s, *, drives):
+    def _nodes(self, position_m):
         point = self.placement.local_position(position_m)
-        nodes = nodes_at(self.axes_m, point, self.placement.local_roundoff_m(position_m))
+        return nodes_at(self.axes_m, point, self.placement.local_roundoff_m(position_m))
+
+    def _sample(self, position_m, time_s, *, drives):
+        nodes = self._nodes(position_m)
         if not nodes:
             return FieldSample(FieldStatus.OUTSIDE)
 
@@ -211,11 +212,10 @@ class ResponseBasis:
             for d, w in zip(domains, self.coverage.windows):
                 if d.problem != w.problem:
                     raise ValueError("场图自身的共同物理问题版本缺失或不符")
-                limits = Extent(*(tuple(axis[i] for axis in d.axes_m) for i in (0, -1)))
                 h = np.array([np.max(np.diff(axis)) for axis in d.axes_m])
                 rotation = np.abs(d.placement.rotation)
                 step = rotation @ h if np.all((rotation == 0) | (rotation == 1)) else np.full(3, max(h))
-                if (not all(limits.contains(p) for p in d.placement.local_position(w.computed.corners_m))
+                if (not all(d._nodes(p) for p in w.computed.corners_m)
                         or np.any(step > np.add(w.spacing_m, 4*np.spacing(step)))):
                     raise ValueError("计算范围或声明的分辨率与实际网格不符")
         object.__setattr__(self, "domains", domains)
@@ -260,7 +260,7 @@ class SampledField:
     def regions(self):
         if self.basis.coverage is None:
             return (self.basis.domains[0]._region(self._coefficients),)
-        return tuple(d._region(self._coefficients, w.active)
+        return tuple(d._region(self._coefficients, w)
                      for d, w in zip(self.basis.domains, self.basis.coverage.windows))
 
     def sample(self, position_m, time_s):

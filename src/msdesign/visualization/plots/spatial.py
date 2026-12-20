@@ -93,10 +93,17 @@ class Section:
         return self.ax.scatter(*xy.T, label=label, **(options | style))
 
     def tracks(self, rows, *, label, **style):
-        """One collection for any number of uninterrupted paths. Pick points separately."""
+        """Return independent handles for paths and isolated samples, either may be absent."""
         from matplotlib.collections import LineCollection
 
-        xy = self.project(rows.position_m)
-        options = dict(colors=s.TRACK, linewidths=1.2, zorder=s.ORDER["track"])
-        lines = LineCollection([xy[a:b] for a, b in rows.paths], label=label, **(options | style))
-        return self.ax.add_collection(lines, autolim=False)
+        lines = points = None
+        if rows.paths:
+            xy = self.project(rows.position_m)
+            options = dict(colors=s.TRACK, linewidths=1.2, zorder=s.ORDER["track"])
+            lines = LineCollection([xy[a:b] for a, b in rows.paths], label=label, **(options | style))
+            self.ax.add_collection(lines, autolim=False)
+        isolated = rows.isolated
+        if isolated.size:
+            points = self.points(rows.position_m[isolated], label=label if lines is None else "_nolegend_",
+                                 color=style.get("color", style.get("colors", s.TRACK)))
+        return lines, points

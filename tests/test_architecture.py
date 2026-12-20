@@ -82,7 +82,8 @@ def _check(source, target, families, where):
         # Consume motion records only. Event extraction and propagation stay in tracing.
         assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
     if owner == "visualization" and other != owner:
-        assert name in {"physics.quantities", "geometry.placement", "particles.release", "tracing.snapshots"}, where
+        assert name in {"physics.quantities", "geometry.placement", "particles.release",
+                        "tracing.motion", "tracing.snapshots"}, where
     if source in {"analysis.search", "analysis.selection", "analysis.sensitivity"}:
         # Numerical proposals and comparisons take numbers only, including after a future split.
         assert name == "physics.quantities", where

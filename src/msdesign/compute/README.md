@@ -4,7 +4,7 @@
 
 ## 求场、飞行与补提取
 
-[flight.py](flight.py) 的 `prepare_basis` 请求基础响应。两种请求都把 `run.inputs` 交给适配器确定输入身份。求场只接收 `prepare`，追踪只接收 `fly`。`trace(source, run=..., tracer=..., namespace=..., planes=..., **conditions)` 用本次母群和条件生成请求，通过 `run.submit` 获取试次，缺少相符记录时可能启动 Fly。结果 `Flight` 的 `work` 定位试次，`observation` 给出观测。`tracks` 默认是 `None`，指定 `with_tracks=True` 才交付配套轨迹，补提取共用这一次读取。
+[flight.py](flight.py) 的 `prepare_basis` 请求基础响应。两种请求都把 `run.inputs` 交给适配器确定输入身份。求场只接收 `prepare`，追踪只接收 `fly`。`trace(source, run=..., tracer=..., namespace=..., planes=..., **conditions)` 用本次母群和条件生成请求，通过 `run.submit` 获取试次，缺少相符记录时可能启动 Fly。结果 `Flight` 的 `work` 定位试次，`observation` 给出观测。`tracks` 默认是 `None`，指定 `with_tracks=True` 才交付配套轨迹，补提取共用这一次读取。使用已发布试次的标识绑定轨迹与观测，换观测面不改变运动试次。按需取状态用 `Snapshots.from_motion(flight.tracks, times_s, …)`。同一 `ReplayPass` 中的轨迹、快照和观测若带运动来源，须能确认来自同一试次，终态相同不足以证明。
 
 已有轨迹只想换面，用 `extract(work, source, planes, tracer=...)`。已有两张观测表只想重选方向或次数，用 `read_observations` 和 `select`。新提取和重读都核对试次对应、母群、方法和请求的面，要求完整双向覆盖。被动面不能控制运动。
 

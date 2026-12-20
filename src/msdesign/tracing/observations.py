@@ -7,6 +7,7 @@ import numpy as np
 from ..geometry.shapes import ObservationPlane, boundary_distance_m, normal_component
 from ..particles.release import ParticleRelease, ids, numeric
 from ..physics.quantities import immutable, integer
+from .motion import MotionOrigin
 from .terminal import BoundaryKind, Loss, StopReason, TrackEnd, boundary_key, checked_ends
 
 
@@ -46,20 +47,21 @@ class Observation:
     selected_crossing: int | None = None
     method: str = field(kw_only=True)
     source: ParticleRelease = field(kw_only=True, repr=False, compare=False)
+    origin: MotionOrigin | None = field(default=None, kw_only=True, repr=False, compare=False)
     parent_rows: np.ndarray = field(init=False, repr=False, compare=False)
 
     @classmethod
-    def from_crossings(cls, source, planes, rows, ends, *, method):
+    def from_crossings(cls, source, planes, rows, ends, *, method, origin=None):
         """Complete two-direction recording, including a possible end-only request."""
         columns = tuple(zip(*rows, strict=True)) if rows else ((),)*7
         return cls(planes, (-1, 1) if planes else (), *columns, tuple(ends),
-                   method=method, source=source)
+                   method=method, source=source, origin=origin)
 
     @classmethod
-    def from_ends(cls, source, ends, *, method):
+    def from_ends(cls, source, ends, *, method, origin=None):
         """End-only extraction makes no claim about observation planes or crossings."""
         return cls(planes=(), directions=(), particle_id=(), time_s=(), position_m=(), velocity_m_s=(),
-                   plane_index=(), direction=(), crossing=(), ends=ends, method=method, source=source)
+                   plane_index=(), direction=(), crossing=(), ends=ends, method=method, source=source, origin=origin)
 
     def __post_init__(self):
         if not isinstance(self.method, str) or not self.method.strip():
@@ -87,6 +89,8 @@ class Observation:
             raise ValueError("事件面索引、方向或过面序号无效")
         if not isinstance(self.source, ParticleRelease):
             raise ValueError("观测必须绑定出生母群")
+        if self.origin is not None:
+            self.source.require_same_births(self.origin.source)
         object.__setattr__(self, "ends", checked_ends(self.source, self.ends))
         rows = self.source.rows_for(self.particle_id, coverage="events")
         if np.any(self.time_s < self.source.time_s[rows]):

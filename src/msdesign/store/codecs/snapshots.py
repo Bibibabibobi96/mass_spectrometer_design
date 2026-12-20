@@ -3,6 +3,7 @@
 import numpy as np
 
 from ...physics.quantities import array64
+from ...tracing.motion import MotionOrigin
 from ...tracing.snapshots import Snapshots
 from .tables import MOTION_ROWS, motion_binding, read_particle_table, vector_column, vectors, write_particle_table
 
@@ -28,7 +29,8 @@ def write_snapshots(path, snapshots, *, frame, basis):
                     data[name] = vector_column(pa, values[sl])
             yield pa.table(data)
 
-    write_particle_table(path, batches(), "snapshots", version=2, times=len(snapshots.time_s),
+    write_particle_table(path, batches(), "snapshots", version=3, times=len(snapshots.time_s),
+                         trial=None if snapshots.origin is None else snapshots.origin.trial,
                          velocity_side=snapshots.velocity_side,
                          **motion_binding(snapshots.source, snapshots.ends, frame, basis))
 
@@ -47,7 +49,7 @@ def read_snapshots(path, source, *, frame, basis, ends=None, quantities, times_s
             raise ValueError("须指定严格递增的快照时刻")
         select = "time_s", times_s
     ends = None if ends is None else tuple(ends)
-    table, m = read_particle_table(path, "snapshots", version=2, columns=columns, select=select,
+    table, m = read_particle_table(path, "snapshots", version=3, columns=columns, select=select,
                                    expected=motion_binding(source, ends, frame, basis))
     shape = m["times"] if times_s is None else len(times_s), len(source.particle_id)
     if not shape[1] or len(table) != shape[0]*shape[1]:
@@ -64,7 +66,8 @@ def read_snapshots(path, source, *, frame, basis, ends=None, quantities, times_s
     velocity = {}
     if quantities == "state":
         velocity = dict(velocity_m_s=vector("velocity_m_s"), velocity_side=m["velocity_side"])
-    result = Snapshots(source, t[:, 0], ids[0], vector("position_m"), ends, **velocity)
+    result = Snapshots(source, t[:, 0], ids[0], vector("position_m"), ends,
+                       origin=MotionOrigin(source, m["trial"]), **velocity)
     if not np.array_equal(table["status"].to_numpy(), result.status.ravel()):
         raise ValueError("快照缺测或损失状态与所给证据不符")
     return result

@@ -63,11 +63,16 @@ class ReplayPass:
                 raise ValueError("同次飞行的终态证据冲突")
         if self.collisions is not None:
             self.collisions.require_replay(self.basis.random_stream, self.ends)
+        origins = [m.origin for m in (self.observation, self.snapshots) if m is not None and m.origin is not None]
         if self.tracks is not None:
             tracks = checked_tracks(self.source, self.tracks)
+            if tracks:
+                origins.append(tracks[0].origin)
             if tuple(t.end for t in tracks) != self.ends:
                 raise ValueError("轨迹与同次追踪的终态不符")
             object.__setattr__(self, "tracks", tracks)
+        for origin in origins[1:]:
+            origins[0].require_same(origin)
 
     @property
     def ends(self):

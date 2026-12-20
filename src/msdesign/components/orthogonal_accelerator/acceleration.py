@@ -125,7 +125,7 @@ class ThreeZone:
         start, stop = vector(window_s, 2)
         snapshots.source.require_population()
         candidates = np.flatnonzero((snapshots.time_s >= start) & (snapshots.time_s <= stop))
-        if not len(candidates) or np.any(snapshots.status[candidates] == SampleStatus.MISSING):
+        if not len(candidates) or np.any(snapshots.unresolved[candidates]):
             raise ValueError("提取窗口无候选时刻或存在缺测")
         center = np.add(first.center_m, grid.center_m)/2
         scale = (*widths, (grid.z_m-first.z_m)/2)

@@ -81,7 +81,8 @@ def occupies(body: Body, point_m, towards):
         if shape.operation == "difference":
             return next(sides) and not any(sides)
         return any(sides) if shape.operation == "union" else all(sides)
-    return inside_faces(supporting_faces(body), point_m, towards)
+    faces = tuple(supporting_faces(body))
+    return inside_faces(faces, point_m, towards, open_faces=faces)
 
 
 def entering(body, point_m, velocity_m_s):

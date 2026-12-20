@@ -77,7 +77,7 @@ def _advance(start, acceleration, edge, deadline, planes):
 
 
 def trace_axial_reference(source, field, *, planes=(), stop_s=None, duration_s=None,
-                          end_electrodes=(), stop_on=None):
+                          end_electrodes=(), stop_on=None, trial=None):
     """DOP853 motion and bracketed crossings with the same contract as trace_axial."""
     return propagate(source, field, planes, stop_s, duration_s, end_electrodes, stop_on,
-                     advance=_advance, method="axial_dop853")
+                     advance=_advance, method="axial_dop853_v2", trial=trial)

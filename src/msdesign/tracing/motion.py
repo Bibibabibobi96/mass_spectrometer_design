@@ -4,9 +4,49 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from ..particles.release import ParticleRelease, id64, numeric
+from ..particles.release import ParticleRelease, id64, ids, numeric
 from ..physics.quantities import array64, immutable, real64
 from .terminal import State, StopReason, TrackEnd, checked_ends
+
+
+def gap_exceeded(left_s, right_s, max_gap_s):
+    """Compare durations only. Charge each endpoint half its spacing towards the other."""
+    limit = real64(max_gap_s)
+    if limit <= 0:
+        raise ValueError("最大采样间隔须为正")
+    left_s, right_s = array64(left_s), array64(right_s)
+    dt = right_s-left_s
+    left = np.nextafter(left_s, np.inf)-left_s
+    right = right_s-np.nextafter(right_s, -np.inf)
+    return (dt > limit) & ((dt-limit > .5*(left+right)) | (np.maximum(left, right) > limit))
+
+
+def breaks(time_s, max_gap_s):
+    """First row after each gap or two-sided action. Keep the experiment clock intact."""
+    t = array64(time_s)
+    if t.ndim != 1 or np.any(t[1:] < t[:-1]):
+        raise ValueError("采样须按实验时刻排列")
+    return 1+np.flatnonzero(gap_exceeded(t[:-1], t[1:], max_gap_s) | (t[:-1] == t[1:]))
+
+
+@dataclass(frozen=True, eq=False, slots=True)
+class MotionOrigin:
+    """One result's shared birth reference. A trial key comes from its owner, never a path."""
+    source: ParticleRelease
+    trial: str | None = None
+
+    def __post_init__(self):
+        if not isinstance(self.source, ParticleRelease):
+            raise TypeError("运动须绑定出生母群")
+        if self.trial is not None and (not isinstance(self.trial, str) or not self.trial.strip()):
+            raise ValueError("运动试次须有明确标识")
+
+    def require_same(self, other):
+        if self is other:
+            return
+        if other is None or self.trial is None or self.trial != other.trial:
+            raise ValueError("不能混用不同试次的运动证据")
+        self.source.require_same_births(other.source)
 
 
 @dataclass(frozen=True, eq=False)
@@ -17,12 +57,15 @@ class SampledTrack:
     position_m: np.ndarray
     velocity_m_s: np.ndarray
     end: TrackEnd
+    origin: MotionOrigin | None = field(default=None, kw_only=True, repr=False)
     has_jumps: bool = field(init=False)
 
     def __post_init__(self):
         t = array64(self.time_s)
         if type(self.end) is not TrackEnd:
             raise ValueError("轨迹须指定原粒子 ID 与终态依据")
+        if self.origin is not None and type(self.origin) is not MotionOrigin:
+            raise TypeError("轨迹须由产生方绑定运动来源")
         if t.ndim != 1 or not t.size or np.any(np.diff(t) < 0):
             raise ValueError("轨迹须按实验时刻排列且至少有一个样本")
         object.__setattr__(self, "time_s", immutable(t))
@@ -46,10 +89,6 @@ class SampledTrack:
     def _samples(self, times, columns, side, max_gap_s):
         if side not in (None, "before", "after"):
             raise ValueError("同刻状态须明确作用前 before 或作用后 after")
-        if max_gap_s is not None:
-            max_gap_s = real64(max_gap_s)
-            if max_gap_s <= 0:
-                raise ValueError("最大插值间隔须为正")
         t = self.time_s
         # Exact jumps have two indices in reverse order. Interior times bracket
         # the previous post-interaction state and the next pre-interaction one.
@@ -60,8 +99,11 @@ class SampledTrack:
             raise ValueError("瞬时作用须选择作用前或作用后")
         between = (left >= 0) & (right < len(t)) & ~exact
         rows = np.flatnonzero(between)
-        limit = max_gap_s if self.end.complete and max_gap_s is not None else 0.
-        rows = rows[t[right[rows]] - t[left[rows]] <= limit]
+        if max_gap_s is None:
+            rows = rows[:0]
+        else:
+            gap = gap_exceeded(t[left[rows]], t[right[rows]], max_gap_s)
+            rows = rows[~gap] if self.end.complete else rows[:0]
         a, b = left[rows], right[rows]
         fraction = ((times[rows]-t[a])/(t[b]-t[a]))[:, None]
         for values in columns:
@@ -91,6 +133,19 @@ class SampledTrack:
             raise ValueError("同刻状态须给一列实验时刻，选作用前或作用后")
         return tuple(self._samples(times, (self.position_m, self.velocity_m_s), side, max_gap_s))
 
+    def breaks(self, max_gap_s):
+        """None certifies individual samples only, including when a gap limit was supplied."""
+        cuts = breaks(self.time_s, max_gap_s)
+        return cuts if self.end.complete else None
+
+    def segments(self, max_gap_s):
+        """Half-open runs including singletons. An incomplete history certifies no joins."""
+        cuts = self.breaks(max_gap_s)
+        if cuts is None:
+            return ()
+        edges = [0, *cuts.tolist(), len(self.time_s)]
+        return tuple(zip(edges, edges[1:]))
+
     def continuous_columns(self):
         """For methods that require one uninterrupted, strictly increasing history."""
         if not self.end.complete or len(self.time_s) < 2 or self.has_jumps:
@@ -98,13 +153,24 @@ class SampledTrack:
         return self.time_s, self.position_m, self.velocity_m_s
 
 
-def checked_tracks(source, tracks):
-    """Bind the time domain and exact particle order before using any sampled point."""
+def checked_tracks(source, tracks, *, subset=False):
+    """Verify the producer's binding. A single unbound curve cannot identify a population."""
     tracks = tuple(tracks)
-    if len(tracks) != len(source.particle_id):
+    if any(type(t) is not SampledTrack or t.origin is None for t in tracks):
+        raise ValueError("轨迹未经产生方绑定出生母群")
+    if tracks:
+        source.require_same_births(tracks[0].origin.source)
+        for origin in {t.origin for t in tracks}:
+            tracks[0].origin.require_same(origin)
+    if subset:
+        rows = source.rows_for(ids(t.particle_id for t in tracks), coverage="subset")
+        particles, births = source.particle_id[rows], source.time_s[rows]
+    else:
+        particles, births = source.particle_id, source.time_s
+    if len(tracks) != len(particles):
         raise ValueError("轨迹未覆盖完整母群")
-    for track, pid, birth in zip(tracks, source.particle_id, source.time_s, strict=True):
-        if type(track) is not SampledTrack or track.particle_id != pid:
+    for track, pid, birth in zip(tracks, particles, births, strict=True):
+        if track.particle_id != pid:
             raise ValueError("采样轨迹 ID 与出生母群行序不符")
         if track.time_s[0] < birth:
             raise ValueError("轨迹样本早于粒子出生")

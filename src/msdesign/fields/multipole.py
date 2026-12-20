@@ -46,7 +46,7 @@ class MultipoleField:
 
     @cached_property
     def regions(self):
-        return (Region(self.faces, self._analytic),)
+        return (Region(self.faces, self._analytic, open_faces=self.faces[2:]),)
 
     def potential_v(self, position_m, time_s):
         x, y, _ = self.placement.local_position(position_m)

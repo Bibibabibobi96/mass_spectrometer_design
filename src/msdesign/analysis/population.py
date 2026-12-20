@@ -161,7 +161,7 @@ def occupancy(snapshots, *, mask):
     # Keep ties invariant under a permutation of the columns.
     weights = (counts*w[0] if len(w) and np.all(w == w[0])
                else np.array([fsum(w[row]) for row in inside]))
-    missing = np.any(snapshots.status == SampleStatus.MISSING, axis=1)
+    missing = np.any(snapshots.unresolved, axis=1)
     if missing.any():
         counts = np.where(missing, np.nan, counts)
         weights[missing] = np.nan

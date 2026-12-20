@@ -9,6 +9,7 @@ from uuid import uuid4
 from ...geometry.shapes import ObservationPlane
 from ...particles.release import ParticleRelease
 from ...physics.species import Species
+from ...tracing.motion import MotionOrigin
 from ...tracing.observations import Observation
 from ...tracing.terminal import BoundaryEvent, State, TrackEnd
 from .births import birth_columns, units
@@ -64,6 +65,10 @@ def write_observations(path, source, obs, *, attempt=None):
     import pyarrow.parquet as pq
 
     obs.source.require_same_births(source)
+    if obs.origin is not None and obs.origin.trial is not None:
+        if attempt is not None and obs.origin.trial != attempt:
+            raise ValueError("观测与原始试次不符")
+        attempt = obs.origin.trial
     metadata = {
         "result_id": uuid4().hex,
         "attempt": attempt,
@@ -156,7 +161,9 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
         stored.require_same_births(source)
     spec = particle_meta["observation"]
     spec["planes"] = [ObservationPlane(**plane) for plane in spec["planes"]]
-    obs = Observation(**spec, **events, ends=ends, source=source)
+    trial = particle_meta["attempt"]
+    obs = Observation(**spec, **events, ends=ends, source=source,
+                      origin=MotionOrigin(source, trial) if trial is not None else None)
     if method is not None and method != obs.method:
         raise ValueError("事件提取方法不符")
     if planes is not None and not obs.covers(planes):

@@ -37,8 +37,17 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     assert launch.entrance.velocity_m_s[0] == pytest.approx([vx, vz, -vy])
     assert launch.entrance.particle_id.tolist() == [17]
     assert launch.entrance.weight.tolist() == [2.5]
-    mr_obs = replace(oa_obs, source=launch.entrance, time_s=oa_obs.time_s + 4e-6,
-                     ends=(TrackEnd(17, StopReason.PLANE, complete=True),))
+    with pytest.raises(ValueError, match="母群"):
+        replace(oa_obs, source=launch.entrance)
+    from msdesign.fields.electric import UniformField
+    from msdesign.fields.query import FieldSample, FieldStatus
+
+    drift = UniformField(FieldSample(FieldStatus.VALID, (0., 0., 0.)))
+    probe = ObservationPlane("probe", launch.entrance.position_m[0]+4e-6*launch.entrance.velocity_m_s[0],
+                             "mr", normal=(0., 1., 0.))
+    mr_obs = tracing.trace_field(launch.entrance, drift, planes=(probe,), duration_s=5e-6,
+                                 max_step_s=5e-6).observation
+    assert mr_obs.particle_id.tolist() == [17]
     with pytest.raises(ValueError, match="母群"):
         launch.tof_s(oa_obs)
     assert launch.tof_s(mr_obs) == pytest.approx(4e-6 + oa_obs.tof_s())
@@ -53,15 +62,16 @@ def test_seam_fields_use_only_shared_crossings_and_selected_pa_nodes(tmp_path, m
     from research.compact_mr import run
     from research.compact_mr.compare import seam_errors, seam_planes
     from msdesign.tracing.crossings import observe_tracks
-    from msdesign.tracing.motion import SampledTrack
+    from msdesign.tracing.motion import MotionOrigin, SampledTrack
 
     # One shared seam at z = 1 mm before scaling, different potentials on each side.
     region = ((0, 0, .5), (.5, 2, .5), (3, 3, 3))
     monkeypatch.setattr(run, "GRID", [None, (*region, (1, 0, 4, 1, 2)), (*region, (1, 0, 4, 0, 1))])
     source = particles.ParticleRelease(physics.ion(524, 1), [83, 17, 91], [1]*3, [0]*3,
                                         [[0,.000375,0]]*3, [[0,0,1000]]*3)
+    origin = MotionOrigin(source)
     tracks = [SampledTrack([0., 1e-6], [[0,.000375,0], [0,.000375,.001]], [[0,0,1000]]*2,
-                           TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=1e-6))
+                           TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=1e-6), origin=origin)
               for pid in source.particle_id]
     obs = observe_tracks(source, tracks, seam_planes(.5), method="linear")
     with pytest.raises(ValueError, match="缩尺"):

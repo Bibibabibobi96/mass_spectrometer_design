@@ -14,7 +14,7 @@ from ...geometry.electrodes import definition_signature, members, require_axial_
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, immutable, integer, real64
 from ...physics.species import AVOGADRO_MOL_INV, ELEMENTARY_CHARGE_C
-from ...tracing.motion import SampledTrack
+from ...tracing.motion import MotionOrigin, SampledTrack
 from ...tracing.snapshots import Snapshots
 from ...tracing.terminal import TrackEnd
 from ..gas import ElasticBath
@@ -51,6 +51,15 @@ class ElectrodeResult:
     tracks: tuple[SampledTrack, ...] | None
     collisions: tuple[CollisionSamples, ...] | None = None
     mesh_edges_m: tuple[tuple[int, float], ...] = ()
+    origin: MotionOrigin | None = None
+
+    def snapshots_at(self, time_s, *, velocity_side=None, max_gap_s=None):
+        if self.tracks is not None and velocity_side != "recorded":
+            return Snapshots.from_tracks(self.source, self.tracks, time_s,
+                                         velocity_side=velocity_side, max_gap_s=max_gap_s)
+        if max_gap_s is not None or velocity_side not in (None, "recorded"):
+            raise ValueError("原生帧不能跨帧插值或推定隐藏碰撞两侧速度")
+        return self.recorded_snapshots(time_s, velocity=velocity_side == "recorded")
 
     def recorded_snapshots(self, time_s, *, velocity=False):
         """Use only saved frames. Neither cross a hidden collision nor extend a frozen tail."""
@@ -67,7 +76,7 @@ class ElectrodeResult:
             if speed is not None:
                 speed[exact, column] = sample.velocity_m_s[rows[exact]]
         return Snapshots(self.source, times, self.source.particle_id, position, tuple(s.end for s in samples),
-                         velocity_m_s=speed, velocity_side="recorded" if velocity else None)
+                         origin=self.origin, velocity_m_s=speed, velocity_side="recorded" if velocity else None)
 
 
 def _time_grid(times, events, epoch, step):
@@ -279,7 +288,7 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
                      bounds_m, mesh_level=None, accuracy=None, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None,
                      collision_argument: int | None = None, record_collision_times=False,
-                     max_particle_step_s=None, axial_half_turn=False, magnetic_field=None):
+                     max_particle_step_s=None, axial_half_turn=False, magnetic_field=None, trial=None):
     """Use one verified geometry, one single-species release and one experiment-clock DriveTable."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
@@ -287,15 +296,15 @@ def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, s
                   record_collision_times=record_collision_times,
                   max_particle_step_s=max_particle_step_s, axial_half_turn=axial_half_turn, magnetic_field=magnetic_field)
     return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "electrode-solve",
-                      lambda w: _result(w, cfg, source))
+                      lambda w: _result(w, cfg, source, trial=trial))
 
 
-def read_electrodes(scope, bin_dir, version, work, source):
+def read_electrodes(scope, bin_dir, version, work, source, *, trial=None):
     """Open a copy of the saved native solution. Never solve or mutate the original."""
     work = Path(work)
     cfg = _bound(work, source)
     return _run_drive(scope, bin_dir, version, cfg, work/"drive.mph", "electrode-read",
-                      lambda w: _result(w, cfg, source))
+                      lambda w: _result(w, cfg, source, trial=trial))
 
 
 def _bound(work, source, *alternatives):
@@ -305,13 +314,13 @@ def _bound(work, source, *alternatives):
     return cfg
 
 
-def electrode_result(work, source):
+def electrode_result(work, source, *, trial=None):
     """Read the recorded arrays from a solve or a re-opened solution, without COMSOL."""
     work = Path(work)
-    return _result(work, _bound(work, source, "electrode-read"), source)
+    return _result(work, _bound(work, source, "electrode-read"), source, trial=trial)
 
 
-def _result(work, cfg, source):
+def _result(work, cfg, source, *, trial=None):
     data = json.loads((work/"drive.json").read_text(encoding="ascii"))
     probes = np.array([s.split(",") for s in cfg["probes"].split(";")], dtype=float)
     t, field, rows = _read_arrays(data, cfg, len(probes))
@@ -335,6 +344,7 @@ def _result(work, cfg, source):
     born = rows[:, slots, first].T
     _check_birth(born[np.argsort(order)], source)
     tracks = [None]*len(order)
+    origin = MotionOrigin(source, trial)
     for slot, i in enumerate(order):
         pid = source.particle_id[i]
         start = first[slot]
@@ -378,7 +388,7 @@ def _result(work, cfg, source):
             tracks[i] = CollisionSamples(immutable(stamps), immutable(states[:, :3]), immutable(states[:, 3:]),
                                          immutable(np.r_[counts[keep], counts[-1]].astype(np.int64)), end, last)
         else:
-            tracks[i] = SampledTrack(stamps, states[:, :3], states[:, 3:], end)
+            tracks[i] = SampledTrack(stamps, states[:, :3], states[:, 3:], end, origin=origin)
     field = immutable(field)
     raw = np.moveaxis(field[1:4], 0, -1)
     force = np.moveaxis(field[4:], 0, -1) if "half_turn" in cfg else raw
@@ -387,4 +397,4 @@ def _result(work, cfg, source):
                                or any(n <= 0 or h <= 0 for n, h in mesh)):
         raise ValueError("实际网格缺少整体或局部单元证据")
     return ElectrodeResult(source, immutable(t+epoch), immutable(probes), field[0], raw, force, walls,
-                           None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh)
+                           None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh, origin)

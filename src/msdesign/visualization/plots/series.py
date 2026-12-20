@@ -4,19 +4,26 @@ import numpy as np
 
 from ...physics.quantities import array64, real64, vector
 from .. import style as s
-from ..selection import breaks
+from ...tracing.motion import SampledTrack, breaks
 
 
 def history(ax, time_s, values, *, label, max_gap_s, unit="µs", origin_s=0.,
             role="recorded", hold=False, **style):
-    """Absolute clock unless explicitly offset. Hold only for known piecewise-constant inputs."""
-    t, y = array64(time_s), s.values(values)
+    """Pass the track for motion or timestamps for signals. Hold only piecewise-constant inputs."""
+    track = time_s if isinstance(time_s, SampledTrack) else None
+    t, y = (track.time_s if track is not None else array64(time_s)), s.values(values)
     if t.ndim != 1 or t.shape != y.shape:
         raise ValueError("Expected one value per experiment time")
-    cuts = breaks(t, max_gap_s)
+    cuts = breaks(t, max_gap_s) if track is None else track.breaks(max_gap_s)
     x = (t-real64(origin_s))*s.TIME[unit]
     options = dict(color=s.TRACK, linewidth=1.4, linestyle=s.LINE[role],
                    drawstyle="steps-post" if hold else "default")
+    if cuts is None:
+        return ax.plot(x, y, label=label, **(options | style | dict(marker=".", linestyle="none")))[0]
+    endpoints = np.r_[0, cuts, len(t)]
+    singles = np.flatnonzero(np.diff(endpoints) == 1)
+    if singles.size:
+        options.update(marker=".", markevery=(endpoints[singles]+singles).tolist())
     return ax.plot(np.insert(x, cuts, np.nan), np.insert(y, cuts, np.nan),
                    label=label, **(options | style))[0]
 

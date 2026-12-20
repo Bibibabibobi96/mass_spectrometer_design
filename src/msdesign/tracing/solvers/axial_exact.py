@@ -50,7 +50,7 @@ def _advance(start, acceleration, edge, deadline, planes):
     return dt, point, velocity, crossings
 
 
-def trace_axial(source, field, *, planes=(), stop_s=None, duration_s=None, end_electrodes=(), stop_on=None):
+def trace_axial(source, field, *, planes=(), stop_s=None, duration_s=None, end_electrodes=(), stop_on=None, trial=None):
     """Propagate exact constant-acceleration segments, including waits and reversals."""
     return propagate(source, field, planes, stop_s, duration_s, end_electrodes, stop_on,
-                     advance=_advance, method="exact_piecewise_axial")
+                     advance=_advance, method="exact_piecewise_axial_v2", trial=trial)
