@@ -1,6 +1,6 @@
 """Hierarchical installation of independent designs, without a prescribed flight route."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from types import MappingProxyType
 
@@ -58,6 +58,14 @@ class Assembly:
     def frame(self, instance, name):
         part, pose = self.instances[instance]
         return pose.compose(part.frames[name])
+
+    def births(self, instance, local):
+        """Install original birth states once, preserving IDs, times, weights and cohort."""
+        if local.state_kind not in {"birth", "cloud", "flux"}:
+            raise ValueError("Install only original sources, never restart an intermediate crossing")
+        _, pose = self.instances[instance]
+        return replace(local, position_m=pose.position(local.position_m),
+                       velocity_m_s=pose.vector(local.velocity_m_s))
 
     def refinements(self, instance, **settings):
         part, pose = self.instances[instance]

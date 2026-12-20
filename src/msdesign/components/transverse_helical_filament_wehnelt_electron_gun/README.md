@@ -2,11 +2,11 @@
 
 [GunGeometry](geometry.py) 用螺旋圆截面扫掠定义灯丝，用截面旋转定义杯极和阳极。发射位置、法向和切向使用同一螺旋的 `tube_surface` 及灯丝位姿。面积因子正比于 1 加上线半径、中心线曲率、截面方位角余弦三者的乘积。钨材料只绑定灯丝，发射只取其侧面。用 `ElectrodeSet.local("gun", gun.electrodes)` 取得三件实体。
 
-[ElectronGun](emission.py) 分离几何、静电设置与发射快照。`snapshot(stage)` 给出对应阶段的条件，`ElectronGun.from_snapshot(values)` 核对后返回阶段与设计。[跨进程读写](../../store/README.md#仓外目录和文件选择)由存储层负责。检查轴线、匝数、手性、线径、绕线半径、端点和电极间隙。静电设置快照本身没有求出场。
+[GunSetup](emission.py) 将设计、给定的计算范围 `GunDomain`、可选的三极电势 `GunBias` 和温度配成阶段快照。`example_gun()` 提供独立示例。`snapshot(stage)` 给出对应阶段的条件，`GunSetup.from_snapshot(values)` 核对后返回阶段与设计。[跨进程读写](../../store/README.md#仓外目录和文件选择)由存储层负责。检查轴线、匝数、手性、线径、绕线半径、端点和电极间隙。静电设置快照本身没有求出场。
 
 **重开时按返回的阶段使用。** `geometry` 只恢复几何，`electrostatics` 另有三组电势，`emission` 还保存发射温度。未保存的量为 `None`。缺少温度时不能发射，缺少电势时不能生成静电或发射快照。可从原始证据恢复缺项，或用 `dataclasses.replace` 明确给出新条件。电势须三组一起给出，单独抽样热发射只需几何与温度。
 
-`release` 以 `filament_emission` 为过程名在灯丝表面按面积抽样。每个 ID 单独抽样，拒绝一次候选不会改变其他电子的样本。热发射流的外法向速度为正，密度正比于 $v_n\exp[-mv_n^2/(2k_BT)]$；切向两分量按方差 $k_BT/m$ 的高斯分布抽样。体积热平衡分布直接截半会改变发射流。
+`thermal_emission(geometry, ids, temperature_k=..., seed=..., sample_group=...)` 以 `filament_emission` 为过程名在灯丝表面按面积抽样。每个 ID 单独抽样，拒绝一次候选不会改变其他电子的样本。热发射流的外法向速度为正，密度正比于 $v_n\exp[-mv_n^2/(2k_BT)]$；切向两分量按方差 $k_BT/m$ 的高斯分布抽样。体积热平衡分布直接截半会改变发射流。
 
 默认 `offset_m=0`，真实表面出生未放行时按失败处理。另作近表面对照时由研究者明确给出偏移，与抽样条件一起保留。先在原表面取样，再沿外法向移动出生点，速度、权重和电极不变。偏移须非负并小于 `launch_clearance_m`，按半螺距、杯顶和侧壁限幅。该上限只筛除明显干涉，仍须逐粒子核对真实出生并检查偏移敏感性。
 

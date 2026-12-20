@@ -3,6 +3,7 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
+from ...fields.wiring import Wiring
 from ...geometry.curves import Helix, Path
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.placement import Placement
@@ -28,9 +29,6 @@ class GunGeometry:
     anode_radius_m: float = 0.008
     anode_aperture_m: float = 0.0015
     anode_thickness_m: float = 0.001
-    post_anode_drift_m: float = 0.003
-    vacuum_radius_m: float = 0.010
-    bottom_margin_m: float = 0.001
     chamfer_m: float = 0.0001
 
     def __post_init__(self):
@@ -43,9 +41,8 @@ class GunGeometry:
         if self.launch_clearance_m <= 0:
             raise ValueError("The filament must clear adjacent turns and the Wehnelt cavity.")
         if not (self.wehnelt_aperture_m < self.cavity_radius_m < self.wehnelt_radius_m
-                < self.vacuum_radius_m and self.anode_aperture_m < self.anode_radius_m
-                < self.vacuum_radius_m):
-            raise ValueError("Electrode and vacuum radii are inconsistent.")
+                and self.anode_aperture_m < self.anode_radius_m):
+            raise ValueError("Electrode radii are inconsistent.")
 
     @property
     def launch_clearance_m(self):
@@ -72,6 +69,14 @@ class GunGeometry:
 
     def filament_center_m(self, turns_from_start, *, handedness=1):
         return self.filament_placement.position(self.filament_path(handedness).position_m(turns_from_start))
+
+    @property
+    def frames(self):
+        return {"anode_exit": Placement(translation_m=(0., 0., self.axial_faces_m[-1])),
+                "filament": self.filament_placement}
+
+    def wiring(self, instance):
+        return Wiring.direct(instance, ("filament", "wehnelt", "anode"))
 
     @property
     def electrodes(self):

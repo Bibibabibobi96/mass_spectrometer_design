@@ -5,20 +5,19 @@ from dataclasses import asdict, dataclass, fields
 import numpy as np
 
 from ...analysis.population import event_totals
-from ...fields.gas import GasField
-from ...geometry.shapes import ObservationPlane, cylinder_faces
-from ...geometry.electrodes import Body, Electrode
+from ...fields.drive import StaticDrive
 from ...geometry.placement import Placement
-from ...geometry.solids import Cylinder, bored
+from ...geometry.shapes import ObservationPlane
 from ...particles.release import ParticleRelease, id64, ids, named_groups
 from ...particles.distributions import cylinder
 from ...particles.provenance import Production
 from ...particles.sampling import uniforms
 from ...physics.collisions.scattering import ion_pair
-from ...physics.gas import Gas, first_event_probability
+from ...physics.gas import first_event_probability
 from ...physics.kinematics import velocity_m_s
 from ...physics.quantities import boolean, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
+from .geometry import AperturedTube
 
 
 @dataclass(frozen=True)
@@ -42,55 +41,22 @@ class IonizationEvent:
 
 
 @dataclass(frozen=True)
-class AperturedTube:
-    length_m: float = 0.1
-    bore_radius_m: float = 0.005
-    thickness_m: float = 0.001
-    aperture_radius_m: float = 0.002
-    release_radius_m: float = 0.001
-    release_length_m: float = 0.001
-    release_start_m: float = 0.0005
-    collector_backoff_m: float = 0.001
-    cathode_v: float = 0.0
-    anode_v: float = 70.0
-    neutral_density_m3: float = 1e19
-    cross_section_m2: float = 2e-20
-    primary_loss_j: float = 15 * ELEMENTARY_CHARGE_C
-    release_speed_m_s: float = 10000.0
+class VolumeSource:
+    release_radius_m: float
+    release_length_m: float
+    release_start_m: float
+    release_speed_m_s: float
 
     def __post_init__(self):
-        for parameter in fields(self):
-            object.__setattr__(self, parameter.name, real64(getattr(self, parameter.name)))
-        if not (0 < self.release_radius_m < self.aperture_radius_m < self.bore_radius_m
-                and 0 < self.thickness_m < self.length_m
-                and 0 < self.release_start_m < self.release_start_m + self.release_length_m
-                < self.length_m - self.collector_backoff_m):
-            raise ValueError("Aperture, release volume or tube dimensions are inconsistent.")
-        if (min(self.collector_backoff_m, self.primary_loss_j, self.release_speed_m_s) <= 0
-                or min(self.neutral_density_m3, self.cross_section_m2) < 0):
-            raise ValueError("Invalid hole, collector, energy, source or gas parameter.")
+        for f in fields(self):
+            value = real64(getattr(self, f.name))
+            if value <= 0:
+                raise ValueError("Test source requires positive dimensions, offset and speed")
+            object.__setattr__(self, f.name, value)
 
     @property
     def initial_energy_j(self):
         return 0.5 * electron().mass_kg * self.release_speed_m_s**2
-
-    @property
-    def electrodes(self):
-        plate = bored(Cylinder(self.bore_radius_m, self.thickness_m),
-                      Cylinder(self.aperture_radius_m, self.thickness_m))
-        return tuple(Electrode(Body(name, plate, Placement(translation_m=(0., 0., z))), name)
-                     for name, z in (("cathode", -self.thickness_m), ("anode", self.length_m)))
-
-    def first_event_probability(self, length_m=None):
-        """Ideal straight path with constant gas and continually eligible energy."""
-        length = self.length_m if length_m is None else real64(length_m)
-        return first_event_probability(self.neutral_density_m3, self.cross_section_m2, length)
-
-    def gas_field(self, target, *, temperature_k, placement=Placement(), instance="tube"):
-        """Only the prescribed bore. Exterior conditions belong to the caller."""
-        base = ObservationPlane.axial("bore", 0., radius_m=self.bore_radius_m).placed(placement, instance=instance)
-        gas = Gas(target, self.neutral_density_m3, temperature_k)
-        return GasField.uniform((gas,), faces=cylinder_faces(base, self.length_m), zone=instance)
 
     def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None):
         particle_ids, time_s = ids(particle_ids), real64(time_s)
@@ -103,13 +69,62 @@ class AperturedTube:
         return ParticleRelease(electron(), particle_ids, np.ones(count),
                                np.full(count, time_s), position, velocity, cohort=cohort)
 
+
+@dataclass(frozen=True)
+class ConstantLoss:
+    cross_section_m2: float
+    primary_loss_j: float
+
+    def __post_init__(self):
+        object.__setattr__(self, "cross_section_m2", real64(self.cross_section_m2))
+        object.__setattr__(self, "primary_loss_j", real64(self.primary_loss_j))
+        if self.cross_section_m2 < 0 or self.primary_loss_j <= 0:
+            raise ValueError("Invalid cross section or primary loss")
+
+
+@dataclass(frozen=True)
+class PrimaryStudy:
+    """Prescribed primary-loss experiment. No local source is required for supplied electrons."""
+    geometry: AperturedTube
+    model: ConstantLoss
+    neutral_density_m3: float
+    cathode_v: float
+    anode_v: float
+    collector_backoff_m: float
+    source: VolumeSource | None = None
+
+    def __post_init__(self):
+        for key in ("neutral_density_m3", "cathode_v", "anode_v", "collector_backoff_m"):
+            object.__setattr__(self, key, real64(getattr(self, key)))
+        if self.neutral_density_m3 < 0 or not 0 < self.collector_backoff_m < self.geometry.length_m:
+            raise ValueError("Invalid gas density or collector position")
+        src = self.source
+        if src is not None and (src.release_radius_m >= self.geometry.aperture_radius_m
+                                or src.release_start_m + src.release_length_m >= self.collector.z_m):
+            raise ValueError("Test source must lie inside the bore before the collector")
+
+    @property
+    def collector(self):
+        return ObservationPlane.axial("collector", self.geometry.length_m - self.collector_backoff_m,
+                                      radius_m=self.geometry.bore_radius_m)
+
+    def channels(self, instance):
+        return {(instance, "cathode"): StaticDrive(self.cathode_v), (instance, "anode"): StaticDrive(self.anode_v)}
+
+    def first_event_probability(self, length_m=None):
+        """Straight path with constant gas and continually eligible energy."""
+        length = self.geometry.length_m if length_m is None else real64(length_m)
+        return first_event_probability(self.neutral_density_m3, self.model.cross_section_m2, length)
+
     def snapshot(self):
+        if self.source is None:
+            raise ValueError("Standalone snapshot requires an explicit test source")
         return {
             "parameters": asdict(self),
             "species": asdict(electron()),
-            "release_velocity_m_s": [0.0, 0.0, self.release_speed_m_s],
-            "initial_energy_j": self.initial_energy_j,
-            "selections": {"electrodes": [e.body.name for e in self.electrodes], "release": "axial_cylinder",
+            "release_velocity_m_s": [0.0, 0.0, self.source.release_speed_m_s],
+            "initial_energy_j": self.source.initial_energy_j,
+            "selections": {"electrodes": [e.body.name for e in self.geometry.electrodes], "release": "axial_cylinder",
                            "collision_region": "bore", "collector": "axial_capture_plane"},
             "process": {"primary": True, "secondary_electron": False, "ionized_particle": False,
                         "count_collisions": True, "count_ionizations": True},
@@ -117,12 +132,14 @@ class AperturedTube:
 
     @classmethod
     def from_snapshot(cls, data):
-        model = cls(**data["parameters"])
-        if data != model.snapshot():
-            raise ValueError("Stored tube settings contradict the primary-electron design.")
-        return model
+        params = dict(data["parameters"])
+        study = cls(geometry=AperturedTube(**params.pop("geometry")), model=ConstantLoss(**params.pop("model")),
+                    source=VolumeSource(**params.pop("source")), **params)
+        if data != study.snapshot():
+            raise ValueError("Stored tube settings contradict the primary-electron experiment")
+        return study
 
-    def _checked_events(self, release, events):
+    def _checked_events(self, release, events, placement):
         release.require_population()
         if release.species != electron():
             raise ValueError("The admission population must contain electrons.")
@@ -138,12 +155,13 @@ class AperturedTube:
                     or min(before, after) < 0):
                 raise ValueError("Invalid collision state, parent or time.")
             last_time[row] = event.time_s
-            x, y, z = event.position_m
-            if (not 0 < z < self.length_m or np.hypot(x, y) >= self.bore_radius_m
-                    or not self.neutral_density_m3 or not self.cross_section_m2):
+            x, y, z = placement.local_position(event.position_m)
+            if (not 0 < z < self.geometry.length_m or np.hypot(x, y) >= self.geometry.bore_radius_m
+                    or not self.neutral_density_m3 or not self.model.cross_section_m2):
                 raise ValueError("Collision requires nonzero gas and cross section inside the tube bore.")
             if event.ionized:
-                if before < self.primary_loss_j or abs(before - after - self.primary_loss_j) > self.primary_loss_j * 1e-10:
+                loss = self.model.primary_loss_j
+                if before < loss or abs(before - after - loss) > loss * 1e-10:
                     raise ValueError("Ionization violates the threshold or primary energy loss.")
                 ionizing_rows.append(row)
             elif after > before:
@@ -151,11 +169,11 @@ class AperturedTube:
         return all_events, ionizing_rows
 
     def cold_products(self, release, events, *, scope, ion_species, threshold_j,
-                      incoming_direction, outgoing_direction, electron_cm_direction):
+                      incoming_direction, outgoing_direction, electron_cm_direction, placement=Placement()):
         """One ion and electron per specified ionization, stationary target, no excitation.
         The model takes measured or prescribed directions, never infers them from a count.
         """
-        events, parent_rows = self._checked_events(release, events)
+        events, parent_rows = self._checked_events(release, events, placement)
         threshold = real64(threshold_j)
         if not release.cohort or not isinstance(scope, str) or not scope.strip():
             raise ValueError("Secondary births require population and event scope")
@@ -181,9 +199,9 @@ class AperturedTube:
         named_groups((release, ions, electrons))
         return ions, electrons, links
 
-    def summarize(self, release, events, terminal):
+    def summarize(self, release, events, terminal, *, placement=Placement()):
         """Count primary energy losses. Ion transport still requires actual products and a trace."""
-        all_events, ionizing_rows = self._checked_events(release, events)
+        all_events, ionizing_rows = self._checked_events(release, events, placement)
         release.rows_for(terminal, coverage="complete")
         if any(outcome not in {"collected", "wall", "backscatter", "timeout", "unknown"}
                for outcome in terminal.values()):
@@ -200,3 +218,9 @@ class AperturedTube:
             "events": all_events,
             "terminal": dict(terminal),
         }
+
+
+def example_tube():
+    return PrimaryStudy(AperturedTube(), ConstantLoss(2e-20, 15*ELEMENTARY_CHARGE_C),
+                        neutral_density_m3=1e19, cathode_v=0., anode_v=70., collector_backoff_m=.001,
+                        source=VolumeSource(.001, .001, .0005, 10000.))

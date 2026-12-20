@@ -7,7 +7,7 @@ import numpy as np
 
 from ...analysis.population import moments
 from ...fields.timing import Trigger
-from ...fields.wiring import Connection, Wiring
+from ...fields.wiring import Wiring
 from ...fields.accuracy import Refinement, Resolution
 from ...geometry.extent import transition
 from ...geometry.placement import Placement
@@ -102,7 +102,7 @@ class Accelerator:
         return dict.fromkeys([*(p.name for p in self.planes), *(e.group for e in self.electrodes)]).keys()
 
     def wiring(self, instance):
-        return Wiring({(instance, g): Connection(0., {(instance, g): 1.}) for g in self.groups})
+        return Wiring.direct(instance, self.groups)
 
     def pulse(self, on_v, off_v, *, start_s, stop_s, period_s=None, count=1):
         """One shared time window. Groups absent from off_v stay at the specified on voltage."""

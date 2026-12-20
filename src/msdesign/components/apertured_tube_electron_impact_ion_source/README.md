@@ -1,12 +1,12 @@
 # 开孔长管电子轰击离子源（EI）
 
-[AperturedTube](ionization.py) 给出两片开孔电极、管内计算范围和入射电子。`release` 按 ID 从 `tube_release` 过程抽取出生位置。先核对孔轴、电子出生范围、入射能量与方向。`first_event_probability` 用直线路径和恒截面，不能描述偏转后实际路程或能量依赖截面。
+[AperturedTube](geometry.py) 只给出两片开孔电极和孔道。`example_tube()` 给出独立原电子算例。[VolumeSource.release](ionization.py) 按 ID 从 `tube_release` 过程抽取出生位置。先核对孔轴、电子出生范围、入射能量与方向。`first_event_probability` 用直线路径和恒截面，不能描述偏转后实际路程或能量依赖截面。
 
-`electrodes` 只有阴极和阳极。管内气体给出粒子碰撞的介质条件。释放体积限定初始电子的抽样位置，默认在阴极下游 0.5 至 1.5 mm、半径 1 mm 的圆柱内。该范围仍可有气体，抽样无需把空间从气体里切走。改变气体密度或出生范围不改变两极几何。
+`electrodes` 只有阴极和阳极。管内气体给出粒子碰撞的介质条件。释放体积限定初始电子的抽样位置，示例在阴极下游 0.5 至 1.5 mm、半径 1 mm 的圆柱内。该范围仍可有气体，抽样无需把空间从气体里切走。改变气体密度或出生范围不改变两极几何。
 
-`tube.gas_field(target, temperature_k=…)` 按本设计的数密度给出孔内气体，管外另行指定。动态电离须另给分项截面、阈值及能量分配，不从固定原电子能损猜测。
+`geometry.gas_field(gas, placement=..., instance=...)` 用指定气体和实际安装位姿给出孔内介质，管外另行指定。动态电离须另给分项截面、阈值及能量分配，不从固定原电子能损猜测。
 
-`tube.snapshot()` 给出本次原电子模型的条件。`AperturedTube.from_snapshot(values)` 按独立参数重建并核对派生量与过程设置。[参数文件读写](../../store/README.md#仓外目录和文件选择)由存储层负责。
+`PrimaryStudy` 显式组合结构、`ConstantLoss`、密度、两极电压、观测位置和可选独立源。上游供电子时留空 `source`，沿用原母群及全程轨迹。事件与产物用实验坐标，`summarize` 和 `cold_products` 传实际安装位姿核对孔内位置。独立源算例可用 `snapshot()` 给出原电子条件，`PrimaryStudy.from_snapshot(values)` 按独立参数重建并核对派生量与过程设置。[参数文件读写](../../store/README.md#仓外目录和文件选择)由存储层负责。
 
 `summarize` 对每个母电子按时序核对管内位置、事件能量损失与末态。逐次累加电离事件权重得到 `weighted_yield` 的分子；每位发生过电离的母电子只计一次得到 `weighted_ionizing_parent_fraction` 的分子。均除以全部入射电子权重。举例说，两个等权电子中只有一个沿途发生两次电离，产额为 1，发生电离的母电子比例为 1/2。
 

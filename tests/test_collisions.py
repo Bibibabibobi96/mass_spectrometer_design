@@ -6,7 +6,7 @@ from math import pi, sqrt
 import numpy as np
 import pytest
 
-from msdesign.components.apertured_tube_electron_impact_ion_source.ionization import AperturedTube
+from msdesign.components.apertured_tube_electron_impact_ion_source import AperturedTube, VolumeSource
 from msdesign.components.ion_processor import dual_pressure
 from msdesign.components.multipole import IdealQuadrupole
 from msdesign.fields.drive import RFDrive
@@ -266,12 +266,13 @@ def test_exchange_retires_parent_and_ei_cascade_keeps_direct_links():
     assert first.observation.ends[0].reason == "reaction"
     assert second.observation.ends[0].last.velocity_m_s == ZERO
     assert second.observation.source.cohort != source.cohort
-    tube = AperturedTube(neutral_density_m3=1e25, release_speed_m_s=sqrt(2*38*e/electron().mass_kg))
-    src = tube.release([2**53+1, 3], seed=2, sample_group="EI", cohort="primary")
+    tube = AperturedTube()
+    beam = VolumeSource(.001, .001, .0005, sqrt(2*38*e/electron().mass_kg))
+    src = beam.release([2**53+1, 3], seed=2, sample_group="EI", cohort="primary")
     positive = Species("N2+", N2.mass_kg-electron().mass_kg, e)
     channels = (Channel("ionize", electron(), N2, "ionization", 2e-20, 10*e, primary_fraction=.5),
                 Channel("prescribed-free-ion", positive, N2, "elastic", 0.))
-    env = GasField.priority(tube.gas_field(N2, temperature_k=0), GasField.uniform(()))
+    env = GasField.priority(tube.gas_field(Gas(N2, 1e25, 0)), GasField.uniform(()))
     options = dict(collisions=replace(BATH, gas=env, channels=channels, record=False),
                    max_step_s=1e-10, stop_s=2e-10)
     with pytest.raises(OverflowError):

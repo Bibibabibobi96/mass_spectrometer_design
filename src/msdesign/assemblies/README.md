@@ -26,7 +26,7 @@ table = pair.wiring().bind({("first", "rf"): RFDrive(100., 1e6),
                             ("second", "dc"): StaticDrive(-3.)})
 ```
 
-[Mount 和 Assembly](assembly.py) 中省略位姿表示局部系和父系重合。局部名字不得含斜线。父级再次安装时按 `left/first` 等完整实例名使用 `instances`、`frame(instance, name)`、`refinements(instance, ...)`。对齐以目标参考系的横向偏移、轴向间隔和绕前向轴的转角确定。`layout(name, electrodes=False, planes=True)` 只取观测。向整个装配取某项能力时每件都要有明确结果，已知没有相应实体可返回空元组。仅需个别实例时直接取其设计和位姿。固定连接用从输入、主输入的有序对，主输入在父级仍可见。独立相锁用 `locks`。重复使用时保留原约束，禁止父级穿过子装配改写内部连接。固定接线的作用范围与场解是否适用分别核对。
+[Mount 和 Assembly](assembly.py) 中省略位姿表示局部系和父系重合。局部名字不得含斜线。父级再次安装时按 `left/first` 等完整实例名使用 `instances`、`frame(instance, name)`、`refinements(instance, ...)`。对齐以目标参考系的横向偏移、轴向间隔和绕前向轴的转角确定。`layout(name, electrodes=False, planes=True)` 只取观测。`births(instance, local)` 仅将原始局部源转到实验系，粒子 ID、母群和时钟由实际出生给定。向整个装配取某项能力时每件都要有明确结果，已知没有相应实体可返回空元组。仅需个别实例时直接取其设计和位姿。固定连接用从输入、主输入的有序对，主输入在父级仍可见。独立相锁用 `locks`。重复使用时保留原约束，禁止父级穿过子装配改写内部连接。固定接线的作用范围与场解是否适用分别核对。
 
 ## 何处维护
 

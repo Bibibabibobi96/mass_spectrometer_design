@@ -84,6 +84,13 @@ class Wiring:
     def bind(self, channels):
         return DriveTable(channels, self.rows, self.locks)
 
+    @classmethod
+    def direct(cls, instance, groups):
+        keys = tuple((instance, g) for g in groups)
+        if len(set(keys)) != len(keys):
+            raise ValueError("Duplicate direct group")
+        return cls({k: Connection(0., {k: 1.}) for k in keys})
+
     def referenced_to(self, platform):
         """Add one adjustable platform input to every local potential."""
         if channel_key(platform) in self.inputs or platform in self.rows:
