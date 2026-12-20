@@ -16,7 +16,7 @@ ALLOWED = {
     "fields": {"physics", "geometry"},
     "tracing": {"physics", "geometry", "particles", "fields"},
     "analysis": {"physics", "particles", "tracing"},
-    "visualization": {"physics", "geometry", "particles", "tracing", "analysis"},
+    "visualization": {"physics", "geometry", "particles", "tracing"},
     "components": SCIENCE,
     "assemblies": SCIENCE | {"components"},
     "invocations": set(),
@@ -61,7 +61,7 @@ def _check(source, target, families, where):
         assert owner == "store" and first == "codecs", where
     if target in ATTEMPT_WRITES:
         assert owner == "execution", where
-    if owner in SCIENCE | DESIGN:
+    if owner in SCIENCE | DESIGN | {"visualization"}:
         assert external != "pathlib", where
     if owner == "adapters":
         # Native processes and managed assets stay behind the request boundary.
@@ -78,11 +78,11 @@ def _check(source, target, families, where):
     if other == "particles" and group in {"sampling", "distributions"}:
         # Storage, backends, analysis and solvers receive realized births.
         assert owner in DESIGN | {"particles", "compute"}, where
-    if owner in {"analysis", "visualization"} and other == "tracing":
+    if owner == "analysis" and other == "tracing":
         # Consume motion records only. Event extraction and propagation stay in tracing.
         assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
-    if owner == "visualization" and other == "particles":
-        assert group == "release", where
+    if owner == "visualization" and other != owner:
+        assert name in {"physics.quantities", "geometry.placement", "particles.release", "tracing.snapshots"}, where
     if source in {"analysis.search", "analysis.selection", "analysis.sensitivity"}:
         # Numerical proposals and comparisons take numbers only, including after a future split.
         assert name == "physics.quantities", where

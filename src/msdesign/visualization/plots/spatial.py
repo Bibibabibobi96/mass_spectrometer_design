@@ -24,7 +24,7 @@ class Section:
         u, v = array64(u_m), array64(v_m)
         if any(a.ndim != 1 or len(a) < 2 or np.any(np.diff(a) <= 0) for a in (u, v)):
             raise ValueError("Provide two strictly increasing axes with at least two nodes")
-        a = array64(values, allow_missing=True)
+        a = s.values(values)
         if a.shape != (len(v), len(u)):
             raise ValueError("Expected section rows v, columns u")
         return u*self.factor, v*self.factor, np.ma.masked_invalid(a)
@@ -55,7 +55,7 @@ class Section:
     def vectors(self, u_m, v_m, world_vectors, *, reference, length_m, label, **style):
         """Reference magnitude maps to a fixed in-plane length, even after thinning."""
         ref, length = real64(reference), real64(length_m)
-        a = array64(world_vectors, allow_missing=True)
+        a = s.values(world_vectors)
         if min(ref, length) <= 0 or a.shape != (len(v_m), len(u_m), 3):
             raise ValueError("Specify a positive arrow scale and one vector per node")
         local = self.frame.local_vector(a, allow_absent=True)
@@ -88,7 +88,7 @@ class Section:
         elif scale is None or np.shape(values) != (len(xy),):
             raise ValueError("Point coloring requires one scalar per point and its scale")
         else:
-            options.update(c=array64(values, allow_missing=True), cmap=scale.cmap,
+            options.update(c=s.values(values), cmap=scale.cmap,
                            vmin=scale.limits[0], vmax=scale.limits[1])
         return self.ax.scatter(*xy.T, label=label, **(options | style))
 

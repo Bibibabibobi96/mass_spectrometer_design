@@ -134,6 +134,17 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     np.testing.assert_allclose(meshes[4][1].mean(axis=0)-meshes[0][1].mean(axis=0),
                                [.05, .02, 0.], atol=1e-12)
     assert all(f.min() >= 0 and f.max() < len(p) for _, p, f in meshes)
+    # A conical bore can exceed the requested face deflection even when meshing succeeds.
+    bore = Moved(Frustum(.00065, .00035, .00075), Placement(translation_m=(0., 0., -.000125)))
+    shell = Body("cone", Boolean("difference", Cylinder(.002, .0005), (bore,)))
+    section = Layout("inlet", (Instance("A", electrodes=(Electrode(shell, "V"),)),))
+    (key, vertices, cells), = surface_meshes(placed_solids(section.electrode_geometry),
+                                             deflection_m=1e-6, angle_rad=.35)
+    centers = vertices[cells].mean(axis=1)
+    radii = np.linalg.norm(centers[:,:2], axis=1)
+    inside = (radii < .001) & (centers[:,2] > 1e-10) & (centers[:,2] < .0005-1e-10)
+    assert key == ("A", "cone") and inside.any()
+    np.testing.assert_allclose(radii[inside], .0006-.4*centers[inside,2], atol=1e-6, rtol=0)
     path = export_step(layout, tmp_path/"delivery", mode="parts")
     assert len(cold_read(path, layout)) == 8
     meta = path/"geometry.json"

@@ -14,7 +14,7 @@
 
 ## 导出和重开
 
-只需在内存中取表面时，给 [surface_meshes](exchange.py) 一组 `placed_solids` 或其中若干具名实体，显式给线偏差 `deflection_m` 和角偏差 `angle_rad`。逐件返回安装身份、实验系 m 顶点和从 0 开始的三角形索引。以绝对线偏差在独立副本上离散，不复用原件缓存或写中间文件。三角形编号不代表 CAD 面，离散要求不等于已实测误差。
+只需在内存中取表面时，给 [surface_meshes](exchange.py) 一组 `placed_solids` 或其中若干具名实体，显式给线偏差 `deflection_m` 和角偏差 `angle_rad`。逐件返回安装身份、实验系 m 顶点和从 0 开始的三角形索引。以绝对线偏差在独立副本上离散，不复用原件缓存或写中间文件。内核完成后仍按原要求[核对每个面与边的离散](https://dev.opencascade.org/doc/refman/html/class_b_rep_tools.html)。例如锥孔的面偏差可能超过设定值。未通过时逐次减半生成参数，最多细化三次，仍不合格就指出实体并停止。三角形编号不代表 CAD 面，内核报告也不能替代独立的几何误差测量。
 
 安装可选依赖 `python -m pip install ".[cad]"`。公共输入用 m，导出坐标数值用 mm。只接收[独立电极集合](../../geometry/README.md#电极与投影)。选择已存在的仓外父目录和未占用的目标名。
 

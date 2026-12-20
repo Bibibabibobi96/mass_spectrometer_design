@@ -83,17 +83,23 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     idx = mesh.find_closest_point([2.,3.,4.])
     assert mesh["V"][idx] == values[1,1,2]
     assert scene.isosurface(mesh, quantity="V", levels=[10.]).n_cells > 0
-    missing = scene.grid(axes, np.full_like(values, np.nan), quantity="V", association="point")
+    missing = scene.grid(axes, np.ma.masked_array(values, mask=True), quantity="V", association="point")
     assert scene.isosurface(missing, quantity="V", levels=[10.]).n_cells == 0
+    face = scene.surface(("电极组", "rod"), np.eye(3), [[0,1,2]])
+    assert face.copy(deep=False).user_dict["instance"] == "电极组"
     with pytest.raises(ValueError):
         scene.grid(axes, values, quantity="V", association="cell")
     mesh.point_data["V"][0] = 7.
     assert values[0,0,0] == 0.
     source, track = rays
-    rows = trajectories("first", source, [track], max_gap_s=1.)
+    rows = trajectories("试次-α", source, [track], max_gap_s=1.)
     motion = scene.trajectory_mesh(rows)
+    np.testing.assert_array_equal(motion.verts, [1,4])
     np.testing.assert_array_equal(motion.lines, [2,0,1,2,2,3])
     assert scene.pick_sample(motion, 2, rows) == rows.pick(2)
+    stale = trajectories("other", source, [track], max_gap_s=1.)
+    with pytest.raises(ValueError, match="original sample"):
+        scene.pick_sample(motion, 2, stale)
     assert rows.pick(2).sample == 2 and rows.pick(2).particle_id == 107
     motion.points[2] += 1.
     with pytest.raises(ValueError, match="original sample"):
@@ -126,6 +132,8 @@ def test_linked_selection_is_by_trial_birth_and_id_even_when_a_frame_is_empty(ra
     assert crossings.pick(0) != crossings.pick(1) and crossings.pick(1).sample == 7
     assert crossings.points([1]).pick(0) == crossings.pick(1)
     assert not other.points([0,2,4]).paths
+    sparse = trajectories("replay", source, [track], max_gap_s=1., point_stride=100)
+    assert not sparse.paths and list(sparse.sample) == [0,1,2,3,4]
 
 
 def test_history_and_weighted_layers_keep_clock_integrals_and_sparse_membership(rays):

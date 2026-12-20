@@ -7,21 +7,26 @@ from ...physics.quantities import integer
 from .. import style as s
 
 
-def plotter(*, off_screen=False, **kwargs):
+def plotter(*, off_screen=False, axes=True, **kwargs):
     import pyvista as pv
 
     view = pv.Plotter(off_screen=off_screen, **kwargs)
     view.set_background(s.PAPER)
-    view.enable_parallel_projection()
+    view.theme.allow_empty_mesh = True  # A first frame may precede every birth.
+    for renderer in view.renderers:
+        renderer.enable_parallel_projection()
+        if axes:
+            renderer.add_axes()
     return view
 
 
 def add(view, mesh, *, label, scale=None, **style):
     """Return one independent actor. The caller manages bars, legend, camera and rendering."""
-    options = dict(color=s.METAL, lighting=True)
+    options = (dict(color=s.TRACK, lighting=False) if "particle_id" in mesh.point_data
+               else dict(color=s.METAL, lighting=True))
     if scale is not None:
-        if scale.label not in mesh.array_names:
-            raise ValueError("The color scale must identify the displayed quantity")
+        if (scale.label in mesh.point_data) == (scale.label in mesh.cell_data):
+            raise ValueError("The color scale must identify one point or cell quantity")
         options = dict(scalars=scale.label, cmap=scale.cmap, clim=scale.limits,
                        nan_color=s.GRID, lighting=False)
     return view.add_mesh(mesh.copy(deep=False), label=label, show_scalar_bar=False,
@@ -38,8 +43,7 @@ def surface(key, vertices_m, triangles):
         raise ValueError("Expected finite vertices and zero-based triangle indices")
     mesh = pv.PolyData.from_regular_faces(points.copy(), cells.astype(np.int64, copy=True))
     instance, body = key
-    mesh.field_data["instance"] = [instance]
-    mesh.field_data["body"] = [body]
+    mesh.user_dict.update(instance=instance, body=body)
     return mesh
 
 
@@ -47,7 +51,8 @@ def region(box):
     """Independent wireframe for one requested, computed, reliable or active SI box."""
     import pyvista as pv
 
-    mesh = pv.PolyData(box.corners_m)
+    mesh = pv.PolyData()
+    mesh.points = box.corners_m.copy()
     mesh.lines = np.asarray([(2, i, i+bit) for bit in (1, 2, 4)
                              for i in range(8) if not i & bit]).ravel()
     return mesh
@@ -57,13 +62,19 @@ def trajectory_mesh(rows):
     """One vertex per original sample and one polyline per uninterrupted path."""
     import pyvista as pv
 
-    mesh = pv.PolyData(rows.position_m, deep=True)
     if rows.paths:
+        mesh = pv.PolyData()
+        mesh.points = rows.position_m.copy()
         mesh.lines = np.concatenate([np.r_[b-a, a:b] for a, b in rows.paths])
-    mesh.field_data["trial"] = [rows.trial]
-    mesh.field_data["population"] = [rows.population]
-    if rows.event:
-        mesh.field_data["event"] = list(rows.event)
+        isolated = np.ones(mesh.n_points, dtype=bool)
+        for a, b in rows.paths:
+            isolated[a:b] = False
+        indices = np.flatnonzero(isolated)
+        if indices.size:
+            mesh.verts = np.column_stack((np.ones_like(indices), indices)).ravel()
+    else:
+        mesh = pv.PolyData(rows.position_m, deep=True)
+    mesh.user_dict.update(trial=rows.trial, population=rows.population, event=rows.event)
     mesh.point_data["time_s"] = rows.time_s.copy()
     mesh.point_data["particle_id"] = rows.particle_id.copy()
     mesh.point_data["row"] = np.arange(mesh.n_points)
@@ -80,8 +91,9 @@ def pick_sample(mesh, point_id, rows):
         raise IndexError(i)
     row = integer(mesh.point_data["row"][i])
     pick = rows.pick(row)
-    if (mesh.field_data["trial"][0] != pick.trial or mesh.field_data["population"][0] != pick.population
-            or tuple(mesh.field_data.get("event", ())) != (pick.event or ())
+    identity = mesh.user_dict
+    if (identity["trial"] != pick.trial or identity["population"] != pick.population
+            or tuple(identity["event"] or ()) != (pick.event or ())
             or mesh.point_data["particle_id"][i] != pick.particle_id or mesh.point_data["time_s"][i] != pick.time_s
             or ("sample" in mesh.point_data) != (pick.sample is not None)
             or (pick.sample is not None and mesh.point_data["sample"][i] != pick.sample)

@@ -4,6 +4,7 @@ import numpy as np
 
 from ...geometry.placement import xyz
 from ...physics.quantities import array64, real64
+from .. import style as s
 
 
 def grid(axes_m, values, *, quantity, association, placement=None):
@@ -16,7 +17,7 @@ def grid(axes_m, values, *, quantity, association, placement=None):
     if association not in ("point", "cell"):
         raise ValueError("Specify point or cell data")
     shape = tuple(len(a)-(association == "cell") for a in axes)
-    a = array64(values, allow_missing=True)
+    a = s.values(values)
     if a.shape != shape:
         raise ValueError("Grid data must match xyz coordinates and association")
     mesh = pv.RectilinearGrid(*[x.copy() for x in axes])
@@ -32,7 +33,7 @@ def plane(positions_m, values, *, quantity):
     """Use actual section positions including arbitrary orientation. C order runs along u."""
     import pyvista as pv
 
-    p, a = xyz(positions_m), array64(values, allow_missing=True)
+    p, a = xyz(positions_m), s.values(values)
     if p.ndim != 3 or a.shape != p.shape[:2] or min(a.shape) < 2:
         raise ValueError("Expected one scalar per (v, u) section point")
     mesh = pv.StructuredGrid()
@@ -46,7 +47,7 @@ def arrows(positions_m, vectors, *, reference, length_m):
     """The same physical reference vector has the same displayed length on every layer."""
     import pyvista as pv
 
-    p, a = xyz(positions_m), xyz(vectors, allow_absent=True)
+    p, a = xyz(positions_m), xyz(s.values(vectors), allow_absent=True)
     factor, ref = real64(length_m), real64(reference)
     if a.shape != p.shape or min(factor, ref) <= 0:
         raise ValueError("Require one vector per location and a positive reference scale")

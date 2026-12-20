@@ -2,7 +2,9 @@
 
 from dataclasses import dataclass
 
-from ..physics.quantities import real64, vector
+import numpy as np
+
+from ..physics.quantities import array64, real64, vector
 
 PAPER = "#FFFFFF"
 INK, TEXT, GRID = "#172B3A", "#536577", "#DFE5EB"
@@ -43,6 +45,13 @@ class Scale:
     @property
     def cmap(self):
         return MAP[self.kind]
+
+
+def values(data):
+    """Keep unknown samples masked when a renderer requires ordinary float arrays."""
+    if np.ma.isMaskedArray(data):
+        data = np.where(np.ma.getmaskarray(data), np.nan, data.data)
+    return array64(data, allow_missing=True)
 
 
 def figure(*, profile="report", aspect=1.6):

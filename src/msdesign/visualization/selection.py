@@ -79,22 +79,33 @@ class ParticleRows:
         return np.flatnonzero(self.particle_id == pick.particle_id)
 
 
-def trajectories(trial, source, tracks, *, max_gap_s):
-    """Use only the requested tracks. Keep the original population even for one selected ID."""
+def trajectories(trial, source, tracks, *, max_gap_s, point_stride=None):
+    """Full paths or sampled points retaining the endpoints of every continuous interval."""
     tracks = tuple(tracks)
     keys = ids(t.particle_id for t in tracks)
     rows = source.rows_for(keys, coverage="subset")
     if not tracks or any(t.time_s[0] < birth for t, birth in zip(tracks, source.time_s[rows])):
         raise ValueError("Expected recorded motion at or after birth")
-    paths = []
-    sizes = [len(t.time_s) for t in tracks]
+    stride = 1 if point_stride is None else integer(point_stride)
+    if stride < 1:
+        raise ValueError("Expected a positive point stride")
+    paths, times, positions, samples = [], [], [], []
     offset = 0
     for t in tracks:
-        paths.extend((offset+a, offset+b) for a, b in segments(t, max_gap_s) if b-a > 1)
+        parts = segments(t, max_gap_s)
+        if point_stride is None:
+            paths.extend((offset+a, offset+b) for a, b in parts if b-a > 1)
+            samples.append(np.arange(len(t.time_s)))
+            times.append(t.time_s)
+            positions.append(t.position_m)
+        else:
+            take = np.concatenate([np.r_[a:b-1:stride, b-1] for a, b in parts])
+            samples.append(take)
+            times.append(t.time_s[take])
+            positions.append(t.position_m[take])
         offset += len(t.time_s)
-    return ParticleRows(trial, source.birth_digest, np.repeat(keys, sizes),
-                        np.concatenate([t.position_m for t in tracks]), np.concatenate([t.time_s for t in tracks]),
-                        np.concatenate([np.arange(n) for n in sizes]), tuple(paths))
+    return ParticleRows(trial, source.birth_digest, np.repeat(keys, list(map(len, times))),
+                        np.concatenate(positions), np.concatenate(times), np.concatenate(samples), tuple(paths))
 
 
 def events(trial, source, *, event, particle_ids, position_m, time_s, ordinals):

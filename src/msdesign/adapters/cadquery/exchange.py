@@ -129,11 +129,19 @@ def surface_meshes(solids, *, deflection_m, angle_rad):
     for key, shape in solids.items():
         # CadQuery's default mesher uses relative tolerance. Install an absolute
         # triangulation on a private copy before reading it through tessellate.
-        part = shape.copy(mesh=False)
-        mesh = BRepMesh_IncrementalMesh(part.wrapped, distance*1000, False, angle)
-        if not mesh.IsDone() or not BRepTools.Triangulation_s(part.wrapped, distance*1000):
-            raise ValueError(f"表面离散不完整 {key}")
-        points, cells = part.tessellate(distance*1000, angle)
+        limit_mm = distance*1000
+        # A successful kernel call can still report excessive face deflection.
+        # Bound the cost of refinement and always check against the original limit.
+        for divisions in (1, 2, 4, 8):
+            part = shape.copy(mesh=False)
+            mesh = BRepMesh_IncrementalMesh(part.wrapped, limit_mm/divisions, False, angle)
+            if not mesh.IsDone():
+                raise ValueError(f"表面离散失败 {key}")
+            if BRepTools.Triangulation_s(part.wrapped, limit_mm):
+                break
+        else:
+            raise ValueError(f"表面离散不完整或偏差超出要求 {key}")
+        points, cells = part.tessellate(limit_mm, angle)
         if not cells:
             raise ValueError(f"实体没有可用表面 {key}")
         yield key, np.array([v.toTuple() for v in points])*1e-3, np.asarray(cells, dtype=np.int64)

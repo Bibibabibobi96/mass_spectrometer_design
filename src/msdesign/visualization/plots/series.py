@@ -10,7 +10,7 @@ from ..selection import breaks
 def history(ax, time_s, values, *, label, max_gap_s, unit="µs", origin_s=0.,
             role="recorded", hold=False, **style):
     """Absolute clock unless explicitly offset. Hold only for known piecewise-constant inputs."""
-    t, y = array64(time_s), array64(values, allow_missing=True)
+    t, y = array64(time_s), s.values(values)
     if t.ndim != 1 or t.shape != y.shape:
         raise ValueError("Expected one value per experiment time")
     cuts = breaks(t, max_gap_s)
@@ -33,7 +33,7 @@ def profile(ax, result, *, label, factor=1., **style):
 def density(ax, x_edges, y_edges, values, *, scale, label, **style):
     """Already computed values in display units indexed [x bin, y bin]. No rebinning."""
     x, y = array64(x_edges), array64(y_edges)
-    a = array64(values, allow_missing=True)
+    a = s.values(values)
     if (any(e.ndim != 1 or len(e) < 2 or np.any(np.diff(e) <= 0) for e in (x, y))
             or a.shape != (len(x)-1, len(y)-1)):
         raise ValueError("Supply increasing bin edges and one value per (x, y) bin")

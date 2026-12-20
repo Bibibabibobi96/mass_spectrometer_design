@@ -25,6 +25,23 @@ fig.colorbar(field, ax=panel.ax, label=scale.label, extend="both")
 edge.set_visible(False)
 ```
 
+三维可直接接现有窗口。下例离屏画一个已经选好的实体，复用同一批运动行。需要桌面交互时换用调用者的窗口和重绘时机。
+
+```python
+from msdesign.visualization import scene
+
+# key、vertices_m、triangles 来自一个已安装实体的表面离散。
+view = scene.plotter(off_screen=True)
+try:
+    metal = scene.add(view, scene.surface(key, vertices_m, triangles),
+                      label="Electrode", opacity=style.OPACITY["interior"])
+    paths = scene.add(view, scene.trajectory_mesh(rows), label="Recorded paths")
+    view.reset_camera()
+    image = view.screenshot()
+finally:
+    view.close()
+```
+
 ## 怎样叠加
 
 一张图的坐标系、观察平面、时间基准、尺度、相机、标题、图例和色标布局由调用者统一确定。每层只添加本层图元，交回能单独显隐、更新、调整透明度、拾取和移除的对象。不得清空别层、接管窗口、重置视角或全局绘图环境。二维用调用者的 Matplotlib 坐标轴，三维用 PyVista，必要时直接用 VTK。图形依赖按需加载。
@@ -51,7 +68,7 @@ edge.set_visible(False)
 同一时刻的图按实验时钟对齐。年龄、相对事件时差和动画播放时间各自标明。区分未出生、有记录、缺测、已停止与尚未计算。只在已确认的连续区间使用显式标注的显示插值，不跨事件、不外推、不为播放改变积分步序。
 
 - 选中事件用 `events` 指明事件种类和对象范围，如实例、平面和方向，传入原始事件序号。取子集用 `rows.points(indices)` 保留原身份，只画点。接受图点中第 i 个多边形时，用 `result.sample_cells == i` 取原母群成员。候选散点按该次绘制顺序绑定候选与评价的原始键，重排或换帧时一起替换，丢弃旧视图的回调。
-- 播放由调用者按已记录时刻逐帧请求。将当前 `snapshot` 的 `position_m` 经 `panel.project` 传给原散点的 `set_offsets`，把同一行集的 `scene.trajectory_mesh` 交给原三维图元的 `mapper.dataset`，时间竖线按本轴单位更新。零在场时清空相应图元。颜色随帧变化时同步替换色值。一次更新后统一重绘，保留原相机、坐标范围与固定色标。
+- 播放由调用者按已记录时刻逐帧请求。将当前 `snapshot` 的 `position_m` 经 `panel.project` 传给原散点的 `set_offsets`，把同一行集的 `scene.trajectory_mesh` 交给原三维图元的 `mapper.dataset`，时间竖线按本轴单位更新。零在场时清空相应图元。若首帧为空，`scene.plotter` 已允许空网格，外部窗口可设置自己的 `view.theme.allow_empty_mesh`。颜色随帧变化时同步替换色值。一次更新后统一重绘，保留原相机、坐标范围与固定色标。
 - 时间、身份、截面、相机和色标分别选择是否联动。共用相机只在同坐标同尺度的空间视图之间进行。保存布局只需视角、图层显示条件与科学数据引用。更换设计后旧窗口仍绑定原版本和试次。
 
 ## 共用样式与成本
@@ -60,4 +77,12 @@ edge.set_visible(False)
 
 诊断标题说明关键工况和对照对象，报告图注给出试次与范围。按物理顺序共用图例，连续量标单位，选中对象单独高亮。以英文区分 Experiment time、Time of flight 和相对事件时差。原始编号和单位符号不翻译。对数轴须交代非正值，局部放大须标出观察范围。三维用右手系并标明方向。默认不透明度见 `style.OPACITY`。
 
-只传当前需要的数据，显示转换不修改共享输入。优先复用相同形体的局部表面，按实例施加位姿。会话可有限缓存可重建的图元，结束时释放，不预制多套场图或完整轨迹副本。
+只传当前需要的数据。调用者从已有存储入口按粒子或局部范围取数。只需稀疏点云时给 `trajectories` 指定 `point_stride`，转换前按连续段抽点，保留每段首尾、跳变两侧及原样本号。抽点不会减少已发生的读取。缺测用 NaN 或显式掩码，实体和域外按原状态分别加层，禁用零值填补。
+
+三维拾取实体从网格 `user_dict` 取 `instance` 和 `body`，由调用者绑定装配版本。引用原名与英文图例分开。显示转换不修改共享输入。多个窗口可共享只读表面，变换用各自图元的位姿，不能原地改共享网格。会话可有限缓存可重建的图元，结束时释放，不预制多套场图或完整轨迹副本。
+
+## 已核对范围
+
+- 重读 B8.1 双四极杆 `74ff4c0ad9b1` 与 `e058d39cb3b5`。107 号的 SIMION 网格停止、COMSOL 冻结和 SIMION 弦段估计分别为 448.203、426.102 和 426.036 ns。同步显示时仍保留三种依据。另用 `f9e5de9a1bec` 与 `c4c1b6362762` 的 125 个同位置静电场探针核对分量、截面方向和共用色标。这些是显示验证，未改变原判碰结论。
+- 已在同一临时桌面窗口嵌入 Matplotlib 与 PyVista，核对点选、三维拾取、修改输入后旧试次归属及 461 个实验时刻的更新。用已有轨迹生成显示快照，空帧清除在场点。正式工作台、远程渲染、异步任务和长时间交互运行未验。
+- Windows 独立进程，PyVista 0.49.3、VTK 9.6.2，900 × 600 离屏。合成直线轨迹 1,000 条，每条 1,000 点。完整路径峰值工作集约 665 MiB，逐段每百点取一并保留首尾后约 510 MiB。两者都读完全部记录。关闭完整视图并释放对象后进程仍约 498 MiB。只看单条时先按 ID 读取。同机合成场图 192 × 192 × 128，按 64 × 64 × 2 局部读取只交付 192 KiB 三分量数值。性能只作量级参考，不设为门禁。
