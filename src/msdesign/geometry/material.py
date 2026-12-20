@@ -4,15 +4,24 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..physics.quantities import array64
 from .electrodes import Body
 from .shapes import ObservationPlane, inside_faces
 from .solids import Boolean, Box, ConvexPolyhedron, Cylinder, Frustum, Moved
 
 
+def section_points(frame, u_m, v_m):
+    """Experiment positions on the local XY plane. Shape (nv, nu, 3)."""
+    axes = array64(u_m), array64(v_m)
+    if any(a.ndim != 1 or not a.size or np.any(np.diff(a) <= 0) for a in axes):
+        raise ValueError("截面须给两条严格递增的局部坐标轴")
+    u, v = np.meshgrid(*axes)
+    return frame.position(np.stack((u, v, np.zeros_like(u)), axis=-1))
+
+
 def section(body, frame, u_m, v_m):
     """Sample material on the local z=0 plane. No projected off-plane geometry."""
-    u, v = np.meshgrid(u_m, v_m)
-    points = frame.position(np.stack((u, v, np.zeros_like(u)), axis=-1))
+    points = section_points(frame, u_m, v_m)
     if isinstance(body.shape, (Box, Cylinder, Frustum)):
         return clearance_m(body, points)
     return np.where(body.contains(points), -1., 1.)  # signs only

@@ -70,8 +70,8 @@ class Placement:
     def local_position(self, values, *, allow_absent=False):
         return (xyz(values, allow_absent=allow_absent) - self.translation_m) @ self.rotation
 
-    def local_vector(self, values):
-        return xyz(values) @ self.rotation
+    def local_vector(self, values, *, allow_absent=False):
+        return xyz(values, allow_absent=allow_absent) @ self.rotation
 
     def compose(self, child):
         """Apply the child's placement first, then this placement."""

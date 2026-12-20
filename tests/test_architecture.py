@@ -16,7 +16,7 @@ ALLOWED = {
     "fields": {"physics", "geometry"},
     "tracing": {"physics", "geometry", "particles", "fields"},
     "analysis": {"physics", "particles", "tracing"},
-    "visualization": {"physics", "geometry", "tracing", "analysis"},
+    "visualization": {"physics", "geometry", "particles", "tracing", "analysis"},
     "components": SCIENCE,
     "assemblies": SCIENCE | {"components"},
     "invocations": set(),
@@ -53,6 +53,8 @@ def _check(source, target, families, where):
         assert owner == "execution", where
     if external in {"matplotlib", "pyvista", "vtk", "vtkmodules"}:
         assert owner == "visualization", where
+    if external in {"PySide6", "PyQt6", "pyvistaqt", "qtpy", "pyqtgraph"}:
+        raise AssertionError(f"{where} GUI event loops belong to the external application")
     if external == "sqlite3":
         assert owner == "store" and first != "codecs", where
     if external in {"pyarrow", "h5py"}:
@@ -79,6 +81,8 @@ def _check(source, target, families, where):
     if owner in {"analysis", "visualization"} and other == "tracing":
         # Consume motion records only. Event extraction and propagation stay in tracing.
         assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
+    if owner == "visualization" and other == "particles":
+        assert group == "release", where
     if source in {"analysis.search", "analysis.selection", "analysis.sensitivity"}:
         # Numerical proposals and comparisons take numbers only, including after a future split.
         assert name == "physics.quantities", where

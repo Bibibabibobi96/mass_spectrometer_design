@@ -2,6 +2,8 @@
 
 ## 先选场的表达
 
+在已有场上取任意线、面或局部体积，调用 [sample_vectors](query.py)，给末轴为 xyz 的实验坐标、实验秒和 `quantity="electric_v_m"` 或 `"magnetic_t"`。结果保留输入点序和前三维方向，`values` 为实验系 SI 矢量，`status` 逐点区分 valid、solid、outside、missing。已知磁场不能补为零电场。沿用原场逐点查询，未改变网格、求场精度或物理条件。只给所需位置，原始场图整块读取不必逐点重采样。
+
 | 已有条件 | 直接使用 | 适用范围 |
 |---|---|---|
 | 已知均匀电场或磁场 | [UniformField](electric.py) 与 [FieldSample](query.py) | 实验坐标系的无界参考场。未知分量留空，已知零场给出三个零 |

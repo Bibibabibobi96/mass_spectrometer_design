@@ -4,11 +4,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cached_property
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 import numpy as np
 
 from ..geometry.electrodes import Body
+from ..geometry.placement import xyz
 from ..geometry.shapes import Surface, inside_faces, normal_at
 from ..physics.quantities import immutable, real64, vector
 from ..physics.gas import Gas
@@ -68,6 +69,32 @@ class Field(Protocol):
     def breaks_s(self) -> tuple[float, ...]: ...
 
     def sample(self, position_m, time_s) -> FieldSample: ...
+
+
+class VectorSamples(NamedTuple):
+    """Values and status in the input order, including all invalid locations."""
+    quantity: str
+    time_s: float
+    values: np.ndarray
+    status: np.ndarray
+
+
+def sample_vectors(field: Field, positions_m, time_s, *, quantity):
+    """Query an existing field at an arbitrary point, line, section or volume."""
+    if quantity not in ("electric_v_m", "magnetic_t"):
+        raise ValueError("须指定电场或磁场分量组")
+    p, t = xyz(positions_m), real64(time_s)
+    values = np.full(p.shape, np.nan)
+    status = np.empty(p.shape[:-1], dtype="U7")
+    for i in np.ndindex(status.shape):
+        sample = field.sample(p[i], t)
+        value = getattr(sample, quantity)
+        if value is not None:
+            values[i] = value
+        status[i] = ("missing" if value is None and sample.status == FieldStatus.VALID
+                     else sample.status.value)
+    return VectorSamples(quantity, t, immutable(values), np.frombuffer(
+        status.tobytes(), dtype=status.dtype).reshape(status.shape))
 
 
 class GasProvider(Protocol):

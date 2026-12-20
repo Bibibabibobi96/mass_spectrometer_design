@@ -14,6 +14,8 @@
 
 ## 导出和重开
 
+只需在内存中取表面时，给 [surface_meshes](exchange.py) 一组 `placed_solids` 或其中若干具名实体，显式给线偏差 `deflection_m` 和角偏差 `angle_rad`。逐件返回安装身份、实验系 m 顶点和从 0 开始的三角形索引。以绝对线偏差在独立副本上离散，不复用原件缓存或写中间文件。三角形编号不代表 CAD 面，离散要求不等于已实测误差。
+
 安装可选依赖 `python -m pip install ".[cad]"`。公共输入用 m，导出坐标数值用 mm。只接收[独立电极集合](../../geometry/README.md#电极与投影)。选择已存在的仓外父目录和未占用的目标名。
 
 ```python

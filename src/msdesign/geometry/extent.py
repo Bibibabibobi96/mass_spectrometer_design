@@ -36,6 +36,22 @@ class Extent:
     def placed(self, pose: Placement):
         return Extent.around(pose.position(self.corners_m))
 
+    def section_m(self, frame: Placement):
+        """Ordered local (u,v) vertices where the box meets z=0, including tangencies."""
+        p = frame.local_position(self.corners_m)
+        p[np.abs(p[:, 2]) <= 8*np.spacing(np.max(np.abs(p))), 2] = 0.
+        points = list(p[p[:, 2] == 0., :2])
+        for i, a in enumerate(p):
+            for bit in (1, 2, 4):  # adjacent corners differ in one Cartesian coordinate
+                b = p[i ^ bit]
+                if a[2] < 0 < b[2]:
+                    points.append(a[:2] + (b[:2]-a[:2])*(-a[2]/(b[2]-a[2])))
+        uv = np.array(points).reshape(-1, 2)
+        if len(uv) < 3:
+            return uv
+        x, y = (uv-uv.mean(axis=0)).T
+        return uv[np.argsort(np.arctan2(y, x))]
+
     def contains(self, point_m):
         return all(a <= p <= b for a, p, b in zip(self.low_m, vector(point_m, 3), self.high_m))
 

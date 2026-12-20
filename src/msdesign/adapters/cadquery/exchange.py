@@ -113,14 +113,38 @@ def verify_stl(path, *, expected_bounds_m, deflection_m):
     return digest.hexdigest()
 
 
+def _mesh_limits(deflection_m, angle_rad):
+    distance, angle = real64(deflection_m), real64(angle_rad)
+    if distance <= 0 or not 0 < angle < np.pi:
+        raise ValueError("表面网格线偏差须为正，角偏差须在 0 与 π 之间")
+    return distance, angle
+
+
+def surface_meshes(solids, *, deflection_m, angle_rad):
+    """Yield each placed identity with its SI vertices and zero-based triangles."""
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.BRepTools import BRepTools
+
+    distance, angle = _mesh_limits(deflection_m, angle_rad)
+    for key, shape in solids.items():
+        # CadQuery's default mesher uses relative tolerance. Install an absolute
+        # triangulation on a private copy before reading it through tessellate.
+        part = shape.copy(mesh=False)
+        mesh = BRepMesh_IncrementalMesh(part.wrapped, distance*1000, False, angle)
+        if not mesh.IsDone() or not BRepTools.Triangulation_s(part.wrapped, distance*1000):
+            raise ValueError(f"表面离散不完整 {key}")
+        points, cells = part.tessellate(distance*1000, angle)
+        if not cells:
+            raise ValueError(f"实体没有可用表面 {key}")
+        yield key, np.array([v.toTuple() for v in points])*1e-3, np.asarray(cells, dtype=np.int64)
+
+
 def write_meshes(directory, geometry, solids, *, deflection_m, angle_rad):
     """Tessellate the original placed conductors. File ordinals carry no physical voltage."""
     directory = Path(directory)
     if directory.exists():
         raise FileExistsError(directory)
-    distance, angle = real64(deflection_m), real64(angle_rad)
-    if distance <= 0 or not 0 < angle < np.pi:
-        raise ValueError("STL 线偏差须为正，角偏差须在 0 与 π 之间")
+    distance, angle = _mesh_limits(deflection_m, angle_rad)
     members = []
     bodies = {(instance, e.body.name): e for instance, e in geometry.members}
     with TemporaryDirectory(dir=directory.parent) as tmp:

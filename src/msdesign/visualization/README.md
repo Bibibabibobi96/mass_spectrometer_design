@@ -2,14 +2,27 @@
 
 ## 已有入口
 
-[二维诊断](diagnostics.py) 使用调用者提供的 Matplotlib 坐标轴，脚本可传入 `Figure().subplots()`，界面可复用嵌入的坐标轴。函数不创建窗口、不显示或保存文件。显示尺度在最后一步换算。
+所有仓库生成的图形使用英文标题、轴名、图例、色条、标注和表头。调用者也提供英文说明，原始对象身份保持不变。文档和交互应用的界面语言与图中语言独立。
 
-- 取 `geometry.material.section(body, frame, u_m, v_m)`，以安装位姿 `frame` 的局部 XY 为截面。把具名截面、选取的实际节点层、窗口轮廓、已有事件标记和一条轨迹交给 `section_view`。缩小截面范围即可放大。轨迹和节点是投影，轮廓由截面采样得到，精度受采样限制。分别标明求场节点、碰撞节点、连续接触和原生终点。
-- `clearance_view` 接收逐点距离和独立事件时刻。距离未知不补零。原始轨迹保留实际终点，即使越过设计表面也不裁成有效结果。
-- `stop_table` 接收完整的逐粒子比较和方法名。按 ID 选择显示行，保留原分母。横线表示缺少可比较的接触状态。二维轨迹与表格单元的 `gid` 为原粒子 ID。
-- [trajectory_mesh](scene.py) 按需生成独立的 PyVista 显示网格，坐标用 m，点属性保留 `particle_id`、`time_s` 和原采样行 `sample`。选择点时按原试次和 ID 关联，禁止将屏幕点序号当成粒子 ID。二维和三维均须明示允许连线的最大时间间隔，不跨跳变或缺口连线。
+- [二维空间视图](plots/spatial.py) 使用调用者的坐标轴，`Section` 在初始化时一次设置观察范围与单位。`material` 画给定截面符号，`scalar` 画限于采样范围的色块，`contours` 画指定等值线，`vectors` 旋转实验系矢量到局部平面并按指定比例绘制。`region` 画给定的局部相交多边形。`points` 与 `tracks` 都是投影。每次添加只返回自己的 Matplotlib 图元。
+- [三维视图](scene/layers.py) 可接现有 Plotter。用 `scene.surface` 接安装后实体，`scene.region` 接覆盖盒，`scene.trajectory_mesh` 接所选运动行。[场显示](scene/fields.py) 用 `plane` 接实际截面位置和标量，用 `grid` 接 xyz 递增轴和对应的节点或单元标量，用 `arrows` 接实验系矢量，`isosurface` 仅使用连续节点值。缺测相邻单元不用于等值面。`scene.add` 返回独立 actor，由调用者统一设相机、色条和渲染时机。
+- [粒子行与身份](selection.py) 用 `trajectories(trial, source, tracks, max_gap_s=…)` 接已经核对归属的完整轨迹或明确子集，`snapshot(trial, frames, time_s, particle_ids=…)` 只从指定时刻取在场记录。用二维散点的原行 `rows.pick(i)` 或三维 `scene.pick_sample(mesh, i, rows)` 回查。跨试次只有明确配对且原母群一致时才能用 `rows.matching(pick, paired=True)`。[stop_table](diagnostics.py) 在单独的表格面板显示已配对终点，横线表示不具备可比的接触状态。
 
-以上是 B8.1 的诊断接口。下文是 C0 已定设计。完整装配显示、通用场图、跨图联查和桌面嵌入尚未验收。
+```python
+from msdesign.visualization import style
+from msdesign.visualization.plots.spatial import Section
+
+# frame、u、v、ex、box 与 rows 由调用者按同一组实际证据提供。
+fig = style.figure()
+panel = Section(fig.subplots(), frame, u_limits_m=(u[0], u[-1]),
+                v_limits_m=(v[0], v[-1]), title="Field and projected tracks")
+scale = style.Scale("Ex (V/m)", (-1000., 1000.), "signed")
+field = panel.scalar(u, v, ex, scale=scale, label="Field")
+edge = panel.region(box.section_m(frame), role="active", label="Active region")
+paths = panel.tracks(rows, label="Projected samples")
+fig.colorbar(field, ax=panel.ax, label=scale.label, extend="both")
+edge.set_visible(False)
+```
 
 ## 怎样叠加
 
@@ -38,6 +51,6 @@
 
 ## 共用样式与成本
 
-量值用有序色标，有符号的差值以零为中心，相位用循环色标，身份和事件用分类标记。科学区别同时用线型、符号或文字表达。对照默认同量同尺度，独立色标标清归属。不同物理量不能合用一根数值色条。避免用不透明填色遮盖另一层的关键证据。
+[共用默认值](style.py) 一处定义。优先采用默认值，再选用途尺寸，最后显式调整单层。类别按完整顺序映射颜色，隐藏后不重排。量值用有序色标，有符号的差值以零为中心，相位用循环色标，身份和事件用分类标记。科学区别同时用线型、符号或文字表达。对照默认同量同尺度，独立色标标清归属。不同物理量不能合用一根数值色条。禁止从多层半透明混色反读数值。多场优先一层填色，其余用线、箭头或并排图。色标截断须标明。二维默认由场、材料、网格、区域、矢量、轮廓、运动、事件到高亮。三维默认正交投影，保留遮挡，穿透显示须标注。
 
 只传当前需要的数据，显示转换不修改共享输入。优先复用相同形体的局部表面，按实例施加位姿。会话可有限缓存可重建的图元，结束时释放，不预制多套场图或完整轨迹副本。

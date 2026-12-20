@@ -121,13 +121,19 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
 
 def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(tmp_path):
     pytest.importorskip("cadquery")
-    from msdesign.adapters.cadquery import cold_read, export_step, export_stl
+    from msdesign.adapters.cadquery import cold_read, export_step, export_stl, placed_solids, surface_meshes
     from msdesign.components.rf_multipole import CircularQuadrupole
 
     rods = CircularQuadrupole(.004, .0045, .001, .009)
     one = Instance("first", electrodes=rods.electrodes)
     two = replace(one, name="second", placement=Placement(translation_m=(.05, .02, 0.)))
     layout = Layout("double", (one, two)).electrode_geometry
+    solids = placed_solids(layout)
+    meshes = list(surface_meshes(solids, deflection_m=1e-5, angle_rad=.2))
+    assert [key for key, _, _ in meshes] == list(solids)
+    np.testing.assert_allclose(meshes[4][1].mean(axis=0)-meshes[0][1].mean(axis=0),
+                               [.05, .02, 0.], atol=1e-12)
+    assert all(f.min() >= 0 and f.max() < len(p) for _, p, f in meshes)
     path = export_step(layout, tmp_path/"delivery", mode="parts")
     assert len(cold_read(path, layout)) == 8
     meta = path/"geometry.json"

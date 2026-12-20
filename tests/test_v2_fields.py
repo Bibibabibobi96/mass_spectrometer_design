@@ -617,7 +617,7 @@ def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
     from msdesign.geometry.electrodes import Body
     from msdesign.geometry.solids import Box
     from msdesign.tracing.solvers.intersections import first_chord_entry
-    from msdesign.visualization.diagnostics import segments
+    from msdesign.visualization.selection import segments
 
     beam = _beam()
     body = Body("thin", Box(.002, .002, 2e-7), Placement(translation_m=(0, 0, .002)))
