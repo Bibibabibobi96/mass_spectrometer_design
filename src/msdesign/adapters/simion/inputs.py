@@ -27,6 +27,15 @@ def pa_header(stream):
     return sym, maximum, nx, ny, nz, flags, pitch
 
 
+def selected_window(windows, point_mm):
+    """Same inclusive precedence as the native callback, before SI conversion."""
+    for row in windows:
+        b = row["active_mm"]
+        if all(b[j] <= point_mm[j] <= b[j+3] for j in range(3)):
+            return row
+    return None
+
+
 def birth_binding(source):
     """Bind the one-based SIMION ordinals to the supplied ordered release, outside Lua arithmetic."""
     return "-- msdesign ordered births sha256 " + source.birth_digest

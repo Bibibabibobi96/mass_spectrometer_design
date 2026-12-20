@@ -54,6 +54,28 @@ class GridDomain:
     _cuts: tuple[ObservationPlane, ...] = field(init=False, repr=False)
 
     @classmethod
+    def from_samples(cls, name, axes_m, points_m, *, electric_v_m=None, magnetic_t=None,
+                     solids=(), placement=Placement(), problem=None):
+        """One static Cartesian snapshot, local SI coordinates, last axis varies fastest."""
+        axes = tuple(array64(a) for a in axes_m)
+        if len(axes) != 3 or any(a.ndim != 1 for a in axes) or (electric_v_m is None) == (magnetic_t is None):
+            raise ValueError("须指定三条坐标轴和一种静态矢量场")
+        shape = tuple(map(len, axes))
+        p = array64(points_m)
+        values = array64(electric_v_m if magnetic_t is None else magnetic_t, allow_missing=True)
+        if p.shape != (np.prod(shape), 3) or values.shape != p.shape:
+            raise ValueError("场点和场值须逐行对应完整网格")
+        xyz = p.reshape(*shape, 3)
+        for i, a in enumerate(axes):
+            expected = a.reshape(tuple(-1 if j == i else 1 for j in range(3)))
+            if not np.allclose(xyz[..., i], expected, rtol=8*np.finfo(float).eps, atol=0.):
+                raise ValueError("场点与声明的 xyz 坐标或顺序不符")
+        grid = values.reshape(*shape, 3)
+        return cls(name, axes, fixed_v_m=grid if magnetic_t is None else None,
+                   magnetic_t=grid if magnetic_t is not None else None,
+                   solids=solids, placement=placement, problem=problem)
+
+    @classmethod
     def from_endpoints(cls, name, axes_m, *, baseline_v, baseline_v_m, endpoints_v, endpoints_v_m,
                        solids=(), placement=Placement(), problem=None):
         """One shared boundary problem and grid. Convert full solves to differences once."""

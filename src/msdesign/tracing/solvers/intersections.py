@@ -6,7 +6,8 @@ import numpy as np
 from numpy.polynomial import chebyshev as cheb
 from scipy.optimize import brentq
 
-from ...geometry.material import entering, supporting_faces
+from ...geometry.electrodes import members
+from ...geometry.material import entering, occupies, supporting_faces
 from ...geometry.shapes import RoundSide, normal_at
 from ...physics.quantities import real64
 
@@ -82,6 +83,40 @@ class ChordEntry(NamedTuple):
     surface: tuple[str, str]
 
 
+def _first_entry(body, faces, start, delta):
+    def segment(u):
+        point = start + np.asarray(u)[..., None]*delta
+        return np.concatenate((point, np.broadcast_to(delta, point.shape)), axis=-1).T
+
+    for u, face, y, _ in sorted(intersections(faces, segment, 0., 1.), key=lambda h: h[0]):
+        if face.in_aperture(y[:3]) and entering(body, y[:3], delta):
+            return u, face.key, tuple(y[:3])
+    return None
+
+
+def ballistic_entries(source, geometry, duration_s):
+    """First material entry on each unforced ray. Times are elapsed since release."""
+    duration = real64(duration_s)
+    if duration <= 0:
+        raise ValueError("须指定正的飞行时间")
+    solids = [(name, e.body, tuple(supporting_faces(e.body))) for name, e in members(geometry)]
+    result = []
+    for p, v in zip(source.position_m, source.velocity_m_s, strict=True):
+        hits = []
+        for name, body, faces in solids:
+            if occupies(body, p, v):
+                raise ValueError("粒子出生于材料中或从表面向内")
+            hit = _first_entry(body, faces, p, v*duration)
+            if hit:
+                u, _, point = hit
+                hits.append((u*duration, (name, body.name), point))
+        hits.sort()
+        if len(hits) > 1 and hits[1][0]-hits[0][0] <= 64*_EPS*duration:
+            raise ValueError("首次进入多个实体，无法唯一归属")
+        result.append(hits[0] if hits else None)
+    return tuple(result)
+
+
 def first_chord_entry(track, body, *, max_gap_s):
     """First chord crossing, never a proof of contact or clearance of a curved path."""
     limit = real64(max_gap_s)
@@ -95,12 +130,8 @@ def first_chord_entry(track, body, *, max_gap_s):
     possible = (np.maximum(points[:-1], points[1:]) >= low) & (np.minimum(points[:-1], points[1:]) <= high)
     for i in np.flatnonzero(possible.all(axis=1) & (np.diff(t) > 0)):
         delta = points[i+1]-points[i]
-        def segment(u):
-            point = points[i] + np.asarray(u)[..., None]*delta
-            return np.concatenate((point, np.broadcast_to(delta, point.shape)), axis=-1).T
-
-        for u, face, y, _ in sorted(intersections(faces, segment, 0., 1.), key=lambda h: h[0]):
-            if face.in_aperture(y[:3]) and entering(body, y[:3], delta):
-                return ChordEntry(track.particle_id, (t[i], t[i+1]), t[i]+u*(t[i+1]-t[i]),
-                                  tuple(y[:3]), face.key)
+        hit = _first_entry(body, faces, points[i], delta)
+        if hit:
+            u, key, point = hit
+            return ChordEntry(track.particle_id, (t[i], t[i+1]), t[i]+u*(t[i+1]-t[i]), point, key)
     return None

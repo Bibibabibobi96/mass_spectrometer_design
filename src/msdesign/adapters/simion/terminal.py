@@ -5,11 +5,36 @@ from pathlib import Path
 
 import numpy as np
 
+from ...physics.quantities import immutable, integer
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ...tracing.terminal import (Attribution, BoundaryEvent, BoundaryKind, ParticleStatus, State,
                                  StopReason, TrackEnd)
 from ..desktop import file_stamp
-from .inputs import pa_header
+from .inputs import pa_header, selected_window
+
+
+def voltage_nodes(path, meta):
+    """One witnessed PA# electrode node per adjustable number, in PA coordinates."""
+    data = dict(meta, pitch_mm=np.multiply(meta["pitch_m"], 1e3))
+    grid = _ContactGrid(dict(data, labels=path, stamp=file_stamp(path)), data)
+    grid._labels()
+    result = {}
+    for label, _, _, _, a, b, *_ in meta["owners"]:
+        if label in result:
+            continue
+        x, y, z = np.maximum(0, np.floor(a/grid.pitch).astype(int))
+        u, v, w = np.minimum(grid.shape, np.ceil(b/grid.pitch).astype(int)+1)
+        if x >= u or y >= v:
+            continue
+        for k in range(z, w):
+            found = grid.nodes[x:u, y:v, k] == 2*grid.maximum+label
+            if found.any():
+                i, j = np.unravel_index(found.argmax(), found.shape)
+                result[label] = x+i, y+j, k
+                break
+    if set(result) != set(range(1, len(meta["groups"])+1)):
+        raise ValueError("实际编号阵列缺少稳态电压参考节点")
+    return result
 
 
 class _ContactGrid:
@@ -93,6 +118,8 @@ class TerminalEvidence:
                     raise ValueError("SIMION 实际出生时钟、质量或电荷与母群不同")
         self.grids = (tuple(_ContactGrid(row, row) for row in self.config["windows"])
                       if "windows" in self.config else (_ContactGrid(self.config, data),))
+        self.field_slots = len(self.grids)
+        self.grids += tuple(_ContactGrid(r, r) for r in self.config.get("collision", ()))
         grid = self.grids[0]
         extent = (grid.shape-1)*grid.step
         self.upper = grid.origin+extent
@@ -106,9 +133,29 @@ class TerminalEvidence:
             if "windows" in self.config:
                 self.lower, self.upper = box
 
+    def occupied_nodes(self, slot, axis, index):
+        slot, axis, index = map(integer, (slot, axis, index))
+        if not 1 <= slot <= len(self.grids) or not 0 <= axis < 3:
+            raise ValueError("须指定原生 PA 槽号和坐标轴")
+        grid = self.grids[slot-1]
+        if "labels" not in grid.config or not 0 <= index < grid.shape[axis]:
+            raise ValueError("该槽没有对应的编号阵列或层号超出范围")
+        grid._labels()
+        plane = np.moveaxis(grid.nodes, axis, 0)[index]
+        xyz = np.insert(np.argwhere(plane > grid.maximum), axis, index, axis=1)
+        role = "field" if slot <= self.field_slots else "collision"
+        return role if "collision" in self.config else "both", immutable(grid.origin+xyz*grid.step)
+
     def contact(self, instance, time, point):
         if not 1 <= instance <= len(self.grids):
             raise ValueError("碰撞缺少实际原生实例")
+        if "collision" in self.config:
+            if instance <= self.field_slots:
+                raise ValueError("独立碰撞模式下意外命中求场阵列")
+            # The accepted point can straddle a seam when a native trial is rolled back.
+            rows = self.config["collision"]
+            if selected_window(rows, point*1e3) is not rows[instance-1-self.field_slots]:
+                return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
         return self.grids[instance-1].contact(time, point)
 
     def workbench_exit(self, time, point, velocity, dt):
@@ -148,9 +195,18 @@ def terminal(evidence, i, pid, endpoint, times, points, tof_us, velocity):
     status, boundary, reason = ParticleStatus.UNKNOWN, None, StopReason.UNKNOWN
     if evidence:
         t, slot, code = evidence.ends[i+1]
-        if t != tof_us or slot != instance or (code is not None and kind != "duration" and code != splat):
+        if t != tof_us or slot != instance or (code is not None and kind == "terminal" and code != splat):
             raise ValueError("原生终止与逐步回调不符")
-    if kind == "duration":
+    if kind == "controlled":
+        hit = evidence.config["ballistic"][i] if evidence and "ballistic" in evidence.config else None
+        if (not hit or splat or instance <= 0 or not np.isclose(tof_us*1e-6, hit[0], atol=0, rtol=2e-12)
+                or not np.allclose(points[-1], hit[2], atol=1e-14, rtol=2e-12)):
+            raise ValueError("程序终止未到达预计首次接触")
+        reason, status = StopReason.CONTACT, ParticleStatus.STOPPED
+        boundary = BoundaryEvent(times[-1], BoundaryKind.ELECTRODE, Attribution.CONTROL, hit[1])
+    elif kind == "duration":
+        if evidence and "ballistic" in evidence.config and evidence.config["ballistic"][i]:
+            raise ValueError("到时仍未执行直线接触控制")
         reason = StopReason.DURATION
         if evidence and not rollback:
             if splat != 0 or not np.isclose(tof_us*1e-6, evidence.config["duration_s"], atol=0, rtol=2e-12):

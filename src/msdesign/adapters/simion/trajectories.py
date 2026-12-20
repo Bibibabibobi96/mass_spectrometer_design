@@ -10,7 +10,7 @@ import numpy as np
 from ...particles.release import ParticleRelease
 from ...tracing.crossings import observe_tracks
 from ...tracing.motion import SampledTrack, checked_tracks
-from .inputs import birth_binding
+from .inputs import birth_binding, selected_window
 from .terminal import TerminalEvidence, terminal
 
 
@@ -33,9 +33,7 @@ class FlightTracks:
                 raise ValueError("原生出生位置或速度与母群不同")
 
 
-def read_trajectories(work, source):
-    """验证完整原生证据和真实初始相空间，按母粒子顺序返回 SI 轨迹。"""
-    work = Path(work).absolute()
+def _evidence(work, source):
     if (work / "fly_started").read_bytes() != b"started\n" or (
             work / "fly_completed").read_bytes() != b"completed\n":
         raise ValueError("SIMION Fly 标记不完整")
@@ -47,6 +45,21 @@ def read_trajectories(work, source):
                 if header.startswith("-- msdesign terminal ") else None)
     if evidence is None and (work/"terminal.json").exists():
         raise ValueError("SIMION 终态缺少工作台配置")
+    return evidence
+
+
+def occupied_nodes(work, source, *, slot, axis, index):
+    """Return the role and world SI positions of occupied nodes on one PA layer."""
+    evidence = _evidence(Path(work), source)
+    if evidence is None:
+        raise ValueError("缺少原生阵列证据")
+    return evidence.occupied_nodes(slot, axis, index)
+
+
+def read_trajectories(work, source):
+    """验证完整原生证据和真实初始相空间，按母粒子顺序返回 SI 轨迹。"""
+    work = Path(work).absolute()
+    evidence = _evidence(work, source)
     tracks = [array("d") for _ in source.particle_id]
     endpoints = [None] * len(tracks)
     terminal_us = [None] * len(tracks)
@@ -71,6 +84,13 @@ def read_trajectories(work, source):
             track = tracks[i]
             state = list(map(float, record[2:9]))
             instance, splat = record[9:11]
+            if evidence and "collision" in evidence.config and kind in ("birth", "step") and splat == 0:
+                rows = evidence.config["collision"]
+                selected = selected_window(rows, state[1:4])
+                k = instance-1-evidence.field_slots
+                if (selected is None and instance != 0 or selected is not None
+                        and not (0 <= k < len(rows) and rows[k] is selected)):
+                    raise ValueError("实际判碰 PA 与选用区不符")
             if endpoints[i] is not None or (not track and kind != "birth"):
                 raise ValueError("SIMION particle callback order differs")
             if len(track)//7-1 in incidents[i] and (kind != "step" or splat or list(track[-7:-3]) != state[:4]):
@@ -80,15 +100,15 @@ def read_trajectories(work, source):
                     raise ValueError("缺少 HS1 依据或碰撞时刻无效")
                 incidents[i].add(len(track)//7)
                 track.extend(state)
-            elif kind in ("duration", "terminal"):
+            elif kind in ("duration", "controlled", "terminal"):
                 terminal_us[i] = state[0]
                 # Terminate can reconstruct the accepted clock one float away.
                 # Preserve the raw terminal clock for independent evidence checks.
-                if (evidence and evidence.config.get("guard") and (kind == "duration" or splat != 0)
+                if (evidence and evidence.config.get("guard") and (kind != "terminal" or splat != 0)
                         and list(track[-6:]) == state[1:] and np.nextafter(state[0], track[-7]) == track[-7]):
                     state[0] = track[-7]
                 if evidence and (last_step[i] is None or last_step[i][:2] != (instance, splat) or
-                        (kind == "duration" and evidence.config.get("guard") and list(track[-7:]) != state)):
+                        (kind != "terminal" and evidence.config.get("guard") and list(track[-7:]) != state)):
                     raise ValueError("终止缺少相符的原生步点")
                 # The duration stop is requested from Other_Actions after
                 # recording the attempted step. Terminate can return the
@@ -133,12 +153,17 @@ def read_trajectories(work, source):
         if np.any((np.diff(time) <= 0) & (np.diff(elapsed[keep]) > 0)):
             raise ValueError("实验时钟无法分辨相邻原生步点")
         points = position[keep]
+        if evidence and "ballistic" in evidence.config:
+            path = source.position_m[i]+elapsed[:, None]*source.velocity_m_s[i]
+            if (not np.allclose(velocity, source.velocity_m_s[i], atol=1e-10, rtol=2e-12)
+                    or not np.allclose(position, path, atol=1e-14, rtol=2e-12)):
+                raise ValueError("实际运动偏离直线，接触控制无效")
         end = terminal(evidence, i, source.particle_id[i], endpoints[i], time, points, terminal_us[i], velocity[-1])
         result.append(SampledTrack(time, points, velocity[keep], end))
     return FlightTracks(work, source, tuple(result))
 
 
-EXTRACTION_METHOD = "simion_accepted_step_linear_v8"
+EXTRACTION_METHOD = "simion_accepted_step_linear_v9"
 
 
 def require_tracks(work, source, tracks):

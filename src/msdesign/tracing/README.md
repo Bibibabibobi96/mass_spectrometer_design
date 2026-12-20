@@ -46,6 +46,8 @@
 
 只有采样历史时，[first_chord_entry](solvers/intersections.py) 按明确的最大采样间隔给出线段穿入估计及括住它的原始时刻。禁止跨越缺测、越过已停止位置或将估计写回原生状态。观察到内部样本可证明冲突，未见穿入不能证明弯曲运动全程通过。对提前停止或遗漏作用后的真实运动须从有效条件重算。用 `analysis.comparison.compare_stops` 逐 ID 保留两侧原始结局，只有同一具名实体且实际停止时刻有接触状态才比较数值。
 
+已知全程无力时可用 [ballistic_entries](solvers/intersections.py) 按出生顺序独立计算每条射线的首次材料进入，返回飞行秒、安装实体、位置或无进入。与已有采样的弦段估计共用线段求交。受力、反射或碰撞后不得沿用原射线预测。程序控制的实际接触记 `control`，连续积分记 `model`，各自保留原有证据。
+
 ## 逐次碰撞和级联
 
 不传 `collisions` 明确做真空追踪。给定气体条件时，使用 [Collisions](collisions.py) 和同一个 `trace_field`，可只传气浴，或同时传电磁场。使用已知出生 `source`、气体分布 `bath` 和分项模型 `channels` 时可直接调用。

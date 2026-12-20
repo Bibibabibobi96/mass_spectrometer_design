@@ -20,8 +20,8 @@ local function mark(message)
   io.stdout:flush()
 end
 simion.pas:close()
-if cfg.windows then
-  for i=1,#cfg.windows do
+if cfg.windows or cfg.collision then
+  for i=1,#cfg.domains do
     local blank = assert(simion.pas:open())
     blank:size(3,3,3)
     blank.symmetry='3dplanar'
@@ -36,15 +36,24 @@ assert(#wb.instances == #cfg.domains, 'workbench slots and domains differ')
 for slot, domain in ipairs(cfg.domains) do
   domain.pa = here..domain.pa
   local instance = wb.instances[slot]
-  if cfg.windows then
+  if cfg.windows or cfg.collision then
     assert(instance.pa.nx==3 and instance.pa.ny==3 and instance.pa.nz==3,'nonlocal PA in seed')
   end
   mark('MSDESIGN_LOADING_PA '..slot)
   instance.pa:load(domain.pa)
   instance.pa.path = domain.pa
-  if cfg.regional then instance.pa.refinable = false end
-  if domain.voltages then
+  if domain.occupancy then
+    -- Keep electrode labels in the original only. No label voltage in the workbench.
+    local p=instance.pa
+    assert(not p.refinable and not domain.voltages, 'collision array must be non-refinable')
+    for x,y,z in p:points() do
+      if p:electrode(x,y,z) then p:point(x,y,z,0,true) end
+    end
+  elseif domain.voltages then
     instance.pa:fast_adjust(domain.voltages)
+  end
+  if cfg.regional then instance.pa.refinable = false end
+  if domain.voltages or domain.occupancy then
     instance.pa:save(domain.pa)
   end
   instance:_debug_update_size()

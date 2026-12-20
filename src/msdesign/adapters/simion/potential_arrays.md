@@ -16,6 +16,16 @@ PA 头用毫米。每轴 N 个节点、格距 h、原点 o 的末节点为 o+(N�
 
 历史六区仅按冻结依据用 [regional.py](regional.py)。`validate_region_grids` 核对 −2 头、节点数和未缩放格距。`potential_block` 另限 x 对称、三轴等距的真空子域。存储次序为 z、y、x。不得把历史窗口顺序用于新装配。
 
+## 独立碰撞阵列
+
+在原共同几何和确定的整域上调用 [collision_request](grid.py)。显式给出 `pitch_m`、`ideal_grids` 和 `executable`，局部阵列再给整格对齐的 `window`。通过 `run.submit` 转换，取交付目录的 `geometry.pa#`。理想栅参与共同问题身份和求场，碰撞只取真实材料。独立阵列可只覆盖部分电极，不补虚构的参考节点。禁止对它 Refine、调压或当作局部场解。
+
+给 `flight_request` 传 `collision_pas=(whole,)`，或 `collision_pas=((detail, active), whole)`。可列多个局部对，末项始终为完整覆盖。选用盒 `active` 是实验系的 `Extent`，须在截断面内至少退一格。相交或共面的盒按各轴都不粗于另一方的更细格距优先。等格距相交应合并，各轴互有粗细或完全被遮挡时拒绝。选区由设计孔隙、入射范围与独立精度对照确定，禁止围绕某个错误终点修补。整机物理边界来自整域 PA，不能取排序第一的加密盒。
+
+- IOB 槽数等于求场槽数加碰撞槽数。核对前部 `carrier.pa0`、`windowN.pa0` 及各自 Fast Adjust，再从 Variables 的 `_collision_pa_first` 起核对 `collisionN.pa`。后者不可细化，工作副本保留占据标记，电势为零。原始编号只供归属。每个槽均核对原点、方向、尺寸、节距与比例，目前只接原尺寸三维直角坐标阵列。
+- `instance_adjust` 选择碰撞槽。`efield_adjust` 独立按求场窗口取实际物理 PA0，通过实例坐标变换和 `field_vc` 取场。先按各自格距换成 V/mm，再按碰撞格距写回电势梯度。动态项按同一组驱动表达式求值，静态项沿用面板。记录时回读物理 PA 的参考节点及 `potential_vc`。悬停在碰撞 PA 上看到的零值不代表粒子受力。区域回调与本方式互斥。
+- 用 `simion.occupied_nodes(work, source, slot=2, axis=2, index=40)` 读取一个实际节点层。槽号从 1 起，轴和层从 0 起，返回用途 `field`、`collision` 或 `both` 及实验系 m 坐标。只读原试次对应编号阵列的切片。显示节点与连续截面、接受轨迹和终点分层，不能从投影认定接触。
+
 ## 调压
 
 区分原生工作台实例和显式响应合成。[SIMION 多阵列说明](https://simion.com/info/multiple_pas.html)中，原生重叠区只采用覆盖粒子的最高优先级静电 PA。GUI 优先级、工作台槽号、Lua 下标和记录中的实例号不能直接互换。查局部电极或检测面被遮蔽时，在重叠点确认实际生效的场和碰撞面。局部求解需要与父域相符的边界条件，RF 下还须在相同相位核对。

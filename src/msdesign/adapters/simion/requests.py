@@ -16,17 +16,20 @@ import numpy as np
 from ...fields.electric import UniformField
 from ...fields.response import GridDomain
 from ...fields.wiring import channel_key
+from ...geometry.extent import Extent
 from ...invocations.operation import Files, InputFiles, Operation
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
+from ...tracing.solvers.intersections import ballistic_entries
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy, file_stamp
 from .evidence import observe, pa_files
 from .geometry import StlProjection, numbered_voltages
-from .grid import GridProjection
+from .grid import GridProjection, grid_problem, owners
 from .gas import HS1
 from .regional import region_paths, stage_regions
-from .windows import TRANSFER, grid_header, install, native_windows
+from .terminal import voltage_nodes
+from .windows import TRANSFER, collision_windows, grid_header, install, install_collisions, native_windows
 from .voltages import VoltageSettings, voltage_settings
 from .inputs import (_BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
                      _wire, _write, birth_binding, pa_header)
@@ -257,10 +260,7 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
                out=(work / "field.pa0").as_posix(), voltages=electrode_voltages,
                convergence=convergence)
     _write(work / "geometry.gem", gem_text)
-    marker = "; msdesign owners "
-    tail = gem_text.rstrip().rsplit("\n", 1)[-1]
-    metadata = dict(groups=keys,
-                    owners=json.loads(tail[len(marker):]) if tail.startswith(marker) else [])
+    metadata = dict(groups=keys, owners=owners(gem_text))
     if grid is not None:
         metadata.update(problem=grid.problem, origin_m=grid.origin_m, pitch_m=grid.pitch_m,
                         shape=grid.nodes.shape, surface=grid.surface)
@@ -286,7 +286,7 @@ def _electrodes(carrier, family, meta=None):
 
 
 def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa, source, duration_s,
-                   _mapping=None, _module=None, magnetic_field=None, windows=(),
+                   _mapping=None, _module=None, magnetic_field=None, windows=(), _masks=(), _entries=None,
                    dependencies=None,
                    voltages_v=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
                    max_step_s, probes_m=(), regional=False, regions=(), quality=8,
@@ -359,6 +359,12 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         evidence.update(gas=hs1.bath.channel.target.kind, model=hs1.bath.channel.model,
                         sample_group=hs1.sample_group)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
+    if _entries is not None:
+        values["ballistic_stop"] = 1
+        cfg["contact_us"] = {i: row[0]*1e6 for i, row in enumerate(_entries, 1) if row}
+        cfg["rays"] = np.c_[source.time_s*1e6, source.position_m*1e3, source.velocity_m_s*1e-3]
+        cfg["qm"] = abs(source.species.charge_c)/source.species.mass_kg
+        evidence["ballistic"] = _entries
     if magnetic_field is not None:
         config = _magnet(magnetic_field)
         if "uniform_t" in config:
@@ -377,6 +383,16 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     evidence["arrays"] = [working_pa.with_suffix(p.suffix).name for p in family]
     if windows:
         install(work, windows, cfg, evidence, inputs, dependencies)
+    if _masks:
+        values["collision_pa_first"] = len(cfg["domains"])+1
+        if not windows:
+            domain.update(shape=meta["shape"], pitch=np.multiply(meta["pitch_m"], 1e3))
+        install_collisions(work, _masks, cfg, evidence, inputs, dependencies)
+    if _entries is not None or (_masks and drive_record):
+        physics = windows or (dict(path=carrier, meta=meta),)
+        for d, row in zip(cfg["domains"], physics):
+            d["references"] = voltage_nodes(row["path"].with_suffix(".pa#"), row["meta"])
+    if windows or _masks:
         local_seed = work/"structure.iob"
         inputs.stage_copy(seed, local_seed, expected=dependencies[str(seed)])
         seed = local_seed
@@ -402,7 +418,7 @@ def export_workbench(work, target):
     binding, header, cfg = (work/"config.lua").read_text(encoding="ascii").split("\n", 2)
     meta = json.loads(header.removeprefix("-- msdesign terminal "))
     arrays = meta["arrays"]
-    if not arrays or sorted(arrays) != sorted(p.name for pat in ("carrier.pa*", "window*.pa*") for p in work.glob(pat)):
+    if not arrays or sorted(arrays) != sorted(p.name for pat in ("carrier.pa*", "window*.pa*", "collision*.pa") for p in work.glob(pat)):
         raise ValueError("工作台依赖的 PA 文件组不完整或有歧义")
     names = ["run.fly2", "run.lua", "fly_completed", *arrays]
     if "hs1" in meta:
@@ -497,14 +513,14 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
 
 def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None, magnetic_field=None,
                    executable_identity=None, program_ids=None, drives=None, drive_record=False, _fixed=None,
-                   coverage=None, arrays=None, accuracy=None, **options):
+                   coverage=None, arrays=None, accuracy=None, collision_pas=(), ballistic_geometry=None, **options):
     """Freeze mutable wire values once for both the key and the command."""
     _validate_modes(options.get("voltages_v"), options.get("rf"), options.get("regional", False), drives is not None)
     _check_release(source)
     if _fixed is not None:
         _fixed.check()
     bound = BoundFiles(_fixed.identify if _fixed is not None else inputs.identify)
-    if "windows" in options:
+    if {"windows", "_masks", "_entries"} & options.keys():
         raise ValueError("须从共同覆盖生成 PA 窗口")
     if any(v is not None for v in (coverage, arrays, accuracy)):
         if (any(v is None for v in (coverage, arrays, accuracy, drives))
@@ -560,10 +576,21 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     mapping = None
     if carrier.suffix == ".pa0":
         mapping = _electrodes(carrier, family, windows[0]["meta"] if windows else None)
+    collision_pas = tuple(collision_pas)
+    if collision_pas:
+        if not mapping or regional or options.get("scale", 1.) != 1.:
+            raise ValueError("独立碰撞须提供原尺寸物理 PA0 和共同几何")
+        if windows:
+            base = next(row["meta"] for row in windows if "parent" not in row["meta"])
+            origin = coverage.domain.low_m
+        else:
+            base, origin = mapping[0], options.get("origin_m", (0.,)*3)
+            grid_header(carrier, base, bound.watch)
+        masks = collision_windows(collision_pas, base, origin, bound, current)
+        options["_masks"] = masks
+        extra.update({f"collision{i}.pa": Path(m["labels"]) for i, m in enumerate(masks, 1)})
     if mapping and "parent" in mapping[0] and not windows:
         raise ValueError("局部 PA 必须在已核对的共同覆盖内使用")
-    if mapping and not windows and mapping[0].get("surface") == "fractional":
-        grid_header(carrier, mapping[0], bound.watch)
     for row in windows[1:]:
         if _electrodes(row["path"], row["files"], row["meta"])[1] != mapping[1]:
             raise ValueError("响应文件组不一致")
@@ -577,12 +604,26 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         _, groups = mapping
         first = float(min(source.time_s))
         window = first, float(max(source.time_s))+options["duration_s"]
-        plan = voltage_settings(drives, groups, display_s=first, window_s=window, record=drive_record)
+        plan = voltage_settings(drives, groups, display_s=first, window_s=window, record=drive_record,
+                                separate=bool(collision_pas))
         if plan.program and len(options.get("probes_m", ())):
             raise ValueError("静态场探针不能替代动态场读回")
         if drive_record and not plan.program:
             raise ValueError("纯直流电压使用静态场探针")
         options.update(program=plan, drive_record=drive_record)
+    if ballistic_geometry is not None:
+        if (drives is None or plan.program or any(plan.fast_adjust_v.values()) or magnetic_field is not None
+                or hs1 is not None or regional or windows or options.get("scale", 1.) != 1.
+                or options.get("workbench_m") is None):
+            raise ValueError("直线接触控制只接受显式全零静电、无磁场无碰撞气体、原尺寸整域物理 PA")
+        domain = Extent(*options["workbench_m"])
+        if (grid_problem(ballistic_geometry, domain, ideal_grids=()) != mapping[0].get("problem")
+                or not np.array_equal(options.get("origin_m", (0.,)*3), domain.low_m)):
+            raise ValueError("直线接触控制的连续几何或坐标与求场问题不符")
+        options["_entries"] = ballistic_entries(source, ballistic_geometry, options["duration_s"])
+    if mapping and not windows and not collision_pas and (
+            ballistic_geometry is not None or mapping[0].get("surface") == "fractional"):
+        grid_header(carrier, mapping[0], bound.watch)
     key = flight_key(executable, source=source, regions=regions, dependencies=current,
                      identify=bound.identify, executable_identity=binary, program_ids=scripts, _module=module, **options)
 

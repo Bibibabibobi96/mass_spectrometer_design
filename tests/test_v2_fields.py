@@ -29,7 +29,12 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
     xyz = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1)
     values = np.zeros_like(xyz)
     values[..., 1] = -1.-1000*xyz[..., 0]
-    magnet = GridDomain("measured", axes, magnetic_t=values, placement=pose)
+    points = xyz.reshape(-1, 3)
+    magnet = GridDomain.from_samples("measured", axes, points, magnetic_t=values.reshape(-1, 3), placement=pose)
+    with pytest.raises(ValueError, match="顺序"):
+        GridDomain.from_samples("scrambled", axes, points[::-1], electric_v_m=points)
+    with pytest.raises(ValueError, match="完整"):
+        GridDomain.from_samples("missing", axes, points[:-1], electric_v_m=points[:-1])
     p = pose.position((.0005,0,.005))
     sample = magnet.sample(p, 0)
     assert sample.electric_v_m is None and sample.magnetic_t == pytest.approx((1.5,0,0))
@@ -40,7 +45,7 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
     assert magnet.sample(p, 0).status is FieldStatus.VALID
     with pytest.raises(ValueError):
         ResponseBasis((magnet,))
-    electric = GridDomain("static", axes, xyz, placement=pose, problem="plates:1")
+    electric = GridDomain.from_samples("static", axes, points, electric_v_m=points, placement=pose, problem="plates:1")
     assert electric.sample(p, 0).electric_v_m == pytest.approx((0,.0005,.005))
     for domain, quantity, layout in ((gap, "magnetic_t", "blocks"), (electric, "fixed_v_m", "contiguous")):
         path = tmp_path / f"{quantity}.h5"

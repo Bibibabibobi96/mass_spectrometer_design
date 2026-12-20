@@ -3,17 +3,20 @@ simion.workbench_program()
 -- settings
 local here = assert(debug.getinfo(1,'S').source:sub(2):match('^(.*[/\\])'))
 local cfg = dofile(here..'config.lua')
-if cfg.windows then
+local function selected(boxes)
+  for i,b in ipairs(boxes) do
+    if ion_px_mm>=b[1] and ion_px_mm<=b[4] and ion_py_mm>=b[2] and ion_py_mm<=b[5]
+       and ion_pz_mm>=b[3] and ion_pz_mm<=b[6] then return i end
+  end
+  return 0
+end
+local fields = cfg.windows and #cfg.windows or 1
+if cfg.windows or cfg.collision then
   simion.early_access(8.2)
   function segment.instance_adjust()
-    for i,b in ipairs(cfg.windows) do
-      if ion_px_mm>=b[1] and ion_px_mm<=b[4] and ion_py_mm>=b[2] and ion_py_mm<=b[5]
-         and ion_pz_mm>=b[3] and ion_pz_mm<=b[6] then
-        if ion_instance~=i then ion_instance=0 end
-        return
-      end
-    end
-    ion_instance=0
+    local i = selected(cfg.collision or cfg.windows)
+    if cfg.collision and i>0 then i=i+_collision_pa_first-1 end
+    if ion_instance~=i then ion_instance=0 end
   end
 end
 local out, terminal, separator, stopped, active, last_splat, last_instance
@@ -94,11 +97,25 @@ function segment.initialize_run()
   sim_segment_global = 1
   active, stopped, last_splat, last_instance = {}, {}, {}, {}
   previous, steps = {}, {}
-  if cfg.windows then
+  if cfg.contact_us then assert(_ballistic_stop==1,'ballistic stop changed') end
+  for i,d in ipairs(cfg.domains) do
+    if d.references then
+      local p = simion.wb.instances[i].pa
+      d.readback = {}
+      for k,q in ipairs(d.references) do
+        assert(p:electrode(unpack(q)), 'missing voltage reference node')
+        d.readback[k] = p:potential(unpack(q))
+        if cfg.contact_us then assert(d.readback[k]==0,'ballistic stop requires zero voltage') end
+      end
+    end
+  end
+  if cfg.windows or cfg.collision then
     assert(#simion.wb.instances==#cfg.domains,'PA slot count changed')
+    if cfg.collision then assert(_collision_pa_first==fields+1,'collision role changed') end
     for i,d in ipairs(cfg.domains) do
       local inst=simion.wb.instances[i]
       local p=inst.pa
+      if d.occupancy then assert(not p.refinable, 'collision array must not be refined') end
       assert(inst.scale==d.scale and inst.az==0 and inst.el==0 and inst.rt==0
         and inst.ox==0 and inst.oy==0 and inst.oz==0
         and p.nx==d.shape[1] and p.ny==d.shape[2] and p.nz==d.shape[3]
@@ -175,6 +192,12 @@ function segment.initialize()
   assert(not active[ion_number], 'duplicate source row in a Fly')
   active[ion_number] = true
   previous[ion_number] = ion_time_of_birth
+  if cfg.contact_us then
+    local row = cfg.rays[ion_number]
+    for k,value in ipairs({ion_time_of_birth,ion_px_mm,ion_py_mm,ion_pz_mm,ion_vx_mm,ion_vy_mm,ion_vz_mm}) do
+      assert(math.abs(row[k]-value)<=2e-12*math.max(1,math.abs(value)), 'ballistic source changed')
+    end
+  end
   record('birth', 0, ion_instance)
   if hs1 then
     hs1.segment.initialize()
@@ -203,12 +226,46 @@ function segment.tstep_adjust()
       ion_time_step = math.min(ion_time_step, dt > 2*guard and dt-guard or dt)
     end
   end
-  local remaining = (ion_time_of_birth + _duration_us) - ion_time_of_flight
+  local contact = cfg.contact_us and cfg.contact_us[ion_number]
+  local remaining = (ion_time_of_birth + (contact or _duration_us)) - ion_time_of_flight
   if stopped[ion_number] then
     ion_time_step = math.min(ion_time_step, _max_step_us)
   elseif remaining > 0 then ion_time_step = math.min(ion_time_step, _max_step_us, remaining) end
 end
-if cfg.regional then
+local function check_ballistic(ex,ey,ez)
+  -- Bound the drift from the sampled acceleration acting for the entire flight.
+  local dv=math.sqrt(ex*ex+ey*ey+ez*ez)*1e3*cfg.qm*_duration_us*1e-6
+  assert(dv<=1e-10 and dv*_duration_us*5e-7<=1e-14,'ballistic field changes the ray')
+end
+if cfg.collision then
+  function segment.efield_adjust()
+    if ion_instance==0 then return end
+    assert(ion_instance>fields and ion_instance==fields+selected(cfg.collision),'wrong collision slot')
+    local i = cfg.windows and selected(cfg.windows) or 1
+    local src=assert(simion.wb.instances[i], 'missing physical field slot')
+    local x,y,z=ion_px_mm,ion_py_mm,ion_pz_mm
+    local u,v,w=src:wb_to_pa_coords(x,y,z)
+    local field=src.pa
+    assert(field:inside_vc(u,v,w), 'collision outside physical field')
+    local volts=contact_voltages and contact_voltages() or {}
+    local ex,ey,ez=field:field_vc(u,v,w,volts)
+    ex,ey,ez=ex/field.dx_mm,ey/field.dy_mm,ez/field.dz_mm
+    if cfg.contact_us then check_ballistic(ex,ey,ez) end
+    local pa=simion.wb.instances[ion_instance].pa
+    ion_dvoltsx_gu,ion_dvoltsy_gu,ion_dvoltsz_gu=-ex*pa.dx_mm,-ey*pa.dy_mm,-ez*pa.dz_mm
+    if drive_file then
+      local values={}
+      for k,bias in ipairs(cfg.domains[i].readback) do values[k]=volts[k] or bias end
+      drive_row('v',unpack(values))
+      drive_row('e',x,y,z,field:potential_vc(u,v,w,volts),ex,ey,ez,i)
+    end
+  end
+elseif cfg.contact_us then
+  function segment.efield_adjust()
+    local p=simion.wb.instances[ion_instance].pa
+    check_ballistic(ion_dvoltsx_gu/p.dx_mm,ion_dvoltsy_gu/p.dy_mm,ion_dvoltsz_gu/p.dz_mm)
+  end
+elseif cfg.regional then
   function segment.efield_adjust()
     if ion_instance == 0 then return end
     ion_dvoltsx_gu,ion_dvoltsy_gu,ion_dvoltsz_gu =
@@ -283,14 +340,15 @@ function segment.other_actions()
   last_splat[ion_number], last_instance[ion_number] = splat, instance
   if hs1 and splat == 0 then hs1.segment.other_actions() end
   record('step', splat, instance)
-  if ion_splat == 0 and ion_time_of_flight >= ion_time_of_birth+_duration_us then
-    stopped[ion_number] = true
+  local contact = cfg.contact_us and cfg.contact_us[ion_number]
+  if ion_splat == 0 and ion_time_of_flight >= ion_time_of_birth+(contact or _duration_us) then
+    stopped[ion_number] = contact and 'controlled' or 'duration'
   end
 end
 function segment.terminate()
   local splat = last_splat[ion_number] or 0
   local instance = last_instance[ion_number] or ion_instance
-  record(stopped[ion_number] and 'duration' or 'terminal', splat, instance)
+  record(stopped[ion_number] or 'terminal', splat, instance)
   local ok, code = pcall(function() return ion_splat end)
   active[ion_number] = false
   if hs1 then hs1.segment.terminate() end

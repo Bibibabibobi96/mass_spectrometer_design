@@ -14,7 +14,7 @@ from ...fields.wiring import Channel
 from ...physics.quantities import immutable, real64
 from ..voltages import expressions
 from .geometry import numbered_voltages
-from .inputs import _number, _wire, birth_binding
+from .inputs import _number, _wire, birth_binding, selected_window
 
 
 @dataclass(frozen=True)
@@ -29,7 +29,7 @@ class VoltageSettings:
         return tuple(real64(x*1e6) for x in self.breaks_s)
 
 
-def voltage_settings(table, groups, *, display_s, window_s=None, record=False):
+def voltage_settings(table, groups, *, display_s, window_s=None, record=False, separate=False):
     """Static groups remain in Fast Adjust. Time is the absolute workbench clock."""
     panel = MappingProxyType(numbered_voltages(groups, table.voltages_v(display_s)))
     dynamic = {key for key, d in table.channels.items() if type(d) is not StaticDrive}
@@ -70,10 +70,14 @@ def voltage_settings(table, groups, *, display_s, window_s=None, record=False):
     parameters.update({name: t*1e6 for t, name in sorted(switches.items())})
     lines = [f"adjustable {k} = {_number(v)}" for k, v in parameters.items()]
     lines.extend(lookups)
-    lines += ["function segment.fast_adjust()", "  local ms_t = ion_time_of_flight*1e-6"]
+    lines += ["local function contact_voltages()" if separate else "function segment.fast_adjust()",
+              "  local ms_t = ion_time_of_flight*1e-6"]
     lines.extend(f"  local {key} = {value}" for key, value in inputs.items())
-    lines.extend(f"  adj_elect{groups[k]:02d} = {outputs[k]}" for k in sorted(dynamic))
-    if record:
+    if separate:
+        lines.append("  return {"+",".join(f"[{groups[k]}]={outputs[k]}" for k in sorted(dynamic))+"}")
+    else:
+        lines.extend(f"  adj_elect{groups[k]:02d} = {outputs[k]}" for k in sorted(dynamic))
+    if record and not separate:
         values = ",".join(f"adj_elect[{i}]" for i in sorted(groups.values()))
         lines.append(f"  drive_row('v',{values})")
     lines.append("end")
@@ -128,11 +132,14 @@ def drive_samples(flight):
                 regions = meta["windows"]
                 if len(e) != 11 or type(e[10]) is not int or not 1 <= e[10] <= len(regions):
                     raise ValueError("缺少实际取场 PA 编号")
-                chosen = next((r for r in regions if all(r["active_mm"][j] <= e[j+3] <= r["active_mm"][j+3]
-                                                          for j in range(3))), None)
+                chosen = selected_window(regions, e[3:6])
                 if chosen is not regions[e[10]-1]:
                     raise ValueError("实际取场 PA 与规定窗口不一致")
                 name = chosen["source"]
+            elif "collision" in meta:
+                if len(e) != 11 or type(e[10]) is not int or e[10] != 1:
+                    raise ValueError("独立碰撞实际取场来源不符")
+                name = "carrier"
             track = flight.tracks[v[1]-1]
             if track.time_s[0]*1e6 <= v[2] <= np.nextafter(track.time_s[-1]*1e6, np.inf):
                 found = True

@@ -12,6 +12,75 @@ from .inputs import _absolute, pa_header
 TRANSFER = "nodal-trilinear-v1"
 
 
+def collision_windows(masks, field, origin, bound, dependencies):
+    """Local (labels, active extent) pairs followed by one complete array. Finest first."""
+    if "problem" not in field or not np.array_equal(origin, field["origin_m"]):
+        raise ValueError("碰撞阵列须与已安装的求场几何共用坐标和定义")
+    rows = []
+    end = origin+np.multiply(field["pitch_m"], np.subtract(field["shape"], 1))
+    domain = Extent(origin, end)
+    for i, mask in enumerate(masks):
+        local = i < len(masks)-1
+        path, active = mask if local else (mask, None)
+        path = _absolute(path)
+        if path.suffix != ".pa#" or local and type(active) is not Extent:
+            raise ValueError("局部碰撞须给出选用区，最后提供一份整域编号阵列")
+        for p in (path, path.with_suffix(".json")):
+            dependencies[str(p)] = bound.identify(p)
+        meta = json.loads(path.with_suffix(".json").read_text(encoding="ascii"))
+        with path.open("rb") as stream:
+            sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
+            size = stream.tell()+8*nx*ny*nz
+        if (sym != 1 or flags & 7 or not flags & (1 << 28) or meta["problem"] != field["problem"]
+                or not 0 < maximum < np.inf or path.stat().st_size != size
+                or not meta["owners"] or min(nx, ny, nz) < 3 or min(pitch) <= 0
+                or meta["local"] is not local or [nx, ny, nz] != meta["shape"]
+                or not np.allclose(pitch, np.multiply(meta["pitch_m"], 1e3), rtol=2e-15, atol=0)):
+            raise ValueError("碰撞阵列来源、不可求解属性或格距不符")
+        low = np.array(meta["origin_m"])
+        h = np.array(meta["pitch_m"])
+        high = low+h*(np.array(meta["shape"])-1)
+        if local:
+            if not domain.encloses(active) or np.any(active.low_m < low+h) or np.any(active.high_m > high-h):
+                raise ValueError("局部碰撞选用区不能使用裁切边缘")
+        else:
+            if not np.array_equal(low, origin) or not np.allclose(high, end, rtol=0, atol=8*np.spacing(max(high-low))):
+                raise ValueError("碰撞阵列须覆盖共同域")
+            active = domain
+        rows.append(dict(labels=path.as_posix(), stamp=file_stamp(path), origin_m=meta["origin_m"],
+                         pitch_mm=pitch, shape=meta["shape"], owners=meta["owners"],
+                         active_mm=(np.r_[active.low_m, active.high_m]*1000).tolist()))
+    if not rows:
+        raise ValueError("缺少整域碰撞阵列")
+    whole = rows[-1]
+    rows.sort(key=lambda r: (r["pitch_mm"], r["active_mm"]))
+    if rows[-1] is not whole:
+        raise ValueError("局部碰撞精度不能低于整域")
+    boxes = []
+    for row in rows:
+        coords = row["active_mm"]
+        box = Extent(coords[:3], coords[3:])
+        for other, pitch in boxes:
+            if box.intersects(other) and (row["pitch_mm"] == pitch or np.any(np.less(row["pitch_mm"], pitch))):
+                raise ValueError("相交碰撞区须有唯一更细的网格，同格距应合并")
+        if boxes and box.covered_by(b for b, _ in boxes):
+            raise ValueError("碰撞区被完全遮挡")
+        boxes.append((box, row["pitch_mm"]))
+    return rows
+
+
+def install_collisions(work, rows, cfg, evidence, inputs, dependencies):
+    evidence["collision"] = rows
+    cfg["collision"] = [r["active_mm"] for r in rows]
+    for i, row in enumerate(rows):
+        path = _absolute(row["labels"])
+        name = f"collision{i+1}.pa"
+        inputs.stage_copy(path, work/name, expected=dependencies[str(path)])
+        evidence["arrays"].append(name)
+        cfg["domains"].append(dict(pa=name, origin=np.multiply(row["origin_m"], 1000), scale=1.,
+                                   shape=row["shape"], pitch=row["pitch_mm"], occupancy=True))
+
+
 def plan_windows(problem, domain, accuracy, *, whole, local):
     """Translate a chosen decomposition to integer PA spans. Empty local means one full solve.
 
@@ -51,6 +120,8 @@ def plan_windows(problem, domain, accuracy, *, whole, local):
 
 def grid_header(path, meta, watch):
     """A cropped response must retain both its transfer method and its actual PA family."""
+    if not {"problem", "origin_m", "shape", "pitch_m"} <= meta.keys():
+        raise ValueError("物理 PA 缺少共同几何与实际网格依据")
     if "parent" in meta and meta.get("transfer") != TRANSFER:
         raise ValueError("局部 PA 缺少可信的父响应节点传递依据")
     side = path.with_suffix(".pa-surf")

@@ -1,5 +1,6 @@
 """Rasterize placed electrodes on a Cartesian lattice, with optional drive bindings."""
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from math import ceil, floor, prod
@@ -244,7 +245,7 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
 
     grid_counts = {g.plane.key: _place_grid(nodes, g, groups[g.plane.instance, g.group], origin, pitch_m)
                    for g in grids}
-    if window is not None:
+    if window is not None and drives is not None:
         present = {groups[name, e.group] for name, e, *_ in bodies if (name, e.body.name) in node_counts}
         missing = [key for key, i in groups.items() if i not in present]
         if missing:
@@ -312,13 +313,36 @@ def verify_geometry(path, projection):
             raise ValueError("PA 多出未映射的节点")
     result = {key: int(counts[i]) for key, i in groups.items()}
     for key, n in result.items():
-        if not n:
+        if not n and not (isinstance(projection, GridProjection) and projection.local and not projection.drives):
             raise ValueError(f"电势组 {key} 在原生网格中消失")
     return result
 
 
+def owners(gem):
+    marker = "; msdesign owners "
+    tail = gem.rstrip().rsplit("\n", 1)[-1]
+    return json.loads(tail[len(marker):]) if tail.startswith(marker) else []
+
+
+def collision_request(inputs, geometry, domain, *, pitch_m, ideal_grids, executable, window=None,
+                      max_memory_bytes=None):
+    """Prepare a labelled, non-refinable occupancy array without transparent grids."""
+    projection = project_grid(geometry, domain=domain, window=window, pitch_m=pitch_m,
+                              ideal_grids=(), max_memory_bytes=max_memory_bytes)
+    if not projection.node_counts:
+        raise ValueError("碰撞区未覆盖任何材料")
+    meta = dict(problem=grid_problem(geometry, domain, ideal_grids=ideal_grids),
+                origin_m=projection.origin_m, pitch_m=projection.pitch_m, shape=projection.nodes.shape,
+                local=projection.local, owners=owners(projection.gem))
+    return _convert(inputs, projection, executable, meta)
+
+
 def geometry_request(inputs, projection, *, executable):
     """Convert generated GEM without Refine or Fly. Validate before publication."""
+    return _convert(inputs, projection, executable, None)
+
+
+def _convert(inputs, projection, executable, collision):
     from hashlib import sha256
 
     binary = _absolute(executable)
@@ -328,7 +352,9 @@ def geometry_request(inputs, projection, *, executable):
     elif isinstance(projection, tuple):
         projection = projection[0], dict(projection[1])
     gem, _, shape, _ = _array_spec(projection)
-    key = sha256((bound.identify(binary)+gem).encode("ascii")).hexdigest()
+    if collision:
+        gem = gem.replace(",electrostatic,", ",electric_,", 1)
+    key = sha256((bound.identify(binary)+gem+json.dumps(collision)).encode("ascii")).hexdigest()
 
     def prepare(work):
         bound.check()
@@ -338,7 +364,11 @@ def geometry_request(inputs, projection, *, executable):
 
     def collect(work):
         verify_geometry(work/"geometry.pa#", projection)
-        return pa_files(work, "geometry", ("geometry.gem", "geometry.pa#"))
+        names = ("geometry.gem", "geometry.pa#")
+        if collision:
+            _write(work/"geometry.json", json.dumps(collision, allow_nan=False))
+            names += ("geometry.json",)
+        return pa_files(work, "geometry", names)
 
     return Operation(method="simion.gem2pa.v1", kind="prepare", key=key, prepare=prepare,
                      observe=lambda work, code: observe(work, code, action="gem2pa"),

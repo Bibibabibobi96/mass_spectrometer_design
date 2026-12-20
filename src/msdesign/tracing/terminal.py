@@ -57,6 +57,7 @@ class Attribution(StrEnum):
     MODEL = "model"
     SELECTION = "selection"
     GRID = "grid"
+    CONTROL = "control"
     DOMAIN = "domain"
     AMBIGUOUS = "ambiguous"
     UNKNOWN = "unknown"

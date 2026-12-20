@@ -331,6 +331,45 @@ def flight_settings(tmp_path):
     return settings
 
 
+def test_contact_control_requires_unforced_motion_and_preserves_a_native_stop(tmp_path):
+    from msdesign.geometry.electrodes import Body, Electrode
+    from msdesign.geometry.layout import Instance, Layout
+    from msdesign.geometry.placement import Placement
+    from msdesign.geometry.solids import Cylinder
+    from msdesign.tracing.solvers.intersections import ballistic_entries
+    from msdesign.tracing.terminal import Attribution
+
+    pose = Placement(translation_m=(.0035, 0., -.001))
+    rod = Electrode(Body("rod", Cylinder(.0005, .002)), "g")
+    geometry = Layout("pair", (Instance("A", pose, electrodes=(rod,)),)).electrode_geometry
+    hit, miss = ballistic_entries(source(), geometry, 8e-6)
+    assert hit[1] == ("A", "rod") and miss is None
+    assert hit[0] == pytest.approx(2e-6) and hit[2] == pytest.approx((.003, 0., 0.))
+    with pytest.raises(ValueError, match="全零"):
+        simion.flight_request(Inputs(), executable=sys.executable, namespace="test",
+                              ballistic_geometry=geometry, **flight_settings(tmp_path))
+    with pytest.raises(ValueError, match="共同几何"):
+        simion.flight_request(Inputs(), executable=sys.executable, namespace="test",
+                              collision_pas=(tmp_path/"whole.pa#",), **flight_settings(tmp_path))
+
+    def run(kind, at, splat=0):
+        write_raw(tmp_path, [
+            ("birth", 1, 0, 1, 1), ("step", 1, at, 1+at, 1, splat), (kind, 1, at, 1+at, 1, splat),
+            ("birth", 2, 0, 0, 0), ("step", 2, 8, 0, 0), ("duration", 2, 8, 0, 0),
+        ])
+        cfg = dict(origin_m=[0.]*3, duration_s=8e-6, guard=True, ballistic=[hit, None])
+        (tmp_path/"config.lua").write_text(birth_binding(source())+"\n-- msdesign terminal "+json.dumps(cfg))
+        data = dict(shape=[10]*3, pitch_mm=[1]*3, ends=[[1,at,1,None],[2,8,1,None]])
+        (tmp_path/"terminal.json").write_text(json.dumps(data))
+        return simion.read_flight(tmp_path, source(), ()).end_for(17)
+
+    assert run("controlled", 2).boundary.basis is Attribution.CONTROL
+    with pytest.raises(ValueError, match="预计首次接触"):
+        run("controlled", 1)
+    early = run("terminal", 1, -1)
+    assert early.last.position_m[0] == .002 and early.boundary.basis is Attribution.UNKNOWN
+
+
 def test_magnetic_map_has_independent_identity_and_no_filled_nodes(tmp_path):
     from msdesign.fields.response import GridDomain
     from msdesign.geometry.placement import Placement
@@ -433,6 +472,13 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
         else:
             with pytest.raises(ValueError, match="实际取场"):
                 list(drive_samples(fake))
+    del meta["windows"]
+    meta["collision"] = [{"active_mm": [-1,-1,-1,1,1,4]}]
+    (driven/"config.lua").write_text(binding+"\n-- msdesign terminal "+json.dumps(meta)+"\n"+cfg)
+    with pytest.raises(ValueError, match="取场来源"):
+        list(drive_samples(fake))  # slot 2 is a mask
+    record.write_text('["v",2,3,4,0]\n["e",2,3,0,1,2,3,0,0,0.4,1]\n')
+    assert next(drive_samples(fake)).field_source == "carrier"
 
 
 def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path):
@@ -500,6 +546,39 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
     header = (work/"config.lua").read_text().splitlines()[1]
     evidence = json.loads(header.removeprefix("-- msdesign terminal "))
     assert evidence["problem"] == problem and [w["source"] for w in evidence["windows"]] == ["inner","outer"]
+    # Field selection starts with the inner window. Collision coverage still spans the full domain.
+    def mask(name, extent, step, cropped):
+        labels = tmp_path/(name+".pa#")
+        dims = np.rint(np.subtract(extent.high_m, extent.low_m)/step).astype(int)+1
+        labels.write_bytes(struct.pack("<iidiiiiddd", -2, 1, 1e5, *dims, 1 << 28, *([step*1000]*3))
+                           + np.full(dims, 200001., dtype="<f8").tobytes())
+        labels.with_suffix(".json").write_text(json.dumps(dict(
+            problem=problem, owners=meta["owners"], local=cropped, shape=dims.tolist(),
+            origin_m=extent.low_m, pitch_m=[step]*3)))
+        return labels
+
+    whole = mask("complete", domain, .0005, False)
+    detail = mask("detail", box, .00025, True)
+    def masked(region):
+        return simion.flight_request(Inputs(), coverage=coverage, accuracy=accuracy, arrays=arrays,
+                                     collision_pas=((detail, region), whole), **args)
+
+    with pytest.raises(ValueError, match="裁切边缘"):
+        masked(box)
+    request = masked(inner)
+    assert request.key != op.key and request.key != masked(trusted).key
+    separate = tmp_path/"separate"
+    separate.mkdir()
+    request.prepare(separate)
+    assert {"collision1.pa", "collision2.pa"} <= set(request.collect(separate).copies)
+    lua = (separate/"run.lua").read_text()
+    assert "_collision_pa_first = 3" in lua and "field:field_vc" in lua
+    config = json.loads((separate/"config.lua").read_text().splitlines()[1].removeprefix("-- msdesign terminal "))
+    assert [r["pitch_mm"][0] for r in config["collision"]] == [.25, .5]
+    path = detail.with_suffix(".json")
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), problem="another geometry")))
+    with pytest.raises(ValueError, match="来源"):
+        masked(inner)
     arrays["outer"].with_suffix(".pa3").write_bytes(b"extra")
     with pytest.raises(ValueError, match="已变更"):
         op.check_inputs()
@@ -708,6 +787,16 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path, mode):
 
     obs = read()
     assert obs.end_for(17).boundary.target == ("A","rod")
+    role, layer = simion.occupied_nodes(tmp_path, source(), slot=1, axis=2, index=1)
+    assert role == "both" and not layer.flags.writeable
+    np.testing.assert_array_equal(layer, [[.002, 0., 0.]])
+    with pytest.raises(ValueError, match="槽号"):
+        simion.occupied_nodes(tmp_path, source(), slot=0, axis=2, index=1)
+    config["collision"] = [dict(config, shape=data["shape"], pitch_mm=data["pitch_mm"],
+                                active_mm=[-1,-1,-1,8,1,1])]
+    with pytest.raises(ValueError, match="判碰 PA"):
+        read()  # a field callback may not silently supply the contact slot
+    del config["collision"]
     outside = obs.end_for(83)
     assert outside.status is ParticleStatus.ACTIVE and outside.reason is StopReason.DURATION
     assert outside.boundary.target == ("pa","x-") and outside.boundary.time_s == pytest.approx(4e-6)
