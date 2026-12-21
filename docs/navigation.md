@@ -62,6 +62,7 @@
 | 结果与运行 | [计算与恢复](../src/msdesign/compute/README.md) · [存储与复用](../src/msdesign/store/README.md) · [单次调用约定](../src/msdesign/invocations/operation.py) · [执行、资源与试次](../src/msdesign/execution/README.md) |
 | 电子发射与电离 | [Wehnelt 电子枪](../src/msdesign/components/electron_gun/README.md) · [电子电离源 EI](../src/msdesign/components/electron_ionization_source/README.md) |
 | 传输、捕获与加速 | [RF 多极杆](../src/msdesign/components/multipole/README.md) · [离子处理器 IP](../src/msdesign/components/ion_processor/README.md) · [正交加速器 OA](../src/msdesign/components/orthogonal_accelerator/README.md) |
+| 静电透镜与束线 | [静电圆透镜、成像与反求](../src/msdesign/components/electrostatic_lens/README.md) · [沿程坐标与截面](../src/msdesign/geometry/README.md#沿程坐标与截面) · [一阶传播与束腰](../src/msdesign/analysis/theory.md#一阶传播与束腰) |
 | 反射、校正和探测 | [离子镜](../src/msdesign/components/ion_mirror/README.md) · [条带校正器](../src/msdesign/components/stripe_corrector/README.md) · [静电棱镜](../src/msdesign/components/electrostatic_prism/README.md) · [探测器](../src/msdesign/components/detector/README.md) |
 | 多反射与漂移 | [平行双条带 MR-TOF 的装配、注入和返回](../src/msdesign/assemblies/designs/dual_stripe_mr_tof/README.md) · [倾斜单条带与平行双条带的比较](../src/msdesign/assemblies/models/stripe_comparison.md) |
 | 装配 | [通用安装、复用和专业分工](../src/msdesign/assemblies/README.md) · [任意次平面反射路径与联合时间](../src/msdesign/assemblies/models/reflection_path.md) · [OA → 单反射 TOF 的共轴传播、焦面和投影](../src/msdesign/assemblies/designs/coaxial_oa_tof/README.md) · [RF → IP → MR 的占据触发与重放](../research/rf_ip_mr/README.md) · [OA → MR 既有入口表的坐标与时钟](../research/compact_mr/injection.md) |
