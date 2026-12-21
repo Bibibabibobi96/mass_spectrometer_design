@@ -9,7 +9,6 @@ from ....analysis.beam import segment_times
 from ....components.orthogonal_accelerator.acceleration import Accelerator
 from ....components.ion_mirror.gridded import GriddedMirror
 from ....components.detector.collector import PlanarDetector
-from ....fields.drive import StaticDrive
 from ....fields.wiring import DriveTable
 from ....fields.accuracy import FieldAccuracy, Refinement
 from ....geometry.extent import transition
@@ -74,10 +73,9 @@ class Instrument:
         return tuple((name, key) for name, (part, _) in self._optics()
                      for key in part.required_bores)
 
-    def bind(self, oa_drives, endpoint_voltages_v):
+    def bind(self, oa_drives, mirror_drives):
         channels = {("oa", k): drive for k, drive in oa_drives.items()}
-        channels.update({("mirror", k): StaticDrive(v)
-                         for k, v in zip(self.mirror.endpoints, endpoint_voltages_v, strict=True)})
+        channels.update({("mirror", k): drive for k, drive in mirror_drives.items()})
         return OperatingPoint(self, self.wiring.bind(channels))
 
     @cached_property
@@ -123,7 +121,8 @@ class OperatingPoint:
             raise ValueError("The coaxial design requires a positive exit-to-mirror distance")
         check_connection(planes["oa", "exit_grid"], planes["mirror", "entrance"],
                          position_tolerance_m=1e-12, angular_tolerance_rad=0., offset_m=(0., 0., drift))
-        boundaries = (*front, *(inputs["mirror", key] for key in mirror.endpoints))
+        back = mirror.axial_drives({k: v for (owner, k), v in inputs.items() if owner == "mirror"})
+        boundaries = (*front, *back)
         field = AxialVoltages(np.r_[oa_edges, mirror_edges], boundaries)
         plate = mirror.backplate.placed(design.mirror_placement, instance="mirror")
         return field, dict(planes=design.planes, end_electrodes=(plate,),

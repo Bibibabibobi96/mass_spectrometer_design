@@ -122,7 +122,7 @@ def test_reflection_oracle_tangent_and_reentry(tracer):
     tangent_z = source.velocity_m_s[0,2]**2/(2*2000*source.species.charge_to_mass_c_kg)
     tangent = ObservationPlane.axial("touch", tangent_z)
     face = ObservationPlane.axial("incident", -.1, "detector")
-    result = tracer(source, mirror.field((0., 160.), upstream_m=.1), planes=(*mirror.planes, tangent, face),
+    result = tracer(source, mirror.field(mirror.static_drives((0., 160.)), upstream_m=.1), planes=(*mirror.planes, tangent, face),
                     stop_s=40e-6, end_electrodes=(mirror.backplate,))
     obs = result.observation
     detector = obs.select(plane=("detector", "incident"), direction=-1, crossing=1)
@@ -144,7 +144,7 @@ def test_two_stages_and_backplate(energy, turn_zone):
     species = ion(100.,1)
     source = release(-.1, np.sqrt(2*energy*species.charge_to_mass_c_kg))
     reference = ObservationPlane.axial("incident", -.1, "detector")
-    result = mirror.trace(source, endpoint_voltages_v=(0., 100., 200.), tracer=trace_axial, stop_s=1e-4,
+    result = mirror.trace(source, drives=mirror.static_drives((0., 100., 200.)), tracer=trace_axial, stop_s=1e-4,
                           upstream_m=.1, planes=(reference,))
     if turn_zone is None:
         assert result.observation.ends[0].reason is StopReason.CONTACT
@@ -167,7 +167,7 @@ def test_effective_radius(x, count):
     mirror = GriddedMirror(stages_m=(.08,))
     face = PlanarDetector(Cylinder(.01, .001)).planes[0]
     face = replace(face, center_m=(0., 0., -.1))
-    result = mirror.trace(release(-.1, 13891.388135, x=x), endpoint_voltages_v=(0.,160.),
+    result = mirror.trace(release(-.1, 13891.388135, x=x), drives=mirror.static_drives((0.,160.)),
                           tracer=trace_axial, stop_s=40e-6, upstream_m=.1,
                           planes=(face,), stop_on=(face.key, -1))
     assert len(result.observation.select(plane=("detector", "incident"), direction=-1).time_s) == count
@@ -387,13 +387,13 @@ def test_clock_origin_preserves_near_critical_events(birth, tracer):
                            (200., StopReason.CONTACT),
                            (200.+1e-8, StopReason.CONTACT)):
         source = release(-.1, np.sqrt(2*energy*q_m), t=birth)
-        flight = mirror.trace(source, upstream_m=.1, endpoint_voltages_v=(0., 100., 200.), tracer=tracer, stop_s=birth+100e-6)
+        flight = mirror.trace(source, upstream_m=.1, drives=mirror.static_drives((0., 100., 200.)), tracer=tracer, stop_s=birth+100e-6)
         assert flight.observation.ends[0].reason is reason
     mirror = GriddedMirror(stages_m=(.08,))
     close_planes = tuple(ObservationPlane.axial(name, .01+offset) for name, offset in
                          (("below", -1e-13), ("touch", 0.), ("above", 1e-13)))
     source = release(-.1, np.sqrt(40*q_m), t=birth)
-    obs = tracer(source, mirror.field((0., 160.), upstream_m=.1), planes=close_planes, stop_s=birth+100e-6).observation
+    obs = tracer(source, mirror.field(mirror.static_drives((0., 160.)), upstream_m=.1), planes=close_planes, stop_s=birth+100e-6).observation
     assert obs.plane_index.tolist() == [0, 0]
     assert obs.direction.tolist() == [1, -1]
 
@@ -558,4 +558,5 @@ def test_arbitrary_axial_boundaries_and_dividers_have_one_source_of_voltage():
                         for name, v in zip(mirror.endpoints, (0., 90., 130., 200.), strict=True)})
     assert table.voltages_v(0)["m", "stage2_ring_1"] == 100
     assert table.voltages_v(0)["m", "stage3_ring_1"] == 165
-    assert mirror.field((0., 90., 130., 200.)).ez_v_m == pytest.approx([-1800, -800, -1400])
+    field = mirror.field(mirror.static_drives((0., 90., 130., 200.)))
+    assert [field.ez_at(i, 0.) for i in range(3)] == pytest.approx([-1800, -800, -1400])

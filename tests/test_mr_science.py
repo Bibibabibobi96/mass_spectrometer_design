@@ -27,18 +27,23 @@ from research.compact_mr import geometry
 def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
     species = ion(mass_u=100, charge_state=1)
     speed = 18000.
-    initial = reflection.reflect(species, speed, [0, .1, .2], [0, -30, 600])
-    compact = reflection.reflect(species, speed, [0, .06, .12], [0, -30, 600])
+    energy = speed**2/(2*species.charge_to_mass_c_kg)
+    def visit(step, volts, w):
+        return reflection.reflect(species, distance_m=np.arange(len(volts))*step,
+                                  potential_v=volts, energy_v=w, order=2)
+
+    initial = visit(.1, [0, -30, 600], energy)
+    compact = visit(.06, [0, -30, 600], energy)
     assert compact.turn_m == pytest.approx(.6 * initial.turn_m)
     assert compact.round_trip_s == pytest.approx(.6 * initial.round_trip_s)
-    assert compact.return_velocity_m_s == initial.return_velocity_m_s == -speed
-    assert compact.entrance_axial_energy_j == initial.entrance_axial_energy_j
+    assert compact.return_velocity_m_s == initial.return_velocity_m_s == pytest.approx(-speed)
+    assert compact.energy_v == initial.energy_v == energy
 
-    edge_speed = math.sqrt(2*species.charge_to_mass_c_kg*100.)
-    assert reflection.reflect(species, edge_speed, (0., .1, .2), (0., 100., 110.)).turn_m == .1
+    edge = visit(.1, (0., 100., 110.), 100.)
+    assert edge.turn_m == .1 and edge.status == "grid_turn"
+    assert edge.branch_v is None and len(edge.round_trip_s) == 1
     for profile in [(0., 100.), (0., 100., 100.), (0., 100., 90.)]:
-        with pytest.raises(ValueError, match="isolated"):
-            reflection.reflect(species, edge_speed, np.arange(len(profile))*.1, profile)
+        assert visit(.1, profile, 100.).round_trip_s is None
 
     points = [[0, .03], [.1, .04], [.2, .08], [.3, .04]]
     edge = BSplineCurve(knots=[0, 0, 0, 0, 1, 1, 1, 1], control_points_m=points, degree=np.int32(3))

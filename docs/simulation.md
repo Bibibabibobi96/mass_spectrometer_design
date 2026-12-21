@@ -223,7 +223,7 @@ print(a.observation.select(plane="exit_grid", direction=1).velocity_m_s)
 from msdesign.geometry.shapes import ObservationPlane
 mirror = GriddedMirror(stages_m=(.08,))
 reference = ObservationPlane.axial("reference", -.1)
-b = mirror.trace(beam(-.1, 13891.388135), endpoint_voltages_v=(0., 160.), tracer=trace_axial,
+b = mirror.trace(beam(-.1, 13891.388135), drives=mirror.static_drives((0., 160.)), tracer=trace_axial,
                  stop_s=40e-6, upstream_m=.1, planes=(reference,))
 print(b.observation.select(plane=reference.key, direction=-1).time_s * 1e6)
 ```

@@ -47,4 +47,4 @@ def coaxial_example(*, potentials_v=(100., 70., 30., 0.), pulse_start_s=2e-6,
     oa = design.accelerator
     on = dict(zip((p.name for p in oa.planes), potentials_v, strict=True))
     drives = oa.pulse(on, dict.fromkeys(on, 0.), start_s=pulse_start_s, stop_s=pulse_stop_s)
-    return design.bind(drives, mirror_potentials_v)
+    return design.bind(drives, design.mirror.static_drives(mirror_potentials_v))

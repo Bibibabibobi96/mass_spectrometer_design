@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from .quantities import array64
+from .quantities import array64, integer, real64
 
 
 def speed_scale(species):
@@ -34,3 +34,15 @@ def inverse_speed(speed):
     for n in range(1, len(v)):
         b[n] = -np.sum(v[1:n+1] * b[n-1::-1], axis=0) / v[0]
     return b
+
+
+def energy_slowness(species, energy_v, *, order):
+    """Drift seconds per metre expanded in axial energy change per absolute charge (V)."""
+    n = integer(order)
+    if n < 0:
+        raise ValueError("Negative expansion order")
+    energy = np.zeros(n+1)
+    energy[0] = real64(energy_v)
+    if n:
+        energy[1] = 1.
+    return inverse_speed(positive_root(energy))/speed_scale(species)

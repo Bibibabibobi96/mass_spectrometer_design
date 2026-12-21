@@ -5,7 +5,8 @@ from functools import cached_property
 
 import numpy as np
 
-from ....fields.electric import AxialField
+from ....fields.electric import AxialVoltages
+from ....fields.drive import StaticDrive
 from ....fields.wiring import Connection, Wiring
 from ....geometry.electrodes import Body, Electrode, IdealGrid
 from ....geometry.placement import Placement
@@ -13,7 +14,7 @@ from ....geometry.solids import Cylinder, bored
 from ....geometry.extent import Extent
 from ....fields.accuracy import Refinement, Resolution
 from ....geometry.shapes import ObservationPlane
-from ....physics.quantities import integer, real64, vector
+from ....physics.quantities import integer, real64
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -62,15 +63,23 @@ class GriddedMirror:
         edges = np.cumsum((0., *self.stages_m))
         return tuple(map(real64, edges))
 
-    def field(self, endpoint_voltages_v, *, upstream_m=0.) -> AxialField:
+    def static_drives(self, potentials_v):
+        return {name: StaticDrive(v) for name, v in zip(self.endpoints, potentials_v, strict=True)}
+
+    def axial_drives(self, drives):
+        if drives.keys() != set(self.endpoints):
+            raise ValueError("Specify exactly the mirror endpoint drives")
+        return tuple(drives[name] for name in self.endpoints)
+
+    def field(self, drives, *, upstream_m=0.) -> AxialVoltages:
         """Optionally include a specified equipotential approach, outside the mirror."""
-        volts = vector(endpoint_voltages_v, len(self.endpoints))
+        ordered = self.axial_drives(drives)
         length = real64(upstream_m)
         if length < 0:
             raise ValueError("Upstream length must be nonnegative")
         if length:
-            return AxialField.from_potentials((-length, *self.edges_m), (volts[0], *volts))
-        return AxialField.from_potentials(self.edges_m, volts)
+            return AxialVoltages((-length, *self.edges_m), (ordered[0], *ordered))
+        return AxialVoltages(self.edges_m, ordered)
 
     @cached_property
     def planes(self) -> tuple[ObservationPlane, ...]:
@@ -137,7 +146,7 @@ class GriddedMirror:
         end = Body("backplate", plate, Placement(translation_m=(0., 0., self.edges_m[-1])))
         return (*solids, Electrode(end, end.name))
 
-    def trace(self, source, *, endpoint_voltages_v, tracer, stop_s, upstream_m=0., planes=(), stop_on=None):
-        field = self.field(endpoint_voltages_v, upstream_m=upstream_m)
+    def trace(self, source, *, drives, tracer, stop_s, upstream_m=0., planes=(), stop_on=None):
+        field = self.field(drives, upstream_m=upstream_m)
         return tracer(source, field, planes=(*self.planes, *planes), stop_s=stop_s,
                       end_electrodes=(self.backplate,), stop_on=stop_on)

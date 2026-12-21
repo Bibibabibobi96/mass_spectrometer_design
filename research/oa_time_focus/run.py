@@ -69,7 +69,8 @@ def historical():
                         Placement(translation_m=(*axis, back)))
     off = {k: entry["off_voltage_v"] for k, entry in groups.items() if entry["kind"] == "pulse"}
     return device.bind(
-        oa.pulse(voltage, off, start_s=start, stop_s=end), (v["entgrid"], v["midgrid"], v["backplate"]))
+        oa.pulse(voltage, off, start_s=start, stop_s=end),
+        mirror.static_drives((v["entgrid"], v["midgrid"], v["backplate"])))
 
 
 def demonstration(*, source=None, **parameters):
