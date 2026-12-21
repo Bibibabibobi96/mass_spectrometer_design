@@ -114,25 +114,29 @@ def members(geometry):
 def require_axial_half_turn(geometry, *, center_xy_m):
     """Prove half-turn symmetry of the installed solids and wiring about a z-parallel axis."""
     cx, cy = vector(center_xy_m, 2)
-    bodies = defaultdict(list)
+    bodies, turned = defaultdict(list), defaultdict(list)
     for instance, electrode in members(geometry):
         body = electrode.body
         x, y, z = body.placement.translation_m
         rotation = body.placement.rotation
-        if np.any(rotation[2, :2]) or np.any(rotation[:2, 2]):
-            raise ValueError("Cannot prove half-turn symmetry for a tilted solid")
         shape = body.shape
-        if (not isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum))
-                and not (bore(shape) and len(shape.tools) == 1)):
-            raise ValueError("Unverified half-turn shape symmetry about lab z")
-        # The supported local solids are invariant about their own z axis.
-        key = instance, electrode.group, shape, tuple(rotation.flat), z
-        bodies[key].append((x, y))
-    for positions in bodies.values():
+        key = instance, electrode.group, shape, z
+        before = tuple(rotation.flat)
+        after = tuple((rotation * np.array([[-1], [-1], [1]])).flat)
+        # Only known coaxial solids can match themselves without a rotated copy.
+        if (not np.any(rotation[2, :2]) and not np.any(rotation[:2, 2])
+                and (isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum))
+                     or (bore(shape) and len(shape.tools) == 1))):
+            before = after = min(before, after)
+        bodies[key, before].append((x, y))
+        turned[key, after].append((x, y))
+    for key, positions in bodies.items():
+        opposite = turned.get(key, ())
+        if len(positions) != len(opposite):
+            raise ValueError("Unpaired orientation or tilted solid lacks half-turn symmetry")
         # A half turn reverses lexicographic order. Compare represented midpoints,
         # since subtracting the axis separately can round two equal offsets differently.
-        positions.sort()
-        for (x, y), (u, v) in zip(positions, reversed(positions)):
+        for (x, y), (u, v) in zip(sorted(positions), sorted(opposite, reverse=True)):
             if (x+u)/2 != cx or (y+v)/2 != cy:
                 raise ValueError("Body or wiring lacks half-turn symmetry about the domain axis")
 

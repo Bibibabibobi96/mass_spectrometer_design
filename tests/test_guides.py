@@ -17,7 +17,7 @@ from msdesign.fields.drive import RFDrive
 from msdesign.fields.multipole import MultipoleField
 from msdesign.geometry.centerline import Centerline
 from msdesign.geometry.curves import Arc, Line, Path
-from msdesign.geometry.electrodes import ElectrodeSet
+from msdesign.geometry.electrodes import ElectrodeSet, require_axial_half_turn
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.solvers.intersections import ballistic_entries
@@ -25,6 +25,17 @@ from msdesign.tracing.solvers.intersections import ballistic_entries
 
 def test_inclined_rods_and_actual_end_cuts():
     guide = Multipole(4, .004, Round(.001), (Segment("", 0., .05),), route=Taper(.002))
+    for choice in (guide, replace(guide, route=Taper(.002, .0005), angle_rad=.23)):
+        rods = choice.electrodes
+        require_axial_half_turn(ElectrodeSet.local("guide", rods), center_xy_m=(0., 0.))
+        with pytest.raises(ValueError, match="half-turn"):
+            altered = (*rods[:-1], replace(rods[-1], group="independent"))
+            require_axial_half_turn(ElectrodeSet.local("guide", altered), center_xy_m=(0., 0.))
+        with pytest.raises(ValueError, match="half-turn"):
+            part = rods[-1].body
+            pose = replace(part.placement, translation_m=(1.e-16, 0., 0.))
+            shifted = replace(rods[-1], body=replace(part, placement=pose))
+            require_axial_half_turn(ElectrodeSet.local("guide", (*rods[:-1], shifted)), center_xy_m=(0., 0.))
     line = guide.layout
     assert line.tilt_rad == pytest.approx(atan(-.04))
     assert line.rod_length_m == pytest.approx(np.hypot(.05, .002))

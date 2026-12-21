@@ -56,14 +56,18 @@ def transverse_gap_m(order, aperture_m, profile):
     raise ValueError("A free contour needs an independent clearance check")
 
 
-def rod_body(order, site, angle_rad, segment, aperture_m, profile):
+def rod_direction(order, site, angle_rad):
     n, i = integer(order), integer(site)
     if not 0 <= i < 2*n:
         raise ValueError("Site outside the array")
     # Construct exact opposites rather than evaluating trigonometry twice.
-    c, s = circle_direction(angle_rad+(i % n)*pi/n) * (1 if i < n else -1)
+    return circle_direction(angle_rad+(i % n)*pi/n) * (1 if i < n else -1)
+
+
+def rod_body(order, site, angle_rad, segment, aperture_m, profile):
+    c, s = rod_direction(order, site, angle_rad)
     shape, offset = extruded(profile, aperture_m, segment.stop_m-segment.start_m)
     base = (offset*c, offset*s, segment.start_m)
     pose = (Placement(translation_m=base) if type(profile) is Round else
             Placement(((c, -s, 0), (s, c, 0), (0, 0, 1)), base))
-    return Body(segment.label(f"rod_{i}"), shape, pose)
+    return Body(segment.label(f"rod_{site}"), shape, pose)
