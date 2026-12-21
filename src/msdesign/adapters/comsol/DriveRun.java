@@ -363,6 +363,14 @@ public class DriveRun {
             // consume every domain before the size expression gets a chance to act.
             for (String tag: mesh.feature().tags())
                 if ("FreeTet".equals(mesh.feature(tag).getType())) mesh.feature().remove(tag);
+            // The global minimum cuts off a finer Size Expression on long instruments.
+            var global = mesh.feature("size");
+            double floor = global.getDouble("hmin");
+            System.out.println("MSDESIGN_COMSOL_DEFAULT_HMIN_M="+floor);
+            if (floor>number("mesh_min_cap")) {
+                global.set("custom","on");
+                global.set("hmin",get("mesh_min_cap"));
+            }
             mesh.create("target","SizeExpression");
             var size = mesh.feature("target");
             size.label("Joint volume resolution (m)");
@@ -512,6 +520,10 @@ public class DriveRun {
     private static void checkMesh(ModelNode c) {
         var mesh = c.mesh("mesh1");
         var s = mesh.feature("target");
+        double floor = mesh.feature("size").getDouble("hmin");
+        System.out.println("MSDESIGN_COMSOL_HMIN_M="+floor);
+        if (get("mesh_min_cap")!=null && !(floor>=0 && floor<=number("mesh_min_cap")))
+            throw new IllegalStateException("Global minimum clips requested mesh resolution");
         if (!Arrays.equals(mesh.feature().tags(),new String[]{"size","target","volume"})
                 || mesh.isAutomatic() || !s.isActive() || !mesh.feature("volume").isActive()
                 || !"grid".equals(s.getString("evaltype")) || !"cellsize".equals(s.getString("gridtype"))

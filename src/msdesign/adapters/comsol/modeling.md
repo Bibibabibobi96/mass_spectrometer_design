@@ -43,6 +43,10 @@ COMSOL 6.4.0.293 已重开核对 OA 共轴示例、MR 正侧轮廓、EI、单组
 
 [实体电极求解](drive.py)在 `mesh_level` 与 `accuracy=FieldAccuracy(...)` 中明确选一项。后者对整域和全部局部体要求取严，用一个 [Size Expression](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_mesh.49.101.html) 控制同一个自由四面体网格。表达式按米求值，采样间隔取最小目标的一半，窗口向外补一格供采样。这个间隔只控制尺寸函数的采样，细长域先估算采样网格开销。
 
+**防止全局下限截断局部目标。** [Size Expression](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_mesh.24.86.html) 受 [Size 的最小单元尺寸](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_mesh.49.100.html) 约束。按实际模型读全局 `hmin`。大于最细体目标时，切换根 Size 为 Custom，只将该下限降到最细目标。已有下限更小则保留。建网前、求解后和冷重开均查下限。仅用 `mesh_level` 时保留软件的等级设置。既有解若未记录 `mesh_min_cap`，不得据目标值声称已按新规则加密。
+
+长仪器尤其要在桌面并排核对 **Size → Minimum element size**、**Size Expression** 的区域及间隔、**Free Tetrahedral** 的实际统计。缩小表达式采样间隔可能只增加时间与内存开销。对比网格档时先查目标区实际单元数与边长，再查同点电势、施力场、对置残差和轨迹。两档实际网格近似不变，不能用输出相近证明收敛。
+
 原生序列必须先全局大小、再尺寸表达式、最后唯一的自由四面体。关闭自动网格时可能已生成填满真空域的四面体节点，后加的表达式虽可见却不起作用。建网与重开均查顺序、激活状态和参数。`mesh_edges_m` 先报整域，再按 `volume_limits` 的区域顺序报重心落入区内的四面体数和最长棱长。局部重叠各自计数，不能相加。重心统计不能证明相交单元、表面或场误差均达标。
 
 6.4.0.293 的双四极杆小例已验证局部目标从 0.35 mm 收紧至 0.15 mm 时，区内四面体从 868 个增至 11179 个，最长棱从 0.463 mm 减至 0.232 mm。

@@ -230,7 +230,8 @@ def _gas_profile(settings, profile):
 def _mesh_inputs(domain, accuracy):
     base, local = accuracy.volume_limits(domain)
     # One expression prevents a later overlapping Size selection from relaxing a finer one.
-    cell = min([base, *(h for box, h in local)])/2
+    finest = min([base, *(h for box, h in local)])
+    cell = finest/2
     regions, terms = [], []
     for box, h in local:
         regions.append(",".join(map(str, (*box.low_m, *box.high_m))))
@@ -241,7 +242,7 @@ def _mesh_inputs(domain, accuracy):
         terms.append(f"{base}[m]")
     while len(terms) > 1:
         terms = [f"min({a},{b})" for a, b in zip(terms[::2], terms[1::2])] + terms[len(terms)//2*2:]
-    return dict(mesh_expr=terms[0], mesh_cell=cell, mesh_regions=";".join(regions))
+    return dict(mesh_expr=terms[0], mesh_cell=cell, mesh_min_cap=finest, mesh_regions=";".join(regions))
 
 
 def _probe_list(probes_m, lo, hi):

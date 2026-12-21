@@ -756,6 +756,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
         _inputs(geo, drives, src, **args, accuracy=target)
     sized = _inputs(geo, drives, src, **dict(args, mesh_level=None), accuracy=target)
     assert sized["mesh_expr"].startswith("min(") and sized["mesh_cell"] == .01
+    assert sized["mesh_min_cap"] == .02
     assert sized["mesh_regions"].count(";") == 1 and "mesh" not in sized
     assert "0.02[m]" in sized["mesh_expr"] and "0.04[m]" in sized["mesh_expr"]
     from msdesign.fields.electric import UniformField
