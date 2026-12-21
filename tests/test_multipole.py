@@ -12,7 +12,7 @@ from msdesign.components.multipole.layout import Segment, rod_body, transverse_g
 from msdesign.components.multipole.profiles import Ellipse, Equipotential, Round, equipotential_width
 from msdesign.fields.drive import StaticDrive
 from msdesign.fields.multipole import Harmonic, MultipoleField
-from msdesign.analysis.harmonics import Ring, angular_harmonics, field_errors
+from msdesign.analysis.harmonics import Ring, angular_harmonics, field_errors, interleaved_spectra
 from msdesign.components.multipole import Multipole, RodChange, round_rods
 from msdesign.components.multipole.quality import mode_ratios, planar_ratios
 from msdesign.fields.planar import CircularSection
@@ -147,6 +147,19 @@ def test_known_modes_noise_and_axial_counterexample():
         mode_ratios(rows[0], 3, noise_v=1e-10)
     with pytest.raises(ValueError, match="2K"):
         measure(.65, 0., 40)
+
+    # A high mode aliases onto a resolved one, even reversing its apparent sign.
+    ring = Ring((0., 0., .1), .75, 256)
+    v = .1*np.cos(6*ring.angles_rad)+np.cos(58*ring.angles_rad)
+    opts = dict(max_order=6, condition="static", time_s=0.)
+    dense = angular_harmonics(ring, v, **opts)
+    offsets = interleaved_spectra(ring, v, count=64, **opts)
+    assert dense.cosine_v[5] == pytest.approx(.1)
+    np.testing.assert_allclose([s.cosine_v[5] for s in offsets], [1.1, .1, -.9, .1])
+    for i, s in enumerate(offsets):
+        np.testing.assert_allclose(s.ring.positions_m, ring.positions_m[i::4], atol=1e-14)
+    with pytest.raises(ValueError, match="divide"):
+        interleaved_spectra(ring, v, count=63, **opts)
 
 
 def test_planar_coax_and_round_rod_convergence():

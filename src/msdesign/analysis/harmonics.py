@@ -1,6 +1,6 @@
 """Angular voltage coefficients from complete rings, with their measurement frame."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -70,6 +70,17 @@ def angular_harmonics(ring, potential_v, *, max_order, condition, time_s):
     modes = np.fft.rfft(v-mean)[1:k+1]*(2/ring.count)
     modes *= np.exp(-1j*ring.start_rad*np.arange(1, k+1))
     return AngularSpectrum(ring, condition, real64(time_s), mean, immutable(modes.real), immutable(-modes.imag))
+
+
+def interleaved_spectra(ring, potential_v, *, count, max_order, condition, time_s):
+    """Re-measure one dense ring on every disjoint angular offset of a coarser grid."""
+    n, v = integer(count), array64(potential_v)
+    if v.shape != (ring.count,) or not 3 <= n < ring.count or ring.count % n:
+        raise ValueError("Coarse count must divide a complete, denser ring")
+    stride = ring.count // n
+    return tuple(angular_harmonics(replace(ring, count=n, start_rad=angle), v[i::stride],
+                                   max_order=max_order, condition=condition, time_s=time_s)
+                 for i, angle in enumerate(ring.angles_rad[:stride]))
 
 
 def field_errors(actual, reference):
