@@ -373,6 +373,10 @@ def test_retune_per_geometry_keeps_incomplete_search_out_of_final_comparison():
 
 def test_historical_membership():
     case = historical()
+    pulse = case.extraction_pulse
+    assert pulse.start_s == pytest.approx(80.0513730009902e-6, abs=1e-18)
+    assert pulse.stop_s-pulse.start_s == pytest.approx(7.2727272727272725e-6, abs=1e-18)
+    assert case.design.tube.length_m == pytest.approx(.9430854868034111)
     assert case.design.layout.containing((.058,0.,-.0005)) == (("oa","shield_wall"),("detector","plate"))
     with pytest.raises(ValueError, match="plane drives"):
         case.axial_inputs()

@@ -4,7 +4,9 @@ from bisect import bisect_left, bisect_right
 
 import numpy as np
 
+from ...analysis.comparison import require_same_path
 from ...analysis.sensitivity import central_slopes
+from ...physics.quantities import array64
 
 
 def arrival_branch(trace, arrivals):
@@ -45,3 +47,42 @@ def compare_branches(by_scale, original_ids, *, step, variable, unit):
             "unobserved_ids_per_run": [sorted(original_ids - arrivals.keys()) for arrivals, _ in by_scale],
             "coarse": dict(zip(stable, slopes.coarse[:, 0].tolist(), strict=True)),
             "fine": dict(zip(stable, slopes.fine[:, 0].tolist(), strict=True))}
+
+
+def control_slopes(baseline, probes, *, steps, plane, direction, crossing):
+    """Fixed geometry and switch times. Probe tuples are (-h, +h, -h/2, +h/2) per control.
+
+    Return the selected arrival response in baseline birth order. A lost or changed
+    branch invalidates this full-population derivative, even at only one step.
+    """
+    h = array64(steps)
+    arms = tuple(tuple(group) for group in probes)
+    if h.shape != (len(arms),) or not arms or any(len(group) != 4 for group in arms) or crossing is None:
+        raise ValueError("Require one four-probe group per axis and a unique crossing")
+    traces = [baseline, *(t for group in arms for t in group)]
+    require_same_path(trace.observation for trace in traces)
+    ids = baseline.observation.source.particle_id
+
+    def observe(trace):
+        if (trace.observation.method != baseline.observation.method
+                or not np.array_equal(trace.field.edges_m, baseline.field.edges_m)
+                or trace.field.breaks_s != baseline.field.breaks_s):
+            raise ValueError("Match method, axial zones and switch times")
+        selected = trace.observation.select(plane=plane, direction=direction, crossing=crossing)
+        return arrival_branch(trace, selected)
+
+    accepted, branch = observe(baseline)
+    if len(accepted) != len(ids):
+        raise ValueError("Need one baseline arrival per particle")
+
+    def matrix(group):
+        columns = []
+        for trace in group:
+            times, current = observe(trace)
+            if branch != current:
+                raise ValueError("Turn, event or switch branch changed under perturbation")
+            columns.append([times[pid] for pid in ids])
+        return np.column_stack(columns)
+
+    minus, plus, half_minus, half_plus = map(matrix, zip(*arms, strict=True))
+    return central_slopes(steps=h, minus=minus, plus=plus, half_minus=half_minus, half_plus=half_plus)

@@ -10,7 +10,7 @@ from ....components.orthogonal_accelerator.acceleration import Accelerator
 from ....components.ion_mirror.gridded import GriddedMirror
 from ....components.ion_mirror.reflection import reflect
 from ....components.orthogonal_accelerator.focusing import static_exit
-from ....fields.drive import breaks_s
+from ....fields.drive import PulseDrive, breaks_s
 from ....components.detector.collector import PlanarDetector
 from ....fields.wiring import DriveTable
 from ....fields.accuracy import FieldAccuracy, Refinement
@@ -27,7 +27,12 @@ def pulse_intervals(observation, *, pulse_start_s):
     """Four time contributions for the first complete single-reflection branch."""
     path = ((("oa", "exit_grid"), 1), (("mirror", "entrance"), 1),
             (("mirror", "entrance"), -1), (("detector", "incident"), -1))
-    return segment_times(observation, directed_crossings(path), origin_s=real64(pulse_start_s))
+    result = segment_times(observation, directed_crossings(path), origin_s=real64(pulse_start_s))
+    # A turnaround inside the OA is not another mirror visit.
+    entrance = observation.select(plane=("mirror", "entrance"), direction=1)
+    if np.intersect1d(entrance.particle_id[entrance.crossing > 1], result.particle_ids).size:
+        raise ValueError("Additional mirror visit before detection")
+    return result
 
 
 @dataclass(frozen=True)
@@ -101,6 +106,23 @@ class OperatingPoint:
     def __post_init__(self):
         if type(self.drives) is not DriveTable or self.drives.wiring != self.design.wiring:
             raise ValueError("Drives must match the installed OA and mirror connections")
+
+    @property
+    def extraction_pulse(self):
+        pulse = self.drives.channels["oa", "repeller"]
+        if type(pulse) is not PulseDrive or pulse.count != 1:
+            raise ValueError("Timing requires a unique extraction pulse")
+        return pulse
+
+    def extraction_intervals(self, trace):
+        """Check the selected single-pulse, single-visit branch on this exact axial flight."""
+        field, options = self.axial_inputs()
+        trace.require_conditions(field, stop_s=trace.stop_s, **options)
+        pulse = self.extraction_pulse
+        result = pulse_intervals(trace.observation, pulse_start_s=pulse.start_s)
+        if pulse.stop_s is not None and np.any(result.duration_s[:, 0] >= pulse.stop_s-pulse.start_s):
+            raise ValueError("Selected arrivals did not exit during the extraction pulse")
+        return result
 
     def trace(self, source, *, tracer, stop_s):
         """Ideal piecewise field for aligned OA and mirror, including the intervening field."""

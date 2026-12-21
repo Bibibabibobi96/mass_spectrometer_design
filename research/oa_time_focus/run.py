@@ -5,12 +5,11 @@ from pathlib import Path
 import json
 
 import numpy as np
-from msdesign.analysis.beam import arrival_totals
+from msdesign.analysis.beam import arrival_outcomes, arrival_totals, event_delays
 from msdesign.analysis.population import moments
 from msdesign.analysis.search import local_search
 from msdesign.analysis.selection import Assessment, select
 from msdesign.analysis.uncertainty import error_budget
-from msdesign.assemblies.designs.coaxial_oa_tof.instrument import pulse_intervals
 from msdesign.assemblies.designs.coaxial_oa_tof import Instrument, coaxial_example
 from msdesign.compute.coaxial_oa_tof import arrival_slope
 from msdesign.components.orthogonal_accelerator import axial_accelerator
@@ -22,10 +21,12 @@ from msdesign.geometry.placement import Placement
 from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
 from msdesign.compute.iteration import iterate
 from msdesign.compute.scan import scan
-from msdesign.fields.drive import PulseDrive
 from msdesign.particles import ParticleRelease
+from msdesign.particles.distributions import uniform
+from msdesign.particles.release import named_groups
+from msdesign.particles.sampling import uniforms
 from msdesign.physics import ion
-from msdesign.physics.quantities import real64
+from msdesign.physics.quantities import integer, real64, vector
 from msdesign.tracing import trace_axial
 
 HISTORICAL = "frozen_3fe1abfe"
@@ -43,7 +44,7 @@ def historical():
     repeller = g["repeller_front_z"]
     pulse = case["pulse"]
     start = pulse["time_us"]*1e-6
-    end = start + pulse["width_us"]*1e-6
+    pulse_stop_s = start + pulse["width_us"]*1e-6
     groups = case["oa_groups"]
     voltage = {name: entry.get("on_voltage_v", entry.get("voltage_v"))
                for name, entry in groups.items()}
@@ -61,15 +62,15 @@ def historical():
                            bore_radius_m=t["bore_r"], ring_radius_m=t["ring_outer_r"],
                            ring_thickness_m=t["ring_thickness"], ring_counts=(n["stage1_count"], n["stage2_count"]))
     back, cap = t["shield_outer_z_min"], t["shield_endcap_thickness"]
-    end = t["L_flight"] + mirror.edges_m[-1] + t["ring_thickness"] + t["shield_axial_gap"]
+    shield_end_m = t["L_flight"] + mirror.edges_m[-1] + t["ring_thickness"] + t["shield_axial_gap"]
     device = Instrument(oa, mirror, PlanarDetector(Cylinder(t["detector_radius"], t["detector_thickness"])),
-                        FlightTube(t["flight_tube_r"], t["flight_tube_wall"], cap, end+cap-back), HISTORICAL,
+                        FlightTube(t["flight_tube_r"], t["flight_tube_wall"], cap, shield_end_m+cap-back), HISTORICAL,
                         Placement(translation_m=(*axis, t["L_flight"])),
                         Placement(translation_m=(c["detector_x"]*1e-3, 0., t["detector_z"])),
                         Placement(translation_m=(*axis, back)))
     off = {k: entry["off_voltage_v"] for k, entry in groups.items() if entry["kind"] == "pulse"}
     return device.bind(
-        oa.pulse(voltage, off, start_s=start, stop_s=end),
+        oa.pulse(voltage, off, start_s=start, stop_s=pulse_stop_s),
         mirror.static_drives((v["entgrid"], v["midgrid"], v["backplate"])))
 
 
@@ -89,8 +90,23 @@ def demonstration(*, source=None, **parameters):
     return instrument, source
 
 
+def correlated_cloud(*, count, seed, slope_s_inv, half_spread_m_s):
+    """Artificial 2.2 mm packet at extraction, with a known conditional velocity distribution."""
+    n, half = integer(count), real64(half_spread_m_s)
+    if n <= 0 or half < 0:
+        raise ValueError("Positive sample size and nonnegative residual half-width required")
+    ids = np.arange(1, n+1, dtype=np.int64) + 2**53
+    u = uniforms(ids, 2, seed=seed, sample_group="oa", process="extraction")
+    z, noise = uniform(u, [-.0011, -half], [.0011, half]).T
+    v = real64(slope_s_inv)*z + noise
+    p, speed = np.zeros((n, 3)), np.zeros((n, 3))
+    p[:, 2], speed[:, 0], speed[:, 2] = .002+z, 235., v
+    return ParticleRelease(ion(100, 1), ids, np.ones(n), np.full(n, 2e-6), p, speed,
+                           cohort=f"oa_{seed}", state_kind="cloud")
+
+
 def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, limit, stop_s):
-    """Retune grid 2 per drift length. Compare common-pulse ranges only on complete single turns."""
+    """Retune grid 2 per drift length. Compare common-pulse ranges only on complete single mirror visits."""
     source.require_population()
     suggest = partial(local_search, start=(start_v,), bounds=(bounds_v,), steps=(step_v,),
                       resolution=(resolution_v,), direction="min")
@@ -103,9 +119,8 @@ def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, lim
             totals = arrival_totals(source, arrivals)
             if totals.parents.count != totals.population.count:
                 return Assessment("incomplete", reason="missing arrivals in the observation window")
-            if sorted(t.particle_id for t in flight.turns) != sorted(source.particle_id):
-                return Assessment("unverified", reason="different reflection branch")
-            return Assessment("measured", (np.ptp(arrivals.time_s),))
+            delays = instrument.extraction_intervals(flight).duration_s.sum(axis=1)
+            return Assessment("measured", (np.ptp(delays),))
 
         return iterate(suggest, use="rank", limit=limit, measure=measure)
 
@@ -120,14 +135,50 @@ def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, lim
     return rows, select(best, mode="single", directions=("min",))
 
 
+def operating_scan(sources, *, candidates, stop_s, minimum_transmission, max_tube_m, tracer=trace_axial):
+    """One design and voltage for every cohort. Rank worst window transmission and time sigma."""
+    groups = named_groups(sources)
+    minimum, length = real64(minimum_transmission), real64(max_tube_m)
+    if not groups or not 0 <= minimum <= 1 or length <= 0:
+        raise ValueError("Specify populations, a minimum fraction and a positive length limit")
+
+    def measure(point, *, fresh):
+        drift, voltage = point
+        instrument = coaxial_example(drift_m=drift, potentials_v=(100., 70., voltage, 0.))
+        if instrument.design.tube.length_m > length:
+            return Assessment("invalid_design", reason="tube length exceeds limit"), ()
+        records, sigmas, fractions = [], [], []
+        for source in groups.values():
+            source.require_population()
+            flight = instrument.trace(source, tracer=tracer, stop_s=stop_s)
+            arrival = flight.observation.select(plane=("detector", "incident"), direction=-1, crossing=1)
+            source.require_same_births(arrival.source)
+            outcomes = arrival_outcomes(arrival)
+            totals = outcomes.totals()
+            if not totals.population.weight:
+                raise ValueError("Each population requires positive total weight")
+            intervals = instrument.extraction_intervals(flight)
+            sigma = None
+            if totals.passed.weight:
+                delays = intervals.duration_s.sum(axis=1)
+                sigma = float(moments(delays, weights=intervals.weights).sigma[0])
+                sigmas.append(sigma)
+            fractions.append(totals.passed.weight_ratio_to(totals.population))
+            records.append((outcomes, intervals, sigma))
+        worst = max(sigmas) if len(sigmas) == len(groups) else None
+        return Assessment("measured", (min(fractions), worst), (min(fractions) >= minimum,)), tuple(records)
+
+    trials = tuple(scan((vector(point, 2) for point in candidates), measure))
+    choice = select((trial.result[0] for trial in trials), mode="pareto", directions=("max", "min"))
+    return trials, choice
+
+
 def run_case(*, pitch_m=None, stop_s=60e-6, plane=("detector", "incident"), direction=-1, crossing=1,
              delta_z_m=1e-5, tracer=trace_axial, max_memory_bytes=None, **parameters):
     """Run the baseline once. Set delta_z_m=None to skip the four perturbed flights."""
     instrument, source = demonstration(**parameters)
     source.require_population()
-    pulse = instrument.drives.channels["oa", "repeller"]
-    if type(pulse) is not PulseDrive or pulse.count != 1:
-        raise ValueError("Pulse timing requires a unique extraction pulse")
+    pulse = instrument.extraction_pulse
     result = instrument.trace(source, tracer=tracer, stop_s=stop_s)
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
     totals = arrival_totals(source, arrival)
@@ -135,7 +186,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("detector", "incident"), dire
         raise ValueError("Spot and time spreads require one crossing per particle")
     print(instrument.design.name)
     birth_tof = arrival.tof_s()
-    pulse_tof = arrival.time_s - pulse.start_s
+    pulse_tof = event_delays(arrival, origin_s=pulse.start_s)
     for pid, time, age, delay in zip(arrival.particle_id, arrival.time_s, birth_tof, pulse_tof, strict=True):
         print(dict(particle_id=int(pid), pulse_id=1, arrival_time_s=float(time),
                    tof_from_birth_s=float(age), tof_from_pulse_s=float(delay)))
@@ -148,9 +199,10 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("detector", "incident"), dire
         print("sample ranges (s)", dict(from_birth=float(np.ptp(birth_tof)),
                                          from_pulse=float(np.ptp(pulse_tof))))
     if arrival.event_scope()[0].key == ("detector", "incident") and (direction, crossing) == (-1, 1):
-        intervals = pulse_intervals(result.observation, pulse_start_s=pulse.start_s)
+        intervals = instrument.extraction_intervals(result)
         if totals.parents.weight:
-            budget = error_budget(intervals.duration_s, weights=intervals.weights, coefficients=[1]*4)
+            budget = error_budget(intervals.duration_s, weights=intervals.weights,
+                                  coefficients=np.ones(len(intervals.endpoints)))
             print("pulse to detector, matched intervals", intervals.endpoints, budget)
     print("turning points (ID, time in s, z in m, zone)",
           [(turn.particle_id, turn.state.time_s, turn.state.position_m[2], turn.zone) for turn in result.turns])

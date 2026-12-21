@@ -248,3 +248,78 @@ def test_compensation_keeps_common_shifts_energy_and_bounds_separate():
         assert linked.projected_norm < 1e-10*scale
         assert linked.bounded_norm/linked.initial_norm == pytest.approx(.75)
         assert solve(np.eye(2)).free == 0
+
+
+def test_shared_control_cannot_independently_refocus_two_modes():
+    # The common length must minimize 1/4 (x+1)^2 + 3/4 (x-1)^2.
+    result = fit_spread([101., 99., 199., 201.], [[1.], [-1.], [1.], [-1.]],
+                        weights=[1., 1., 3., 3.], mode_ids=[1, 1, 2, 2], lower=[-2.], upper=[2.],
+                        scales=[1.], rank_tolerance=1e-10)
+    assert result.step == pytest.approx((.5,))
+    assert result.initial_norm == 1. and result.bounded_norm == pytest.approx(np.sqrt(.75))
+
+
+def test_correlated_source_voltage_response_full_reflight_and_controlled_interaction():
+    from msdesign.analysis.sensitivity import factor_effects
+    from msdesign.assemblies.models.time_focus import control_slopes
+    from research.oa_time_focus.run import correlated_cloud
+
+    source = correlated_cloud(count=64, seed=23, slope_s_inv=8e4, half_spread_m_s=100.)
+    event = dict(plane=("detector", "incident"), direction=-1, crossing=1)
+
+    def fly(grid=0., back=0., *, tracer=trace_axial, stop=50e-6):
+        device, _ = demonstration(source=source, pulse_stop_s=stop, potentials_v=(100., 70., 30.+grid, 0.),
+                                  mirror_potentials_v=(0., 200.+back))
+        return device.trace(source, tracer=tracer, stop_s=60e-6)
+
+    def times(flight):
+        hit = flight.observation.select(**event)
+        return hit.time_s[hit.event_rows_in_birth_order()]
+
+    def sigma(flight):
+        return moments(times(flight), weights=source.weight).sigma[0]
+
+    base = fly()
+    h = (-.2, .2, -.1, .1)
+    probes = [[fly(grid=x) for x in h], [fly(back=x) for x in h]]
+    response = control_slopes(base, probes, steps=[.2, .2], **event)
+    # Differentiate the two transit times and the return inside the mirror.
+    z, v = source.position_m[:, 2], source.velocity_m_s[:, 2]
+    q = source.species.charge_to_mass_c_kg
+    u = np.sqrt(v*v + 12000*q*(.005-z))
+    w, exit_speed = np.sqrt(u*u+80*q), np.sqrt(u*u+140*q)
+    exact = np.column_stack((q/w*(.01/(u+w)**2+.02/(w+exit_speed)**2), -.2*exit_speed/(q*200**2)))
+    np.testing.assert_allclose(response.fine, exact, rtol=1.5e-6, atol=0.)
+    coarse, fine = (abs(x-exact).max(axis=0) for x in response)
+    np.testing.assert_allclose(coarse/fine, 4., rtol=1e-3)
+    with pytest.raises(ValueError):
+        control_slopes(fly(stop=12e-6), probes, steps=[.2, .2], **event)
+    fit = fit_spread(times(base), response.fine, weights=source.weight, lower=[-5., -5.],
+                     upper=[5., 5.], scales=[1., 1.], rank_tolerance=1e-8)
+    assert fit.rank == fit.free == 2 and fit.step == pytest.approx((5., 5.))
+    actual = sigma(fly(*fit.step, tracer=trace_axial_reference))
+    assert fit.projected_norm < actual < fit.initial_norm
+    assert abs(actual-fit.bounded_norm) < .05e-9
+    effects = factor_effects(baseline=sigma(base), first=sigma(fly(grid=5.)),
+                             second=sigma(fly(back=5.)), both=actual)
+    assert effects.interaction > .8e-9
+    np.testing.assert_allclose(sum(effects), actual-sigma(base), atol=1e-22, rtol=0.)
+
+
+def test_one_working_point_per_mass_set_and_no_false_rejection_of_an_oa_turn():
+    from research.oa_time_focus.run import correlated_cloud, focus_scan, operating_scan
+
+    source = correlated_cloud(count=24, seed=23, slope_s_inv=8e4, half_spread_m_s=100.)
+    masses = [replace(source.with_species(ion(m, 1), keep="velocity"), cohort=str(m)) for m in (80, 100, 120)]
+    rows, choice = operating_scan(masses, candidates=[(.079, 70.), (.1, 70.), (.075, 70.), (.16, 30.)],
+                                  stop_s=60e-6, minimum_transmission=.8, max_tube_m=.26)
+    assert choice.front == (0, 1) and choice.rejected == (2, 3)
+    assert rows[0].result[0].values[0] == 21/24
+    outcomes, intervals, sigma = rows[2].result[1][0]
+    assert not len(intervals.particle_ids) and sigma is None
+    assert len(outcomes.missing_ids) == 24 and not len(outcomes.failed_ids)
+    assert rows[3].result[0].evidence == "invalid_design"
+    assert np.any(source.velocity_m_s[:, 2] < 0.)
+    trials, _ = focus_scan(source, drifts_m=[.1], start_v=30., bounds_v=[10., 70.],
+                           step_v=10., resolution_v=1., stop_s=60e-6, limit=1)
+    assert trials[0].result.measurements[(30.,)].eligible

@@ -46,11 +46,26 @@ def central_slopes(*, steps, minus, plus, half_minus, half_plus):
     return Slopes(coarse, fine)
 
 
+class FactorEffects(NamedTuple):
+    first: np.ndarray
+    second: np.ndarray
+    interaction: np.ndarray
+
+
+def factor_effects(*, baseline, first, second, both):
+    """Two controlled changes on one scale. First and second are relative to the baseline."""
+    a, b, c, d = map(array64, (baseline, first, second, both))
+    if not a.shape == b.shape == c.shape == d.shape:
+        raise ValueError("Match all four arms")
+    with np.errstate(over="raise", invalid="raise"):
+        return FactorEffects(*(immutable(np.asarray(x)) for x in (b-a, c-a, (d-c)-(b-a))))
+
+
 def mixed_curvature(*, steps, minus_minus, minus_plus, plus_minus, plus_plus):
     """Mixed second derivative on one smooth branch. Repeat at half steps before interpreting."""
     h, k = vector(steps, 2)
-    mm, mp, pm, pp = map(array64, (minus_minus, minus_plus, plus_minus, plus_plus))
-    if min(h, k) <= 0 or not mm.shape == mp.shape == pm.shape == pp.shape:
-        raise ValueError("Match four corners and give two positive steps")
+    if min(h, k) <= 0:
+        raise ValueError("Give two positive steps")
+    effects = factor_effects(baseline=minus_minus, first=minus_plus, second=plus_minus, both=plus_plus)
     with np.errstate(over="raise", divide="raise", invalid="raise"):
-        return immutable(np.asarray(((pp-pm)-(mp-mm))*.25/h/k))
+        return immutable(np.asarray(effects.interaction*.25/h/k))

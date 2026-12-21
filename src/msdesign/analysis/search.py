@@ -142,26 +142,21 @@ def constrained_fit(response, residual, *, lower, upper, scales, rank_tolerance,
     norm = max(initial, singular.max(initial=0.), np.finfo(float).tiny)
     matrix = (singular[:, None]*vh)/norm
     rhs = -(u.T @ r)/norm
-    solution = None
     optimum = -vh[:rank].T @ (projection / singular[:rank])
     step = basis @ optimum
-    if np.all((step >= lo) & (step <= hi)) and rank == free:
-        pass
-    elif preserve is None:
-        solution = lsq_linear(matrix, rhs, bounds=(lo, hi), method="bvls")
-        step = solution.x
-    elif not rank or not initial:
-        step = np.zeros_like(lo)
-    else:
-        def objective(x):
-            err = matrix @ x - rhs
-            return .5*(err @ err), matrix.T @ err
+    if rank < free or np.any((step < lo) | (step > hi)):
+        if preserve is None:
+            solution = lsq_linear(matrix, rhs, bounds=(lo, hi), method="bvls")
+        else:
+            def objective(x):
+                err = matrix @ x - rhs
+                return .5*(err @ err), matrix.T @ err
 
-        solution = minimize(objective, np.zeros(free), jac=True, method="SLSQP",
-                            constraints=LinearConstraint(basis, lo, hi), options={"ftol": 1e-14})
+            solution = minimize(objective, np.zeros(free), jac=True, method="SLSQP",
+                                constraints=LinearConstraint(basis, lo, hi), options={"ftol": 1e-14})
+        if not solution.success:
+            raise ArithmeticError("Bounded linear correction did not converge")
         step = basis @ solution.x
-    if solution is not None and not solution.success:
-        raise ArithmeticError("Bounded linear correction did not converge")
     if np.any(step < lo-1e-12) or np.any(step > hi+1e-12):
         raise ArithmeticError("Infeasible control limits")
     step = np.clip(step, lo, hi)

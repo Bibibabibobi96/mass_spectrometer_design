@@ -4,8 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, real64
-from .population import _centered_moments, moments
+from ..physics.quantities import array64, integer, real64
+from .population import _centered_moments, moments, tally
 from .search import constrained_fit
 
 
@@ -93,11 +93,25 @@ def focus_lengths(seconds_per_m, lengths_m, *, fixed_time_s):
     return LengthSolution(status, None, freedom, err, condition)
 
 
-def fit_spread(values, response, *, weights, lower, upper, scales, rank_tolerance, preserve=None):
+def fit_spread(values, response, *, weights, lower, upper, scales, rank_tolerance, preserve=None,
+               mode_ids=None):
     """Fit the population standard deviation. Center shifts and responses on identical rows."""
     y, a = map(array64, (values, response))
     if a.ndim != 2 or y.shape != (len(a),):
         raise ValueError("Expected one value and one response row per member")
-    _, centered = _centered_moments(np.column_stack((y, a)), weights)
+    values = np.column_stack((y, a))
+    if mode_ids is None:
+        _, centered = _centered_moments(values, weights)
+    else:
+        # Only independent acquisition modes have separate time centers.
+        w = array64(weights)
+        mode = np.fromiter(map(integer, mode_ids), dtype=np.int64)
+        if mode.shape != y.shape or w.shape != y.shape or not len(mode):
+            raise ValueError("Require one mode and weight per observation")
+        _, counts = np.unique(mode, return_counts=True)
+        groups = np.split(mode.argsort(), counts.cumsum()[:-1])
+        blocks = [_centered_moments(values[i], w[i]) for i in groups]
+        total = tally(w).weight
+        centered = np.vstack([rows*np.sqrt(stats.sample.weight/total) for stats, rows in blocks])
     return constrained_fit(centered[:, 1:], centered[:, 0], lower=lower, upper=upper,
                            scales=scales, rank_tolerance=rank_tolerance, preserve=preserve)
