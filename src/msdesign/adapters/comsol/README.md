@@ -76,7 +76,7 @@ work, result = solve_electrodes(
 
 切换时刻后点 Plot，核对图内时间再与探针对照。用脉冲前、平台内、关断后三帧排除旧画面或错解，静态图不足以发现错位。近匀强场的自动色标可将舍入量级的差异铺满整个色带。检查量纲、色标范围和实际探针极差，跨帧比较用相同范围。手动场步和严格粒子步都须逐点还原指定的模型秒，禁止用相对容差把开关两侧当作同一时刻。
 
-核对[时间求解器](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_solver.51.51.html)先看 `odesolvertype`。研究的两步与对应求解器都显式设置并复核相对容差 `1e-8`，逐步核对时刻表。电场步只启用静电，粒子步只启用追踪。电力、粒子属性、释放、碰撞和记录接触的壁都指向粒子步。不能从生成解成功推断研究树中的步骤和容差正确。场用隐式 `timemethod` 的一阶 BDF 手动步并保存实际步。粒子用显式 `timemethodexp` 的严格 DOPRI5 与步长上限。时间网格加入边沿及两侧短步，核对两套实际时刻和数组。曾在联立求解时看到 100 V 脉冲过冲到 142.1875 V。改变初始化、步进或插值后，须复查开关前后和平台内的电压、场与冲量。
+核对[时间求解器](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_solver.51.51.html)先看 `odesolvertype`。研究的两步与对应求解器都显式设置并复核相对容差 `1e-8`，逐步核对时刻表。电场步只启用静电，粒子步只启用追踪。电力、粒子属性、释放、碰撞和记录接触的壁都指向粒子步。不能从生成解成功推断研究树中的步骤和容差正确。场用隐式 `timemethod` 的一阶 BDF 手动步并保存实际步。场求解关掉 `Update scaled absolute tolerance`，避免周期电势过零时更新缩放导致缩步。用输入中的 `field_rescale` 核对保存模型，旧试次缺此项只按当时的默认开启复核。粒子用显式 `timemethodexp` 的严格 DOPRI5 与步长上限。时间网格加入边沿及两侧短步，逐点精确核对两套实际时刻和数组。帧数相同仍可错位，报出首处、实测与要求的时刻及受影响帧数。禁止改标签或插值冒充原来的场解。曾在联立求解时看到 100 V 脉冲过冲到 142.1875 V。改变初始化、步进或插值后，须复查开关前后和平台内的电压、场与冲量。
 
 **磁力。** 在实体或参考间隙中用 `magnetic_field=` 指定单独的实验系均匀磁场。全局参数 `ms_bx_T`、`ms_by_T`、`ms_bz_T` 乘 1 T 后绑定粒子步的 Magnetic Force，范围与 Electric Force 一致。带磁力时显式选 [Newtonian, first order](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/ParticleTracingModuleUsersGuide.pdf#page=36)，同时积分位置和速度，避免含速度的洛伦兹力破坏显式积分所需的质量矩阵。无磁力仍用 Newtonian。两者都核对严格 DOPRI5 及步长上限。检查方向、漂移、展开相位和全程位置，不能只看末速度模长。此入口不接受非均匀场图。
 

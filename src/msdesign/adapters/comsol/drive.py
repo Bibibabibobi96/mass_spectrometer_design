@@ -147,7 +147,7 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
     birth = np.c_[source.position_m, source.velocity_m_s][order]
     tables = [";".join(",".join(map(str, row)) for row in block.tolist())
               for block in np.split(birth, indices[1:])]
-    settings = dict(count=len(nodes), step=step, times=" ".join(map(str, times.tolist())),
+    settings = dict(count=len(nodes), step=step, times=" ".join(map(str, times.tolist())), field_rescale="off",
                     charge=round(charge), mass=source.species.mass_kg, birth_digest=source.birth_digest,
                     release_times=",".join(map(str, starts.tolist())), birth="|".join(tables),
                     **plan.potentials)
@@ -179,10 +179,17 @@ def _read_arrays(data, cfg, npoints):
             raise ValueError("Invalid field recovery")
         columns = 7
     # Both solvers store requested instants. Even one ulp can cross a switch.
-    if (not np.array_equal(data["field_time_s"], times) or not np.array_equal(t, times)
-            or field.shape != (columns, len(times), npoints)
+    for label, clock in (("Field", np.asarray(data["field_time_s"])), ("Particle", t)):
+        if clock.shape != times.shape:
+            raise ValueError(f"{label} clock shape {clock.shape} differs from {times.shape}")
+        changed = np.flatnonzero(clock != times)
+        if changed.size:
+            i = changed[0]
+            raise ValueError(f"{label} clock first differs at index {i} ({clock[i]} s vs {times[i]} s) "
+                             f"({len(changed)} differing frames)")
+    if (field.shape != (columns, len(times), npoints)
             or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())):
-        raise ValueError("Transient field, particle or clock mismatch")
+        raise ValueError("Transient field or particle mismatch")
     return t, field, track
 
 

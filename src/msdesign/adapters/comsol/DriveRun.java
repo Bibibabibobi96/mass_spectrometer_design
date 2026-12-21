@@ -423,6 +423,9 @@ public class DriveRun {
         time.set("rtol",RTOL);
         time.create("msfc","FullyCoupled");
         time.feature("msfc").set("linsolver","dDef");
+        // A periodic electric potential may vanish at a scaling update.
+        // Keep its tolerance scale fixed across RF zero crossings.
+        time.set("ewtrescale",false);
         integrator(m,true);
         m.result().dataset().create("fdata","Solution");
         m.result().dataset("fdata").label("Electrode fields");
@@ -619,6 +622,7 @@ public class DriveRun {
                 || !"manual".equals(field.getString("tstepsbdf"))
                 || !get("times").equals(field.getString("timestepbdf"))
                 || !"1".equals(field.getString("bdforder")) || !"tsteps".equals(field.getString("tout"))
+                || field.getBoolean("ewtrescale") != "on".equals(p.getProperty("field_rescale","on"))
                 || field.getBoolean("storeudot") || field.getDouble("bwinitstepfrac") != 1e-14)
             throw new IllegalStateException("Field integration or storage differs");
         integrator(m,false);

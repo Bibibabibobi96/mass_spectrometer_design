@@ -678,6 +678,7 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
     source = ParticleRelease(ion(100, 1), [17], [1.], [5.], [[.002,.002,.004]], [[0.,0.,100.]])
     table = DriveTable({a: StaticDrive(0), b: PulseDrive(100., 5.3, 5.7)})
     settings = _solve_inputs((b,a), table, source, .004, .01, [0., .3, 1.], .1)
+    assert settings["field_rescale"] == "off"
     refined = _solve_inputs((b,a), table, source, .004, .01, [0., .3, 1.], .1, max_particle_step_s=.002)
     assert refined == {**settings, "step": .002}
     with pytest.raises(ValueError, match="Particle step"):
@@ -699,7 +700,8 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
         data = dict(time_s=grid, field_time_s=grid, field=np.zeros((4, len(grid), 3)),
                     track=np.zeros((6, len(grid))))
         data[key] = shifted
-        with pytest.raises(ValueError, match="(?i)clock"):
+        label = "Field" if key == "field_time_s" else "Particle"
+        with pytest.raises(ValueError, match=f"{label} clock first differs at index"):
             _read_arrays(data, settings, 3)
 
     # Reuse the retained output on its own. No model or executable present.
