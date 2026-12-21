@@ -10,7 +10,7 @@ from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store.codecs.observations import read_observations
 from msdesign.store.codecs.parameters import read_parameters
 from msdesign.geometry.placement import scale_points
-from msdesign.components.orthogonal_accelerator import slope_focus_distance_m
+from msdesign.analysis.focus import sample_focus
 
 
 def oa_reference(base):
@@ -40,7 +40,7 @@ def oa_reference(base):
     exits = by_id("0189/events.parquet", surface="oa_focus_exit")
     if not exits.keys() == original.keys() == births.keys() or oa["reference_particle_id"] not in births:
         raise ValueError("Missing OA birth, reference particle or exit record")
-    z,t,v = [],[],[]
+    z, t, v, weights = [], [], [], []
     for pid, row in births.items():
         event = exits[pid]
         start = original[pid]
@@ -56,7 +56,9 @@ def oa_reference(base):
         z.append(row["position_m"][2])
         t.append(event["time_s"]-row["time_s"])
         v.append(-event["velocity_m_s"][2])
-    return dict(tof_s=t,linear_focus_m=slope_focus_distance_m(z,t,v))
+        weights.append(row["weight"])
+    slope, rms = sample_focus(z, t, v, weights=weights)
+    return dict(tof_s=t, linear_focus_m=slope.distance_m, rms_focus_m=rms.distance_m)
 
 
 def local_fields(base, scale):

@@ -8,7 +8,7 @@
 
 ```python
 from msdesign import particles, physics, tracing
-from msdesign.components import orthogonal_accelerator as oa
+from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.analysis.beam import transmission
 
@@ -16,7 +16,7 @@ source = particles.ParticleRelease(
     species=physics.ion(mass_u=100., charge_state=1),
     particle_id=[17], weight=[1.], time_s=[0.],
     position_m=[[0., 0., .001]], velocity_m_s=[[0., 0., 0.]])
-field = oa.two_zone_field(gaps_m=(.004, .006), potentials_v=(100., 50., 0.), drift_m=.002)
+field = AxialField.from_potentials((0., .004, .010, .012), (100., 50., 0., 0.))
 plane = ObservationPlane.axial("exit", field.edges_m[-1], "oa")
 flight = tracing.trace_axial(source, field, planes=(plane,), duration_s=5e-6)
 obs = flight.observation.select(plane=plane, direction=1)

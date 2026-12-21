@@ -11,7 +11,6 @@ from msdesign.analysis.beam import arrival_outcomes, arrival_totals, final_trans
 from msdesign.analysis.comparison import event_sequence, paired_arrivals
 from msdesign.analysis.peaks import gaussian_fwhm, half_height, histogram, square_law_resolution
 from msdesign.analysis.population import event_totals, moments, tally, weighted_quantiles
-from msdesign.components import orthogonal_accelerator as oa
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store.codecs.observations import read_observations, write_observations
@@ -71,8 +70,7 @@ def test_physical_inputs_are_promoted_before_arithmetic_and_ids_stay_exact():
 @pytest.mark.parametrize("scale,birth", [(1.0, 0.0), (0.5, 0.0), (0.6, 0.0), (1.0, 3e-6)])
 def test_two_zone(scale, birth):
     release = source(physics.ion(100, 1), z=scale * 0.001, birth=birth)
-    field = oa.two_zone_field(gaps_m=(scale * 0.004, scale * 0.006),
-                              potentials_v=(100, 50, 0), drift_m=scale * 0.002)
+    field = AxialField.from_potentials(scale*np.array([0., .004, .010, .012]), (100, 50, 0, 0))
     plane = ObservationPlane.axial("out", field.edges_m[-1])
     trace = tracing.trace_axial_reference(release, field, planes=(plane,), duration_s=5e-6)
     obs = trace.observation.select(plane=plane, direction=1)

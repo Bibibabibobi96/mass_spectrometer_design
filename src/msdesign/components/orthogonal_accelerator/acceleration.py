@@ -1,4 +1,4 @@
-"""Piecewise axial OA fields and independent first-order focus."""
+"""Piecewise axial OA fields and geometry."""
 
 from dataclasses import dataclass
 from functools import cached_property
@@ -13,45 +13,17 @@ from ...geometry.extent import transition
 from ...geometry.placement import Placement
 from ...tracing.snapshots import SampleStatus
 from ...fields.drive import PulseDrive, StaticDrive
-from ...fields.electric import AxialField, AxialVoltages
+from ...fields.electric import AxialVoltages
 from ...geometry.electrodes import Electrode, IdealGrid
 from ...geometry.solids import bore
 from ...geometry.shapes import ObservationPlane
-from ...physics.quantities import array64, integer, real64, vector
+from ...physics.quantities import integer, real64, vector
 
 
 def _groups(count):
     if count < 2:
         raise ValueError("An accelerator needs at least two boundaries")
     return ("repeller", *(f"intermediate_grid_{i}" for i in range(1, count-1)), "exit_grid")
-
-
-def slope_focus_distance_m(birth_z_m, exit_tof_s, outward_speed_m_s):
-    """Drift for zero least-squares arrival slope against initial z. Negative denotes virtual focus."""
-    z, t, v = map(array64, (birth_z_m, exit_tof_s, outward_speed_m_s))
-    if (z.ndim!=1 or z.size<2 or t.shape!=z.shape or v.shape!=z.shape
-            or np.any(v<=0) or np.any(t<=0)):
-        raise ValueError("Focus requires forward velocities and times for same population")
-    dz = z-z.mean()
-    inverse = 1/v
-    slope = dz @ (inverse-inverse.mean())
-    if slope == 0:
-        raise ValueError("No unique zero-slope distance for this sample")
-    return float(-(dz @ (t-t.mean())) / slope)
-
-
-def two_zone_field(*, gaps_m, potentials_v, drift_m):
-    first, second = vector(gaps_m, 2)
-    left, middle, right = vector(potentials_v, 3)
-    drift_m = real64(drift_m)
-    if min(first, second) <= 0 or drift_m < 0:
-        raise ValueError("Specify finite potentials, positive gaps and nonnegative drift")
-    edges = [0.0, first, first + second]
-    volts = [left, middle, right]
-    if drift_m > 0:
-        edges.append(first + second + drift_m)
-        volts.append(right)
-    return AxialField.from_potentials(edges, volts)
 
 
 @dataclass(frozen=True)

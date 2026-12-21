@@ -6,7 +6,7 @@ import pytest
 from msdesign import particles, physics, tracing
 from msdesign.analysis.beam import transmission
 from research.compact_mr.injection import injection_from_oa
-from msdesign.components.orthogonal_accelerator import two_zone_field
+from msdesign.fields.electric import AxialField
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store.codecs.observations import read_observations, write_observations
@@ -20,7 +20,7 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
         role="reference", weight_kind="importance", weight_basis="paired perturbation",
         position_m=[[.0001, .0002, .001]], velocity_m_s=[[3, 5, 0]],
     )
-    field = two_zone_field(gaps_m=(.004, .006), potentials_v=(100, 50, 0), drift_m=.002)
+    field = AxialField.from_potentials((0., .004, .01, .012), (100, 50, 0, 0))
     plane = ObservationPlane.axial("exit", field.edges_m[-1], "oa")
     trace = tracing.trace_axial_reference(source, field, planes=(plane,), duration_s=5e-6)
     oa_obs = trace.observation.select(plane=plane, direction=1)
@@ -166,8 +166,9 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
 
 
 def test_projected_focus_uses_outward_speed():
-    from msdesign.components.orthogonal_accelerator import slope_focus_distance_m
+    from msdesign.analysis.focus import sample_focus
     # In a 2 mm drift both arrive at 3 us.
-    assert slope_focus_distance_m([0, .001], [1e-6, 2e-6], [1000, 2000]) == pytest.approx(.002)
-    with pytest.raises(ValueError):
-        slope_focus_distance_m([0, .001], [1e-6, 2e-6], [1000, 1000])
+    for focus in sample_focus([0, .001], [1e-6, 2e-6], [1000, 2000], weights=[1, 2]):
+        assert focus.distance_m == pytest.approx(.002)
+    position, rms = sample_focus([0, .001], [1e-6, 2e-6], [1000, 1000], weights=[1, 1])
+    assert (position.status, rms.status) == ("none", "any")

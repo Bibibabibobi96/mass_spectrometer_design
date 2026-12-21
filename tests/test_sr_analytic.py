@@ -8,7 +8,9 @@ from msdesign.adapters.simion.inputs import birth_binding
 from msdesign.analysis.beam import final_transmission, transmission
 from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_example
 from msdesign.compute.coaxial_oa_tof import arrival_slope
-from msdesign.components.orthogonal_accelerator import slope_focus_distance_m, axial_accelerator
+from msdesign.analysis.focus import sample_focus
+from msdesign.components.orthogonal_accelerator import axial_accelerator
+from msdesign.components.orthogonal_accelerator.focusing import static_exit
 from msdesign.components.ion_mirror.gridded import GriddedMirror
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign.fields.electric import AxialField, AxialVoltages
@@ -232,9 +234,14 @@ def test_oa_divided_energy_focus_and_signed_particle():
         time.append(exit.time_s[0])
         speed.append(exit.velocity_m_s[0,2])
         assert speed[-1]**2 == pytest.approx(2*q_m*(100.-6000*z))
-    focus = slope_focus_distance_m(positions,time,speed)
+    focus = sample_focus(positions, time, speed, weights=np.ones(3))[0].distance_m
+    theory = static_exit(oa, ion(100, 1), potentials_v=(100., 70., 70., 0.), birth_z_m=.002,
+                         birth_vz_m_s=0, birth_time_s=0, variable="position", order=2)
+    assert theory.focus.distance_m == pytest.approx(-.01964035, abs=1e-8)
+    assert theory.focus.distance_m == pytest.approx(focus, abs=1e-8)
+    assert theory.gap_times_s[0, 1] == pytest.approx(.005/np.sqrt(2*q_m*18))
     assert abs(np.polyfit(positions, np.array(time)+focus/np.array(speed),1)[0]) < 1e-12
-    assert slope_focus_distance_m([0.,1.], [1.,2.], [1.,.5]) == -1.
+    assert sample_focus([0.,1.], [1.,2.], [1.,.5], weights=[1.,1.])[0].distance_m == -1.
     negative = oa.trace(release(.002, 500., charge=-1), drives=drives, tracer=trace_axial, stop_s=20e-6)
     assert negative.turns[0].state.position_m[2] < .005
     assert not len(negative.observation.select(plane="intermediate_grid_1", direction=1).time_s)
@@ -250,7 +257,7 @@ def test_virtual_oa_focus_from_two_positive_accelerations(tracer):
                 .observation.select(plane="exit_grid", direction=1) for x in z]
     t = np.array([a.time_s[0] for a in arrivals])
     v = np.array([a.velocity_m_s[0, 2] for a in arrivals])
-    assert slope_focus_distance_m(z, t, v) == pytest.approx(-.016, abs=1e-8)
+    assert sample_focus(z, t, v, weights=np.ones(3))[0].distance_m == pytest.approx(-.016, abs=1e-8)
     assert np.ptp(t+.01/v) > np.ptp(t)
 
 

@@ -263,7 +263,7 @@ Markdown 正文可以用中文，示例代码及其他自主编写内容用英�
 | 定义结构的独立参数 | 用不可变数据类保存，每个独立量只填一次。构造时检查结构约束 | [圆杆四极杆](../src/msdesign/components/multipole/quadrupole.py)的 `RoundRodQuadrupole` 接收两个半径与轴向起止位置，检查相邻杆是否相交 |
 | 由设计直接确定的量 | 用只读属性按需推导，避免再维护一份可单独修改的值 | `rod_centers_xy_m` 由两个半径给出杆心坐标，无需再填杆心距 |
 | 结构自身的操作 | 用少量对象方法表达，例如生成局部几何、确定电极分组或查询曲线上的点 | [灯丝几何](../src/msdesign/components/electron_gun/geometry.py)的 `WehneltGun.filament_center_m` 按绕行圈数和旋向求中心线上的位置 |
-| 能独立选择的科学算法 | 用普通函数，只传实际需要的量。部件专有公式留在该部件，通用算法归对应公共模块 | [OA 聚焦计算](../src/msdesign/components/orthogonal_accelerator/acceleration.py)的 `slope_focus_distance_m` 用出生位置、出口飞行时间和速度求样本到达时间对位置斜率为零的漂移距离，无需整套 OA 设计 |
+| 能独立选择的科学算法 | 用普通函数，只传实际需要的量。部件专有公式留在该部件，通用算法归对应公共模块 | [样本聚焦](../src/msdesign/analysis/focus.py)的 `sample_focus` 只依赖同批的位置、到达时间、外向速度和权重。由极板和工况求出口响应则归 [OA](../src/msdesign/components/orthogonal_accelerator/focusing.py) |
 
 **从基准产生新条件。** 单个或多个独立量用 `dataclasses.replace` 一次替换，沿用构造时的推导和约束。只加长第二个实例就产生新设计并只替换该实例的设计。结构规律改变时构造对应的新结构。专业操作复用已有方法，研究选定的联动用普通函数表达。无需逐字段添加方法、建立全局参数表、解释参数路径或自动推断联动。
 
