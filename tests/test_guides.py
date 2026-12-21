@@ -17,7 +17,10 @@ from msdesign.fields.drive import RFDrive
 from msdesign.fields.multipole import MultipoleField
 from msdesign.geometry.centerline import Centerline
 from msdesign.geometry.curves import Arc, Line, Path
+from msdesign.geometry.electrodes import ElectrodeSet
+from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
+from msdesign.tracing.solvers.intersections import ballistic_entries
 
 
 def test_inclined_rods_and_actual_end_cuts():
@@ -104,3 +107,19 @@ def test_bend_frames_and_composite_smooth_transition():
     assert g.planes[-1].radius_m == pytest.approx(.0008)
     for metal in g.electrodes:
         assert np.all(np.subtract(*metal.body.bounds_m) < 0.)
+
+
+def test_curved_material_selects_the_first_real_wall():
+    route = AlongPath.circular(.01, pi)
+    guide = Multipole(4, .001, Round(.00032), (Segment("", 0., route.line.length_m),), route=route)
+    wall = guide.electrodes[0]
+    assert wall.body.contains((0., .01132, 0.))
+    assert not wall.body.contains((0., -.01132, 0.))
+    geo = ElectrodeSet("arc", (("bend", wall),))
+    src = ParticleRelease(ion(100, 1), [1, 2, 3], [1.]*3, [0.]*3,
+                          [[0., -.02, z] for z in (0., .00032, .000319)],
+                          [[0., 1., 0.]]*3)
+    hit, tangent, grazing = ballistic_entries(src, geo, .04)
+    assert hit[1] == ("bend", "rod_0") and hit[0] == pytest.approx(.031)
+    assert tangent is None
+    assert grazing[0] == pytest.approx(.03132-np.sqrt(.00032**2-.000319**2))

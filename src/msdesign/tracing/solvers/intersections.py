@@ -9,7 +9,7 @@ from scipy.optimize import brentq
 
 from ...geometry.electrodes import members
 from ...geometry.material import entering, occupies, supporting_faces
-from ...geometry.shapes import ObservationPlane, RadialSurface, RoundSide, normal_at, normal_component
+from ...geometry.shapes import ObservationPlane, RadialSurface, RoundSide, TorusSide, normal_at, normal_component
 from ...physics.kinematics import cyclotron_angular_frequency_rad_s
 from ...physics.quantities import real64
 from ..motion import gap_exceeded
@@ -17,9 +17,9 @@ from ..terminal import State
 from .uniform import UniformMotion, constant_acceleration
 
 
-# A ray, parabola and DOP853 step have degrees 1, 2 and 7. Squaring doubles them.
+# A ray, parabola and DOP853 step have degrees 1, 2 and 7. Tori multiply by four.
 # Change basis on [-1, 1] instead of fitting powers of the experiment clock.
-_NODES = {n: np.cos(np.pi*np.arange(n+1)/n) for n in (1, 2, 4, 7, 14)}
+_NODES = {n: np.cos(np.pi*np.arange(n+1)/n) for n in (1, 2, 4, 7, 8, 14, 28)}
 _INVERSE = {n: np.linalg.inv(cheb.chebvander(x, n)) for n, x in _NODES.items()}
 _EPS = np.finfo(float).eps
 
@@ -52,16 +52,27 @@ def intersections(surfaces, dense, lo, hi, *, degree=7):
     def time(x):
         return lo + (hi-lo)*(.5 + .5*x)
 
-    stride = 1 if any(not isinstance(s, ObservationPlane) for s in surfaces) else 2
-    path = dense(time(_NODES[2*degree//stride])).T
+    factor = max(4 if isinstance(s, TorusSide) else 1 if isinstance(s, ObservationPlane) else 2
+                 for s in surfaces)
+    path = dense(time(_NODES[factor*degree])).T
     for face in surfaces:
-        if not isinstance(face, ObservationPlane):
-            radial = face.radial_m(path[:, :3])
-            radius = face.radius_m(path[:, :3]) if isinstance(face, RoundSide) else face.radius_m
+        if isinstance(face, TorusSide):
+            x, y, z = face.pose.local_position(path[:, :3]).T
+            rho = np.hypot(x, y)
+            # The conjugate factor stays positive when R > a. Their product
+            # is polynomial even though either meridian residual alone is not.
+            inner = (rho-face.major_m)**2 + z*z
+            outer = (rho+face.major_m)**2 + z*z
+            values = (inner-face.radius_m**2)*(outer-face.radius_m**2)
+            scale = np.max((inner+face.radius_m**2)*outer)
+        elif not isinstance(face, ObservationPlane):
+            points = path[::factor//2, :3]
+            radial = face.radial_m(points)
+            radius = face.radius_m(points) if isinstance(face, RoundSide) else face.radius_m
             values = np.sum(radial*radial, axis=1) - radius**2
             scale = np.max(abs(values)) + np.max(radius**2)
         else:
-            points = path[::2//stride, :3]
+            points = path[::factor, :3]
             values = face.signed_distance_m(points)
             scale = np.max(np.abs(points) @ np.abs(face.normal)) + np.max(abs(values))
         for a, b in _brackets(values, 32*_EPS*scale):

@@ -6,8 +6,9 @@ import numpy as np
 
 from ..physics.quantities import array64
 from .electrodes import Body
-from .shapes import EllipticSide, ObservationPlane, inside_faces
-from .solids import Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Frustum, Moved
+from .placement import Placement
+from .shapes import EllipticSide, ObservationPlane, TorusSide, inside_faces
+from .solids import Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Frustum, Moved, Revolve
 
 
 def section_points(frame, u_m, v_m):
@@ -63,6 +64,10 @@ def supporting_faces(body):
     if isinstance(shape, (Moved, Boolean)):
         for part in _parts(body):
             yield from supporting_faces(part)
+    elif isinstance(shape, Revolve) and shape.ring is not None:
+        r, level, a = shape.ring
+        pose = body.placement.compose(Placement(translation_m=(0., 0., level)))
+        yield TorusSide(body.name, pose, r, a)
     elif isinstance(shape, EllipticCylinder):
         for key, z, sign in (("z-", 0., -1), ("z+", shape.length_m, 1)):
             yield ObservationPlane(key, (0., 0., z), normal=(0., 0., sign)).placed(

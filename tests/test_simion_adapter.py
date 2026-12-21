@@ -490,6 +490,26 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     assert next(drive_samples(fake)).field_source == "carrier"
 
 
+def test_angular_sector_and_contact_grid_keep_shared_rod_identity():
+    from msdesign.adapters.simion.grid import owners, project_grid
+    from msdesign.components.multipole import AlongPath, Multipole, Segment, Round
+    from msdesign.geometry.electrodes import ElectrodeSet
+    from msdesign.geometry.extent import Extent
+
+    route = AlongPath.circular(.006, np.pi)
+    rods = Multipole(4, .001, Round(.00036), (Segment("", 0., route.line.length_m),), route=route)
+    geometry = ElectrodeSet("arc", tuple(("A", e) for e in rods.electrodes))
+    args = dict(drives=rods.group_drives("A", RFDrive(23., 2e6)), ideal_grids=(),
+                pitch_m=.00025, domain=Extent((-.01, -.003, -.004), (.01, .01, .004)))
+    masks = project_grid(geometry, **args)
+    with pytest.raises(ValueError, match="deflection"):
+        project_grid(geometry, surface="fractional", **args)
+    physical = project_grid(geometry, surface="fractional", deflection_m=1e-6, **args)
+    assert masks.problem == physical.problem and "revolve_zx" in physical.gem
+    assert any(len(row) == 7 for row in owners(masks.gem))
+    assert all(len(row) == 6 for row in owners(physical.gem))
+
+
 def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path):
     from msdesign.adapters.simion.grid import grid_problem, project_grid
     from msdesign.adapters.simion.windows import TRANSFER, native_windows, plan_windows

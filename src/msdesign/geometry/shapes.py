@@ -222,12 +222,41 @@ class EllipticSide:
         return np.ones(xyz(positions).shape[:-1], dtype=bool)
 
 
-Surface = ObservationPlane | RoundSide | RadialSurface | EllipticSide
+@dataclass(frozen=True)
+class TorusSide:
+    """Supporting surface of a ring torus in the frame of the central circle."""
+    instance: str
+    pose: Placement
+    major_m: float
+    radius_m: float
+
+    def __post_init__(self):
+        if (not self.instance or type(self.pose) is not Placement
+                or not real64(self.major_m) > real64(self.radius_m) > 0):
+            raise ValueError("Require a regular ring torus")
+
+    @property
+    def key(self):
+        return self.instance, "torus"
+
+    def signed_distance_m(self, positions):
+        p = self.pose.local_position(positions)
+        return np.hypot(np.hypot(p[..., 0], p[..., 1])-self.major_m, p[..., 2])-self.radius_m
+
+    def in_aperture(self, positions):
+        return np.ones(xyz(positions).shape[:-1], dtype=bool)
+
+
+Surface = ObservationPlane | RoundSide | RadialSurface | EllipticSide | TorusSide
 
 
 def normal_at(surface: Surface, point_m):
     if isinstance(surface, ObservationPlane):
         return np.asarray(surface.normal)
+    if isinstance(surface, TorusSide):
+        p = surface.pose.local_position(point_m)
+        p[:2] *= 1-surface.major_m/np.linalg.norm(p[:2])
+        return surface.pose.vector(p/np.linalg.norm(p))
     radial = surface.radial_m(point_m)
     if isinstance(surface, EllipticSide):
         gradient = radial / surface.radii_m
@@ -246,6 +275,9 @@ def _zero_within_roundoff(value, error):
 
 def boundary_distance_m(face: Surface, points):
     """Classify a sampled point. Continuous root finding uses raw signed distances."""
+    if isinstance(face, TorusSide):
+        error = np.linalg.norm(face.pose.local_roundoff_m(points), axis=-1)
+        return _zero_within_roundoff(face.signed_distance_m(points), error+8*np.spacing(face.major_m))
     if isinstance(face, EllipticSide):
         error = face.pose.local_roundoff_m(points)[..., :2]
         return _zero_within_roundoff(face.signed_distance_m(points), np.linalg.norm(error, axis=-1))

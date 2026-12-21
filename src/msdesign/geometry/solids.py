@@ -117,6 +117,19 @@ class Revolve:
             raise TypeError("Revolution requires Path profile")
         self.profile.require_loop()
 
+    @property
+    def ring(self):
+        """Return the common generating circle only for an ordinary ring torus."""
+        arcs = self.profile.segments
+        first = arcs[0]
+        if (isinstance(first, Arc) and first.center_m[0] > first.radius_m
+                and all(isinstance(p, Arc) and p.center_m == first.center_m
+                        and p.radius_m == first.radius_m and p.sweep_rad*first.sweep_rad > 0
+                        for p in arcs)
+                and abs(abs(sum(p.sweep_rad for p in arcs))-2*np.pi) <= 1e-14):
+            return first.center_m[0], first.center_m[1], first.radius_m
+        return None
+
 
 @dataclass(frozen=True)
 class Sweep:
@@ -307,6 +320,11 @@ def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
             result = result & ((depth < -err) if tolerance_m is None else (depth <= tolerance_m+err))
         return result
     tol = 0. if tolerance_m is None else tolerance_m
+    if isinstance(shape, Revolve) and shape.ring is not None:
+        major, level, a = shape.ring
+        offset = np.hypot(np.hypot(x, y)-major, z-level)-a
+        err = ex+ey+ez
+        return offset < -err if tolerance_m is None else offset <= tol+err
     if isinstance(shape, Box):
         dx, dy = abs(x)-shape.width_m/2, abs(y)-shape.depth_m/2
         if tolerance_m is None:

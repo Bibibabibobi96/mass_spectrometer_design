@@ -132,7 +132,7 @@ def grid_problem(geometry, domain, *, ideal_grids):
 
 
 def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), pitch_m=.0005, padding_m=.002,
-                 max_memory_bytes=None, domain=None, window=None, surface="none"):
+                 max_memory_bytes=None, domain=None, window=None, surface="none", deflection_m=None):
     """Preflight nominal nodes. Fractional surfaces come from physical shapes, never voxel boxes."""
     pitch_m = vector(pitch_m, 3) if np.ndim(pitch_m) else (real64(pitch_m),)*3
     padding_m = real64(padding_m)
@@ -148,6 +148,8 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
     grids = grid_members(() if ideal_grids is None else ideal_grids)
     if surface not in ("none", "fractional") or grids and surface != "none":
         raise ValueError("Specify none or fractional, ideal grids require none")
+    if deflection_m is not None and (surface != "fractional" or real64(deflection_m) <= 0):
+        raise ValueError("Only fractional GEM profiles accept a positive deflection")
     groups = group_numbers(bodies, grids)
     unsupported = ()
     if drives is not None:
@@ -256,7 +258,7 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         frame = Placement(translation_m=-origin)
         for name, e, *_ in bodies:
             if (name, e.body.name) in node_counts:
-                lines.extend(_native_member(name, e, groups[name, e.group], frame, extent, None,
+                lines.extend(_native_member(name, e, groups[name, e.group], frame, extent, deflection_m,
                                             surface, crop=window is not None))
         gem = "\n".join(lines)+"\n"
     else:
