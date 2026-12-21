@@ -473,10 +473,31 @@ def test_convex_half_spaces_and_nested_boolean_gem():
                         surface="none", ideal_grids=())
     assert "within_inside_or_on" in gem
     assert gem.count("half_space(") == 4 and "notin_inside { cylinder3d(5,5,-7,5,5,14,1)" in gem
+    far = Moved(Box(.001,.001,.005), Placement(translation_m=(.008,.001,0.)))
+    def intersect(tool):
+        body = Body("clip", Boolean("intersection", shell, (tool,)))
+        return native_gem(ElectrodeSet.local("field", [Electrode(body, "g")]),
+                          pitch_m=.00025, origin_m=(-.005,-.005,0.), extent_m=(.01,.01,.01),
+                          surface="fractional", ideal_grids=())[0]
+    with pytest.raises(ValueError, match="no overlapping"):
+        intersect(far)
+    assert intersect(Boolean("union", hull, (far,))) == intersect(hull)
     pytest.importorskip("cadquery")
     from msdesign.adapters.cadquery import placed_solids
     item = ElectrodeSet.local("field", [Electrode(part, "g")])
     assert placed_solids(item)["field","tip"].Volume() == pytest.approx(36.)
+
+
+def test_gem_split_oversize_wedge_does_not_add_an_empty_intersection():
+    from msdesign.adapters.simion.geometry import native_gem
+    from msdesign.geometry.sector import SectorWindow
+
+    band = SectorWindow(.00475, .00525, .003, pi/2).solid(spherical=True)
+    geo = ElectrodeSet.local("test", [Electrode(Body("shell", band), "g")])
+    gem, _ = native_gem(geo, pitch_m=.000125, origin_m=(-.006,-.006,-.0035),
+                        extent_m=(.012,.012,.007), deflection_m=1e-6,
+                        surface="fractional", ideal_grids=())
+    assert gem.count("revolve_zx()") == gem.count("extrude_xy(") == 1
 
 
 @pytest.mark.parametrize("hand", [-1, 1])

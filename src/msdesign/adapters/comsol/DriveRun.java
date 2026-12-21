@@ -384,6 +384,7 @@ public class DriveRun {
         var force = pt.create("ef1","ElectricForce",3);
         force.selection().all();
         if (get("half_turn")!=null) force.label("Electric Force (PPR then 180 degrees about the box centerline, parallel to z)");
+        else if (get("recover")!=null) force.label("Electric Force (PPR)");
         force.set("E",electricField(true));
         m.study().create("std1");
         var study = m.study("std1");
@@ -444,6 +445,8 @@ public class DriveRun {
         plot(m,create,"field","Electric field norm (raw)","fdata","Multislice","es.normE");
         if (get("half_turn")!=null) {
             plot(m,create,"sourceZ","Axial field before rotation (PPR)","fdata","Multislice",recovered("es.Ez"));
+        }
+        if (useRecovery()) {
             plot(m,create,"forceZ","Axial field used for force","fdata","Multislice",electricField(false)[2]);
         }
         plot(m,create,"tracks","Particle trajectories","pdata","ParticleTrajectories",null);
@@ -483,13 +486,17 @@ public class DriveRun {
         return "ppr("+component+")";
     }
 
+    private static boolean useRecovery() {
+        if (get("recover")!=null && !"ppr".equals(get("recover"))) throw new IllegalArgumentException("Invalid field recovery");
+        return get("half_turn")!=null || get("recover")!=null;
+    }
+
     private static String[] electricField(boolean particle) {
         String[] field = {"es.Ex","es.Ey","es.Ez"};
         for (int i=0; i<3; i++) {
-            String v = field[i];
+            String v = useRecovery() ? recovered(field[i]) : field[i];
             if (get("half_turn")!=null) {
                 if (!"z".equals(get("half_turn"))) throw new IllegalArgumentException("Invalid half turn");
-                v = recovered(v);
                 v = "(comp1.at3("+samplePoint("x",0,false)+","+samplePoint("y",1,false)+",z,"+v+")"
                     +(i==2 ? "+" : "-")
                     +"comp1.at3("+samplePoint("x",0,true)+","+samplePoint("y",1,true)+",z,"+v+"))/2";
@@ -635,12 +642,12 @@ public class DriveRun {
         interp.set("data","fdata");
         interp.set("coord",points);
         String[] probesExpr = {"V/1[V]","es.Ex/1[V/m]","es.Ey/1[V/m]","es.Ez/1[V/m]"};
-        if (get("half_turn")!=null) {
-            probesExpr = Arrays.copyOf(probesExpr,10);
+        if (useRecovery()) {
+            probesExpr = Arrays.copyOf(probesExpr,get("half_turn")==null ? 7 : 10);
             String[] components = electricField(false);
             for (int i=0; i<3; i++) {
                 probesExpr[i+4] = recovered("es.E"+"xyz".charAt(i))+"/1[V/m]";
-                probesExpr[i+7] = "("+components[i]+")/1[V/m]";
+                if (probesExpr.length==10) probesExpr[i+7] = "("+components[i]+")/1[V/m]";
             }
         }
         interp.set("expr",probesExpr);

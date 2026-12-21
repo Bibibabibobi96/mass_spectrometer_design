@@ -15,7 +15,7 @@ from ...geometry.electrodes import definition_signature, grid_members, members
 from ...geometry.placement import Placement
 from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Extrude,
-    Frustum, Moved, Revolve, Sweep, bore, half_widths,
+    Frustum, Moved, Revolve, Sweep, bore, bounds_m, half_widths,
 )
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ..desktop import file_stamp
@@ -106,7 +106,7 @@ def _bands(points):
 def _atoms(shape, pose, tol):
     if isinstance(shape, Cylinder):
         ends = pose.position([[0, 0, 0], [0, 0, shape.length_m]])
-        yield f"cylinder3d({_mm((*ends.flat, shape.radius_m))})"
+        yield f"cylinder3d({_mm((*ends.flat, shape.radius_m))})", bounds_m(shape, pose)
         return
     if isinstance(shape, Box):
         a, b = half_widths(shape)
@@ -143,11 +143,19 @@ def _atoms(shape, pose, tol):
         for band in _bands(points):
             if len(band) < 4:
                 raise ValueError("Degenerate discretized profile")
-            yield _placed(f"{op} {{ polyline({_mm(band.flat)}) }}", pose)
+            if isinstance(shape, Revolve):
+                z, r = band.T
+                offset = Placement(translation_m=(0., 0., z.min()))
+                box = bounds_m(Cylinder(r.max(), np.ptp(z)), pose.compose(offset))
+            else:
+                vertices = pose.position(np.c_[band, np.zeros(len(band))])
+                top = vertices + shape.length_m * pose.rotation[:, 2]
+                box = np.minimum(vertices, top).min(axis=0), np.maximum(vertices, top).max(axis=0)
+            yield _placed(f"{op} {{ polyline({_mm(band.flat)}) }}", pose), box
         return
     else:
         raise ValueError(f"No native GEM for {type(shape).__name__}, verify grid or STL")
-    yield _placed(text, pose)
+    yield _placed(text, pose), bounds_m(shape, pose)
 
 
 def _terms(shape, pose, tol, negative=False):
@@ -193,12 +201,22 @@ def _native_member(instance, electrode, label, frame, extent, deflection_m, surf
         raise ValueError(f"{instance}/{body.name}, {error}") from error
     # Plain within in surface=none expands the electrode by up to half a grid step.
     include = "within_inside_or_on" if surface == "none" else "within"
+    emitted = False
     for term in terms:
-        positive = " ".join(s for op,s in term if op == "within")
-        holes = "".join(f" {op} {{ {s} }}" for op,s in term if op != "within")
+        positive = [atom for op, atom in term if op == "within"]
         if not positive:
             raise ValueError("GEM fill lacks bounded solid")
+        # GEM rejects an empty intersection, even inside a union of valid fills.
+        # Prune only strictly disjoint positive bounds. Never clip a cutter.
+        boxes = np.array([box for _, box in positive])
+        if np.any(boxes[:, 0].max(axis=0) > boxes[:, 1].min(axis=0) + 1e-14):
+            continue
+        positive = " ".join(s for s, _ in positive)
+        holes = "".join(f" {op} {{ {s} }}" for op, (s, _) in term if op != "within")
+        emitted = True
         yield f"e({label}) {{ fill {{ {include} {{ {positive} }}{holes} }} }}"
+    if not emitted:
+        raise ValueError(f"{instance}/{body.name} has no overlapping GEM solids")
 
 
 def owner_map(bodies, groups, origin, grids=(), *, pa_bounds=None, occupied=None):

@@ -169,9 +169,18 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
 def _read_arrays(data, cfg, npoints):
     t, field, track = (np.array(data[k], dtype=float) for k in ("time_s", "field", "track"))
     times = np.fromstring(cfg["times"], sep=" ")
+    columns = 4
+    if "half_turn" in cfg:
+        if cfg["half_turn"] != "z" or "recover" in cfg:
+            raise ValueError("Invalid half-turn setting")
+        columns = 10
+    elif "recover" in cfg:
+        if cfg["recover"] != "ppr":
+            raise ValueError("Invalid field recovery")
+        columns = 7
     # Both solvers store requested instants. Even one ulp can cross a switch.
     if (not np.array_equal(data["field_time_s"], times) or not np.array_equal(t, times)
-            or field.shape != (10 if "half_turn" in cfg else 4, len(times), npoints)
+            or field.shape != (columns, len(times), npoints)
             or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())):
         raise ValueError("Transient field, particle or clock mismatch")
     return t, field, track
@@ -231,7 +240,8 @@ def _mesh_inputs(domain, accuracy):
 def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
             accuracy=None,
             shape=None, elastic: ElasticBath | None = None, collision_argument=None,
-            record_collision_times=False, max_particle_step_s=None, axial_half_turn=False, magnetic_field=None):
+            record_collision_times=False, max_particle_step_s=None, axial_half_turn=False,
+            recover_field=False, magnetic_field=None):
     bodies = members(geometry)
     groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
@@ -246,9 +256,12 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     lo, hi = bounds
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field,
                              max_particle_step_s=max_particle_step_s)
+    recover = boolean(recover_field)
     if boolean(axial_half_turn):
         require_axial_half_turn(geometry, center_xy_m=lo[:2]+(hi[:2]-lo[:2])/2)
         settings["half_turn"] = "z"
+    elif recover:
+        settings["recover"] = "ppr"
     if collision_argument is not None:
         if elastic is None or not 0 <= integer(collision_argument) < 2**31:
             raise ValueError("Collision random parameter requires elastic gas and nonnegative signed int32")
@@ -297,13 +310,14 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
                      bounds_m, mesh_level=None, accuracy=None, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None,
                      collision_argument: int | None = None, record_collision_times=False,
-                     max_particle_step_s=None, axial_half_turn=False, magnetic_field=None, trial=None):
-    """Use one verified geometry, one single-species release and one experiment-clock DriveTable."""
+                     max_particle_step_s=None, axial_half_turn=False, recover_field=False, magnetic_field=None, trial=None):
+    """Apply raw gradients or explicit PPR. Half-turn projection always includes PPR."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
                   shape=_settings(work, "geometry-build"), accuracy=accuracy, elastic=elastic, collision_argument=collision_argument,
                   record_collision_times=record_collision_times,
-                  max_particle_step_s=max_particle_step_s, axial_half_turn=axial_half_turn, magnetic_field=magnetic_field)
+                  max_particle_step_s=max_particle_step_s, axial_half_turn=axial_half_turn,
+                  recover_field=recover_field, magnetic_field=magnetic_field)
     return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "electrode-solve",
                       lambda w: _result(w, cfg, source, trial=trial))
 
@@ -400,8 +414,10 @@ def _result(work, cfg, source, *, trial=None):
             tracks[i] = SampledTrack(stamps, states[:, :3], states[:, 3:], end, origin=origin)
     field = immutable(field)
     raw = np.moveaxis(field[1:4], 0, -1)
-    recovered = np.moveaxis(field[4:7], 0, -1) if "half_turn" in cfg else None
-    force = np.moveaxis(field[7:], 0, -1) if recovered is not None else raw
+    recovered = np.moveaxis(field[4:7], 0, -1) if len(field) > 4 else None
+    force = raw if recovered is None else recovered
+    if len(field) == 10:
+        force = np.moveaxis(field[7:], 0, -1)
     mesh = tuple((integer(n), real64(h)) for n, h in data.get("mesh_edges_m", ()))
     if "mesh_expr" in cfg and (len(mesh) != 1+len(list(filter(None, cfg["mesh_regions"].split(";"))))
                                or any(n <= 0 or h <= 0 for n, h in mesh)):

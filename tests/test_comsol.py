@@ -763,6 +763,11 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         _inputs(geo, drives, src, **args, magnetic_field=both)
     tight = _inputs(geo, drives, src, **args, max_particle_step_s=.05, axial_half_turn=True)
     assert tight == {**cfg, "step": .05, "half_turn": "z"}
+    offset = dict(args, bounds_m=[[-1.01, -1, -1], [1]*3])
+    assert _inputs(geo, drives, src, **offset, recover_field=True) == {
+        **_inputs(geo, drives, src, **offset), "recover": "ppr"}
+    assert _inputs(geo, drives, src, **args, max_particle_step_s=.05,
+                   axial_half_turn=True, recover_field=True) == tight
     for step in (0., .3):
         with pytest.raises(ValueError, match="(?i)Particle step"):
             _inputs(geo, drives, src, **args, max_particle_step_s=step)
@@ -809,6 +814,15 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     assert result.force_field_v_m is result.field_v_m
     assert result.recovered_field_v_m is None
     raw = settings.read_bytes()
+    settings.write_bytes(raw + b"recover=ppr\n")
+    with pytest.raises(ValueError, match="(?i)transient field"):
+        read()
+    recovered = read(7)
+    assert recovered.force_field_v_m is recovered.recovered_field_v_m
+    assert not np.array_equal(recovered.force_field_v_m, recovered.field_v_m)
+    settings.write_bytes(raw + b"recover=unknown\n")
+    with pytest.raises(ValueError, match="field recovery"):
+        read(7)
     settings.write_bytes(raw + b"half_turn=z\n")
     with pytest.raises(ValueError, match="(?i)transient field"):
         read()
