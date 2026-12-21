@@ -74,6 +74,13 @@ def test_mixed_field_uses_signed_quadrature_and_one_force():
         reverse = (-x, -y, z)
         assert single.potential_v(reverse, 0.) == pytest.approx((-1)**n*single.potential_v(point, 0.))
         np.testing.assert_allclose(single.electric_v_m(reverse, 0.), (-1)**(n+1)*single.electric_v_m(point, 0.))
+        # Difference only the potentials, on axes distinct from the rotated field.
+        xy = np.array([.63, -.32, z])
+        h = 2.e-5
+        plus, minus = [np.array([single.potential_v(xy+d, 0.) for d in sign*h*np.eye(3)])
+                       for sign in (1, -1)]
+        np.testing.assert_allclose((minus-plus)/(2*h), single.electric_v_m(xy, 0.), atol=2.e-8)
+        assert abs(np.sum(plus+minus-2*single.potential_v(xy, 0.))/h**2) < 1.e-5
 
 
 def test_segment_platforms_and_free_connections():
