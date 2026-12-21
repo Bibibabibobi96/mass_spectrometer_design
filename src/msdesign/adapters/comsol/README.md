@@ -72,7 +72,7 @@ work, result = solve_electrodes(
 
 [DriveRun](DriveRun.java) 在一个研究中先求时变电场，再追踪。核对每组 Electric Potential 的选择和 V0、粒子释放与物种、[Electric Force](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.22.html) 三分量引用的 `sol2` 同时刻场、粒子解 `sol1`。
 
-**桌面读图。** 电势 `V` 和原始场强 `es.normE` 图与探针共用 Electrode fields（`fdata → sol2`）。半转模型另有恢复后投影前、实际投影后两张轴向场图。在 Electric Force 查看用于粒子步的同一表达式与 `withsol` 时刻。轨迹图用 Particle motion（`pdata → sol1`）。保存和重开均检查图组、子图继承、表达式与解。旧模型缺少绑定时不通过此项核验，不回写原件。
+**桌面读图。** 电势 `V` 和原始场强 `es.normE` 图与探针共用 Electrode fields（`fdata → sol2`）。启用恢复时另看实际施力轴向场图，半转模型还保留投影前的轴向场图。在 Electric Force 逐分量核对 `withsol` 的时刻和表达式。恢复已写在场解的 `ppr(...)` 中，Advanced Settings 下的额外恢复开关保持关闭，不得二次恢复。轨迹图用 Particle motion（`pdata → sol1`）。保存和重开均检查图组、子图继承、表达式与解。旧模型缺少绑定时不通过此项核验，不回写原件。
 
 切换时刻后点 Plot，核对图内时间再与探针对照。用脉冲前、平台内、关断后三帧排除旧画面或错解，静态图不足以发现错位。近匀强场的自动色标可将舍入量级的差异铺满整个色带。检查量纲、色标范围和实际探针极差，跨帧比较用相同范围。手动场步和严格粒子步都须逐点还原指定的模型秒，禁止用相对容差把开关两侧当作同一时刻。
 
