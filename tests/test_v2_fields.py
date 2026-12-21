@@ -299,6 +299,9 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     from research.static_response import run as dc
 
     assert rf.run_case(None, None, executable=None, drives=iter(())) == dict(source=None, field=None, results=[])
+    for guide in (replace(rf.RODS, angle_rad=.2), round_rods(3, .004, .002, .001, .009)):
+        with pytest.raises(ValueError, match="aligned"):
+            rf.run_case(None, None, executable=None, geometry=guide, compare_reference=True)
     assert dc.run_case(None, None, executable=None, voltages_v=())["basis"] is None
     placed = Instance("rf", Placement(translation_m=(.015, .015, 0.)), electrodes=rf.RODS.electrodes)
     rods = Layout("rods", (placed,))

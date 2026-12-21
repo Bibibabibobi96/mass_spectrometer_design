@@ -17,7 +17,7 @@ from msdesign.physics.quantities import real64
 from msdesign.analysis.beam import arrival_totals, terminal_counts
 from msdesign.analysis.comparison import paired_arrivals
 from msdesign.analysis.population import moments
-from msdesign.components.multipole import round_rods
+from msdesign.components.multipole import Round, round_rods
 from msdesign.fields.multipole import MultipoleField
 from msdesign.components.multipole.transport import exit_statistics
 from msdesign.compute.flight import prepare_basis, trace
@@ -58,12 +58,14 @@ def _sampled_field(unit, xy, z, geometry=RODS, *, problem):
     return ResponseBasis((domain,), spatial)
 
 
-def _clock_error(samples, drive, max_step_s, ids):
+def _clock_error(samples, drive, max_step_s, ids, geometry=RODS):
     tolerance = 3e-11
     error, ranges = 0., {}
+    mode = geometry.balanced_mode("rf_quad")
+    positive, negative = sorted(mode, key=mode.get, reverse=True)
     for sample in samples:
         expected = drive.voltage_v(sample.time_s)
-        even, odd = (sample.voltages_v["rf_quad", group] for group in ("even", "odd"))
+        even, odd = sample.voltages_v[positive], sample.voltages_v[negative]
         error = max(error, abs(even-expected), abs(odd+expected))
         low, high = ranges.get(sample.particle_id, (np.inf, -np.inf))
         ranges[sample.particle_id] = min(low, even), max(high, even)
@@ -85,7 +87,7 @@ def _check_case(work, source, selected, drive, *, reference, tracks, geometry=RO
     _, projection = geometry.balanced_response("rf_quad")
     field = reference.driven_by(geometry.group_drives("rf_quad", drive), projection=projection)
     simion.require_tracks(work, source, tracks)
-    clock = _clock_error(drive_samples(tracks), drive, max_step_s, source.particle_id)
+    clock = _clock_error(drive_samples(tracks), drive, max_step_s, source.particle_id, geometry)
     peak = pi/2 if drive.waveform == "sine" else 0.
     peak_time = drive.time_zero_s + (peak-drive.phase_rad)/(2*pi*drive.frequency_hz)
     ideal = MultipoleField(2, geometry.aperture_m, z[0], z[-1], drive)
@@ -149,8 +151,12 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
             raise ValueError("Expected continuous fixed-amplitude fixed-frequency RF")
     duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     center_m, pitch_m = real64(center_m), real64(pitch_m)
-    if center_m <= geometry.aperture_m + 2 * geometry.profile.radius_m:
-        raise ValueError("Quadrupole rods outside field domain")
+    if len(geometry.segments) != 1:
+        raise ValueError("This scan uses one balanced segment")
+    if compare_reference and (geometry.order != 2 or geometry.angle_rad or geometry.changes
+                              or type(geometry.profile) is not Round or geometry.segments[0].sites):
+        raise ValueError("This reference checks one aligned, regular round quadrupole")
+    unit = geometry.balanced_mode("rf_quad")
     pose = Placement(translation_m=(center_m, center_m, 0.))
     layout = Assembly((Mount("rf_quad", geometry, pose),)).layout("rf")
     gem = native_gem(layout.electrode_geometry, surface="none", ideal_grids=(), pitch_m=pitch_m,
@@ -169,7 +175,6 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
                                               [center_m-.000035, center_m+.000045, z0]],
                                   velocity_m_s=[[0., 0., speed], [0., 0., speed]])
     binary = run.inputs.identify(executable)
-    unit = geometry.balanced_mode("rf_quad")
     field = prepare_basis(gem, unit, solver=simion, run=run, executable=executable,
                           convergence=CONVERGENCE_V, namespace=f"{namespace}/basis", executable_identity=binary)
     fixed = simion.sweep_inputs(run.inputs, seed_iob, field, executable=executable, executable_identity=binary)
