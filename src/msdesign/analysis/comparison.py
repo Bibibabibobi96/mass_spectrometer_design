@@ -6,7 +6,7 @@ import numpy as np
 
 from ..physics.quantities import array64, immutable, vector
 from ..tracing.terminal import StopReason, TrackEnd
-from .population import Tally, tally
+from .population import Tally, moments, tally
 
 
 class Membership(NamedTuple):
@@ -32,21 +32,51 @@ class Membership(NamedTuple):
 
 def compare_members(source, *, left_ids, right_ids) -> Membership:
     """Two verified subsets of one release. Keep all four disjoint sets, including zero weights."""
+    return _membership(source, source.rows_for(left_ids, coverage="subset"),
+                       source.rows_for(right_ids, coverage="subset"))
+
+
+def _membership(source, left_rows, right_rows):
     ids, w = source.particle_id, source.weight
 
-    def index(selected):
-        rows = source.rows_for(selected, coverage="subset")
+    def index(rows):
         result = np.full(len(ids), -1, dtype=np.intp)
         result[rows] = np.arange(len(rows))
         return result
 
-    a, b = index(left_ids), index(right_ids)
+    a, b = index(left_rows), index(right_rows)
     left, right = a >= 0, b >= 0
     common = left & right
     return Membership(tally(w), tally(w[left]), tally(w[right]),
                       immutable(ids[left & ~right]), immutable(ids[right & ~left]),
                       immutable(ids[~left & ~right]), immutable(ids[common]), immutable(w[common]),
                       immutable(a[common]), immutable(b[common]))
+
+
+class SpreadComparison(NamedTuple):
+    members: Membership
+    left_sigma: float | None
+    left_common_sigma: float | None
+    right_common_sigma: float | None
+    right_sigma: float | None
+
+
+def compare_spread(source, *, left_ids, left, right_ids, right):
+    """Whole-arm and paired standard deviations of the same scalar on verified birth subsets."""
+    source.require_population()
+    rows = source.rows_for(left_ids, coverage="subset"), source.rows_for(right_ids, coverage="subset")
+    members = _membership(source, *rows)
+    x, y = map(array64, (left, right))
+    if x.shape != rows[0].shape or y.shape != rows[1].shape:
+        raise ValueError("One scalar per selected ID")
+
+    def sigma(values, weights):
+        return float(moments(values, weights=weights).sigma[0]) if weights.any() else None
+
+    a, b = sigma(x, source.weight[rows[0]]), sigma(y, source.weight[rows[1]])
+    ab = sigma(x[members.left_rows], members.weights)
+    ba = sigma(y[members.right_rows], members.weights)
+    return SpreadComparison(members, a, ab, ba, b)
 
 
 class ArrivalPairs(NamedTuple):

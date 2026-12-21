@@ -109,15 +109,22 @@ def transported_charge_c(source, *, particle_ids):
     return real64(tally(source.weight[rows]).weight * source.species.charge_c)
 
 
+def particle_rate(source, *, particle_ids, duration_s=None):
+    """Selected particles per second over the specified exposure, including inactive time."""
+    source.require_population()
+    rows = source.rows_for(particle_ids, coverage="subset")
+    weight = tally(source.weight[rows]).weight
+    if source.weight_kind == "rate" and duration_s is None:
+        return weight
+    if source.weight_kind != "count" or duration_s is None or real64(duration_s) <= 0:
+        raise ValueError("Rate requires production rate or physical count and positive duration")
+    return real64(weight / float(duration_s))
+
+
 def mean_current_a(source, *, particle_ids, duration_s=None):
     """Contribution in the selected transport direction. Do not divide rates twice."""
-    if source.weight_kind == "rate" and duration_s is None:
-        source.require_population()
-        rows = source.rows_for(particle_ids, coverage="subset")
-        return real64(tally(source.weight[rows]).weight * source.species.charge_c)
-    if source.weight_kind != "count" or duration_s is None or real64(duration_s) <= 0:
-        raise ValueError("Current requires production rate or physical count and positive duration")
-    return real64(transported_charge_c(source, particle_ids=particle_ids) / float(duration_s))
+    rate = particle_rate(source, particle_ids=particle_ids, duration_s=duration_s)
+    return real64(rate * source.species.charge_c)
 
 
 class Occupancy(NamedTuple):

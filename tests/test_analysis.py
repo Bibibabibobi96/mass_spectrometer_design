@@ -192,3 +192,68 @@ def test_hit_train_is_not_a_histogram_or_measured_resolution():
     assert time_width_budget_s(effective_time_s=20e-6, minimum_resolution=1e4) == pytest.approx(1e-9)
     with pytest.raises(ValueError):
         pulse_train(t, **dict(pulses, lag_s=[-1, 0, 1]))
+
+
+def test_narrower_by_selection_only_and_unavailable_common_width():
+    from msdesign.analysis.comparison import compare_spread
+    from msdesign.analysis.population import particle_rate
+
+    src = replace(beam(), weight_kind="count", weight_basis="incident ions")
+    a, b, _, d = src.particle_id
+    paired = compare_spread(src, left_ids=[b, d, a], left=[10., 50., 9.],
+                           right_ids=[a, b], right=[10., 11.])
+    assert paired.members.only_left_ids.tolist() == [d]
+    assert paired.left_sigma > paired.right_sigma
+    assert paired.left_common_sigma == paired.right_common_sigma == paired.right_sigma
+    assert particle_rate(src, particle_ids=[a, b], duration_s=.2) == 15.
+    lost = compare_spread(src, left_ids=[d], left=[4.], right_ids=[], right=[])
+    assert lost.left_sigma == 0. and lost.right_sigma is lost.left_common_sigma is None
+
+
+def test_asymmetric_tail_secondary_peak_area_and_bandwidth():
+    from msdesign.analysis.peaks import gaussian_density, half_height, peak_pair, peak_width, overlap_area
+
+    x = np.arange(7.)
+    peak = peak_width(x, [0., 1., 5., 4., 3., 1., 0.], background=0., fraction=.05)
+    assert peak.width == 5.5 and peak.mode-peak.left < peak.right-peak.mode
+    with pytest.raises(ValueError):
+        _ = peak.fwhm
+    for ratio in (1., 10., 1000.):
+        y = [0., ratio, .5, .2, .2, 1., 0.]
+        with pytest.raises(ValueError):
+            half_height(x, y, background=0.)
+        pair = peak_pair(x, y, background=0.)
+        assert pair.heights == (ratio, 1.) and pair.positions == (1., 5.)
+        assert pair.split == 3.5 and pair.valley_fraction == .2
+        assert sum(pair.areas) == pytest.approx(sum(y))
+    assert overlap_area([0., 1., 2.], [1, 0, 0], [0, 1, 0]) == .25
+    with pytest.raises(ValueError):
+        peak_pair(x, [0, 1, 2, 3, 2, 1, 0], background=0.)
+    axis = np.linspace(-6, 6, 241)
+    def density(h):
+        return gaussian_density(axis, [-1., 1.], weights=[1., 1.], bandwidth=h)
+    assert peak_pair(axis, density(.5), background=0.).valley_fraction < .3
+    assert half_height(axis, density(1.5), background=0.).mode == 0.
+
+
+def test_mass_calibration_independent_point_and_ambiguous_origins():
+    from msdesign.analysis.calibration import SquareLaw, equivalent_resolution, possible_origins
+    from msdesign.analysis.peaks import square_law_resolution
+
+    masses = np.array([ion(m, z).mass_kg/abs(ion(m, z).charge_c) for m, z in [(25, 1), (200, 2), (225, -1)]])
+    fit = SquareLaw.fit(masses[:2], [12e-6, 22e-6], weights=[1., 1.])
+    assert fit.zero_s == pytest.approx(2e-6, abs=1e-19)
+    assert fit.time_s(masses[2]) == pytest.approx(32e-6, abs=1e-18)
+    np.testing.assert_allclose(fit.mass_per_charge([12e-6, 22e-6, 32e-6]), masses, rtol=2e-15)
+    slope = 2*30e-6/fit.scale**2
+    assert equivalent_resolution(value=masses[2], slope=slope, width=1e-9) == pytest.approx(
+        square_law_resolution(effective_time_s=30e-6, time_fwhm_s=1e-9))
+    assert equivalent_resolution(value=9., slope=-3., width=.1) == pytest.approx(30.)
+    for invalid in ([2e-6, 1e-6], [3e-6, 3e-6]):
+        with pytest.raises(ValueError):
+            SquareLaw.fit(masses[:2], invalid, weights=[1, 1])
+    with pytest.raises(ValueError):
+        fit.mass_per_charge(fit.zero_s)
+    earlier, later = ("heavy", 19, 1), ("light", 20, 2)
+    candidates = possible_origins([11., 12., 13., 20.], windows_s={earlier: (11., 12.), later: (12., 13.)})
+    assert candidates == ((earlier,), (earlier, later), (later,), ())

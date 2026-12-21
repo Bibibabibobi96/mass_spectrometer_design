@@ -474,3 +474,22 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     assert set(detected.failed_ids) == {2, 4}
     assert detector_outcomes(obs, crossing=2, **opts).passed_ids.tolist() == [4]
     assert not detector_outcomes(obs, crossing=1, **dict(opts, gate_s=(0., 3.))).passed_ids.size
+    # The return gate uses physical contact time. Electronics use delayed timestamps.
+    from msdesign.components.detector.response import contact_response
+    from msdesign.analysis.peaks import pulse_train
+
+    settings = dict(target=target, hits=detected, efficiency={1: .6}, delay_s=1., jitter_s={1: -.25},
+                    window_s=(4., 7.), gates_s=[(4.75, 5.), (5.5, 6.)])
+    result = contact_response(obs, **settings)
+    assert result.contacts.missing_ids.tolist() == [3]
+    assert result.hit_s.tolist() == [4.] and result.registered_s.tolist() == [4.75]
+    assert result.expected_weight.tolist() == [.6] and result.live_fraction == .25
+    signal = pulse_train([4.75, 5., 5.25], hit_times_s=result.registered_s,
+                         amplitudes=result.expected_weight, lag_s=[0., .25, .5], response=[0., 2., 0.])
+    assert signal.tolist() == [0., 1.2, 0.]
+    closed = contact_response(obs, **dict(settings, gates_s=[(4., 4.75)]))
+    assert closed.expected_weight.tolist() == [0.] and not closed.in_gate[0]
+    for changes in (dict(efficiency=1.1), dict(jitter_s={4: 0.}), dict(delay_s=.1),
+                    dict(target=("other", "sensor")), dict(gates_s=[(4., 5.), (4.5, 6.)])):
+        with pytest.raises(ValueError):
+            contact_response(obs, **dict(settings, **changes))

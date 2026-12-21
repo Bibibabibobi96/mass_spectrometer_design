@@ -32,43 +32,117 @@ def histogram(values, *, weights, edges) -> Profile:
     return Profile(sample, immutable(edges), immutable(density))
 
 
+def _curve(axis, signal):
+    x, y = array64(axis), array64(signal)
+    if x.ndim != 1 or x.shape != y.shape or len(x) < 3 or np.any(x[1:] <= x[:-1]):
+        raise ValueError("Require three increasing coordinates aligned with signal")
+    return x, y
+
+
+def gaussian_density(axis, values, *, weights, bandwidth):
+    """Gaussian KDE with explicit kernel sigma in axis units. Preserve the input weight scale."""
+    x, data, w = map(array64, (axis, values, weights))
+    h = real64(bandwidth)
+    if h <= 0 or data.shape != w.shape or not tally(w).weight:
+        raise ValueError("Specify positive bandwidth and aligned samples")
+    density = np.zeros_like(x)
+    _curve(x, density)
+    for value, weight in zip(data, w, strict=True):
+        density += weight*np.exp(-.5*((x-value)/h)**2)
+    return immutable(density/(h*np.sqrt(2*np.pi)))
+
+
 class Peak(NamedTuple):
     mode: float
     level: float
     left: float
     right: float
+    fraction: float
+
+    @property
+    def width(self):
+        return self.right - self.left
 
     @property
     def fwhm(self):
-        return self.right - self.left
+        if self.fraction != .5:
+            raise ValueError("The chosen fraction is not half maximum")
+        return self.width
 
 
-def half_height(axis, signal, *, background) -> Peak:
+def peak_width(axis, signal, *, background, fraction) -> Peak:
     """Linear interpolation on one isolated peak above an explicit constant background."""
-    x, y = array64(axis), array64(signal)
-    base = real64(background)
-    if x.ndim != 1 or x.shape != y.shape or len(x) < 3 or np.any(x[1:] <= x[:-1]):
-        raise ValueError("Peak requires three increasing coordinates aligned with signal")
+    x, y = _curve(axis, signal)
+    base, fraction = real64(background), real64(fraction)
     top = int(np.argmax(y))
-    level = .5 * float(y[top]) + .5 * base
-    if not base < level < y[top] or np.count_nonzero(y == y[top]) != 1:
-        raise ValueError("Expected unique peak above background")
+    level = (1-fraction)*base + fraction*float(y[top])
+    if not 0 < fraction < 1 or not base < level < y[top] or np.count_nonzero(y == y[top]) != 1:
+        raise ValueError("Expected a unique peak above background and a fraction in (0, 1)")
     above = np.flatnonzero(y >= level)
     lo, hi = above[0], above[-1]
     if lo == 0 or hi == len(y)-1:
-        raise ValueError("Truncated window, need samples below half maximum on both sides")
-    if (np.any(np.diff(y[lo:top+1]) < 0) or np.any(np.diff(y[top:hi+1]) > 0)
+        raise ValueError("Truncated window, need samples below the chosen level on both sides")
+    if (np.any(np.diff(y[:top+1]) < 0) or np.any(np.diff(y[top:]) > 0)
             or y[lo] == y[lo+1] == level or y[hi] == y[hi-1] == level):
-        raise ValueError("Multiple peaks or ambiguous half maximum, select a single peak or model")
+        raise ValueError("Multiple peaks or ambiguous crossings, select a single peak or model")
 
     def crossing(i, j):
-        fraction = (level - y[i]) / (y[j] - y[i])
-        return float(x[i] + fraction * (x[j] - x[i]))
+        part = (level - y[i]) / (y[j] - y[i])
+        return float(x[i] + part * (x[j] - x[i]))
 
     left, right = crossing(lo-1, lo), crossing(hi+1, hi)
     if not left < x[top] < right:
-        raise ValueError("Insufficient coordinate precision for FWHM")
-    return Peak(float(x[top]), level, left, right)
+        raise ValueError("Insufficient coordinate precision for peak width")
+    return Peak(float(x[top]), level, left, right, fraction)
+
+
+def half_height(axis, signal, *, background) -> Peak:
+    return peak_width(axis, signal, background=background, fraction=.5)
+
+
+class PeakPair(NamedTuple):
+    positions: tuple[float, float]
+    heights: tuple[float, float]
+    valley_fraction: float
+    split: float
+    areas: tuple[float, float]
+
+
+def peak_pair(axis, signal, *, background):
+    """Two resolved local maxima. Window areas split at the valley are not component abundances."""
+    x, y = _curve(axis, signal)
+    y = y - real64(background)
+    peaks = np.flatnonzero((y[1:-1] > y[:-2]) & (y[1:-1] > y[2:])) + 1
+    if len(peaks) != 2 or y.min() < 0:
+        raise ValueError("Require exactly two distinct maxima and nonnegative corrected signal")
+    i, j = peaks
+    low = np.min(y[i:j+1])
+    valley = np.flatnonzero(y[i:j+1] == low) + i
+    a, b = valley[0], valley[-1]
+    if (np.any(np.diff(y[:i+1]) < 0) or np.any(np.diff(y[i:a+1]) > 0)
+            or np.any(y[a:b+1] != low) or np.any(np.diff(y[b:j+1]) < 0) or np.any(np.diff(y[j:]) > 0)):
+        raise ValueError("Ambiguous two-peak window")
+    split = .5*(x[a]+x[b])
+    areas = np.diff(x)*(.5*y[:-1]+.5*y[1:])
+    left, right = areas[:a].sum()+low*(split-x[a]), areas[b:].sum()+low*(x[b]-split)
+    return PeakPair((float(x[i]), float(x[j])), (float(y[i]), float(y[j])),
+                    float(low/min(y[i], y[j])), float(split), (float(left), float(right)))
+
+
+def overlap_area(axis, first, second):
+    """Integral of the pointwise minimum of two known piecewise-linear profiles."""
+    x, a = _curve(axis, first)
+    b = array64(second)
+    if b.shape != a.shape or min(a.min(), b.min()) < 0:
+        raise ValueError("Align two nonnegative signals on one axis")
+    low = np.minimum(a, b)
+    area = .5*(low[:-1]+low[1:])
+    # Correct the trapezoid when the smaller signal switches between nodes.
+    d = a-b
+    change = np.signbit(d[:-1]) != np.signbit(d[1:])
+    l, r = abs(d[:-1][change]), abs(d[1:][change])
+    area[change] += .5*l*(r/(l+r))
+    return real64(area @ np.diff(x))
 
 
 def gaussian_fwhm(sigma) -> float:
