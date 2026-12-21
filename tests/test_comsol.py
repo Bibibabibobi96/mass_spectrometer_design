@@ -721,7 +721,7 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
         cell_result(tmp_path, source)
 
 
-def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
+def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monkeypatch):
     import json
     import numpy as np
     from msdesign.adapters.comsol.drive import _inputs, electrode_result, solve_electrodes
@@ -785,6 +785,17 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         solve_electrodes(None, None, None, tmp_path, geo, drives, src, **args)
     with pytest.raises(ValueError, match="(?i)domain"):
         _inputs(geo, drives, src, **dict(args, bounds_m=[[-.5]*3, [.5]*3]))
+
+    from msdesign.adapters.comsol import drive
+    settings.write_text("operation=electrode-solve\n"+"".join(f"{k}={v}\n" for k,v in cfg.items()))
+    monkeypatch.setattr(drive, "_run_drive", lambda scope, exe, version, data, model, action, check:
+                        (data["probes"], action))
+    for probes in ([], [[0, 0]], [[0, 1, 0]]):
+        with pytest.raises(ValueError, match="probes"):
+            drive.read_electrodes(None, None, None, tmp_path, src, probes_m=probes)
+    assert drive.read_electrodes(None, None, None, tmp_path, src, probes_m=[[.5, 0, .1]]) == (
+        "0.5,0.0,0.1", "electrode-read")
+    assert drive.read_electrodes(None, None, None, tmp_path, src) == (cfg["probes"], "electrode-read")
 
     cfg.update(operation="electrode-read")
     settings.write_text("".join(f"{key}={value}\n" for key, value in cfg.items()))

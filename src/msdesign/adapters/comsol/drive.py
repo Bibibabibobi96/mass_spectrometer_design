@@ -237,6 +237,14 @@ def _mesh_inputs(domain, accuracy):
     return dict(mesh_expr=terms[0], mesh_cell=cell, mesh_regions=";".join(regions))
 
 
+def _probe_list(probes_m, lo, hi):
+    probes = array64(probes_m)
+    if (probes.ndim != 2 or not len(probes) or probes.shape[1] != 3
+            or not (np.all(lo < probes) and np.all(probes < hi))):
+        raise ValueError("Specify 3D probes inside the domain")
+    return ";".join(",".join(map(str, row)) for row in probes.tolist())
+
+
 def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
             accuracy=None,
             shape=None, elastic: ElasticBath | None = None, collision_argument=None,
@@ -245,14 +253,13 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     bodies = members(geometry)
     groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
-    bounds, probes = array64(bounds_m), array64(probes_m)
+    bounds = array64(bounds_m)
     if ((mesh_level is None) == (accuracy is None)
             or accuracy is not None and type(accuracy) is not FieldAccuracy):
         raise ValueError("Choose either mesh level or spatial accuracy")
     level = None if mesh_level is None else integer(mesh_level)
-    if (bounds.shape != (2, 3) or np.any(bounds[0] >= bounds[1]) or level is not None and not 1 <= level <= 9
-            or probes.ndim != 2 or not len(probes) or probes.shape[1] != 3):
-        raise ValueError("Specify vacuum corners, mesh level and 3D probes")
+    if bounds.shape != (2, 3) or np.any(bounds[0] >= bounds[1]) or level is not None and not 1 <= level <= 9:
+        raise ValueError("Specify vacuum corners and mesh level")
     lo, hi = bounds
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field,
                              max_particle_step_s=max_particle_step_s)
@@ -294,12 +301,12 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
         if np.any(box[0] >= box[1]):
             raise ValueError("Invalid solid bounds")
         boxes.append(box)
-    for points in (probes, source.position_m, *boxes):
+    for points in (source.position_m, *boxes):
         if not (np.all(lo < points) and np.all(points < hi)):
-            raise ValueError("Electrodes, births and probes must lie inside domain")
+            raise ValueError("Electrodes and births must lie inside domain")
     settings.update(_mesh_inputs(Extent(lo, hi), accuracy) if level is None else {"mesh": level})
     settings.update(definition=definition, bodies=len(bodies),
-                    probes=";".join(",".join(map(str, row)) for row in probes.tolist()),
+                    probes=_probe_list(probes_m, lo, hi),
                     origin=",".join(map(str, lo.tolist())), size=",".join(map(str, (hi-lo).tolist())))
     for i, (inst, e) in enumerate(bodies):
         settings[f"body{i}"] = nodes[inst, e.group]
@@ -322,10 +329,13 @@ def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, s
                       lambda w: _result(w, cfg, source, trial=trial))
 
 
-def read_electrodes(scope, bin_dir, version, work, source, *, trial=None):
-    """Open a copy of the saved native solution. Never solve or mutate the original."""
+def read_electrodes(scope, bin_dir, version, work, source, *, probes_m=None, trial=None):
+    """Re-sample a saved solution at original or explicit locations. Never solve."""
     work = Path(work)
     cfg = _bound(work, source)
+    if probes_m is not None:
+        lo = np.fromstring(cfg["origin"], sep=",")
+        cfg["probes"] = _probe_list(probes_m, lo, lo + np.fromstring(cfg["size"], sep=","))
     return _run_drive(scope, bin_dir, version, cfg, work/"drive.mph", "electrode-read",
                       lambda w: _result(w, cfg, source, trial=trial))
 

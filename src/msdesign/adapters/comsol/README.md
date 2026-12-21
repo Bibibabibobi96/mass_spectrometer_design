@@ -44,7 +44,7 @@ work, result = solve_electrodes(
 - 原生 [Ionization](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.09.html) 单母电子对照中，原电子继续运动，两个新增物种分别绑定电子和正离子属性。打开碰撞计数，逐项核对放行选项和[次级容量](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.02.html)。容量 4 时实际新增 2，容量 1 时只新增电子，求解仍正常结束。核对事件、警告、`cpt.nsr`（已释放）、`cpt.nsu`（未用槽）、各产物状态和实际物种。空槽也有编号及默认物性，释放序号不能指认母粒子。实体驱动入口仍只接收独立母群，拒收额外槽位。
 - 6.4 实测，产物初值中直接取 `cpt.pidx` 得到产物自身槽号。原电子释放时用零导数辅助量存 `mslaunch=cpt.pidx`。Ionization 新产物同时取 `msparent=mslaunch` 和 `mslaunch=cpt.pidx`，前者记录直接母槽，后者供下一代继承。另存发生时刻和坐标。按释放表映射原始整数 ID，按母槽、发生时空、物种和每母计数核对。时空匹配不唯一时保持未知。禁止按相邻槽配对。零导数辅助量仍可能有数值噪声。实测辅助槽号偏离整数约 10⁻¹⁴，同一事件的两个产物按浮点时空完全相等分组会把 21 组拆成 22 组。辅助槽先核有限值、唯一近整数和有效范围，再同原生 `pidx`、母槽与计数交叉核对。时空公差须能分开相邻事件。禁用直接截断或将原始整数 ID 转入求解变量。三母电子场中试验有 21 次电离，第一代 16、第二代 26 个产物。容量减到 1 的另一解有 12 次电离，仅一个产物。
 - 产物辅助初值直接读取 `cpt.vx/vy/vz` 时，同一对电子和正离子读到相同的高速值，与实际两种运动不符。不得当作产物初速度，首个可见帧也不能代替出生瞬间。增加记录量还可能改变随机历程。[6.4 碰撞理论](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.34.html)规定该 Ionization 模型新增的电子和离子均从静止开始。本机零场对照 `08ea76260979` 中三个入射电子各有一次电离，六个产物从首个可见帧起位移和速度均为零，独立重开一致。有场时首帧速度已受加速影响。零初速只能注明来自该模型假设，不能当作测量值、母电子散射速度或其他反应的通则。真实能量分配与截面适用性待验。冷气体近似按零背景速度计算碰撞频率，界面有温度值不证明采用了热靶频率。
-- `electrode_result(work, source)` 离线读数。`read_electrodes(run.scope("read", compile_first=True), bin_dir, version, work, source)` 另开已求解 MPH 副本，复查设置与结果，不重算。求解和重开都返回工作目录和 `ElectrodeResult`。
+- `electrode_result(work, source)` 离线读数。`read_electrodes(run.scope("read", compile_first=True), bin_dir, version, work, source)` 另开已求解 MPH 副本，复查设置与结果，不重算。可显式传 `probes_m` 替换本次读取的测点，例如在每块实体的平端面内取一点核对真实电势。测点参与读取身份，原求解、粒子和时间表均不变。曲面离散会改变实际位置，不能用域外自动外推证明电极电势。求解和重开都返回工作目录和 `ElectrodeResult`。
 
 ## 气体弹性碰撞
 
