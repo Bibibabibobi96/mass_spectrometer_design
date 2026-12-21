@@ -24,10 +24,14 @@ class CrossSection:
     frame: str
     process: str
     reference: str
+    projectile: Species
+    target: Species
 
     def __post_init__(self):
         if (self.process not in PROCESSES or type(self.reference) is not str or not self.reference.strip()):
             raise ValueError("Specify reaction and versioned cross section source")
+        if type(self.projectile) is not Species or type(self.target) is not Species or self.target.charge_c:
+            raise ValueError("Specify source projectile and neutral target for tabulated data")
         e, s = tuple(map(real64, self.energy_j)), tuple(map(real64, self.area_m2))
         if (len(e) < 2 or len(e) != len(s) or min(e) < 0 or min(s) < 0 or min(np.diff(e)) <= 0
                 or self.frame not in ("cm", "target")):
@@ -60,8 +64,10 @@ class Channel:
                 or type(self.target) is not Species or self.target.charge_c
                 or self.process not in PROCESSES):
             raise ValueError("Specify interaction basis, projectile, neutral target and supported reaction")
-        if isinstance(self.area_m2, CrossSection) and self.area_m2.process != self.process:
-            raise ValueError("Partial cross section reaction mismatch")
+        if isinstance(self.area_m2, CrossSection):
+            data = self.area_m2
+            if (data.process, data.projectile, data.target) != (self.process, self.projectile, self.target):
+                raise ValueError("Partial cross section species or reaction mismatch")
         if not callable(self.area_m2):
             area = real64(self.area_m2)
             if area < 0:

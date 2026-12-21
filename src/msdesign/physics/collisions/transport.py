@@ -1,11 +1,29 @@
 """Independent homogeneous drift and diffusion references, no discrete events."""
 
-from math import expm1, sqrt
+from math import exp, expm1, sqrt
 
 import numpy as np
 
-from ..kinematics import thermal_sigma_m_s
+from ..kinematics import BOLTZMANN_J_K, thermal_sigma_m_s
 from ..quantities import real64, vector
+
+
+def recoil_fraction(projectile, target, *, mean_cosine=0.):
+    """Mean fractional kinetic loss to a stationary neutral in one elastic collision."""
+    c = real64(mean_cosine)
+    if target.charge_c or abs(c) > 1:
+        raise ValueError("Specify a neutral target and a physical mean CM cosine")
+    m, M = projectile.mass_kg, target.mass_kg
+    return 2*(m/(m+M))*(M/(m+M))*(1-c)
+
+
+def relaxation_energy_j(projectile, gas, *, initial_j, rate_s_inv, duration_s):
+    """Isotropic elastic scattering at constant event rate, in the uniform gas frame."""
+    k, rate, dt = map(real64, (initial_j, rate_s_inv, duration_s))
+    if min(k, rate, dt) < 0 or (rate and not gas.density_m3):
+        raise ValueError("Invalid kinetic energy, duration or collision rate in this bath")
+    x = recoil_fraction(projectile, gas.species)*rate*dt
+    return k*exp(-x) - 1.5*BOLTZMANN_J_K*gas.temperature_k*expm1(-x)
 
 
 def drift_diffusion(velocity_m_s, acceleration_m_s2, duration_s, *, flow_m_s, drag_s_inv,

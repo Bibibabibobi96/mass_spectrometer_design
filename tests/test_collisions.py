@@ -6,6 +6,7 @@ from math import pi, sqrt
 import numpy as np
 import pytest
 
+from msdesign.analysis.transport import collision_work_j, cooling, drift, thermal_spread
 from msdesign.components.electron_ionization_source import AperturedTubeSource, VolumeSource
 from msdesign.components.ion_processor import dual_pressure
 from msdesign.fields.multipole import MultipoleField
@@ -19,12 +20,14 @@ from msdesign.particles.events import event_rng
 from msdesign.physics import ATOMIC_MASS_KG as u, ELEMENTARY_CHARGE_C as e, Species, electron, ion
 from msdesign.physics.collisions.rates import Channel, CrossSection, collision_partner, collision_rate
 from msdesign.physics.collisions.scattering import scatter
-from msdesign.physics.collisions.transport import drift_diffusion, thermal_diffusion_m2_s
-from msdesign.physics.gas import Gas, first_event_probability, ideal_mixture
-from msdesign.physics.kinematics import thermal_sigma_m_s
+from msdesign.physics.collisions.transport import (
+    drift_diffusion, recoil_fraction, relaxation_energy_j, thermal_diffusion_m2_s)
+from msdesign.physics.gas import Gas, cold_mean_free_path_m, first_event_probability, ideal_mixture
+from msdesign.physics.kinematics import BOLTZMANN_J_K, kinetic_energy_j, thermal_sigma_m_s
 from msdesign.tracing import trace_cascade, trace_field
 from msdesign.tracing.boundaries import Wall
 from msdesign.tracing.collisions import Collisions
+from msdesign.tracing.snapshots import Snapshots
 from msdesign.tracing.solvers.field import FieldUnavailable
 
 
@@ -49,10 +52,14 @@ def test_ip_thermal_rate_conditional_partner_and_energy_frame():
     rng = np.random.default_rng(42)
     targets = np.array([collision_partner(HS, gas, ZERO, rng) for _ in range(2500)])
     assert np.mean(np.sum(targets**2, axis=1))/s**2 == pytest.approx(4., rel=.05)
-    table = CrossSection((0., 2*e), (0., 4e-19), "target", "elastic", "linear-test-v1")
+    table = CrossSection((0., 2*e), (0., 4e-19), "target", "elastic", "linear-test-v1", IP, N2)
     with pytest.raises(ValueError, match="(?i)cross section source"):
         replace(table, process="total")
     c = replace(HS, area_m2=table)
+    with pytest.raises(ValueError, match="species"):
+        replace(c, projectile=ion(100, 1))
+    with pytest.raises(ValueError, match="species"):
+        replace(c, target=he.species)
     speed = sqrt(2*e/IP.mass_kg)
     assert c.area(speed)/1e-19 == pytest.approx(2)
     assert replace(c, area_m2=replace(table, frame="cm")).area(speed)/1e-19 == pytest.approx(2*28/552)
@@ -67,6 +74,47 @@ def test_ip_thermal_rate_conditional_partner_and_energy_frame():
     with pytest.raises(ValueError, match="(?i)components"):
         trace_field(ROOT, collisions=replace(BATH, gas=GasField.uniform((gas, he))),
                     duration_s=1e-6, max_step_s=1e-6)
+
+
+def test_isotropic_recoil_and_constant_rate_thermal_relaxation():
+    length = cold_mean_free_path_m(HP.density_m3, HS.area_m2)
+    assert first_event_probability(HP.density_m3, HS.area_m2, length) == pytest.approx(1-np.exp(-1))
+    assert cold_mean_free_path_m(0, 1) is None
+    equilibrium = 1.5*BOLTZMANN_J_K*300
+    for mass in (28, 100, 524):
+        particle = ion(mass, 1)
+        fraction = recoil_fraction(particle, N2)
+        assert fraction == pytest.approx(.5*(1-((mass-28)/(mass+28))**2))
+        assert recoil_fraction(particle, N2, mean_cosine=1) == 0
+        # Independently average the discrete collision recurrence over a Poisson count.
+        amount = 0.
+        probability = np.exp(-5.)
+        energy = 3*equilibrium
+        for i in range(50):
+            amount += probability*energy
+            energy += fraction*(equilibrium-energy)
+            probability *= 5/(i+1)
+        observed = relaxation_energy_j(particle, HP, initial_j=3*equilibrium, rate_s_inv=1e6, duration_s=5e-6)
+        assert observed/equilibrium == pytest.approx(amount/equilibrium)
+
+
+def test_gas_frame_drift_thermal_tensor_and_loss_bias():
+    v = np.r_[np.eye(3), -np.eye(3)]
+    source = ParticleRelease(IP, np.arange(6), np.ones(6), np.zeros(6), v, v+[2, 0, 0])
+    stats = thermal_spread(IP, source.velocity_m_s, weights=source.weight, flow_m_s=(2, 0, 0))
+    assert stats.drift_energy_j < np.finfo(float).eps**2 * stats.random_energy_j
+    np.testing.assert_allclose(stats.temperature_tensor_k*BOLTZMANN_J_K/IP.mass_kg, np.eye(3)/3, atol=1e-15)
+    t = np.array([0., 1., 3.])
+    x = v*np.sqrt(6*t[:, None, None]*[1, 2, 2])+t[:, None, None]*[6, 0, 0]
+    samples = Snapshots(source, t, source.particle_id, x)
+    kwargs = dict(gas=replace(HP, velocity_m_s=(2, 0, 0)), axis=(1, 0, 0), reference_density_m3=2*HP.density_m3)
+    assert drift(samples, field_v_m=2, **kwargs)[:5] == pytest.approx((4, 1, 2, 2, 1))
+    assert drift(samples, field_v_m=0, **kwargs).mobility_m2_v_s is None
+    x[1, 2] = np.nan
+    with pytest.raises(ValueError, match="complete"):
+        drift(replace(samples, position_m=x), field_v_m=2, **kwargs)
+    change = cooling(source, [3, 2], source.velocity_m_s[[3, 2]], flow_m_s=ZERO)
+    assert change.motion_j == 0 and change.selection_j < 0
 
 
 def test_competing_gases_share_one_depth_and_ignore_channel_order():
@@ -200,6 +248,12 @@ def test_rf_quench_time_dependent_gas_and_deterministic_restart():
     summary = trace_field(source, field, stop_s=10e-6, max_step_s=.2e-6, collisions=replace(bath, record=False))
     assert summary.collisions.events is None and summary.collisions.counts == full.collisions.counts
     assert summary.observation.ends == full.observation.ends
+    with pytest.raises(ValueError, match="complete"):
+        collision_work_j(summary.collisions, summary.observation.ends)
+    free = trace_field(source, stop_s=10e-6, **opts)
+    end = [track.last.velocity_m_s for track in free.observation.ends]
+    np.testing.assert_allclose(collision_work_j(free.collisions, free.observation.ends),
+                               kinetic_energy_j(IP, end), rtol=1e-12)
     selected = trace_field(source, field, stop_s=10e-6, max_step_s=.2e-6,
                            collisions=replace(bath, record=frozenset({big})))
     assert selected.collisions.events == tuple(e for e in full.collisions.events if e.particle_id == big)

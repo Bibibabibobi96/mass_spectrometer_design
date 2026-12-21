@@ -47,6 +47,14 @@ def ideal_mixture(fractions, *, pressure_pa, temperature_k, velocity_m_s=(0., 0.
     return tuple(Gas.ideal(s, real64(pressure_pa)*x, temperature_k, velocity_m_s) for s, x in parts.items())
 
 
+def cold_mean_free_path_m(density_m3, cross_section_m2):
+    """No finite mean free path in vacuum or for a suppressed channel."""
+    n, area = map(real64, (density_m3, cross_section_m2))
+    if min(n, area) < 0:
+        raise ValueError("Negative density or cross section")
+    return real64(1/(n*area)) if n and area else None
+
+
 def first_event_probability(density_m3, cross_section_m2, length_m):
     """Straight path, uniform cold stationary targets and constant eligible cross section."""
     n, sigma, length = map(real64, (density_m3, cross_section_m2, length_m))
