@@ -972,3 +972,22 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     assert "return {_ms_switch1_us,_ms_switch2_us}" in program
     dc = DriveTable({z: StaticDrive(0)})
     assert voltage_settings(dc, {z: 1}, display_s=0.).program == ""
+
+
+def test_unmirrored_hexapole_node_derivative(tmp_path):
+    from msdesign.adapters.simion.inputs import potential_nodes
+    from msdesign.analysis.sensitivity import central_slopes
+
+    pa = tmp_path/"potential.pa0"
+    x = np.arange(-2, 3)*.125
+    nodes = np.broadcast_to(x**3, (3, 3, 5))
+    pa.write_bytes(struct.pack("<iidiiiiddd", -2, 1, 1e5, 5, 3, 3, 1600, .125, .125, .125)
+                   + nodes.astype("<f8").tobytes())
+    indices = (1, 1, np.arange(5))
+    with pytest.raises(ValueError, match="mirror"):
+        potential_nodes(pa, indices, mirror_x=True)
+    v, pitch = potential_nodes(pa, indices, mirror_x=False)
+    slopes = central_slopes(steps=[2*pitch[0]], minus=[[v[0]]], plus=[[v[-1]]],
+                            half_minus=[[v[1]]], half_plus=[[v[3]]])
+    assert -slopes.fine[0, 0] == pytest.approx(-15.625)
+    assert (4*slopes.fine-slopes.coarse)[0, 0] == pytest.approx(0.)

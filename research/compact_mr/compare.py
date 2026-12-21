@@ -3,7 +3,8 @@
 import numpy as np
 from msdesign.fields.grid import harmonic_interior
 from msdesign.store.codecs.tables import read_archived_columns
-from msdesign.adapters.simion.regional import potential_block, potential_nodes
+from msdesign.adapters.simion.inputs import potential_nodes
+from msdesign.adapters.simion.regional import potential_block
 from msdesign.analysis.comparison import event_sequence
 from msdesign.particles import ids
 from msdesign.geometry.shapes import ObservationPlane
@@ -144,7 +145,7 @@ def seam_errors(base, obs, scale):
             r = v-lo
             nodes, pitch = potential_nodes(base/"0876"/f"{j}.pa",
                 (np.arange(iz-1, iz+2)[:, None, None], np.stack([lo, lo+1]), 0),
-                size_xyz=size, pitch_mm=h)
+                mirror_x=True, size_xyz=size, pitch_mm=h)
             a = nodes[:, 0]*(1-r)+nodes[:, 1]*r
             pairs.append([a[1], (a[0]-a[2])/(2*pitch[2]*scale)])
         dv, de = np.abs(np.subtract(*pairs)).max(axis=1)

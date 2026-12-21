@@ -27,6 +27,33 @@ def pa_header(stream):
     return sym, maximum, nx, ny, nz, flags, pitch
 
 
+def array_header(path, size_xyz, pitch_mm):
+    with path.open("rb") as stream:
+        symmetry, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
+        offset = stream.tell()
+    if (min(nx, ny, nz) < 1 or not np.isfinite(pitch).all() or min(pitch) <= 0
+            or (size_xyz is not None and (nx, ny, nz) != tuple(size_xyz))
+            or (pitch_mm is not None and (len(pitch_mm) != 3 or not np.allclose(pitch, pitch_mm, rtol=0, atol=1e-12)))):
+        raise ValueError(f"PA grid mismatch {path}")
+    return (nz, ny, nx), np.asarray(pitch)*.001, symmetry, flags, maximum, offset
+
+
+def potential_nodes(path, indices_zyx, *, mirror_x, size_xyz=None, pitch_mm=None):
+    """Read only requested vacuum nodes. Require the exact intended mirror flags."""
+    shape, pitch_m, symmetry, flags, maximum, offset = array_header(path, size_xyz, pitch_mm)
+    if (type(mirror_x) is not bool or symmetry != 1 or flags & 7 != mirror_x
+            or not np.isfinite(maximum) or maximum <= 0):
+        raise ValueError("Expected 3D scalar PA with the declared mirror flags")
+    indices = tuple(map(np.asarray, indices_zyx))
+    for idx, n in zip(indices, shape, strict=True):
+        if idx.dtype.kind not in "iu" or not idx.size or np.any(idx < 0) or np.any(idx >= n):
+            raise ValueError("Invalid subdomain index or out of bounds")
+    values = np.memmap(path, mode="r", dtype="<f8", offset=offset, shape=shape)[indices]
+    if not np.isfinite(values).all() or np.max(abs(values)) > maximum:
+        raise ValueError("Subdomain contains electrodes or missing values")
+    return values, pitch_m
+
+
 def selected_window(windows, point_mm):
     """Same inclusive precedence as the native callback, before SI conversion."""
     for row in windows:

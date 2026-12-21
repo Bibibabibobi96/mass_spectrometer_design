@@ -6,7 +6,7 @@ import numpy as np
 
 from ...physics.quantities import array64
 from ..desktop import file_stamp
-from .inputs import _resource, _wire, _write, pa_header
+from .inputs import _resource, _wire, _write, array_header, potential_nodes
 
 
 def response_settings_v(weights, *, settings_v=None):
@@ -22,37 +22,11 @@ def response_settings_v(weights, *, settings_v=None):
     return tuple(map(float, mapped))
 
 
-def _region_header(path, size_xyz, pitch_mm):
-    with path.open("rb") as stream:
-        symmetry, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
-        offset = stream.tell()
-    if (min(nx, ny, nz) < 1 or not np.isfinite(pitch).all() or min(pitch) <= 0
-            or (size_xyz is not None and (nx, ny, nz) != tuple(size_xyz))
-            or (pitch_mm is not None and (len(pitch_mm) != 3 or not np.allclose(pitch, pitch_mm, rtol=0, atol=1e-12)))):
-        raise ValueError(f"Regional PA grid mismatch {path}")
-    return (nz, ny, nx), np.asarray(pitch)*.001, symmetry, flags, maximum, offset
-
-
-def potential_nodes(path, indices_zyx, *, size_xyz=None, pitch_mm=None):
-    """Read only the requested vacuum nodes of an x-symmetric electrostatic scalar PA."""
-    shape, pitch_m, symmetry, flags, maximum, offset = _region_header(path, size_xyz, pitch_mm)
-    if symmetry != 1 or flags & 7 != 1 or not np.isfinite(maximum) or maximum <= 0:
-        raise ValueError("Expected 3D x-symmetric scalar PA")
-    indices = tuple(map(np.asarray, indices_zyx))
-    for idx, n in zip(indices, shape, strict=True):
-        if idx.dtype.kind not in "iu" or not idx.size or np.any(idx < 0) or np.any(idx >= n):
-            raise ValueError("Invalid subdomain index or out of bounds")
-    values = np.memmap(path, mode="r", dtype="<f8", offset=offset, shape=shape)[indices]
-    if not np.isfinite(values).all() or np.max(abs(values)) > maximum:
-        raise ValueError("Subdomain contains electrodes or missing values")
-    return values, pitch_m
-
-
 def potential_block(path, center_zyx, radius):
     """Read a uniform vacuum subdomain from a SIMION -2 3D x-symmetric PA."""
     indices = [np.arange(c-radius,c+radius+1) for c in center_zyx]
     indices[2] = abs(indices[2])
-    block, pitch = potential_nodes(path, np.ix_(*indices))
+    block, pitch = potential_nodes(path, np.ix_(*indices), mirror_x=True)
     if not pitch[0] == pitch[1] == pitch[2]:
         raise ValueError("Expected uniform scalar PA")
     return block, pitch[0]
@@ -108,7 +82,7 @@ def validate_region_grids(regions):
     """Check declared PA node counts and unscaled millimeter pitch before launching Fly."""
     for region in regions:
         for path in region_paths(region):
-            _region_header(path, region["size"], region["pitch"])
+            array_header(path, region["size"], region["pitch"])
 
 
 def region_files(directory, grid, *, boundary_dir=None, voltages=None):
