@@ -317,7 +317,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     assert params["b3.shape"] == "Union" and params["b3.1.z"] == .002
     assert params["b4.segments"] == 3 and params["b5.shape"] == "Extrude"
     assert exterior is None  # The uncut envelope cannot verify the trimmed geometry.
-    with pytest.raises(ValueError, match="(?i)kernel"):
+    with pytest.raises(ValueError, match="deflection_m"):
         project_grid(geometry)
     from msdesign.adapters.simion.geometry import native_gem
     options = dict(origin_m=(-.01,-.01,-.01), extent_m=(.08,.02,.02),

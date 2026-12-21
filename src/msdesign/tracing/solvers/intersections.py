@@ -203,6 +203,23 @@ def ballistic_entries(source, geometry, duration_s):
     return tuple(result)
 
 
+def interior_samples(track, geometry, *, contains=None):
+    """Strictly interior recorded rows by installed solid. No interpolation or stop edits."""
+    rows = {}
+    for instance, electrode in members(geometry):
+        body = electrode.body
+        key = instance, body.name
+        mask = np.asarray(body.contains(track.position_m) if contains is None
+                          else contains(key, track.position_m))
+        if mask.dtype != bool or mask.shape != track.time_s.shape:
+            raise ValueError("Require one membership decision per recorded position")
+        indices = np.flatnonzero(mask)
+        if indices.size:
+            indices.setflags(write=False)
+            rows[key] = indices
+    return rows
+
+
 def first_chord_entry(track, body, *, max_gap_s):
     """First chord crossing, never a proof of contact or clearance of a curved path."""
     if not track.end.complete:

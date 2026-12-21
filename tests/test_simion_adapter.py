@@ -509,6 +509,20 @@ def test_angular_sector_and_contact_grid_keep_shared_rod_identity():
     assert any(len(row) == 7 for row in owners(masks.gem))
     assert all(len(row) == 6 for row in owners(physical.gem))
 
+    from msdesign.components.multipole import Equipotential
+    rods = Multipole.equipotential(Equipotential(2, .001, .45, .0022, 1e-7),
+                                   (Segment("", -.004, .004),))
+    geometry = ElectrodeSet.local("A", rods.electrodes)
+    args.update(domain=Extent((-.004, -.004, -.006), (.004, .004, .006)),
+                drives=rods.group_drives("A", RFDrive(28., 2e6)))
+    with pytest.raises(ValueError, match="deflection"):
+        project_grid(geometry, **args)
+    masks = project_grid(geometry, deflection_m=1e-7, **args)
+    physical = project_grid(geometry, surface="fractional", deflection_m=1e-6, **args)
+    assert masks.problem == physical.problem and "extrude_xy" in physical.gem
+    # At x=1 mm the tip is metal but the point at y=0.25 mm lies in vacuum.
+    assert masks.nodes[20, 16, 24] and not masks.nodes[20, 17, 24]
+
 
 def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path):
     from msdesign.adapters.simion.grid import grid_problem, project_grid

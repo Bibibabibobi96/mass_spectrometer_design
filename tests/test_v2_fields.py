@@ -344,6 +344,10 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
         dc.run_case(None, None, executable=None, planes=(dc.PLANES[0],)*2)
     with pytest.raises(ValueError):
         dc.run_case(None, None, executable=None, max_step_s=True)
+    from msdesign.components.multipole import Taper
+    with pytest.raises(ValueError, match="constant-aperture"):
+        rf.run_case(run, seed, executable=tmp_path/"offline.exe", drives=rf.DRIVES,
+                    geometry=replace(rf.RODS, route=Taper(.003)))
     a, b, again = rf.run_case(run, seed, executable=tmp_path/"offline.exe", drives=drives)["results"]
     assert a is not again and a["observation"] is again["observation"]
     assert again["reused_from"] == 0 and again["wall_s"] == 0.
@@ -695,9 +699,9 @@ def test_installed_material_first_hit_with_two_crossings_and_hole():
 
 def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
     from msdesign.analysis.comparison import compare_stops
-    from msdesign.geometry.electrodes import Body
+    from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
     from msdesign.geometry.solids import Box
-    from msdesign.tracing.solvers.intersections import first_chord_entry
+    from msdesign.tracing.solvers.intersections import first_chord_entry, interior_samples
 
     beam = _beam()
     body = Body("thin", Box(.002, .002, 2e-7), Placement(translation_m=(0, 0, .002)))
@@ -715,6 +719,15 @@ def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
         first_chord_entry(track, body, max_gap_s=1e-6)
     entry = first_chord_entry(track, body, max_gap_s=2e-6)
     assert entry.bracket_s == (0., 2e-6) and entry.time_s == pytest.approx(1e-6, abs=1e-19)
+    geometry = ElectrodeSet.local("B", (Electrode(body, "plate"),))
+    assert not interior_samples(track, geometry)  # The entire plate fits between frames.
+    sampled = tracing.trace_field(beam, _uniform(), duration_s=2e-6, max_step_s=2e-6,
+                                  sample_times_s={17: [1.00005e-6]}).tracks[0]
+    rows = interior_samples(sampled, geometry)
+    np.testing.assert_array_equal(rows["B", "thin"], [1])
+    assert sampled.end.reason is StopReason.DURATION
+    with pytest.raises(ValueError, match="membership"):
+        interior_samples(track, geometry, contains=lambda key, points: True)
     assert track.end.reason is StopReason.DURATION
     assert compare_stops(free.observation, solid.observation)[0].distance_m is None
     assert compare_stops(solid.observation, solid.observation)[0].distance_m == 0.

@@ -46,7 +46,7 @@ def sample_axes(geometry, pitch_m, center_m):
     span = geometry.aperture_m/4
     half_count = ceil(span/(.4*pitch_m))
     xy = center_m + np.linspace(-span, span, 2*half_count+1)
-    end = geometry.z_max_m + .0015
+    end = geometry.stop_m + .0015
     return xy, np.linspace(.0005, end, ceil((end-.0005)/(.5*pitch_m))+1)
 
 
@@ -92,7 +92,7 @@ def _check_case(work, source, selected, drive, *, reference, tracks, geometry=RO
     peak_time = drive.time_zero_s + (peak-drive.phase_rad)/(2*pi*drive.frequency_hz)
     ideal = MultipoleField(2, geometry.aperture_m, z[0], z[-1], drive)
     off_axis = np.array([.2*geometry.aperture_m, .1*geometry.aperture_m,
-                         (geometry.z_max_m+geometry.z_min_m)/2])
+                         (geometry.stop_m+geometry.start_m)/2])
     actual = field.sample(off_axis + [center_m, center_m, 0.], peak_time).electric_v_m
     expected = ideal.electric_v_m(off_axis, peak_time)
     # Use the ideal field for sign and scale only. Rods, ends and numerical boundaries differ.
@@ -151,8 +151,8 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
             raise ValueError("Expected continuous fixed-amplitude fixed-frequency RF")
     duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     center_m, pitch_m = real64(center_m), real64(pitch_m)
-    if len(geometry.segments) != 1:
-        raise ValueError("This scan uses one balanced segment")
+    if len(geometry.segments) != 1 or geometry.route is not None:
+        raise ValueError("This axial scan uses one straight constant-aperture segment")
     if compare_reference and (geometry.order != 2 or geometry.angle_rad or geometry.changes
                               or type(geometry.profile) is not Round or geometry.segments[0].sites):
         raise ValueError("This reference checks one aligned, regular round quadrupole")
@@ -160,15 +160,15 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
     pose = Placement(translation_m=(center_m, center_m, 0.))
     layout = Assembly((Mount("rf_quad", geometry, pose),)).layout("rf")
     gem = native_gem(layout.electrode_geometry, surface="none", ideal_grids=(), pitch_m=pitch_m,
-                               extent_m=(2*center_m, 2*center_m, geometry.z_max_m+.002))
+                     extent_m=(2*center_m, 2*center_m, geometry.stop_m+.002))
     if exit_plane is None:
-        exit_plane = ObservationPlane.axial("rod_exit", geometry.z_max_m-.0001, instance="rf_quad",
+        exit_plane = ObservationPlane.axial("rod_exit", geometry.stop_m-.0001, instance="rf_quad",
                                       radius_m=geometry.aperture_m, center_xy_m=(center_m, center_m))
     planes = recording_planes((exit_plane,))
     if source is None:
         species = ion(100., 1)
         speed = speed_m_s(species, 2*ELEMENTARY_CHARGE_C)
-        z0 = geometry.z_min_m+.0001
+        z0 = geometry.start_m+.0001
         source = ParticleRelease(species=species, particle_id=[17, 83], weight=[1., 3.],
                                   state_kind="flux", time_s=[.23e-6, .61e-6],
                                   position_m=[[center_m+.00004, center_m+.00003, z0],
