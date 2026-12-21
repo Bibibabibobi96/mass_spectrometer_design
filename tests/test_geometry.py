@@ -420,6 +420,13 @@ def test_step_edge_extrema_resolve_padding_without_trusting_rendering(tmp_path):
     result = check()
     assert result["bounds_checked"] and result["bounds_m"] == tuple(edge)
     assert result["kernel_bounds_m"] == tuple(raw) and not result["sample_bounds_m"]
+    # A rotated object's local box can exceed the assembled shape's true extent.
+    report["kernel_bounds_m"] = list(target)
+    assert check()["bounds_m"] == tuple(edge)
+    report["kernel_bounds_m"][3] -= 2e-8
+    with pytest.raises(ValueError, match="Assembly kernel bounds exclude"):
+        check()
+    report["kernel_bounds_m"] = list(target)
     report["bounds_m"] = report.pop("kernel_bounds_m")
     with pytest.raises(ValueError, match="(?i)kernel bounds marker"):
         check()

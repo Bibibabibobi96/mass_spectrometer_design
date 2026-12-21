@@ -260,7 +260,7 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
     features = report["features"]
     domains, boundaries, unchecked = {}, {}, []
     groups, selections, faces = {}, [], set()
-    kernel_boxes, strict_boxes, sample_boxes = [], [], []
+    strict_boxes, sample_boxes = [], []
     sampled, edges = {}, {}
 
     def selection(tag, prefix):
@@ -272,14 +272,15 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
             raise ValueError("Duplicate assembly boundary.")
         faces.update(ids)
         measured = _native_box(item, tag, "kernel_bounds_m")
-        kernel_boxes.append(measured)
         reference = settings.get(prefix+"bounds")
         if reference:
             target = np.fromstring(reference, sep=" ")
             limit = settings.get(prefix+"sample_atol_m", atol_m)
-            # A conservative kernel box must still contain the independent reference.
-            if np.any((np.array(measured)-target)*np.tile([1,-1], 3) > limit):
-                raise ValueError(f"{tag} kernel bounds exclude reference solid")
+            # The transformed object's box and the finalized geometry box can
+            # use different conservative margins. Both must contain the solid.
+            for label, box in ((tag, measured), ("Assembly", bounds)):
+                if np.any((box-target)*np.tile([1,-1], 3) > limit):
+                    raise ValueError(f"{label} kernel bounds exclude reference solid {tag}")
             if prefix+"edge_check" in settings:
                 measured = _native_box(item, tag, "edge_bounds_m")
                 name = "grid/"+item["name"] if tag.startswith("grid") else item["name"]
@@ -331,8 +332,6 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
         raise ValueError("Native potential-group selections differ from the SI input.")
     if features or report["definition"] != settings["definition"]:
         raise ValueError("Native geometry definition differs from the requested solids or grids.")
-    if not np.allclose(bounds, _envelope(kernel_boxes), atol=atol_m, rtol=0):
-        raise ValueError("Combined native bounds differ from individual bounds")
     # A sampled body cannot establish an exterior limit. Its entire kernel box must
     # lie within the strict envelope before an internal part can be ignored.
     envelope = _envelope(strict_boxes) if strict_boxes else None
