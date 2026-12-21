@@ -50,6 +50,13 @@ def cyclotron_angular_frequency_rad_s(species: Species, magnetic_t):
     return species.charge_to_mass_c_kg * hypot(*vector(magnetic_t, 3))
 
 
+def magnetic_rigidity_tm(species: Species, transverse_energy_j):
+    """Magnitude of transverse momentum per absolute charge (T m)."""
+    if not species.charge_c:
+        raise ValueError("Magnetic rigidity requires a charged particle")
+    return species.mass_kg*speed_m_s(species, transverse_energy_j)/abs(species.charge_c)
+
+
 def gyroradius_m(species: Species, velocity_m_s, magnetic_t):
     """Velocity in the guiding-centre frame for a magnetic orbit."""
     b = vector(magnetic_t, 3)

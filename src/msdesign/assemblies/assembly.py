@@ -91,10 +91,16 @@ class Assembly:
         for mount in self.mounts:
             name = prefix + mount.name
             part = mount.part.wiring(name)
+            if part == ():
+                if not isinstance(mount.part, Assembly) and mount.part.electrodes != ():
+                    raise ValueError(f"Unwired electrodes on {name}")
+                continue
             if not isinstance(mount.part, Assembly) and any(
                     k[0] != name for k in part.rows.keys() | part.inputs):
                 raise ValueError(f"Wiring must be local to installed instance {name}")
             parts.append(part)
+        if not parts and not (self.shared or self.locks):
+            return ()
         return Wiring.join(*parts, shared=((scoped(k), scoped(v)) for k, v in self.shared),
                            locks=(PhaseLock(scoped(t.reference), scoped(t.follower), t.phase_rad)
                                   for t in self.locks))

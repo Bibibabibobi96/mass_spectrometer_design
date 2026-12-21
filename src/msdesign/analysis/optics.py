@@ -84,6 +84,31 @@ def thin_lens(power_per_m):
     return RayMap(1., 0., -real64(power_per_m), 1.)
 
 
+class SectorOptics(NamedTuple):
+    radial: RayMap
+    vertical: RayMap
+    dispersion_m: float
+    dispersion_slope: float
+    variable: str
+
+
+def sector_optics(*, radius_m, angle_rad, radial_index, vertical_index, variable):
+    """Solve x'' + n*x/R^2 = delta/R and y'' + m*y/R^2 = 0 between radial faces."""
+    r, angle, n, m = map(real64, (radius_m, angle_rad, radial_index, vertical_index))
+    if r <= 0 or angle <= 0 or min(n, m) < 0 or variable not in ("total_energy_over_kinetic", "momentum_fraction"):
+        raise ValueError("Specify radius, arc angle, nonnegative focusing indices and dispersion convention")
+
+    def plane(index):
+        phase = np.sqrt(index)*angle
+        b = r*angle*np.sinc(phase/np.pi)
+        c = np.cos(phase)
+        return RayMap(c, b, -index*b/r**2, c)
+
+    radial = plane(n)
+    dispersion = .5*r*(angle*np.sinc(np.sqrt(n)*angle/(2*np.pi)))**2
+    return SectorOptics(radial, plane(m), dispersion, radial.b_m/r, variable)
+
+
 class LinearLimits(NamedTuple):
     waist_m: float | None
     minimum_width_m: float

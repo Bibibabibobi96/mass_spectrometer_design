@@ -11,7 +11,7 @@ from scipy.interpolate import BPoly, PPoly
 from scipy.optimize import brentq
 
 from ..physics.quantities import real64, vector
-from .curves import Arc, BSplineCurve, Helix, Path, bezier_spans
+from .curves import Arc, BSplineCurve, Helix, Path, bezier_spans, circle_direction
 from .placement import Placement, align, unit_vector
 
 
@@ -40,7 +40,7 @@ def _jet(part, t):
         return np.array([[p.deriv(i)(t) for p in part] for i in range(3)])
     origin, start, sweep, rise = _circle(part)
     a = start + sweep*t
-    x, y = part.radius_m*cos(a), part.radius_m*sin(a)
+    x, y = part.radius_m*circle_direction(a)
     return (origin + (x, y, rise*t), np.array((-y*sweep, x*sweep, rise)),
             -sweep**2*np.array((x, y, 0.)))
 

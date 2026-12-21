@@ -1,7 +1,7 @@
 """Point queries in the experiment frame. No particle, solver or file handles."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
 from typing import NamedTuple, Protocol
@@ -153,6 +153,29 @@ def sample_regions(regions, position_m, time_s, result=FieldSample):
                 return result(FieldStatus.SOLID)
             return region.sample(p, t)
     return result(FieldStatus.OUTSIDE)
+
+
+@dataclass(frozen=True)
+class RestrictedField:
+    """Intersect a known field with additional faces. No extrapolation or implicit exterior."""
+    field: Field
+    faces: tuple[Surface, ...]
+
+    def __post_init__(self):
+        object.__setattr__(self, "faces", tuple(self.faces))
+        if not self.faces:
+            raise ValueError("Specify a finite restriction")
+
+    @property
+    def breaks_s(self):
+        return self.field.breaks_s
+
+    @cached_property
+    def regions(self):
+        return tuple(replace(r, faces=r.faces+self.faces) for r in regions_of(self.field))
+
+    def sample(self, position_m, time_s):
+        return sample_regions(self.regions, position_m, time_s)
 
 
 def local_branch(regions, point, towards):

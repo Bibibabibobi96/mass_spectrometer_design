@@ -94,6 +94,16 @@ class Line:
         return self.start_m + _fraction(t)[..., None] * np.subtract(self.end_m, self.start_m)
 
 
+def circle_direction(angle_rad):
+    """Keep exact represented quadrant angles on their coordinate axes, including joins."""
+    angle = array64(angle_rad)
+    quarter = np.pi/2
+    axis = np.rint(angle/quarter)
+    on_axis = (angle == axis*quarter) & (abs(axis) < 2**52)
+    return np.stack((np.where(on_axis & (axis % 2 == 1), 0., np.cos(angle)),
+                     np.where(on_axis & (axis % 2 == 0), 0., np.sin(angle))), axis=-1)
+
+
 @dataclass(frozen=True)
 class Arc:
     center_m: tuple
@@ -111,7 +121,7 @@ class Arc:
 
     def position_m(self, t):
         angle = self.start_rad + _fraction(t) * self.sweep_rad
-        return self.center_m + self.radius_m * np.stack((np.cos(angle), np.sin(angle)), axis=-1)
+        return self.center_m + self.radius_m * circle_direction(angle)
 
 
 @dataclass(frozen=True)
@@ -138,7 +148,7 @@ class Helix:
         if np.any((t < 0) | (t > self.turns)):
             raise ValueError("Helix turns exceeded")
         angle = self.handedness * 2 * np.pi * t
-        return np.stack((self.radius_m*np.cos(angle), self.radius_m*np.sin(angle), self.pitch_m*t), axis=-1)
+        return np.concatenate((self.radius_m*circle_direction(angle), (self.pitch_m*t)[..., None]), axis=-1)
 
     @property
     def curvature_m_inv(self):

@@ -1,0 +1,134 @@
+from math import pi, sqrt
+
+import numpy as np
+import pytest
+
+from msdesign.assemblies.assembly import Assembly, Mount
+from msdesign.components.electrostatic_deflector.plates import ParallelPlates, gap_for_angle_m, length_for_angle_m
+from msdesign.components.electrostatic_deflector.sector import ElectricSector
+from msdesign.components.magnetic_deflector.sector import MagneticSector
+from msdesign.fields.query import FieldStatus
+from msdesign.geometry.curves import Arc
+from msdesign.geometry.placement import Placement
+from msdesign.geometry.sector import SectorWindow
+from msdesign.particles.release import ParticleRelease
+from msdesign.physics.kinematics import kinetic_energy_j, speed_m_s
+from msdesign.physics.species import ion
+from msdesign.tracing import trace_field
+from msdesign.tracing.boundaries import electrode_walls
+
+
+P = ion(100, 1)
+K = 1000*P.charge_c
+R = .05
+
+
+def test_finite_steering_gap_recovery_and_first_contact():
+    plates = ParallelPlates(.004, .012, .02, .0005)
+    setup = Assembly((Mount("steer", plates),))
+    geometry = setup.layout("beam", planes=True)
+    assert setup.wiring().inputs == {("steer", "lower"), ("steer", "upper")}
+    source = ParticleRelease(P, [53], [1.], [0.], [[0., 0., 0.]], [[0., 0., speed_m_s(P, K)]])
+    exit_plane = geometry.planes[-1]
+    wall = electrode_walls(geometry.electrode_geometry, action="stop")
+    for value in (30., -120.):
+        result = plates.deflect(P, axial_energy_j=K, difference_v=value, drift_m=.03)
+        field = plates.ideal_field(lower_v=10.+value, upper_v=10., instance="steer")
+        flight = trace_field(source, field, planes=(exit_plane,), stop_on=(exit_plane, 1),
+                             boundaries=wall, duration_s=1e-6, max_step_s=3e-8)
+        if value < 0:
+            assert result.angle_rad is None
+            assert flight.contacts[0].incident.position_m[2] == pytest.approx(result.contact_z_m)
+            with pytest.raises(ValueError, match="intercepts"):
+                plates.voltage_v(P, axial_energy_j=K, target_y_m=-.005)
+        else:
+            assert flight.observation.position_m[0, 1] == pytest.approx(result.exit_y_m)
+            assert plates.voltage_v(P, axial_energy_j=K, angle_rad=result.angle_rad) == pytest.approx(value)
+            assert plates.voltage_v(P, axial_energy_j=K, target_y_m=result.target_y_m,
+                                    drift_m=.03) == pytest.approx(value)
+            assert length_for_angle_m(P, axial_energy_j=K, angle_rad=result.angle_rad,
+                                      field_v_m=value/plates.gap_m) == pytest.approx(plates.length_m)
+            assert gap_for_angle_m(P, axial_energy_j=K, angle_rad=result.angle_rad, difference_v=value,
+                                   length_m=plates.length_m) == pytest.approx(plates.gap_m)
+
+
+@pytest.mark.parametrize("shape, sweep", [
+    ("cylinder", pi/2), ("cylinder", pi/sqrt(2)), ("sphere", pi/2), ("sphere", pi),
+    ("magnetic", -pi/2), ("magnetic", pi)])
+def test_orbit_radial_dispersion_and_angular_focus_against_continuous_motion(shape, sweep):
+    window = SectorWindow(.045, .055, .01, sweep)
+    magnet = shape == "magnetic"
+    pose = Placement(((0, 0, 1), (1, 0, 0), (0, 1, 0)), (.01, .02, 0.))
+    if magnet:
+        part = MagneticSector(window)
+        b = part.magnetic_t(P, radius_m=R, kinetic_j=K)
+        assert abs(b) == pytest.approx(.91057211258)
+        assert part.radius_m(P, magnetic_t=b, kinetic_j=K) == pytest.approx(R)
+        with pytest.raises(ValueError, match="direction"):
+            part.radius_m(P, magnetic_t=-b, kinetic_j=K)
+        field = part.ideal_field(magnetic_t=b, placement=pose, instance="arc")
+    else:
+        part = ElectricSector(window, .001, shape)
+        vs = part.voltages_v(P, radius_m=R, kinetic_j=K, orbit_v=15.)
+        assert vs["outer"]-vs["inner"] == pytest.approx(401.341391 if shape == "cylinder" else 404.040404)
+        field = part.ideal_field(inner_v=vs["inner"], outer_v=vs["outer"], placement=pose, instance="arc")
+        assert field.field.potential_v(pose.position((R, 0., 0.)), 0.) == pytest.approx(15.)
+    assert field.sample(pose.position((0., -np.sign(sweep)*R, 0.)), 0.).status == FieldStatus.OUTSIDE
+    optics = part.optics(radius_m=R)
+    h = 1e-5
+    delta = np.array([0., -h, h, 0., 0., 0., 0.])
+    slope = np.array([0., 0., 0., -h, h, 0., 0.])
+    vertical = np.array([0., 0., 0., 0., 0., -h, h])
+    speed = speed_m_s(P, K)*(1+delta if magnet else np.sqrt(1+delta))
+    velocity = np.column_stack((slope, np.full(7, np.sign(sweep)), vertical))
+    velocity *= (speed/np.linalg.norm(velocity, axis=1))[:, None]
+    initial = pose.position((R, 0., 0.))
+    source = ParticleRelease(P, np.arange(1, 8), np.ones(7), np.zeros(7), np.tile(initial, (7, 1)),
+                             pose.vector(velocity))
+    plane = part.planes[-1].placed(pose, instance="arc")
+    kwargs = {"magnetic_field" if magnet else "field": field}
+    flight = trace_field(source, **kwargs, planes=(plane,), stop_on=(plane, 1),
+                         duration_s=5e-6, max_step_s=1e-7)
+    obs = flight.observation
+    order = np.argsort(obs.particle_id)
+    points = pose.local_position(obs.position_m[order])
+    velocities = pose.local_vector(obs.velocity_m_s[order])
+    assert len(points) == 7
+    assert points[0] == pytest.approx(window.orbit(R).position_m(abs(sweep)*R), abs=2e-11)
+    assert obs.time_s[order[0]] == pytest.approx(abs(sweep)*R/speed[0], abs=1e-14)
+    radial = np.array([np.cos(sweep), np.sin(sweep), 0.])
+    assert (points[2]-points[1]) @ radial/(2*h) == pytest.approx(optics.dispersion_m, abs=1e-8)
+    assert (points[4]-points[3]) @ radial/(2*h) == pytest.approx(optics.radial.b_m, abs=1e-8)
+    assert (points[6, 2]-points[5, 2])/(2*h) == pytest.approx(optics.vertical.b_m, abs=1e-8)
+    if magnet:
+        np.testing.assert_allclose(kinetic_energy_j(P, velocities), kinetic_energy_j(P, velocity), rtol=2e-9, atol=0)
+
+
+def test_cardinal_angle_does_not_hide_real_small_turns():
+    assert Arc((0., 0.), 1., 0., pi).position_m(1.)[1] == 0.
+    assert Arc((0., 0.), 1., 0., np.nextafter(pi, 0.)).position_m(1.)[1] > 0.
+
+
+def test_nested_magnetic_branch_does_not_invent_or_drop_electric_inputs():
+    w = SectorWindow(.045, .055, .01, pi/2)
+    sub = Assembly((Mount("magnet", MagneticSector(w)),))
+    pair = Assembly((Mount("electric", ElectricSector(w, .001, "sphere")), Mount("branch", sub)))
+    assert pair.wiring().inputs == {("electric", "inner"), ("electric", "outer")}
+    assert len(pair.layout("pair", planes=True).planes) == 4
+    assert sub.wiring() == ()
+
+
+def test_native_cad_radial_band_and_flat_end_volume():
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery.queries import contains, measure_solid
+    from msdesign.adapters.cadquery.step import placed_solids
+
+    for shape in ("sphere", "cylinder"):
+        part = ElectricSector(SectorWindow(.045, .055, .01, -pi), .001, shape)
+        mounted = Assembly((Mount("turn", part),))
+        solids = placed_solids(mounted.layout("bend").electrode_geometry)
+        inner = solids["turn", "inner"]
+        assert measure_solid(inner).volume_m3 == pytest.approx(pi*(.045**2-.044**2)*.005, rel=1e-8)
+        assert contains(inner, (0., -.0445, 0.))
+        assert not contains(inner, (0., .0445, 0.))
+        assert contains(inner, (0., -.0449, .0045)) == (shape == "cylinder")
