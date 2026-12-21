@@ -17,7 +17,7 @@ from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane
 from ...geometry.solids import Cylinder
 from ...physics.quantities import integer, real64
-from .layout import Segment, rod_body, transverse_gap_m
+from .layout import Segment, rod_body, rod_direction, transverse_gap_m
 from .profiles import Ellipse, Equipotential, Profile, Round
 from .path import AlongPath
 from .taper import Taper, TiltedRods
@@ -91,6 +91,23 @@ class Multipole:
     def layout(self):
         return self.route.resolve(self) if self.route is not None else None
 
+    def _adjust(self, body, segment, site, delta):
+        pose = body.placement
+        shift = delta.translation_m
+        if self.route:
+            # Boolean and swept solids need not be based at the rod entrance.
+            z = segment.start_m
+            if isinstance(self.layout, TiltedRods):
+                radius = self.layout.section(z).axis_radius_m
+                frame = Placement(translation_m=(0., 0., z))
+            else:
+                frame, aperture = self.section(z)
+                radius = aperture+self.profile.radius_m
+            x, y = rod_direction(self.order, site, self.angle_rad)
+            arm = pose.translation_m-frame.position((radius*x, radius*y, 0.))
+            shift = shift+(delta.rotation @ arm-arm)
+        return replace(body, placement=Placement(delta.rotation @ pose.rotation, pose.translation_m+shift))
+
     @cached_property
     def electrodes(self):
         changes = {c.name: c for c in self.changes}
@@ -106,9 +123,7 @@ class Multipole:
                 body = (self.layout.body(self, segment, i) if self.route else
                         rod_body(self.order, i, self.angle_rad, segment, self.aperture_m, profile))
                 if edit:
-                    p, delta = body.placement, edit.adjustment
-                    body = replace(body, placement=Placement(delta.rotation @ p.rotation,
-                                                             p.translation_m+delta.translation_m))
+                    body = self._adjust(body, segment, i, edit.adjustment)
                 group = groups.pop(key, None) if self.connections else segment.polarity(i)[0]
                 result.append(Electrode(body, group))
         if changes or groups:

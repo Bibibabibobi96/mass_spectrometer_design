@@ -6,7 +6,7 @@ from math import atan, pi
 import numpy as np
 import pytest
 
-from msdesign.components.multipole import AlongPath, Multipole, Round, Segment, Taper
+from msdesign.components.multipole import AlongPath, Multipole, RodChange, Round, Segment, Taper
 from msdesign.components.multipole.effective import depth_j, effective_energy_j, effective_force_n
 from msdesign.components.multipole.matching import (
     bend_offset_m, bend_reference, compressed_energy_j, peak_for_depth_v, peak_for_q_v,
@@ -18,6 +18,7 @@ from msdesign.fields.multipole import MultipoleField
 from msdesign.geometry.centerline import Centerline
 from msdesign.geometry.curves import Arc, Line, Path
 from msdesign.geometry.electrodes import ElectrodeSet, require_axial_half_turn
+from msdesign.geometry.placement import Placement
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.solvers.intersections import ballistic_entries
@@ -118,6 +119,22 @@ def test_bend_frames_and_composite_smooth_transition():
     assert g.planes[-1].radius_m == pytest.approx(.0008)
     for metal in g.electrodes:
         assert np.all(np.subtract(*metal.body.bounds_m) < 0.)
+
+
+def test_adjustment_uses_segment_entrance_independently_of_solid_origin():
+    c, s = np.cos(.001), np.sin(.001)
+    delta = Placement(((c, -s, 0), (s, c, 0), (0, 0, 1)), (1e-5, 0., 0.))
+    bend = AlongPath.circular(.006, pi, inlet_m=.0005, outlet_m=.0005)
+    tilted = Multipole(4, .004, Round(.001), (Segment("", -.025, .025),), route=Taper(.002))
+    curved = Multipole(4, .001, Round(.00036), (Segment("", 0., bend.line.length_m),), route=bend)
+    for guide, base in ((tilted, (.004+.001*np.hypot(1., .04), 0., -.025)),
+                        (curved, (.00736, -.0005, 0.))):
+        edited = replace(guide, changes=(RodChange("rod_0", adjustment=delta),))
+        before, after = (g.electrodes[0].body.placement for g in (guide, edited))
+        points = np.array([base, np.add(base, (.0002, .0001, 0.))])
+        np.testing.assert_allclose(after.position(before.local_position(points)),
+                                   base+delta.position(points-base), rtol=0., atol=1e-17)
+        assert guide.electrodes[1].body.placement == edited.electrodes[1].body.placement
 
 
 def test_curved_material_selects_the_first_real_wall():

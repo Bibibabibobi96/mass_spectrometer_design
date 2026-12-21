@@ -30,7 +30,7 @@ exit_pose = bend.frames["exit"]
 | 倾斜、变径、弯道及扭转 | [沿程定义与净空](theory/electrode_profiles.md)。section 给标架和名义孔径，layout 给解出的尺寸。出口标架可直接用于安装下游器件。局部缩放、弯中偏移和反求见 [matching](matching.py) |
 | 设计杆径与间隙 | [排列与有限截面](theory/electrode_profiles.md)。圆杆改孔径调用 `with_aperture(radius_m, keep="rod_radius")` 或显式保持 `keep="ratio"`。改标称杆径用 `replace(guide, profile=Round(a))` |
 | 建立真实实体 | [Multipole](electrodes.py) 采用 Round、Ellipse、Equipotential 或公共闭合 Path。自定义轮廓坐标相对设计轴，名义孔径仅作基准。分段给稳定名称、起止位置和可选的位置编号子集。不同子集允许交错分段。同位置各段必须分离 |
-| 调整一块金属 | 用 `replace(guide, changes=(RodChange("rod_1", adjustment=pose),))`。以局部底面坐标原点为旋转中心再平移，也可替换单片截面。只改变所选候选，重新检查实际净空、场身份与对称性 |
+| 调整一块金属 | 用 `replace(guide, changes=(RodChange("rod_1", adjustment=pose),))`。绕该段入口的截面基准按部件坐标轴旋转，再平移。圆杆、椭圆杆取杆轴与入口面的交点，弯杆取入口杆心，独立挤出轮廓用定义轮廓的原点。裁切、拼成连续实体或改变扫掠表示不得改变基准。直杆可替换单片截面。重新检查净空、场身份与对称性 |
 | 指定接线 | 单段默认 even 和 odd 两组，`wiring(instance)` 给共用 rf 和差分 dc 两个输入。`group_drives` 可另外给 common_v，显式零也保留平台调整。`balanced_response` 仅提供纯差分的空间响应和投影。`ratio_scan` 以同一斜坡得到 RF 和差分直流 |
 | 分段或独立调压 | 多段默认每段两组、独立的 s0_common 等平台和共用 rf。四段八极有 32 块金属、8 组、5 个控制方向。若用 connections 给每块金属显式指定组名，则各组独立输入。特殊联动用公共 Wiring，禁止按当前同压合并。只在同一完整线性问题中按允许的变化复用响应 |
 | 选择加密 | `refinements(divisions=…, fringe_m=…)` 用孔径、杆特征及间隙确定初始尺度。平行圆杆 `circular_gap_m` 含段间距离。自由轮廓、倾斜及复杂截面调整须另核真实净空、干涉及局部尺度。外包络不充当表面 |
