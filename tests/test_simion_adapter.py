@@ -868,19 +868,14 @@ def test_native_callbacks_report_one_start_and_require_ordered_completion(tmp_pa
     assert observe(tmp_path, 0, action="fly") == Evidence(True, "fly", 1)
 
 
-def test_offline_voltage_translation_keeps_steady_groups_in_the_pa(tmp_path):
+def test_transparent_plates_keep_adjustable_interfaces_on_export(tmp_path):
     from msdesign.adapters.simion.geometry import plate_gem
-    from msdesign.adapters.simion.voltages import _clock_s, voltage_settings
-    from msdesign.fields.drive import PulseDrive, Ramp, StaticDrive, Sweep
-    from msdesign.fields.wiring import Connection, DriveTable, Wiring
-
-    mode, gate = ("A", "mode"), ("B", "gate")
-    x, y, z = ("A", "x"), ("A", "y"), ("B", "shield")
-    gem, groups = plate_gem(pitch_m=.00025, width_m=.004, gap_m=.01, backing_m=.001, groups=(y,z,x))
-    assert groups == {z: 2, y: 1, x: 3}
+    from msdesign.fields.drive import PulseDrive, StaticDrive
+    from msdesign.fields.wiring import DriveTable
     from msdesign.adapters.simion.grid import owners
+
+    x, y, z = ("A", "x"), ("A", "y"), ("B", "shield")
     args = dict(pitch_m=(.0005, .0005, .00025), width_m=.004, backing_m=.001, groups=(y,z,x))
-    assert all(row[3] == "electrode" for row in owners(gem))
     via, _ = plate_gem(gap_m=(.005,.01), transparent_internal=True, **args)
     assert [row[3] for row in owners(via)] == ["electrode", "transparent", "electrode"]
     assert "box3d(0,0,15,4,4,16)" in via
@@ -900,12 +895,50 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa(tmp_path):
     request.prepare(work)
     assert '["through_mm"]={[2]=5}' in (work/"config.lua").read_text()
     assert "adjustable _interface_step_us = 0.0001" in (work/"run.lua").read_text()
+    (work/"run.iob").write_bytes(b"fixture")
+    (work/"fly_completed").write_bytes(b"completed\n")
+    header = struct.pack("<iidiiiiddd", -2, 1, 1e5, 9, 9, 65, 1600, .5, .5, .25)
+    nodes = np.zeros((65, 9, 9), dtype="<f8")
+    nodes[[0, 20]] = nodes[60:] = 2e5
+    nodes[20, 1:-1, 1:-1] = 0.
+    for i in range(4):
+        (work/f"carrier.pa{i}").write_bytes(header + nodes.tobytes())
+    simion.export_workbench(work, tmp_path/"verified")
+    for i, index, value in ((3, (20, 1, 2), 2e5), (0, (20, 8, 2), 0.)):
+        part = work/f"carrier.pa{i}"
+        damaged = nodes.copy()
+        damaged[index] = value
+        part.write_bytes(header + damaged.tobytes())
+        with pytest.raises(ValueError, match="interface"):
+            simion.export_workbench(work, tmp_path/"invalid")
+        assert not (tmp_path/"invalid").exists()
+        part.write_bytes(header + nodes.tobytes())
+    config = work/"config.lua"
+    config.write_text(config.read_text().replace('"transparent"', '"electrode"'))
+    with pytest.raises(ValueError, match="ownership"):
+        simion.export_workbench(work, tmp_path/"unbound")
+    assert not (tmp_path/"unbound").exists()
+
     for width in (.0005, .0039):
         with pytest.raises(ValueError, match="aligned"):
             plate_gem(gap_m=.005, transparent_internal=True, **{**args, "width_m": width})
     for gaps in ((.0051,.01), (.005,), (.005,0.), (1e-16,.01)):
         with pytest.raises(ValueError):
             plate_gem(gap_m=gaps, transparent_internal=True, **args)
+
+
+def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
+    from msdesign.adapters.simion.geometry import plate_gem
+    from msdesign.adapters.simion.grid import owners
+    from msdesign.adapters.simion.voltages import _clock_s, voltage_settings
+    from msdesign.fields.drive import PulseDrive, Ramp, StaticDrive, Sweep
+    from msdesign.fields.wiring import Connection, DriveTable, Wiring
+
+    mode, gate = ("A", "mode"), ("B", "gate")
+    x, y, z = ("A", "x"), ("A", "y"), ("B", "shield")
+    gem, groups = plate_gem(pitch_m=.00025, width_m=.004, gap_m=.01, backing_m=.001, groups=(y,z,x))
+    assert groups == {z: 2, y: 1, x: 3}
+    assert all(row[3] == "electrode" for row in owners(gem))
     assert "box3d(0,0,10,4,4,10)" in gem and "box3d(0,0,20,4,4,21)" in gem
     table = DriveTable({mode: RFDrive(70., 1e6, stop_s=2e-6), gate: PulseDrive(3., 1e-6, 2e-6)},
                        Wiring({x: Connection(4, {gate: 1, mode: 1}), y: Connection(4, {mode: -1}),

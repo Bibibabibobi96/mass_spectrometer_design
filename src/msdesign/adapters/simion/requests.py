@@ -285,6 +285,10 @@ def _electrodes(carrier, family, meta=None):
     return meta, groups
 
 
+def _interfaces_mm(owners):
+    return {row[0]: row[4][2]*1e3 for row in owners if row[3] == "transparent"}
+
+
 def _interface_step(limit, maximum, transparent):
     limit = real64(limit)
     if not transparent or not 0 < limit <= maximum:
@@ -344,7 +348,7 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
             if program.program:
                 evidence.update(drive_groups=meta["groups"], inputs=sorted(program.inputs.items()),
                                 breaks_s=program.breaks_s)
-        internal = {row[0]: row[4][2]*1e3 for row in meta["owners"] if row[3] == "transparent"}
+        internal = _interfaces_mm(meta["owners"])
         if internal:
             if regional or windows or _masks or not domain.get("voltages"):
                 raise ValueError("Transparent plates require one explicitly adjusted reference PA")
@@ -427,6 +431,42 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     return _command(executable, work, "launch.lua", "config.lua") + [seed.as_posix()]
 
 
+def _check_interfaces(work, meta, cfg):
+    """Fast Adjust decodes all responses using PA0's electrode bits. Read only the sheets."""
+    owners = meta.get("owners", ())
+    planes = _interfaces_mm(owners)
+    if not planes and '["through_mm"]' not in cfg:
+        return
+    if not planes or f'["through_mm"]={_wire(planes)}' not in cfg:
+        raise ValueError("Missing or inconsistent transparent interface ownership")
+    # A transparent stack has exactly one independent electrode per plane.
+    arrays = [f"carrier.pa{i}" for i in range(len(owners)+1)]
+    if set(arrays) != set(meta["arrays"]) - {"carrier.pa-surf"}:
+        raise ValueError("Incomplete transparent interface response family")
+    layout = None
+    for name in arrays:
+        path = work/name
+        with path.open("rb") as stream:
+            sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
+            offset = stream.tell()
+        if (sym != 1 or flags & 7 or min(nx, ny, nz) < 3 or not 0 < maximum < np.inf
+                or not all(0 < step < np.inf for step in pitch)):
+            raise ValueError(f"Invalid interface grid in {name}")
+        nodes = np.memmap(path, dtype="<f8", mode="r", offset=offset, shape=(nz, ny, nx))
+        if layout is None:
+            layout = nx, ny, nz, pitch
+            rim = np.ones((ny, nx), dtype=bool)
+            rim[1:-1, 1:-1] = False
+        elif layout != (nx, ny, nz, pitch):
+            raise ValueError(f"Different interface grid in {name}")
+        for z in planes.values():
+            k = round(z/pitch[2])
+            if not 0 < k < nz-1 or abs(k*pitch[2]-z) >= 1e-9:
+                raise ValueError(f"Misaligned interface in {name}")
+            if not np.isfinite(nodes[k]).all() or not np.array_equal(nodes[k] > maximum, rim):
+                raise ValueError(f"Invalid interface electrode flags in {name} at {z} mm")
+
+
 def export_workbench(work, target):
     """Make an independent, moveable desktop copy from a verified published flight."""
     work, target = _absolute(work), _absolute(target)
@@ -452,6 +492,7 @@ def export_workbench(work, target):
             sources[name] = Path(path)
     for path in (*sources.values(), work/"run.iob"):
         file_stamp(path)
+    _check_interfaces(work, meta, cfg)
     target.mkdir()
     for name, path in sources.items():
         desktop_copy(path, target/name)
@@ -657,7 +698,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     copies += sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
     step = options["max_step_s"]
     if options.get("interface_step_s") is not None:
-        transparent = mapping and any(row[3] == "transparent" for row in mapping[0]["owners"])
+        transparent = mapping and _interfaces_mm(mapping[0]["owners"])
         step = _interface_step(options["interface_step_s"], step, transparent)
     steps = options.get("max_steps_per_particle") or ceil(options["duration_s"]/step)
     samples = len(source.particle_id) * (2 + steps)
