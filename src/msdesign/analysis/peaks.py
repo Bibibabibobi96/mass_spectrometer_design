@@ -39,6 +39,24 @@ def _curve(axis, signal):
     return x, y
 
 
+def level_intervals(axis, signal, *, level):
+    """All above-level intervals of the piecewise-linear curve, including isolated touches.
+
+    An open end (None) indicates truncation by the measurement window.
+    """
+    x, y = _curve(axis, signal)
+    level = real64(level)
+    mask = y >= level
+    bounds = np.flatnonzero(mask[1:] != mask[:-1])
+    crossings = list(x[bounds]+(x[bounds+1]-x[bounds])*
+                     (level-y[bounds])/(y[bounds+1]-y[bounds]))
+    if mask[0]:
+        crossings.insert(0, None)
+    if mask[-1]:
+        crossings.append(None)
+    return tuple(zip(crossings[::2], crossings[1::2], strict=True))
+
+
 def gaussian_density(axis, values, *, weights, bandwidth):
     """Gaussian KDE with explicit kernel sigma in axis units. Preserve the input weight scale."""
     x, data, w = map(array64, (axis, values, weights))

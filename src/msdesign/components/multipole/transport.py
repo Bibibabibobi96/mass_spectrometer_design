@@ -3,6 +3,17 @@
 import numpy as np
 
 from ...analysis.phase_space import circular_mean, transverse
+from ...physics.quantities import array64
+
+
+def carrier_cycles(rf, entry_s, exit_s):
+    """Count carrier cycles during an observed visit, clipping only at a known quench."""
+    a, b = array64(entry_s), array64(exit_s)
+    if a.shape != b.shape or np.any(b < a):
+        raise ValueError("Pair times in visit order")
+    if rf.stop_s is not None:
+        b = np.maximum(a, np.minimum(b, rf.stop_s))
+    return (rf.phase_at(b)-rf.phase_at(a))/(2*np.pi)
 
 
 def exit_statistics(arrivals, *, placement, rf, min_axial_speed_m_s):

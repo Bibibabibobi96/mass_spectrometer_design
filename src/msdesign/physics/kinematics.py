@@ -91,6 +91,18 @@ def rf_pseudopotential_j(species: Species, peak_electric_v_m, frequency_hz):
     return (species.charge_c * amplitude / (tau*frequency))**2 / (4*species.mass_kg)
 
 
+def micromotion(species, *, cosine_v_m, sine_v_m, frequency_hz, phase_rad):
+    """Leading displacement, velocity and mean kinetic energy for one coherent frequency."""
+    f, p = real64(frequency_hz), real64(phase_rad)
+    if f <= 0:
+        raise ValueError("Positive carrier frequency required")
+    c, s = (np.array(vector(v, 3)) for v in (cosine_v_m, sine_v_m))
+    k = species.charge_to_mass_c_kg/(tau*f)
+    dx = -k*(c*np.cos(p)+s*np.sin(p))/(tau*f)
+    dv = k*(c*np.sin(p)-s*np.cos(p))
+    return dx, dv, rf_pseudopotential_j(species, c, f)+rf_pseudopotential_j(species, s, f)
+
+
 def velocity_m_s(species: Species, energy_j, direction):
     """Combine one speed per row with a shared or row-wise direction."""
     v = speed_m_s(species, energy_j)

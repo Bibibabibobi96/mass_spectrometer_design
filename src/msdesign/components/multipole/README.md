@@ -14,6 +14,9 @@ wire = stack.wiring("guide")
 
 | 任务 | 直接入口 |
 |---|---|
+| 周期运动和稳定边界 | [稳定性](stability.py) 给理想正弦特征值边界、一般周期双平面传播及任意余段。先看[参数约定](theory/quadrupole.md) |
+| 反求质量过滤条件、评价通过峰 | [filtering](filtering.py) 分开计算理想质量窗口和原母群的实际质量响应 |
+| 高阶导引与运动诊断 | [有效势与绝热性](theory/higher_multipoles.md) 估计可用区间。[输运](theory/transport.md) 以实际通过、作用周期、载波拟合和做功核查 |
 | 设计杆径与间隙 | [排列与有限截面](theory/electrode_profiles.md)。圆杆改孔径调用 `with_aperture(radius_m, keep="rod_radius")` 或显式保持 `keep="ratio"`。改标称杆径用 `replace(guide, profile=Round(a))` |
 | 建立真实实体 | [Multipole](electrodes.py) 采用 Round、Ellipse、Equipotential 或公共闭合 Path。自定义轮廓坐标相对设计轴，名义孔径仅作基准。分段给稳定名称、起止位置和可选的位置编号子集。不同子集允许交错分段。同位置各段必须分离 |
 | 调整一块金属 | 用 `replace(guide, changes=(RodChange("rod_1", adjustment=pose),))`。以局部底面坐标原点为旋转中心再平移，也可替换单片截面。只改变所选候选，重新检查实际净空、场身份与对称性 |
