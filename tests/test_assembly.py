@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from msdesign.assemblies.designs.coaxial_oa_tof.coaxial import coaxial_design
-from msdesign.components.multipole import RoundRodQuadrupole
+from msdesign.components.multipole import round_rods
 from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
 from msdesign.fields.coverage import Coverage, FieldWindow
 from msdesign.geometry.curves import Arc, Line, Path
@@ -21,7 +21,7 @@ def test_two_installed_quadrupoles_have_distinct_spatial_and_electrical_symmetri
     from msdesign.fields.wiring import Wiring
     from msdesign.geometry.symmetry import Isometry
 
-    q = RoundRodQuadrupole(.002, .002296, 0., .005)
+    q = round_rods(2, .002, .002296, 0., .005)
     turn = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
     shared = ((("B", "rf"), ("A", "rf")),)
     pair = Assembly((Mount("A", q, Placement(translation_m=(.008, .008, .001))),
@@ -94,7 +94,7 @@ def test_installed_bend_and_component_accuracy_follow_design():
     assert not any(b.contains(pose.position([0., 0., 0.])) for b in boxes)
     for x, y in path.segments[1].position_m(np.linspace(0., 1., 300)):
         assert any(b.contains(pose.position([x, y, .001])) for b in boxes)
-    rods = RoundRodQuadrupole(.002, .001, 0., .01)
+    rods = round_rods(2, .002, .001, 0., .01)
     def local(q):
         return q.refinements(divisions=4, fringe_m=.001)[0].placed(pose, instance="Q2")
     first = local(rods)
@@ -251,7 +251,7 @@ def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
     from msdesign.fields.wiring import PhaseLock
     from msdesign.geometry.placement import align
 
-    q = RoundRodQuadrupole(.002, .001, -.003, .007)
+    q = round_rods(2, .002, .001, -.003, .007)
     b = align(q.frames["entrance"], q.frames["exit"], gap_m=.002, roll_rad=np.pi/2)
     a_rf, b_rf = ("a", "rf"), ("b", "rf")
     mounts = (Mount("a", q), Mount("b", q, b))
@@ -291,7 +291,7 @@ def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
     locked = Assembly(mounts, locks=(PhaseLock(a_rf, b_rf, np.pi),)).wiring()
     signals = dict.fromkeys(locked.inputs, StaticDrive(0))
     table = locked.bind(signals | {a_rf: RFDrive(10, 1e6), b_rf: RFDrive(20, 1e6, np.pi)})
-    assert table.voltages_v(.25e-6)["b", "x"] == pytest.approx(-20)
+    assert table.voltages_v(.25e-6)["b", "even"] == pytest.approx(-20)
     with pytest.raises(ValueError, match="lock"):
         table.updated({a_rf: RFDrive(10, 2e6)})
     with pytest.raises(ValueError, match="lock"):
@@ -330,7 +330,7 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
     from msdesign.adapters.comsol.voltages import voltage_settings as fem
     from msdesign.adapters.simion.voltages import voltage_settings as pa
 
-    q = RoundRodQuadrupole(.002, .001, 0., .01)
+    q = round_rods(2, .002, .001, 0., .01)
     rf, da, db = ("a", "rf"), ("a", "dc"), ("b", "dc")
     shared = ((("b", "rf"), rf),)
     pair = Assembly((Mount("a", q), Mount("b", q, Placement(translation_m=(0., 0., .012)))), shared)
@@ -339,12 +339,12 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
     table = fixed.bind(signals)
     assert table.wiring is fixed
     assert len(pair.layout("pair").electrode_geometry.members) == 8
-    assert set(table.groups) == {("a", "x"), ("a", "y"), ("b", "x"), ("b", "y")}
+    assert set(table.groups) == {("a", "even"), ("a", "odd"), ("b", "even"), ("b", "odd")}
     t = .25e-6
-    expected = {("a", "x"): 105., ("a", "y"): -105., ("b", "x"): 97., ("b", "y"): -97.}
+    expected = {("a", "even"): 105., ("a", "odd"): -105., ("b", "even"): 97., ("b", "odd"): -97.}
     assert table.voltages_v(t) == pytest.approx(expected)
     off = table.updated({rf: StaticDrive(0)})
-    assert off.wiring is fixed and off.voltages_v(t)["a", "x"] == 5
+    assert off.wiring is fixed and off.voltages_v(t)["a", "even"] == 5
     with pytest.raises(ValueError, match="inputs differ"):
         fixed.bind(signals | {("b", "rf"): signals[rf]})
     with pytest.raises(ValueError, match="waveform"):
@@ -366,7 +366,7 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
     platform = ("b", "platform")
     wired = Wiring.join(q.wiring("a"), q.wiring("b").referenced_to(platform), shared=shared)
     raised = wired.bind(signals | {platform: StaticDrive(10)})
-    assert raised.voltages_v(t) == expected | {("b", "x"): 107., ("b", "y"): -87.}
+    assert raised.voltages_v(t) == expected | {("b", "even"): 107., ("b", "odd"): -87.}
     with pytest.raises(ValueError, match="full wiring"):
         basis.driven_by(raised, projection=project)
     complete = Wiring.join(spatial[0], spatial[1].referenced_to(platform))
@@ -376,7 +376,7 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
     assert field.sample([.5]*3, t).electric_v_m == pytest.approx([7 + 3*105 + 4*97 + 6*10]*3)
     trim = ("a", "trim")
     extra = Connection(0, {da: 1, rf: 1, trim: 1e-19})
-    corrected = Wiring(fixed.rows | {("a", "x"): extra}).bind(signals | {trim: StaticDrive(0)})
+    corrected = Wiring(fixed.rows | {("a", "even"): extra}).bind(signals | {trim: StaticDrive(0)})
     with pytest.raises(ValueError, match="full wiring"):
         basis.driven_by(corrected, projection=project)
     groups = {k: i for i, k in enumerate(sorted(expected), 1)}

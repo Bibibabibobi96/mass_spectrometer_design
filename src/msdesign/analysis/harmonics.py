@@ -1,0 +1,81 @@
+"""Angular voltage coefficients from complete rings, with their measurement frame."""
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from ..physics.quantities import array64, immutable, integer, real64, vector
+
+
+@dataclass(frozen=True)
+class Ring:
+    center_m: tuple[float, float, float]
+    radius_m: float
+    count: int
+    start_rad: float = 0.
+    x_axis: tuple[float, float, float] = (1., 0., 0.)
+    y_axis: tuple[float, float, float] = (0., 1., 0.)
+
+    def __post_init__(self):
+        for name in ("center_m", "x_axis", "y_axis"):
+            object.__setattr__(self, name, vector(getattr(self, name), 3))
+        axes = np.array([self.x_axis, self.y_axis])
+        object.__setattr__(self, "radius_m", real64(self.radius_m))
+        object.__setattr__(self, "start_rad", real64(self.start_rad))
+        object.__setattr__(self, "count", integer(self.count))
+        if (self.radius_m <= 0 or self.count < 3 or
+                not np.allclose(axes @ axes.T, np.eye(2), rtol=0., atol=1e-12)):
+            raise ValueError("Require positive radius, orthonormal axes and a complete ring")
+
+    @property
+    def angles_rad(self):
+        return self.start_rad + np.arange(self.count)*(2*np.pi/self.count)
+
+    @property
+    def positions_m(self):
+        t = self.angles_rad[:,None]
+        return self.center_m + self.radius_m*(np.cos(t)*self.x_axis + np.sin(t)*self.y_axis)
+
+
+@dataclass(frozen=True, eq=False)
+class AngularSpectrum:
+    ring: Ring
+    condition: str
+    time_s: float
+    mean_v: float
+    cosine_v: np.ndarray  # indices 0 through k-1 correspond to orders 1 through k
+    sine_v: np.ndarray
+
+    @property
+    def amplitude_v(self):
+        return np.hypot(self.cosine_v, self.sine_v)
+
+    def direction_rad(self, order, *, noise_v):
+        k, noise = integer(order), real64(noise_v)
+        if noise < 0 or not 1 <= k <= len(self.cosine_v):
+            raise ValueError("Require a measured order and nonnegative noise floor")
+        if self.amplitude_v[k-1] <= noise:
+            return None
+        return np.arctan2(self.sine_v[k-1], self.cosine_v[k-1])/k
+
+
+def angular_harmonics(ring, potential_v, *, max_order, condition, time_s):
+    """Samples in ring order, without the repeated endpoint. No radial continuation."""
+    v, k = array64(potential_v), integer(max_order)
+    if v.shape != (ring.count,) or not 0 < 2*k < ring.count:
+        raise ValueError("Need one finite value per point and strictly more than 2K points")
+    if type(condition) is not str or not condition.strip():
+        raise ValueError("Identify the response or operating condition")
+    mean = float(v.mean())
+    modes = np.fft.rfft(v-mean)[1:k+1]*(2/ring.count)
+    modes *= np.exp(-1j*ring.start_rad*np.arange(1, k+1))
+    return AngularSpectrum(ring, condition, real64(time_s), mean, immutable(modes.real), immutable(-modes.imag))
+
+
+def field_errors(actual, reference):
+    """Absolute RMS and maximum on the same ordered points, scalars or vectors."""
+    a, b = array64(actual), array64(reference)
+    if a.shape != b.shape or not a.size or a.ndim not in (1, 2):
+        raise ValueError("Require aligned nonempty scalar or vector rows")
+    errors = abs(a-b) if a.ndim == 1 else np.linalg.norm(a-b, axis=1)
+    return float(np.sqrt(np.mean(errors**2))), float(errors.max())

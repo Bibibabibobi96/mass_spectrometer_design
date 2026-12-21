@@ -9,7 +9,7 @@ from msdesign.analysis.search import bisect, bounded_correction, local_search
 from msdesign.analysis.selection import Assessment, meets_limit, select
 from msdesign.analysis.sensitivity import central_slopes
 from msdesign.analysis.uncertainty import repeatability, scenarios
-from msdesign.components.multipole import RoundRodQuadrupole
+from msdesign.components.multipole import round_rods
 from msdesign.compute.iteration import iterate
 from msdesign.compute.scan import combinations, levels, scan, stratified
 from msdesign.fields.drive import StaticDrive
@@ -17,7 +17,7 @@ from msdesign.fields.wiring import DriveTable
 
 
 def test_scan_positions_and_independent_geometry():
-    rods = RoundRodQuadrupole(.004, .004592, 0., .02)
+    rods = round_rods(2, .004, .004592, 0., .02)
     radii = levels(.004, .005, 2, spacing="linear")
     rules = ("rod_radius", "ratio")
     paired = tuple(combinations(radii, rules, mode="paired"))
@@ -31,7 +31,7 @@ def test_scan_positions_and_independent_geometry():
 
     def measure(case, *, fresh):
         calls.append((case, fresh))
-        return case.rod_centers_xy_m
+        return tuple(tuple(e.body.placement.translation_m[:2]) for e in case.electrodes)
 
     def build(request):
         return rods.with_aperture(request[0], keep=request[1])
@@ -40,8 +40,8 @@ def test_scan_positions_and_independent_geometry():
     rows = list(scan(requests, measure, resolve=build, fresh_at=[4]))
     assert [r.reused_from for r in rows] == [None, None, None, 0, None, 1]
     assert [f for _, f in calls] == [False, False, False, True]
-    assert rows[1].effective.rod_radius_m == pytest.approx(.005740)
-    assert rows[2].effective.rod_radius_m == rods.rod_radius_m == .004592
+    assert rows[1].effective.profile.radius_m == pytest.approx(.005740)
+    assert rows[2].effective.profile.radius_m == rods.profile.radius_m == .004592
     assert rows[0].result is rows[3].result and rows[4].result is not rows[0].result
     reverse = list(scan(reversed(requests), measure, resolve=build, reuse=False))
     assert [r.result for r in reversed(reverse)] == [r.result for r in rows]

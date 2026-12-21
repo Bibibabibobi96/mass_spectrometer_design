@@ -14,11 +14,11 @@
 
 ```python
 from msdesign.assemblies.assembly import Assembly, Mount
-from msdesign.components.multipole import RoundRodQuadrupole
+from msdesign.components.multipole import round_rods
 from msdesign.geometry.placement import align
 from msdesign.fields.drive import RFDrive, StaticDrive
 
-q = RoundRodQuadrupole(.002, .001, 0., .01)
+q = round_rods(2, .002, .001, 0., .01)
 pose = align(q.frames["entrance"], q.frames["exit"], gap_m=.002)
 pair = Assembly((Mount("first", q), Mount("second", q, pose)),
                 shared=((("second", "rf"), ("first", "rf")),))

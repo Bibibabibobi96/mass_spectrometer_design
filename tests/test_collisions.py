@@ -8,7 +8,7 @@ import pytest
 
 from msdesign.components.electron_ionization_source import AperturedTubeSource, VolumeSource
 from msdesign.components.ion_processor import dual_pressure
-from msdesign.components.multipole import IdealQuadrupole
+from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.drive import RFDrive
 from msdesign.fields.gas import AxialGas, GasField
 from msdesign.fields.query import FieldStatus, GasSample, Region
@@ -170,7 +170,7 @@ def test_rf_quench_time_dependent_gas_and_deterministic_restart():
     def read(p, t):
         return GasSample(FieldStatus.VALID, () if t < 1e-6 else (HP,))
 
-    field = IdealQuadrupole(.004, 0., .05).driven_by(RFDrive(20., 1e6, stop_s=4e-6))
+    field = MultipoleField(2, .004, 0., .05, RFDrive(20., 1e6, stop_s=4e-6))
     bath = replace(BATH, gas=GasField((Region((), read),), breaks_s=(1e-6,)))
     big = 2**53+1
     source = ParticleRelease(IP, [1, big], [1., 3.], [0., 0.], [[1e-4, 0., .01]]*2, [ZERO]*2, cohort="root")
@@ -218,7 +218,7 @@ def test_control_replay_checks_collisions_before_quench_only():
 
     def simulate(src, *, controls):
         drive = RFDrive(20., 1e6, stop_s=when if controls else None)
-        rf = IdealQuadrupole(.004, 0., .05).driven_by(drive)
+        rf = MultipoleField(2, .004, 0., .05, drive)
         run = trace_field(src, rf, collisions=BATH, stop_s=14e-6, max_step_s=.1e-6, sample_times_s={1: [5e-6]})
         return ReplayPass(src, basis, controls, [(1, run.tracks[0].state_at(5e-6))],
                           observation=run.observation, collisions=run.collisions)

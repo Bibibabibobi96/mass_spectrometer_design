@@ -17,7 +17,8 @@ from msdesign.physics.quantities import real64
 from msdesign.analysis.beam import arrival_totals, terminal_counts
 from msdesign.analysis.comparison import paired_arrivals
 from msdesign.analysis.population import moments
-from msdesign.components.multipole import RoundRodQuadrupole, IdealQuadrupole
+from msdesign.components.multipole import round_rods
+from msdesign.fields.multipole import MultipoleField
 from msdesign.components.multipole.transport import exit_statistics
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.drive import RFDrive
@@ -29,7 +30,7 @@ from msdesign.physics.kinematics import speed_m_s
 from msdesign.tracing import trace_field
 from msdesign.tracing.observations import recording_planes
 
-RODS = RoundRodQuadrupole(.004, .004 * 1.148, .001, .009)
+RODS = round_rods(2, .004, .004 * 1.148, .001, .009)
 CENTER_M = .015
 PITCH_M = .00025
 CONVERGENCE_V = 1e-7
@@ -42,10 +43,10 @@ DRIVES = (RFDrive(70., 1.1e6, 0., .07e-6),
 
 def sample_axes(geometry, pitch_m, center_m):
     """Probe spacing follows the PA pitch, with 0.1/0.125 mm at the reference grid."""
-    span = geometry.inscribed_radius_m/4
+    span = geometry.aperture_m/4
     half_count = ceil(span/(.4*pitch_m))
     xy = center_m + np.linspace(-span, span, 2*half_count+1)
-    end = geometry.rod_z_max_m + .0015
+    end = geometry.z_max_m + .0015
     return xy, np.linspace(.0005, end, ceil((end-.0005)/(.5*pitch_m))+1)
 
 
@@ -62,10 +63,10 @@ def _clock_error(samples, drive, max_step_s, ids):
     error, ranges = 0., {}
     for sample in samples:
         expected = drive.voltage_v(sample.time_s)
-        x, y = (sample.voltages_v["rf_quad", axis] for axis in "xy")
-        error = max(error, abs(x-expected), abs(y+expected))
+        even, odd = (sample.voltages_v["rf_quad", group] for group in ("even", "odd"))
+        error = max(error, abs(even-expected), abs(odd+expected))
         low, high = ranges.get(sample.particle_id, (np.inf, -np.inf))
-        ranges[sample.particle_id] = min(low, x), max(high, x)
+        ranges[sample.particle_id] = min(low, even), max(high, even)
     if not ranges or ranges.keys() != set(ids):
         raise ValueError("Missing measured voltages per particle")
     if error > tolerance:
@@ -87,9 +88,9 @@ def _check_case(work, source, selected, drive, *, reference, tracks, geometry=RO
     clock = _clock_error(drive_samples(tracks), drive, max_step_s, source.particle_id)
     peak = pi/2 if drive.waveform == "sine" else 0.
     peak_time = drive.time_zero_s + (peak-drive.phase_rad)/(2*pi*drive.frequency_hz)
-    ideal = IdealQuadrupole(geometry.inscribed_radius_m, z[0], z[-1]).driven_by(drive)
-    off_axis = np.array([.2*geometry.inscribed_radius_m, .1*geometry.inscribed_radius_m,
-                         (geometry.rod_z_max_m+geometry.rod_z_min_m)/2])
+    ideal = MultipoleField(2, geometry.aperture_m, z[0], z[-1], drive)
+    off_axis = np.array([.2*geometry.aperture_m, .1*geometry.aperture_m,
+                         (geometry.z_max_m+geometry.z_min_m)/2])
     actual = field.sample(off_axis + [center_m, center_m, 0.], peak_time).electric_v_m
     expected = ideal.electric_v_m(off_axis, peak_time)
     # Use the ideal field for sign and scale only. Rods, ends and numerical boundaries differ.
@@ -148,20 +149,20 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
             raise ValueError("Expected continuous fixed-amplitude fixed-frequency RF")
     duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     center_m, pitch_m = real64(center_m), real64(pitch_m)
-    if center_m <= geometry.inscribed_radius_m + 2 * geometry.rod_radius_m:
+    if center_m <= geometry.aperture_m + 2 * geometry.profile.radius_m:
         raise ValueError("Quadrupole rods outside field domain")
     pose = Placement(translation_m=(center_m, center_m, 0.))
     layout = Assembly((Mount("rf_quad", geometry, pose),)).layout("rf")
     gem = native_gem(layout.electrode_geometry, surface="none", ideal_grids=(), pitch_m=pitch_m,
-                               extent_m=(2*center_m, 2*center_m, geometry.rod_z_max_m+.002))
+                               extent_m=(2*center_m, 2*center_m, geometry.z_max_m+.002))
     if exit_plane is None:
-        exit_plane = ObservationPlane.axial("rod_exit", geometry.rod_z_max_m-.0001, instance="rf_quad",
-                                      radius_m=geometry.inscribed_radius_m, center_xy_m=(center_m, center_m))
+        exit_plane = ObservationPlane.axial("rod_exit", geometry.z_max_m-.0001, instance="rf_quad",
+                                      radius_m=geometry.aperture_m, center_xy_m=(center_m, center_m))
     planes = recording_planes((exit_plane,))
     if source is None:
         species = ion(100., 1)
         speed = speed_m_s(species, 2*ELEMENTARY_CHARGE_C)
-        z0 = geometry.rod_z_min_m+.0001
+        z0 = geometry.z_min_m+.0001
         source = ParticleRelease(species=species, particle_id=[17, 83], weight=[1., 3.],
                                   state_kind="flux", time_s=[.23e-6, .61e-6],
                                   position_m=[[center_m+.00004, center_m+.00003, z0],

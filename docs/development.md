@@ -189,7 +189,7 @@ Markdown 正文可以用中文，示例代码及其他自主编写内容用英�
 
 用一致的领域名词。函数名说明动作，物理量在边界写出单位，如 `pitch_m`、`time_s`、`velocity_m_s`。区分峰值与峰峰值、时刻与持续时间、实验系与局部系。代码名和正文术语一致，不靠旧别名维持两套入口。
 
-部件族在 `components` 平级，用简洁专业全称，如 `electron_gun`、`orthogonal_accelerator`。结构名说明区别，如 `WehneltGun`、`RoundRodQuadrupole`。设计名取稳定结构特征或正式型号，不串联所有上下游。局部实例用职责或物理位置命名，编号只在身份确实固定时使用。OA、EI、IP、TOF 等缩写限含义明确的语境，RF 只说明射频。新增仪器或工况不改部件族名，不从缩写推断物理模型。目录只表达归属，按研究用途在任务导航分类。研究目录按问题取名。
+部件族在 `components` 平级，用简洁专业全称，如 `electron_gun`、`orthogonal_accelerator`。结构名说明区别，如 `WehneltGun`、`Multipole`。设计名取稳定结构特征或正式型号，不串联所有上下游。局部实例用职责或物理位置命名，编号只在身份确实固定时使用。OA、EI、IP、TOF 等缩写限含义明确的语境，RF 只说明射频。新增仪器或工况不改部件族名，不从缩写推断物理模型。目录只表达归属，按研究用途在任务导航分类。研究目录按问题取名。
 
 设计名用英文描述结构、对象或用途。可变电压和频率留在工况中。普通演示用 `example`。以 `reference`、`standard`、`validated` 表示正式认定时，只能用于已确认的相应用途。参考粒子等物理术语仍按原义使用。名称、安装实例、版本和执行试次分别辨认，不把它们拼成长文件名。
 
@@ -262,8 +262,8 @@ Markdown 正文可以用中文，示例代码及其他自主编写内容用英�
 
 | 需要表达什么 | 写法 | 例子 |
 |---|---|---|
-| 定义结构的独立参数 | 用不可变数据类保存，每个独立量只填一次。构造时检查结构约束 | [圆杆四极杆](../src/msdesign/components/multipole/quadrupole.py)的 `RoundRodQuadrupole` 接收两个半径与轴向起止位置，检查相邻杆是否相交 |
-| 由设计直接确定的量 | 用只读属性按需推导，避免再维护一份可单独修改的值 | `rod_centers_xy_m` 由两个半径给出杆心坐标，无需再填杆心距 |
+| 定义结构的独立参数 | 用不可变数据类保存，每个独立量只填一次。构造时检查结构约束 | [圆杆四极杆](../src/msdesign/components/multipole/electrodes.py)的 `round_rods` 接收阶次、两个半径与轴向起止位置，检查相邻杆是否相交 |
+| 由设计直接确定的量 | 用只读属性按需推导，避免再维护一份可单独修改的值 | `electrodes` 由排列和截面给出底面位姿，无需再填杆心距 |
 | 结构自身的操作 | 用少量对象方法表达，例如生成局部几何、确定电极分组或查询曲线上的点 | [灯丝几何](../src/msdesign/components/electron_gun/geometry.py)的 `WehneltGun.filament_center_m` 按绕行圈数和旋向求中心线上的位置 |
 | 能独立选择的科学算法 | 用普通函数，只传实际需要的量。部件专有公式留在该部件，通用算法归对应公共模块 | [样本聚焦](../src/msdesign/analysis/focus.py)的 `sample_focus` 只依赖同批的位置、到达时间、外向速度和权重。由极板和工况求出口响应则归 [OA](../src/msdesign/components/orthogonal_accelerator/focusing.py) |
 
@@ -288,11 +288,11 @@ Markdown 正文可以用中文，示例代码及其他自主编写内容用英�
 
 ## Python 包与导入
 
-先确定调用者需要的名字，再决定包入口。给实现文件取能说明职责的领域名。只有一个模型时可以只有一个实现文件，例如四极场在 `multipole/quadrupole.py`。文档直接链接实现，读者无需从导出列表猜测位置。
+先确定调用者需要的名字，再决定包入口。给实现文件取能说明职责的领域名。只有一个模型时可以只有一个实现文件，例如理想多极场在 `fields/multipole.py`。文档直接链接实现，读者无需从导出列表猜测位置。
 
 | 场景 | 做法 |
 |---|---|
-| 对外有稳定调用 | 在 `__init__.py` 明确导出需要的对象，用 `__all__` 标明公开范围。调用者可继续使用 `from msdesign.components.multipole import IdealQuadrupole` |
+| 对外有稳定调用 | 在 `__init__.py` 明确导出需要的对象，用 `__all__` 标明公开范围。调用者可继续使用 `from msdesign.components.multipole import round_rods` |
 | 纯分类目录或仅按专题使用 | 可省略入口文件，或只保留包说明。直接导入具体模块，例如 `from msdesign.analysis.beam import transmission` |
 | 包内协作 | 从定义处导入。共用能力放在双方都能单向依赖的模块，例如 COMSOL 的几何和平板都依赖 `batch.py`。子模块不从包入口取回函数 |
 

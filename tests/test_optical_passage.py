@@ -9,7 +9,7 @@ from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.components.electrostatic_lens.aberrations import parallel_fan
 from msdesign.components.electrostatic_lens.electrodes import Ring, RoundLens
 from msdesign.components.electrostatic_lens.paraxial import AxisPotential, paraxial
-from msdesign.components.multipole import RoundRodQuadrupole
+from msdesign.components.multipole import round_rods
 from msdesign.fields.electric import UniformField
 from msdesign.fields.query import FieldSample, FieldStatus
 from msdesign.geometry.placement import Placement
@@ -30,18 +30,18 @@ def _screen(plane):
 
 def test_off_channel_doublet_tail_is_outside_the_rod_and_the_model():
     # Recorded ID 11 at the high-z entrance of the second lens of a reverse-going beam.
-    q = RoundRodQuadrupole(.0014, .0002, -.0315, -.0285)
+    q = round_rods(2, .0014, .0002, -.0315, -.0285)
     mount = Mount("Q2", q, Placement(translation_m=(0., -.055, 0.)))
     layout = Assembly((mount,)).layout("doublet", planes=True)
     point = np.array([-.0586, -53.1162, -28.5])*.001
     assert not layout.planes[-1].in_aperture(point)
     assert layout.containing(point) == ()
-    assert layout.containing([0., -.0534, -.03]) == (("Q2", "y_plus"),)
+    assert layout.containing([0., -.0534, -.03]) == (("Q2", "rod_1"),)
 
 
 def test_combined_guide_and_lens_keep_bypass_contact_and_geometric_acceptance_separate():
     # Historical dimensions. Zero-field control, deliberately add a ray outside the entire assembly.
-    q = RoundRodQuadrupole(.001, .0005, -.0025, -.0005)
+    q = round_rods(2, .001, .0005, -.0025, -.0005)
     lens = RoundLens(tuple(Ring.tube(name, group, bore_m=.00075, outer_m=.002, start_m=z, stop_m=z+.0005)
                            for name, group, z in (("i", "g", .0005), ("b", "v", .0015), ("o", "g", .0025))))
     src = ParticleRelease(P, [17, 29, 53, 61], [1, 2, 4, 1], np.zeros(4),

@@ -12,6 +12,12 @@ from msdesign.components.multipole.layout import Segment, rod_body, transverse_g
 from msdesign.components.multipole.profiles import Ellipse, Equipotential, Round, equipotential_width
 from msdesign.fields.drive import StaticDrive
 from msdesign.fields.multipole import Harmonic, MultipoleField
+from msdesign.analysis.harmonics import Ring, angular_harmonics, field_errors
+from msdesign.components.multipole import Multipole, RodChange, round_rods
+from msdesign.components.multipole.quality import mode_ratios, planar_ratios
+from msdesign.fields.planar import CircularSection
+from msdesign.geometry.electrodes import ElectrodeSet, require_axial_half_turn
+from msdesign.geometry.placement import Placement
 
 
 @pytest.mark.parametrize("n", (2, 3, 4, 6, 11))
@@ -68,3 +74,111 @@ def test_mixed_field_uses_signed_quadrature_and_one_force():
         reverse = (-x, -y, z)
         assert single.potential_v(reverse, 0.) == pytest.approx((-1)**n*single.potential_v(point, 0.))
         np.testing.assert_allclose(single.electric_v_m(reverse, 0.), (-1)**(n+1)*single.electric_v_m(point, 0.))
+
+
+def test_segment_platforms_and_free_connections():
+    sections = tuple(Segment(f"s{i}", .005*i, .005*i+.0046) for i in range(4))
+    guide = Multipole(4, .002, Round(.0006), sections)
+    assert len(guide.electrodes) == 32
+    assert guide.circular_gap_m == pytest.approx(.0004)
+    wire = guide.wiring("A")
+    assert len(wire.inputs) == 5 and len(wire.rows) == 8
+    values = {("A", f"s{i}_common"): StaticDrive(-i) for i in range(4)}
+    settings = wire.bind(values | {("A", "rf"): StaticDrive(7.)})
+    for i, e in enumerate(guide.electrodes):
+        assert settings.voltages_v(0.)["A", e.group] == (-1)**i*7-i//8
+    with pytest.raises(ValueError):
+        guide.balanced_response("A")
+    names = tuple(e.body.name for e in guide.electrodes)
+    independent = replace(guide, connections=tuple(zip(names, names)))
+    assert len(independent.wiring("A").inputs) == 32
+    assert [e.body for e in independent.electrodes] == [e.body for e in guide.electrodes]
+    with pytest.raises(ValueError):
+        replace(guide, connections=independent.connections[:-1])
+    with pytest.raises(ValueError):
+        replace(guide, segments=(*sections, Segment("other", 0., .001)))
+    staggered = replace(guide, segments=(Segment("front", 0., .01, (0, 2, 4, 6)),
+                                       Segment("back", .001, .011, (1, 3, 5, 7))))
+    assert len(staggered.electrodes) == 8 and len(staggered.wiring("A").rows) == 2
+
+
+def test_local_change_breaks_half_turn_without_relabeling():
+    q = round_rods(2, .002, .001, 0., .005)
+    shifted = replace(q, changes=(RodChange("rod_1", adjustment=Placement(translation_m=(1e-5,0,0))),))
+    def check(design):
+        require_axial_half_turn(ElectrodeSet.local("Q", design.electrodes), center_xy_m=(0., 0.))
+    check(q)
+    assert q.electrodes[1].body.placement.translation_m[0] == 0.
+    for item in (shifted, replace(q, order=3)):
+        with pytest.raises(ValueError, match="wiring"):
+            check(item)
+    with pytest.raises(ValueError, match="intersect"):
+        replace(q, changes=(RodChange("rod_1", adjustment=Placement(translation_m=(.003,-.003,0))),))
+    assert q.electrodes[1].body.name == shifted.electrodes[1].body.name
+
+
+def test_known_modes_noise_and_axial_counterexample():
+    def measure(r, start, count, axial=False):
+        ring = Ring((0., 0., 0.), r, count, start)
+        x, y, z = ring.positions_m.T
+        w = x+1j*y
+        v = (w**4).imag + .003*(w**20).real
+        if axial:
+            v += (w**2).real*(z*z-r*r/6)
+        return angular_harmonics(ring, v, max_order=20, time_s=0., condition="unit")
+    rows = measure(.65, 0., 64), measure(.8, .031, 128)
+    assert rows[0].direction_rad(4, noise_v=1e-10) == pytest.approx(np.pi/8)
+    assert rows[0].direction_rad(1, noise_v=1e-10) is None
+    args = dict(reference_m=1., noise_v=1e-12, coefficient_tolerance_v=1e-10)
+    a, b = planar_ratios(rows, 4, **args)
+    assert a.amplification[19] == pytest.approx(984.886748)
+    assert a.amplitude_ratio[19] == pytest.approx(.003)
+    assert b.amplitude_ratio[19] == pytest.approx(.003)
+    with pytest.raises(ValueError, match="Radial"):
+        planar_ratios([measure(r, 0., 64, True) for r in (.65, .8)], 4, **args)
+    with pytest.raises(ValueError, match="Target"):
+        mode_ratios(rows[0], 3, noise_v=1e-10)
+    with pytest.raises(ValueError, match="2K"):
+        measure(.65, 0., 40)
+
+
+def test_planar_coax_and_round_rod_convergence():
+    coax = CircularSection(((0., 0., .001),), (8.,), .004, -2.)
+    v, e, err = coax.sample([[0., .002]], nodes=32, source_fraction=.5, residual_limit_v=1e-8)
+    assert v[0] == pytest.approx(3.)
+    np.testing.assert_allclose(e[0], [0., 10/(.002*np.log(4))], atol=1e-6)
+    guide = round_rods(4, .004, .00144, 0., .01)
+    problem = CircularSection.from_slice(guide.electrodes, dict(even=100., odd=-100.),
+                                         z_m=.005, shield_m=.02, shield_v=0.)
+    probes = Ring((0., 0., 0.), .0032, 64).positions_m[:,:2]
+    with pytest.raises(ValueError, match="Unresolved"):
+        problem.sample(probes, nodes=8, source_fraction=.5, residual_limit_v=1e-6)
+    coarse, fine = [problem.sample(probes, nodes=k, source_fraction=f, residual_limit_v=.001)
+                    for k, f in ((32, .52), (48, .54))]
+    assert fine[2] < coarse[2] and field_errors(coarse[1], fine[1])[1] < .01
+    assert fine[0][0] == pytest.approx(-fine[0][8])
+    with pytest.raises(ValueError, match="vacuum"):
+        problem.sample([[.005, 0.]], nodes=8, source_fraction=.5, residual_limit_v=.001)
+
+
+def test_finite_profiles_keep_one_identity_in_cad_and_native_projections():
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import placed_solids
+    from msdesign.adapters.cadquery.queries import measure_solid
+    from msdesign.adapters.cadquery.step import geometry_relations
+    from msdesign.adapters.comsol.geometry import projection
+    from msdesign.adapters.simion.geometry import native_gem
+
+    segments = (Segment("", -.002, .002),)
+    for guide in (Multipole.equipotential(Equipotential(2, .001, .45, .0022, 1e-7), segments),
+                  Multipole(3, .001, Ellipse(.0005, .0003), segments)):
+        geo = ElectrodeSet.local("guide", guide.electrodes)
+        solids = placed_solids(geo)
+        overlaps, contacts, minimum = geometry_relations(solids, cross_instance_only=False)
+        assert not overlaps and not contacts
+        assert minimum[0] == pytest.approx(transverse_gap_m(guide.order, .001, guide.profile), abs=3e-7)
+        cfg, _ = projection(geo, measurements={k: measure_solid(s) for k,s in solids.items()})
+        gem, groups = native_gem(geo, pitch_m=.000125, origin_m=(-.004,)*3, extent_m=(.008,)*3,
+                                 surface="fractional", ideal_grids=(), deflection_m=1e-6)
+        assert len(solids) == cfg["bodies"] == 2*guide.order
+        assert len(groups) == 2 and all(e.body.name in gem for e in guide.electrodes)

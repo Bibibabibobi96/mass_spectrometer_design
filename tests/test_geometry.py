@@ -122,9 +122,9 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
 def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(tmp_path):
     pytest.importorskip("cadquery")
     from msdesign.adapters.cadquery import cold_read, export_step, export_stl, placed_solids, surface_meshes
-    from msdesign.components.multipole import RoundRodQuadrupole
+    from msdesign.components.multipole import round_rods
 
-    rods = RoundRodQuadrupole(.004, .0045, .001, .009)
+    rods = round_rods(2, .004, .0045, .001, .009)
     one = Instance("first", electrodes=rods.electrodes)
     two = replace(one, name="second", placement=Placement(translation_m=(.05, .02, 0.)))
     layout = Layout("double", (one, two)).electrode_geometry
@@ -158,7 +158,7 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     assert mixed["b5.shape"] == "Cylinder" and mixed["b5.x"] != 0.
     with pytest.raises(FileExistsError):
         export_step(layout, path, mode="parts")
-    meta.write_text(original.replace('"group": "x"', '"group": "y"'))
+    meta.write_text(original.replace('"group": "even"', '"group": "odd"'))
     with pytest.raises(ValueError, match="(?i)index"):
         cold_read(path, layout)
     meta.write_text(original)
@@ -168,15 +168,15 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     single = export_step(one.electrode_geometry, tmp_path/"one.step")
     assert len(cold_read(single, one.electrode_geometry)) == 4
     from msdesign.adapters.simion.geometry import native_gem, stl_gem
-    thinner = replace(two, electrodes=replace(rods, rod_radius_m=.003).electrodes).electrode_geometry
+    thinner = replace(two, electrodes=replace(rods, profile=replace(rods.profile, radius_m=.003)).electrodes).electrode_geometry
     params, _ = projection(thinner)
     assert params["b0.rx"] == .003 and params["b0.x"] == pytest.approx(.057)
     gem, _ = native_gem(thinner, surface="none", pitch_m=.00025, extent_m=(.07, .04, .011))
     assert "cylinder3d(57,20,1,57,20,9,3)" in gem
     new_path = export_step(thinner, tmp_path/"thin.step")
-    rod = cold_read(new_path, thinner)["second", "x_plus"]
+    rod = cold_read(new_path, thinner)["second", "rod_0"]
     assert rod.Volume() == pytest.approx(pi*3**2*8)
-    assert rods.rod_radius_m == .0045
+    assert rods.profile.radius_m == .0045
 
     folder = export_stl(two.electrode_geometry, tmp_path/"stl", deflection_m=1e-5, angle_rad=.1)
     meshes = json.loads((folder/"geometry.json").read_text())

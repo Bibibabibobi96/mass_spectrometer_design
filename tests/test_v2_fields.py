@@ -7,7 +7,8 @@ from scipy.integrate import solve_ivp
 
 from msdesign import particles, physics, tracing
 from msdesign.analysis.beam import transmission
-from msdesign.components.multipole import RoundRodQuadrupole, IdealQuadrupole
+from msdesign.components.multipole import round_rods
+from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.drive import PulseDrive, RFDrive, StaticDrive, SumDrive
 from msdesign.fields.wiring import DriveTable
 from msdesign.fields.electric import UniformField
@@ -220,7 +221,7 @@ def test_static_response_fixed_once_and_domains():
 
 
 def test_installed_quadrupoles_keep_independent_modes_and_rotate_their_fields():
-    rods = RoundRodQuadrupole(.002, .001, 0., .01)
+    rods = round_rods(2, .002, .001, 0., .01)
     rf = RFDrive(10., 1e6)
     from msdesign.fields.wiring import Wiring
     a, b = (rods.wiring(name) for name in ("A", "B"))
@@ -229,16 +230,15 @@ def test_installed_quadrupoles_keep_independent_modes_and_rotate_their_fields():
     separate = Wiring.join(a, b).bind(dc | {ka: rf, kb: rf}).updated({kb: StaticDrive(3.)})
     shared = Wiring.join(a, b, shared=((kb, ka),))
     linked = shared.bind(dc | {ka: rf}).updated({ka: StaticDrive(3.)})
-    assert separate.voltages_v(0.)[("A", "x")] == rf.voltage_v(0.)
-    assert linked.voltages_v(0.) == {(name, g): v for name in "AB" for g, v in (("x", 3.), ("y", -3.))}
+    assert separate.voltages_v(0.)[("A", "even")] == rf.voltage_v(0.)
+    assert linked.voltages_v(0.) == {(name, g): v for name in "AB" for g, v in (("even", 3.), ("odd", -3.))}
     with pytest.raises(ValueError, match="(?i)shared supply"):
         Wiring.join(a, b, shared=((kb, ka), (ka, kb)))
     with pytest.raises(ValueError, match="(?i)duplicate"):
         Wiring.join(a, a)
-    design = IdealQuadrupole(.002, 0., .01)
     pose = Placement([[0, 0, 1], [1, 0, 0], [0, 1, 0]], [.05, .02, 0.])
-    ref = design.driven_by(StaticDrive(3.))
-    installed = design.driven_by(separate.channels[kb], instance="B", placement=pose)
+    ref = MultipoleField(2, .002, 0., .01, StaticDrive(3.))
+    installed = MultipoleField(2, .002, 0., .01, separate.channels[kb], instance="B", placement=pose)
     p = (.001, .0002, .005)
     assert installed.sample(p, 0.).status == FieldStatus.OUTSIDE
     np.testing.assert_allclose(installed.sample(pose.position(p), 0.).electric_v_m,
@@ -303,7 +303,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     placed = Instance("rf", Placement(translation_m=(.015, .015, 0.)), electrodes=rf.RODS.electrodes)
     rods = Layout("rods", (placed,))
     gem, groups = native_gem(rods.electrode_geometry, surface="none", pitch_m=.00025, extent_m=(.03, .03, .011))
-    assert groups == {("rf", "x"): 1, ("rf", "y"): 2}
+    assert groups == {("rf", "even"): 1, ("rf", "odd"): 2}
     assert gem.count("e(1)") == gem.count("e(2)") == 2
     assert "cylinder3d(23.592,15,1,23.592,15,9,4.592)" in gem
     with pytest.raises(ValueError, match="(?i)domain"):
@@ -315,7 +315,7 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
         work = tmp_path / op.key / ("fresh" if fresh else "original")
         if op.kind == "prepare":
             work.mkdir(parents=True, exist_ok=True)
-            groups = '[["rf_quad","x"],["rf_quad","y"]]' if "rf-quad" in op.key else '[["plates","lower"],["plates","upper"]]'
+            groups = '[["rf_quad","even"],["rf_quad","odd"]]' if "rf-quad" in op.key else '[["plates","lower"],["plates","upper"]]'
             (work/"field.json").write_text('{"groups":'+groups+',"owners":[]}')
             for ext in ("pa0", "pa1", "pa2", "pa#"):
                 (work/("field."+ext)).write_bytes(b"fixture")
@@ -753,7 +753,7 @@ def test_missed_observation_aperture_is_not_a_physical_loss():
     from msdesign.particles import ParticleRelease
 
     source = ParticleRelease(physics.ion(100, 1), [1], [1.], [0.], [[.002,0,.001]], [[0,0,1000.]])
-    field = IdealQuadrupole(.004, 0., .01).driven_by(RFDrive(0., 1e6))
+    field = MultipoleField(2, .004, 0., .01, RFDrive(0., 1e6))
     plane = ObservationPlane.axial("monitor", .006, radius_m=.001)
     trace = tracing.trace_field(source, field, planes=(plane,), stop_on=(plane.key, 1),
                                 boundaries=(Limit(field.faces[1]),),
@@ -843,17 +843,16 @@ def test_ideal_rf_with_independent_rk45(amplitude, phase):
     # Short benchmark using the original example radius, frequency, species and nominal 2 eV energy.
     # Compare analytical potential with independent second-order RK45 using separate rod geometry.
     radius, frequency, clock_zero = .004, 1.1e6, .07e-6
-    geometry = IdealQuadrupole(radius, 0, .008)
-    circular = RoundRodQuadrupole(radius, radius * 1.148, 0, .008)
-    assert circular.rod_centers_xy_m[2][1] - circular.rod_radius_m == pytest.approx(radius)
+    circular = round_rods(2, radius, radius * 1.148, 0, .008)
+    assert circular.electrodes[1].body.placement.translation_m[1] - circular.profile.radius_m == pytest.approx(radius)
     wave = RFDrive(amplitude, frequency, phase, clock_zero)
-    field = geometry.driven_by(wave)
+    field = MultipoleField(2, radius, 0, .008, wave)
     table = circular.group_drives("quad", wave, common_v=3., differential_v=2.)
     t = clock_zero + (.5*pi-phase)/(2*pi*frequency)
-    assert table.voltages_v(t) == pytest.approx({("quad", "x"): 5+amplitude, ("quad", "y"): 1-amplitude})
+    assert table.voltages_v(t) == pytest.approx({("quad", "even"): 5+amplitude, ("quad", "odd"): 1-amplitude})
     zero = table.updated({("quad", "common"): StaticDrive(0.)})
     assert zero.wiring is table.wiring
-    assert zero.voltages_v(t) == pytest.approx({("quad", "x"): 2+amplitude, ("quad", "y"): -2-amplitude})
+    assert zero.voltages_v(t) == pytest.approx({("quad", "even"): 2+amplitude, ("quad", "odd"): -2-amplitude})
     assert field.sample([radius, 0, .002], t).status is FieldStatus.OUTSIDE
     mass, q = 100 * 1.66053906660e-27, 1.602176634e-19
     vz = sqrt(2 * 2.0 * q / mass)
@@ -987,10 +986,10 @@ def test_integrated_chirp_phase_reset_and_relative_clock():
     assert phase.after(exact, {key: rf}) == exact
     assert phase.after(np.nextafter(exact, np.inf), {key: rf}) == 12/rf.frequency_hz
 
-    rods = RoundRodQuadrupole(.004, .004, .001, .01)
+    rods = round_rods(2, .004, .004, .001, .01)
     scan = rods.ratio_scan("filter", RFDrive(Ramp(0, 1, 0, 40, "linear"), 1), dc_per_peak=.2, common_v=3)
-    assert scan.voltages_v(.25) == pytest.approx({("filter", "x"): 15, ("filter", "y"): -9})
-    assert scan.voltages_v(.75) == pytest.approx({("filter", "x"): -21, ("filter", "y"): 27})
+    assert scan.voltages_v(.25) == pytest.approx({("filter", "even"): 15, ("filter", "odd"): -9})
+    assert scan.voltages_v(.75) == pytest.approx({("filter", "even"): -21, ("filter", "odd"): 27})
     assert Timing(oscillator=("filter", "rf"), cycles=.5).after(.25, scan.channels) == .75
 
 

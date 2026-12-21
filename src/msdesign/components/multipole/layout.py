@@ -29,6 +29,12 @@ class Segment:
         object.__setattr__(self, "stop_m", b)
         object.__setattr__(self, "sites", sites)
 
+    def polarity(self, i):
+        return (self.label("odd"), -1) if i%2 else (self.label("even"), 1)
+
+    def pairs(self, order):
+        return dict(self.polarity(i) for i in self.sites or range(2*order)).items()
+
     def label(self, local):
         return f"{self.name}_{local}" if self.name else local
 
@@ -57,6 +63,7 @@ def rod_body(order, site, angle_rad, segment, aperture_m, profile):
     # Construct exact opposites rather than evaluating trigonometry twice.
     c, s = circle_direction(angle_rad+(i % n)*pi/n) * (1 if i < n else -1)
     shape, offset = extruded(profile, aperture_m, segment.stop_m-segment.start_m)
-    rotation = ((c, -s, 0), (s, c, 0), (0, 0, 1)) if type(profile) is not Round else Placement().rotation
-    pose = Placement(rotation, (offset*c, offset*s, segment.start_m))
+    base = (offset*c, offset*s, segment.start_m)
+    pose = (Placement(translation_m=base) if type(profile) is Round else
+            Placement(((c, -s, 0), (s, c, 0), (0, 0, 1)), base))
     return Body(segment.label(f"rod_{i}"), shape, pose)

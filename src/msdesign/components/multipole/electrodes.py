@@ -1,0 +1,215 @@
+"""Finite straight arrays. The mechanical key survives changes to position and wiring."""
+
+from dataclasses import dataclass, replace
+from functools import cached_property
+from itertools import combinations
+from math import hypot
+
+import numpy as np
+
+from ...fields.drive import Ramp, RFDrive, StaticDrive
+from ...fields.accuracy import Refinement, Resolution
+from ...fields.wiring import Connection, Wiring
+from ...geometry.curves import Path
+from ...geometry.electrodes import Electrode
+from ...geometry.extent import Extent
+from ...geometry.placement import Placement
+from ...geometry.shapes import ObservationPlane
+from ...geometry.solids import Cylinder
+from ...physics.quantities import integer, real64
+from .layout import Segment, rod_body, transverse_gap_m
+from .profiles import Ellipse, Equipotential, Profile, Round
+
+
+@dataclass(frozen=True)
+class RodChange:
+    """Replace one profile or adjust its pose about the base in instrument-local axes."""
+
+    name: str
+    profile: Profile | None = None
+    adjustment: Placement = Placement()
+
+
+@dataclass(frozen=True)
+class Multipole:
+    order: int
+    aperture_m: float
+    profile: Profile
+    segments: tuple[Segment, ...]
+    angle_rad: float = 0.
+    changes: tuple[RodChange, ...] = ()
+    connections: tuple[tuple[str, str], ...] = ()
+
+    @classmethod
+    def equipotential(cls, profile: Equipotential, segments, **options):
+        return cls(profile.order, profile.aperture_m, profile, segments, **options)
+
+    def __post_init__(self):
+        n, r = integer(self.order), real64(self.aperture_m)
+        object.__setattr__(self, "order", n)
+        object.__setattr__(self, "aperture_m", r)
+        object.__setattr__(self, "angle_rad", real64(self.angle_rad))
+        object.__setattr__(self, "segments", tuple(self.segments))
+        object.__setattr__(self, "changes", tuple(self.changes))
+        object.__setattr__(self, "connections", tuple((k, v) for k, v in self.connections))
+        names = {s.name for s in self.segments}
+        if (n < 2 or r <= 0 or not names or len(names) != len(self.segments)
+                or len(names) > 1 and "" in names):
+            raise ValueError("Require order >= 2, positive aperture and distinct segment names")
+        if type(self.profile) is Equipotential and self.profile.aperture_m != r:
+            raise ValueError("Use the profile's own aperture")
+        if type(self.profile) is Path:
+            self.profile.require_loop()
+        elif transverse_gap_m(n, r, self.profile) <= 0:
+            raise ValueError("Adjacent electrodes intersect or touch")
+        # A regular design needs no CAD or mesh. Check changed and staggered rods
+        # by body identity rather than assuming equal segment intervals.
+        for i, s in enumerate(self.segments):
+            for other in self.segments[:i]:
+                if (max(s.start_m, other.start_m) <= min(s.stop_m, other.stop_m)
+                        and (not s.sites or not other.sites or set(s.sites).intersection(other.sites))):
+                    raise ValueError("Overlapping nominal intervals on the same rod")
+        if self.connections:
+            if {k for k, _ in self.connections} != {e.body.name for e in self.electrodes}:
+                raise ValueError("Connections must cover each body")
+        if self.changes or any(s.sites for s in self.segments):
+            if self.circular_gap_m is not None and self.circular_gap_m <= 0:
+                raise ValueError("Rod segments intersect or touch")
+
+    @cached_property
+    def electrodes(self):
+        changes = {c.name: c for c in self.changes}
+        groups = dict(self.connections)
+        if len(changes) != len(self.changes) or len(groups) != len(self.connections):
+            raise ValueError("Duplicate change or connection")
+        result = []
+        for segment in self.segments:
+            for i in segment.sites or range(2*self.order):
+                key = segment.label(f"rod_{i}")
+                edit = changes.pop(key, None)
+                profile = edit.profile if edit and edit.profile is not None else self.profile
+                body = rod_body(self.order, i, self.angle_rad, segment, self.aperture_m, profile)
+                if edit:
+                    p, delta = body.placement, edit.adjustment
+                    body = replace(body, placement=Placement(delta.rotation @ p.rotation,
+                                                             p.translation_m+delta.translation_m))
+                group = groups.pop(key, None) if self.connections else segment.polarity(i)[0]
+                result.append(Electrode(body, group))
+        if changes or groups:
+            raise ValueError("Unknown rod in change or connection")
+        return tuple(result)
+
+    @cached_property
+    def circular_gap_m(self):
+        """Actual minimum over parallel round solids including axial gaps, or unavailable."""
+        if not self.changes and type(self.profile) is Round and not any(s.sites for s in self.segments):
+            intervals = sorted(self.segments, key=lambda s: s.start_m)
+            return min([transverse_gap_m(self.order, self.aperture_m, self.profile),
+                        *(b.start_m-a.stop_m for a, b in zip(intervals, intervals[1:]))])
+        bodies = [e.body for e in self.electrodes]
+        if any(type(b.shape) is not Cylinder or b.placement.rotation[2,2] != 1
+               or np.any(b.placement.rotation[2,:2]) for b in bodies):
+            return None
+        best = None
+        for a, b in combinations(bodies, 2):
+            x, y, z = b.placement.translation_m - a.placement.translation_m
+            radial = hypot(x, y)-a.shape.radius_m-b.shape.radius_m
+            axial = max(z-a.shape.length_m, -z-b.shape.length_m)
+            gap = hypot(max(radial, 0.), max(axial, 0.))
+            best = gap if best is None else min(best, gap)
+        return best
+
+    @property
+    def z_min_m(self):
+        return min(s.start_m for s in self.segments)
+
+    @property
+    def z_max_m(self):
+        return max(s.stop_m for s in self.segments)
+
+    @property
+    def planes(self):
+        return (ObservationPlane.axial("entrance", self.z_min_m, radius_m=self.aperture_m),
+                ObservationPlane.axial("exit", self.z_max_m, radius_m=self.aperture_m))
+
+    @property
+    def frames(self):
+        return {p.name: Placement(translation_m=p.center_m) for p in self.planes}
+
+    def with_aperture(self, radius_m, *, keep):
+        r = real64(radius_m)
+        if type(self.profile) is not Round or keep not in ("rod_radius", "ratio"):
+            raise ValueError("Choose fixed rod radius or ratio for round rods")
+        a = self.profile.radius_m
+        if keep == "ratio":
+            a *= r/self.aperture_m
+        return replace(self, aperture_m=r, profile=Round(a))
+
+    def refinements(self, *, divisions, fringe_m):
+        n, fringe = integer(divisions), real64(fringe_m)
+        if n <= 0 or fringe < 0:
+            raise ValueError("Specify positive divisions and nonnegative fringe")
+        gap = self.circular_gap_m
+        if gap is not None:
+            feature = min(e.body.shape.radius_m for e in self.electrodes)
+        elif not self.changes and len(self.segments) == 1 and type(self.profile) in (Ellipse, Equipotential):
+            gap = transverse_gap_m(self.order, self.aperture_m, self.profile)
+            feature = (min(self.profile.radial_m, self.profile.tangential_m)
+                       if type(self.profile) is Ellipse else self.profile.tip_curvature_radius_m)
+        else:
+            raise ValueError("Specify measured clearance and refinement for this layout")
+        h = min(self.aperture_m, feature, gap)/n
+        low, high = np.stack([e.body.bounds_m for e in self.electrodes], axis=1)
+        pad = np.array([0., 0., fringe])
+        region = Extent(low.min(axis=0)-pad, high.max(axis=0)+pad)
+        return (Refinement(("local", "rods"), region, Resolution.isotropic(h)),)
+
+    def balanced_mode(self, instance):
+        if self.connections:
+            raise ValueError("Explicit connections need their own wiring")
+        return {(instance, group): sign for segment in self.segments
+                for group, sign in segment.pairs(self.order)}
+
+    def wiring(self, instance):
+        """Default controls. Explicit groups are individually addressable."""
+        if self.connections:
+            return Wiring.direct(instance, dict.fromkeys(e.group for e in self.electrodes))
+        if len(self.segments) == 1:
+            return Wiring({k: Connection(0., {(instance, "rf"): v, (instance, "dc"): v})
+                           for k, v in self.balanced_mode(instance).items()})
+        return Wiring({(instance, group): Connection(0., {
+            (instance, "rf"): sign, (instance, s.label("common")): 1.})
+            for s in self.segments for group, sign in s.pairs(self.order)})
+
+    def balanced_response(self, instance):
+        if len(self.segments) != 1:
+            raise ValueError("A single response cannot represent independent segment platforms")
+        mode = (instance, "balanced")
+        rows = {k: Connection(0., {mode: sign}) for k, sign in self.balanced_mode(instance).items()}
+        return Wiring(rows), Wiring({mode: Connection(0., {(instance, "rf"): 1., (instance, "dc"): 1.})})
+
+    def group_drives(self, instance, rf, *, common_v=None, differential_v=0.):
+        if len(self.segments) != 1 or self.connections:
+            raise ValueError("Use the full wiring for segmented or independent drives")
+        if type(rf) is not RFDrive:
+            raise ValueError("Explicit RF drive required")
+        dc = differential_v if type(differential_v) is Ramp else StaticDrive(differential_v)
+        fixed = self.wiring(instance)
+        drives = {(instance, "rf"): rf, (instance, "dc"): dc}
+        if common_v is not None:
+            common = instance, "common"
+            fixed = fixed.referenced_to(common)
+            drives[common] = StaticDrive(common_v)
+        return fixed.bind(drives)
+
+    def ratio_scan(self, instance, rf, *, dc_per_peak, common_v=None):
+        """One ramp sets the RF envelope and the signed differential DC during flight."""
+        if type(rf) is not RFDrive or type(rf.amplitude_v) is not Ramp or rf.stop_s is not None:
+            raise ValueError("Ratio scan requires untruncated RF amplitude ramp")
+        a, k = rf.amplitude_v, real64(dc_per_peak)
+        dc = Ramp(a.start_s, a.stop_s, k*a.start_v, k*a.stop_v, a.shape)
+        return self.group_drives(instance, rf, common_v=common_v, differential_v=dc)
+
+
+def round_rods(order, aperture_m, rod_radius_m, start_m, stop_m, *, angle_rad=0.):
+    return Multipole(order, aperture_m, Round(rod_radius_m), (Segment("", start_m, stop_m),), angle_rad)

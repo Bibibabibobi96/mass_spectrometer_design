@@ -1,18 +1,29 @@
-# 多极杆
+# 直线多极杆
 
-`refinements(divisions=…, fringe_m=…)` 从内切半径、圆杆半径与相邻杆净距取最小尺度，按给定分段数细分，轴向另含两端余量。换孔径重算。截面几何和端场收敛须分别确认。理想场 `driven_by` 可传安装位姿，只旋转场矢量。
+按位置从零编号。设计只确定金属实体、局部基准与固定连接。仪器的安装和公共边界由装配确定，实际驱动和选用模型由工况确定。独立设计、共同求场、机械交付、碰撞和展示使用同一份电极。物理标识为实例与实体名，和电势组、软件编号分开。
 
-[现有实现](quadrupole.py)把有限圆杆几何与理想双曲四极场分开，两者需要分别验证。`RoundRodQuadrupole.electrodes` 给出四根有独立名称的圆杆，沿 x 的两根归 `x` 组，沿 y 的两根归 `y` 组。各安装实例分别绑定驱动。杆外透镜和下游 OA 由各自部件及装配决定。
+```python
+from msdesign.components.multipole import Multipole, Round, Segment, round_rods
 
-| 任务 | 需要的知识 |
+guide = round_rods(4, .002, .0006, 0., .029)
+parts = guide.electrodes
+sections = tuple(Segment(f"s{i}", .005*i, .005*i+.0046) for i in range(4))
+stack = Multipole(4, .002, Round(.0006), sections)
+wire = stack.wiring("guide")
+```
+
+| 任务 | 直接入口 |
 |---|---|
-| 只改圆杆尺寸或查杆心 | `RoundRodQuadrupole` 接收内切半径、杆半径与轴向起止位置。`rod_centers_xy_m` 给出杆心，离轴距离为两半径之和。以同一基准调用 `with_aperture(radius_m, keep="rod_radius")` 保持杆半径，`keep="ratio"` 保持杆半径与内切半径之比 |
-| 确认圆杆接线 | `balanced_mode(instance)` 给出 x 组 +1、y 组 −1 的单位响应接线。`group_drives` 在公共偏置上分别加减差分偏置和 RF。差分偏置参数与 RF 一样取单组的幅度。固定关系来自 `wiring(instance)`，独立输入为 `rf` 和 `dc`。省略 `common_v` 时以实验参考为零。显式提供时即使为零也引入可调的 `common`，不得仅用差分响应。用 `balanced_response(instance)` 取得单位空间接线和幅值对应，可以共用一个 `balanced` 响应。飞行中按固定比例扫描用 `ratio_scan`，给 RF 幅值斜坡和带符号的 `dc_per_peak`，由此派生差分直流 |
-| 施加驱动或核对稳定区 | `IdealQuadrupole` 的场沿轴向不变，用 `driven_by` 得到独立的二阶解析场。核对相位、电压约定和稳定条件时读[四极杆](theory/quadrupole.md) |
-| 比较四、六、八极杆 | [高阶多极场](theory/higher_multipoles.md)，可用 [MultipoleField](../../fields/multipole.py) 的 2、3、4 阶对照理想场。已用三粒子核对四、六、八极带关断的理想场穿面和轴向离域。六、八极的真实端场与传输仍待验 |
-| 研究出口束质、碰撞和下游接受 | [传输与匹配](theory/transport.md) |
+| 设计杆径与间隙 | [排列与有限截面](theory/electrode_profiles.md)。圆杆改孔径调用 `with_aperture(radius_m, keep="rod_radius")` 或显式保持 `keep="ratio"`。改标称杆径用 `replace(guide, profile=Round(a))` |
+| 建立真实实体 | [Multipole](electrodes.py) 采用 Round、Ellipse、Equipotential 或公共闭合 Path。自定义轮廓坐标相对设计轴，名义孔径仅作基准。分段给稳定名称、起止位置和可选的位置编号子集。不同子集允许交错分段。同位置各段必须分离 |
+| 调整一块金属 | 用 `replace(guide, changes=(RodChange("rod_1", adjustment=pose),))`。以局部底面坐标原点为旋转中心再平移，也可替换单片截面。只改变所选候选，重新检查实际净空、场身份与对称性 |
+| 指定接线 | 单段默认 even 和 odd 两组，`wiring(instance)` 给共用 rf 和差分 dc 两个输入。`group_drives` 可另外给 common_v，显式零也保留平台调整。`balanced_response` 仅提供纯差分的空间响应和投影。`ratio_scan` 以同一斜坡得到 RF 和差分直流 |
+| 分段或独立调压 | 多段默认每段两组、独立的 s0_common 等平台和共用 rf。四段八极有 32 块金属、8 组、5 个控制方向。若用 connections 给每块金属显式指定组名，则各组独立输入。特殊联动用公共 Wiring，禁止按当前同压合并。只在同一完整线性问题中按允许的变化复用响应 |
+| 选择加密 | `refinements(divisions=…, fringe_m=…)` 用孔径、杆特征及间隙确定初始尺度。平行圆杆 `circular_gap_m` 含段间距离。自由轮廓、倾斜及复杂截面调整须另核真实净空、干涉及局部尺度。外包络不充当表面 |
+| 独立研究理想场 | [理想与混合场、有效势](theory/higher_multipoles.md) · [四极电压及稳定区](theory/quadrupole.md) |
+| 比较真实截面与端场 | [二维圆杆参考、空间谐波和场误差](theory/field_quality.md) · [传输与匹配](theory/transport.md) |
 
-**理想导向段的终点。** 用 `driven_by(wave, instance="guide")` 区分多次安装，按 `entrance, exit_face, side = field.faces` 取得外法向面。单独研究时可用 [Limit](../../tracing/boundaries.py) 指定两个端面离域、侧面孔径停止。若还要进入下游已定义场区，交界处不加离域条件。出口束质面可单独设置更小的有效半径，漏过观测孔径不等于撞杆。
+**观测和展示。** 理想场直接指定 instance 与 placement。用 entrance、exit 和侧面区分离域与实际撞杆。实体的入口出口面使用标称设计区间与孔径，不随某一根杆偏移。界面按电极身份查询位置、分组、实际电压和候选变化，并用已有图层叠加实体、理论轮廓、采样环、场与轨迹。图形只读取给定结果。修改参数不自动执行求场。
 
 ## 圆盘入射束
 
