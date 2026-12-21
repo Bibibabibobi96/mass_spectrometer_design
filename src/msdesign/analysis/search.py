@@ -90,9 +90,24 @@ def local_search(measured, *, start, bounds, steps, resolution, direction):
         h = np.maximum(h/2, tol)
 
 
-def bounded_correction(response, residual, *, lower, upper, scales, rank_tolerance):
-    """Constrained local least squares in the declared input units, on active axes only."""
-    from scipy.optimize import lsq_linear
+class LinearFit(NamedTuple):
+    free: int
+    rank: int
+    singular_values: tuple[float, ...]
+    initial_norm: float
+    projected_norm: float
+    bounded_norm: float
+    step: tuple[float, ...]
+
+
+def constrained_fit(response, residual, *, lower, upper, scales, rank_tolerance, preserve=None):
+    """Minimize ||r + A step||. Keep C step = 0 and box limits in the original coordinates.
+
+    Rank refers to observability on the equality tangent, before bounds. A feasible
+    minimizer need not be unique. Check the original nonlinear conditions separately.
+    """
+    from scipy.linalg import null_space
+    from scipy.optimize import LinearConstraint, lsq_linear, minimize
 
     a, r = array64(response), array64(residual)
     lo, hi, scales = map(array64, (lower, upper, scales))
@@ -101,10 +116,68 @@ def bounded_correction(response, residual, *, lower, upper, scales, rank_toleran
             or not lo.shape == hi.shape == scales.shape == (a.shape[1],)
             or np.any(lo >= hi) or np.any(scales <= 0)):
         raise ValueError("Inconsistent response, residual, limits or positive scales")
-    singular = np.linalg.svd(a * scales, compute_uv=False)
-    if len(singular) < a.shape[1] or singular[-1] <= singular[0] * tol:
-        return Proposal(None, "rank_deficient")
-    solution = lsq_linear(a, -r, bounds=(lo, hi))
-    if not solution.success:
+    a = a * scales
+    lo, hi = lo/scales, hi/scales
+    basis = np.eye(len(lo))
+    if preserve is not None:
+        c = array64(preserve)
+        if c.ndim != 2 or c.shape[1] != len(lo) or not len(c) or np.any(lo > 0) or np.any(hi < 0):
+            raise ValueError("Require equality rows and a feasible initial point")
+        c = c*scales
+        magnitude = abs(c).max(axis=1)
+        if np.any(magnitude == 0):
+            raise ValueError("A zero gradient cannot establish a regular equality")
+        basis = null_space(c/magnitude[:, None])
+
+    # Work in units of the objective, even for picosecond or smaller residuals.
+    initial = float(np.linalg.norm(r))
+    free = basis.shape[1]
+    u, singular, vh = np.linalg.svd(a @ basis, full_matrices=False)
+    threshold = max(tol * singular.max(initial=0.), np.finfo(float).eps*max(a.shape)*np.linalg.norm(a))
+    rank = int(np.sum(singular > threshold))
+    projection = u[:, :rank].T @ r
+    optimistic = float(np.linalg.norm(r - u[:, :rank] @ projection))
+    # Compress the least squares to control dimension. Null directions may still
+    # redistribute a correction among supplies at their bounds.
+    norm = max(initial, singular.max(initial=0.), np.finfo(float).tiny)
+    matrix = (singular[:, None]*vh)/norm
+    rhs = -(u.T @ r)/norm
+    solution = None
+    optimum = -vh[:rank].T @ (projection / singular[:rank])
+    step = basis @ optimum
+    if np.all((step >= lo) & (step <= hi)) and rank == free:
+        pass
+    elif preserve is None:
+        solution = lsq_linear(matrix, rhs, bounds=(lo, hi), method="bvls")
+        step = solution.x
+    elif not rank or not initial:
+        step = np.zeros_like(lo)
+    else:
+        def objective(x):
+            err = matrix @ x - rhs
+            return .5*(err @ err), matrix.T @ err
+
+        solution = minimize(objective, np.zeros(free), jac=True, method="SLSQP",
+                            constraints=LinearConstraint(basis, lo, hi), options={"ftol": 1e-14})
+        step = basis @ solution.x
+    if solution is not None and not solution.success:
+        raise ArithmeticError("Bounded linear correction did not converge")
+    if np.any(step < lo-1e-12) or np.any(step > hi+1e-12):
+        raise ArithmeticError("Infeasible control limits")
+    step = np.clip(step, lo, hi)
+    if preserve is not None and np.any(abs(c @ step) > 1e-12*magnitude*max(1., np.linalg.norm(step))):
+        raise ArithmeticError("Could not preserve the specified equalities")
+    return LinearFit(free, rank, tuple(singular.tolist()), initial, optimistic,
+                     real64(np.linalg.norm(r + a @ step)), vector(step*scales, len(lo)))
+
+
+def bounded_correction(response, residual, *, lower, upper, scales, rank_tolerance):
+    """Only propose an update on identifiable independent axes."""
+    try:
+        fit = constrained_fit(response, residual, lower=lower, upper=upper,
+                              scales=scales, rank_tolerance=rank_tolerance)
+    except ArithmeticError:
         return Proposal(None, "no_bounded_solution")
-    return Proposal(vector(solution.x, a.shape[1]), "correction")
+    if fit.rank < fit.free:
+        return Proposal(None, "rank_deficient")
+    return Proposal(fit.step, "correction")

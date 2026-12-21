@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, real64
+from ..physics.quantities import array64, immutable, real64, vector
 
 
 def implicit_slope(*, derivative_x, derivative_p, derivative_x_error=0.):
@@ -44,3 +44,13 @@ def central_slopes(*, steps, minus, plus, half_minus, half_plus):
     if coarse.shape != fine.shape:
         raise ValueError("Both difference levels require matching outputs")
     return Slopes(coarse, fine)
+
+
+def mixed_curvature(*, steps, minus_minus, minus_plus, plus_minus, plus_plus):
+    """Mixed second derivative on one smooth branch. Repeat at half steps before interpreting."""
+    h, k = vector(steps, 2)
+    mm, mp, pm, pp = map(array64, (minus_minus, minus_plus, plus_minus, plus_plus))
+    if min(h, k) <= 0 or not mm.shape == mp.shape == pm.shape == pp.shape:
+        raise ValueError("Match four corners and give two positive steps")
+    with np.errstate(over="raise", divide="raise", invalid="raise"):
+        return immutable(np.asarray(((pp-pm)-(mp-mm))*.25/h/k))

@@ -6,7 +6,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..physics.quantities import array64, immutable, integer, real64
-from .population import Moments, _centered_moments, moments
+from .population import Moments, _centered_moments, bin_indices, moments, tally
 
 
 class Twiss(NamedTuple):
@@ -76,3 +76,55 @@ def circular_mean(phase_rad, *, weights):
     c, s = moments(np.column_stack((np.cos(phase), np.sin(phase))), weights=weights).mean
     length = min(1., hypot(c, s))
     return CircularMean(None if length <= 16*np.finfo(float).eps else atan2(s, c), length)
+
+
+class LinearTrend(NamedTuple):
+    slope: float
+    residual_sigma: float
+
+
+def linear_trend(coordinate, values, *, weights):
+    """Weighted regression with intercept. A nonlinear trend also contributes to the residual."""
+    x, y = map(array64, (coordinate, values))
+    if x.ndim != 1 or y.shape != x.shape:
+        raise ValueError("Align two scalar observables")
+    stats, deviations = _centered_moments(np.column_stack((x, y)), weights)
+    if not stats.covariance[0, 0]:
+        raise ValueError("No variation in the conditioning coordinate")
+    k = real64(stats.covariance[0, 1]/stats.covariance[0, 0])
+    return LinearTrend(k, real64(np.linalg.norm(deviations[:, 1] - k*deviations[:, 0])))
+
+
+class ConditionalMoments(NamedTuple):
+    cells: np.ndarray
+    groups: tuple[Moments, ...]
+    within: np.ndarray
+    between: np.ndarray
+
+
+def conditional_moments(values, *, given, edges, weights):
+    """Positive-mass source cells. Explicit edges=None groups identical numeric coordinates."""
+    x, y, w = map(array64, (given, values, weights))
+    if x.ndim == 1:
+        x = x[:, None]
+    if y.ndim == 1:
+        y = y[:, None]
+    total = tally(w).weight
+    if not total or x.ndim != 2 or not x.size or len(x) != len(w) or y.ndim != 2 or len(y) != len(w):
+        raise ValueError("Align observables, source coordinates, bin axes and weights")
+    index = x if edges is None else np.column_stack([
+        bin_indices(column, array64(edge)) for column, edge in zip(x.T, edges, strict=True)])
+    cells, cell, counts = np.unique(index, axis=0, return_inverse=True, return_counts=True)
+    # Subtract a common origin before computing group means on large clocks.
+    origin = y[w.argmax()]
+    groups, kept, centers = [], [], []
+    for key, rows in zip(cells, np.split(cell.ravel().argsort(), counts.cumsum()[:-1]), strict=True):
+        if not w[rows].any():
+            continue
+        stats = moments(y[rows]-origin, weights=w[rows])
+        kept.append(key)
+        centers.append(stats.mean)
+        groups.append(stats._replace(mean=immutable(origin+stats.mean)))
+    between = moments(np.stack(centers), weights=[g.sample.weight for g in groups]).covariance
+    within = sum((g.sample.weight/total)*g.covariance for g in groups)
+    return ConditionalMoments(immutable(np.stack(kept)), tuple(groups), immutable(within), between)

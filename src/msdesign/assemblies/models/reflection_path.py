@@ -6,17 +6,44 @@ import numpy as np
 
 from ...analysis.focus import FocusDistance, zero_slope
 from ...physics.axial import inverse_speed, speed_scale
-from ...physics.quantities import array64, immutable, integer, real64
+from ...physics.quantities import array64, immutable, integer, real64, vector
 
 
 @dataclass(frozen=True)
 class ReflectionPath:
     """One row per crossing. Within each row, coefficient zero is the nominal value."""
-    crossings: tuple
+    events: tuple
     time_s: np.ndarray
     position_m: np.ndarray
     velocity_m_s: np.ndarray
     focus_shift: FocusDistance | None
+
+    @property
+    def crossings(self):
+        return tuple((plane.key, direction) for plane, direction in self.events)
+
+    def translation_slopes(self, *motions):
+        """Arrival s/m for independent translations with fixed start, normals and mirror laws.
+
+        Each argument maps installed plane keys to displacement vectors per unit length.
+        Repeated visits move together. Recheck all apertures after changing the design.
+        """
+        target = self.events[-1][0]
+        n = np.asarray(target.normal)
+        adjoint = n / (self.velocity_m_s[-1, 0] @ n)
+        gradients = {target.key: adjoint}
+        for plane, _ in reversed(self.events[:-1:2]):
+            n = np.asarray(plane.normal)
+            change = -2*(adjoint @ n)*n
+            gradients[plane.key] = gradients.get(plane.key, 0.) + change
+            adjoint = adjoint + change
+
+        slopes = []
+        for motion in motions:
+            if not motion or motion.keys() - gradients.keys():
+                raise ValueError("Specify translations only for visited planes")
+            slopes.append(sum(gradients[key] @ vector(axis, 3) for key, axis in motion.items()))
+        return immutable(array64(slopes))
 
 
 def _displacement(speed, duration):
@@ -57,7 +84,7 @@ def reflection_path(species, *, time_s, position_m, velocity_m_s, visits, target
             raise ValueError("One installed plane key denotes one fixed surface")
         if not plane.in_aperture(x[0]):
             raise ValueError("Reference misses the declared aperture")
-        records.append(((plane.key, sense), t, x, v))
+        records.append(((plane, sense), t, x, v))
 
     def drift(plane, sense):
         normal = sense*np.asarray(plane.normal)
@@ -82,7 +109,7 @@ def reflection_path(species, *, time_s, position_m, velocity_m_s, visits, target
 
     t, x, b = drift(target, sign)
     record(target, sign)
-    crossings, times, points, velocities = zip(*records)
+    events, times, points, velocities = zip(*records)
     shift = zero_slope(t[1], b[1]) if len(t) > 1 else None
-    return ReflectionPath(crossings, immutable(np.stack(times)), immutable(np.stack(points)),
+    return ReflectionPath(events, immutable(np.stack(times)), immutable(np.stack(points)),
                 immutable(np.stack(velocities)), shift)

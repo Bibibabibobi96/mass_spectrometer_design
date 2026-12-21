@@ -4,9 +4,12 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..analysis.focus import fit_spread
 from ..assemblies.models.reflection_path import reflection_path
 from ..assemblies.models.time_focus import arrival_branch, compare_branches
 from ..physics.quantities import real64
+from ..tracing.snapshots import SampleStatus
+from ..tracing.terminal import State
 
 
 def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_vz_m_s=None,
@@ -65,3 +68,24 @@ def joint_focus(instrument, species, state, *, variable, order, velocity_gradien
     if any(exit.time_s[0] <= edge <= path.time_s[-1, 0] for edge in switches):
         raise ValueError("Mirror or drift switch requires continuous propagation")
     return path
+
+
+def translation_fit(instrument, snapshot, *, motions, lower_m, upper_m, scales_m, rank_tolerance,
+                    preserve=None):
+    """Predict minimum spread using every ion at a single extraction instant. Shifts are relative."""
+    source = snapshot.source
+    source.require_population()
+    source.rows_for(snapshot.particle_ids, coverage="complete")
+    if (len(snapshot.time_s) != 1 or snapshot.velocity_m_s is None
+            or not np.all(snapshot.status == SampleStatus.PRESENT)):
+        raise ValueError("Need one complete extraction snapshot with velocities")
+    motions = tuple(motions)
+    times, response = [], []
+    for position, velocity in zip(snapshot.position_m[0], snapshot.velocity_m_s[0], strict=True):
+        state = State(snapshot.time_s[0], position, velocity)
+        path = joint_focus(instrument, source.species, state, variable="position", order=1)
+        times.append(path.time_s[-1, 0])
+        response.append(path.translation_slopes(*motions))
+    return fit_spread(times, np.stack(response), weights=source.weight[snapshot.parent_rows],
+                      lower=lower_m, upper=upper_m, scales=scales_m, rank_tolerance=rank_tolerance,
+                      preserve=preserve)

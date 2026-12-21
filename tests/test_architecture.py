@@ -96,8 +96,9 @@ def _check(source, target, families, where):
         assert name in {"physics.quantities", "geometry.placement", "particles.release",
                         "tracing.motion", "tracing.snapshots"}, where
     if source in {"analysis.search", "analysis.selection", "analysis.sensitivity", "analysis.focus"}:
-        # Numerical proposals and comparisons take numbers only. Sample objectives use shared moments.
-        assert name == "physics.quantities" or (source == "analysis.focus" and name == "analysis.population"), where
+        # Numerical proposals and comparisons take numbers only. Spread fits use shared moments and numerical least squares.
+        assert name == "physics.quantities" or (source == "analysis.focus" and name in {
+            "analysis.population", "analysis.search"}), where
     if source in {"compute.iteration", "compute.scan"}:
         assert name in {"physics.quantities", "analysis.search", "analysis.selection"}, where
     if source in {"compute.refinement", "compute.replay"}:

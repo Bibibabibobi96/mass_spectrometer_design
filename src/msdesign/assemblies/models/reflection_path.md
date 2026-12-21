@@ -28,6 +28,21 @@ $$
 - 若末面沿穿越法向平移 $\Delta D$ 且末段始终无场，到达时间增量为 $\Delta D/(\mathbf v\cdot\mathbf n)$。`focus_shift` 求使一阶项消失的有符号位移。零分母时区分无有限解和任意距离。结果不承诺安装空间或孔径，需重新放置后复算。
 - 先给物理路径假设，再独立连续追踪。`directed_crossings` 只适用于从记录起点完整列出每次指定面同向穿越的路径。每个面键、方向分开编号。若从中间开始或早先已穿过探测面，按实际穿越序号显式选事件。用 `segment_times` 核对同一批 ID 的时间顺序，另对照转向、位置、速度及首撞。缺事件不以解析时间补齐。
 
+## 多个安装尺寸一起反求
+
+在固定轴向势、入射状态、平面法线、镜内延迟律和访问分支下，平移不改变每次的速度。固定出发状态，每次漂移对各平面位置都是仿射的。可从末面反推所有平移的时间响应，无需逐个尺寸重飞。
+
+令末面法线为 $\mathbf n_d$，末速为 $\mathbf v_d$，初置 $\lambda=\mathbf n_d/(\mathbf n_d\cdot\mathbf v_d)$。末面平移的时间系数为 $\lambda$，上游起点平移的系数为 $-\lambda$。逆序经过镜面时，其入口的漂移变化为 $\delta h=\mathbf n\cdot(\delta\mathbf c-\delta\mathbf x)/(\mathbf v\cdot\mathbf n)$。入口移动同时使后续起点改变 $\delta\mathbf x+\mathbf v\delta h$。因为 $\lambda\cdot\mathbf v_-=1$，该镜的位移系数为
+
+$$
+\mathbf b=\frac{1-\lambda\cdot\mathbf v}{\mathbf v\cdot\mathbf n}\mathbf n
+=-2(\lambda\cdot\mathbf n)\mathbf n,\qquad \lambda\gets\lambda+\mathbf b.
+$$
+
+同一面每次访问的系数累加。`path.translation_slopes(*motions)` 每项为一个尺寸对应的「安装面键 → 每米尺寸变化的三维位移」映射，得该粒子的到达响应行，单位 s/m。计算只用各自参考行，有限束团逐粒子求响应。例中右、左、右三次访镜，两镜和末面分别沿 +z 平移的系数为 $(4,-2,-1)/v$。倾斜镜不能按访问数套用。
+
+单尺寸 $T_i(D)=A_i+B_i D$。固定成员对方差求导，得 $D_*=-\operatorname{Cov}(A,B)/\operatorname{Var}(B)$。`rms_distance` 取当前时间和每米响应，返回相对当前安装的位移。若所有粒子等斜率，任意位移都不影响标准差。硬区间内取最近可行点。多尺寸用[受约束展宽](../../analysis/theory.md#实际可调方向)。多模式共享机械尺寸要共享同一列，各模式的时间及响应先分别去中心，再按声明权重拼行给 `constrained_fit`，避免把模式间平均时间差当成峰宽。独立电压用各自列。改变镜内场长、转角、法向能量或跨越波形边沿时应重新求响应。
+
 ## 有效范围
 
 这里只核对标称入口、返回和目标面的孔径。只在已证明访问顺序、参考面、孔径接收和各转向分支不变的邻域解释导数。不能从预设顺序推断哪个实体先被撞到。有限边缘场、内部遮挡、偏置漂移、随时间切换的反射势和气体作用都需按真实条件传播。解析组合不把上一段轨迹重生为下一段粒子。

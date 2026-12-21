@@ -5,7 +5,8 @@ from typing import NamedTuple
 import numpy as np
 
 from ..physics.quantities import array64, real64
-from .population import moments
+from .population import _centered_moments, moments
+from .search import constrained_fit
 
 
 class FocusDistance(NamedTuple):
@@ -19,6 +20,15 @@ def zero_slope(time_slope, inverse_speed_slope):
     if not b:
         return FocusDistance("any" if not t else "none", None)
     return FocusDistance("unique", real64(-t/b))
+
+
+def rms_distance(time_s, seconds_per_m, *, weights):
+    """Signed minimum-spread displacement for a fixed membership and affine flight times."""
+    t, b = map(array64, (time_s, seconds_per_m))
+    if t.ndim != 1 or t.shape != b.shape:
+        raise ValueError("Align arrival times and their distance responses")
+    cov = moments(np.column_stack((t, b)), weights=weights).covariance
+    return zero_slope(cov[0, 1], cov[1, 1])
 
 
 def sample_focus(position_m, time_s, outward_speed_m_s, *, weights):
@@ -81,3 +91,13 @@ def focus_lengths(seconds_per_m, lengths_m, *, fixed_time_s):
         status = "unique" if min(x) > 0 else "nonpositive"
         return LengthSolution(status, tuple(map(float, d)), 0, err, condition)
     return LengthSolution(status, None, freedom, err, condition)
+
+
+def fit_spread(values, response, *, weights, lower, upper, scales, rank_tolerance, preserve=None):
+    """Fit the population standard deviation. Center shifts and responses on identical rows."""
+    y, a = map(array64, (values, response))
+    if a.ndim != 2 or y.shape != (len(a),):
+        raise ValueError("Expected one value and one response row per member")
+    _, centered = _centered_moments(np.column_stack((y, a)), weights)
+    return constrained_fit(centered[:, 1:], centered[:, 0], lower=lower, upper=upper,
+                           scales=scales, rank_tolerance=rank_tolerance, preserve=preserve)

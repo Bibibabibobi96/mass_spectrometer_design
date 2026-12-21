@@ -134,6 +134,9 @@ def test_joint_response_and_bounded_update():
                          scales=[1, 1], rank_tolerance=1e-8)
     assert correction(slope.fine).point == pytest.approx((0, -1))
     assert correction(np.ones((2, 2))).reason == "rank_deficient"
+    ps = bounded_correction([[1e-12], [1e-12]], [-3e-12, -1e-12], lower=[-1.], upper=[1.],
+                            scales=[1.], rank_tolerance=1e-8)
+    assert ps.point == pytest.approx((1.,))
 
 
 def test_proposals_resume_only_matching_prefix_and_never_fill_missing_feedback():

@@ -1,10 +1,12 @@
 """Compute transmission and final states with original population weights."""
 
 from collections import defaultdict
+from collections.abc import Mapping
 from typing import NamedTuple
 
 import numpy as np
 
+from ..particles.release import ids
 from ..physics.quantities import immutable, integer, real64
 from ..tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason, boundary_key
 from .acceptance import Outcomes
@@ -191,12 +193,33 @@ class SegmentTimes(NamedTuple):
     duration_s: np.ndarray
 
 
+def _origins(source, origin_s):
+    if isinstance(origin_s, Mapping):
+        rows = source.rows_for(ids(origin_s), coverage="complete")
+        origin = np.empty_like(source.time_s)
+        origin[rows] = [real64(t) for t in origin_s.values()]
+        return origin
+    if isinstance(origin_s, str) and origin_s == "birth":
+        return source.time_s
+    return np.full_like(source.time_s, real64(origin_s))
+
+
+def event_delays(observation, *, origin_s):
+    """One delay per recorded crossing relative to birth, a common trigger or verified origins by ID."""
+    observation.require_recorded_window()
+    observation.event_scope()
+    origins = _origins(observation.source, origin_s)
+    delay = observation.time_s - origins[observation.parent_rows]
+    if np.any(delay < 0):
+        raise ValueError("Event predates the specified origin")
+    return immutable(delay)
+
+
 def segment_times(observation, selections, *, origin_s):
-    """Only final arrivals, one row per ID. Origin is an explicit common clock or 'birth'."""
+    """Only final arrivals, one row per ID. Origin follows event_delays."""
     source = observation.source
     source.require_population()
-    origin = (source.time_s if isinstance(origin_s, str) and origin_s == "birth"
-              else np.full_like(source.time_s, real64(origin_s)))
+    origin = _origins(source, origin_s)
     endpoints, times = [], [origin]
     for key, _, _, current in _path(source, observation, selections):
         endpoints.append(key)
