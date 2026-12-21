@@ -6,14 +6,33 @@ from typing import get_args
 
 from ..geometry.placement import Placement
 from ..geometry.shapes import ObservationPlane, cylinder_faces
-from ..physics.quantities import integer, real64
-from .drive import Drive
+from ..physics.quantities import circle_direction, integer, real64
+from .drive import Drive, breaks_s
 from .query import FieldSample, FieldStatus, Region, sample_regions
 
 
 @dataclass(frozen=True)
+class Harmonic:
+    """One regular spatial mode. The angle rotates its positive lobe, not the clock."""
+
+    order: int
+    drive: Drive
+    angle_rad: float = 0.
+
+    def __post_init__(self):
+        object.__setattr__(self, "order", integer(self.order))
+        object.__setattr__(self, "angle_rad", real64(self.angle_rad))
+        if self.order < 1 or type(self.drive) not in get_args(Drive):
+            raise ValueError("Specify a positive order and a waveform")
+
+    @cached_property
+    def phase(self):
+        return complex(*circle_direction(-self.order*self.angle_rad))
+
+
+@dataclass(frozen=True)
 class MultipoleField:
-    """Potential V(t) Re[((x + iy)/r0)^n]. No end effects or material model."""
+    """One mode or a finite sum on a common cylinder. No end fields or material."""
 
     order: int
     radius_m: float
@@ -22,21 +41,30 @@ class MultipoleField:
     drive: Drive
     instance: str = "multipole"
     placement: Placement = field(default_factory=Placement)
+    angle_rad: float = 0.
+    additional: tuple[Harmonic, ...] = ()
 
     def __post_init__(self):
-        object.__setattr__(self, "order", integer(self.order))
+        first = Harmonic(self.order, self.drive, self.angle_rad)
+        object.__setattr__(self, "order", first.order)
+        object.__setattr__(self, "angle_rad", first.angle_rad)
+        object.__setattr__(self, "additional", tuple(self.additional))
+        if any(type(mode) is not Harmonic for mode in self.additional):
+            raise TypeError("Additional modes require Harmonic")
         for name in ("radius_m", "z_min_m", "z_max_m"):
             object.__setattr__(self, name, real64(getattr(self, name)))
-        if self.order < 1 or self.radius_m <= 0 or self.z_min_m >= self.z_max_m:
+        if self.radius_m <= 0 or self.z_min_m >= self.z_max_m:
             raise ValueError("Specify positive multipole order, aperture and increasing axial extent")
-        if type(self.drive) not in get_args(Drive):
-            raise ValueError("Specify a single multipole mode waveform")
         if type(self.instance) is not str or not self.instance.strip() or type(self.placement) is not Placement:
             raise ValueError("Specify field instance name and pose")
 
-    @property
+    @cached_property
+    def modes(self):
+        return (Harmonic(self.order, self.drive, self.angle_rad), *self.additional)
+
+    @cached_property
     def breaks_s(self):
-        return self.drive.breaks_s
+        return breaks_s(m.drive for m in self.modes)
 
     @cached_property
     def faces(self):
@@ -55,23 +83,30 @@ class MultipoleField:
     def potential_v(self, position_m, time_s):
         self._require_domain(position_m)
         x, y, _ = self.placement.local_position(position_m)
-        return self.drive.voltage_v(real64(time_s)) * ((complex(x, y)/self.radius_m)**self.order).real
+        w, t = complex(x, y)/self.radius_m, real64(time_s)
+        return sum(m.drive.voltage_v(t)*(m.phase*w**m.order).real for m in self.modes)
 
-    def _unit_gradient(self, position_m):
+    def _electric(self, position_m, time_s):
         x, y, _ = self.placement.local_position(position_m)
-        derivative = self.order/self.radius_m * (complex(x, y)/self.radius_m)**(self.order-1)
-        return self.placement.vector((derivative.real, -derivative.imag, 0.))
+        w = complex(x, y)/self.radius_m
+        derivative = sum(m.phase*m.order*w**(m.order-1) *
+                         (1. if time_s is None else m.drive.voltage_v(time_s))
+                         for m in self.modes)/self.radius_m
+        return self.placement.vector((-derivative.real, derivative.imag, 0.))
 
     def unit_electric_per_m(self, position_m):
         self._require_domain(position_m)
-        return -self._unit_gradient(position_m)
+        if self.additional:
+            raise ValueError("A single unit response requires one spatial mode")
+        return self._electric(position_m, None)
 
     def electric_v_m(self, position_m, time_s):
-        return self.drive.voltage_v(real64(time_s))*self.unit_electric_per_m(position_m)
+        self._require_domain(position_m)
+        return self._electric(position_m, real64(time_s))
 
     def _analytic(self, position_m, time_s):
         # Only the integrator may extend the selected branch to locate its first exit.
-        return FieldSample(FieldStatus.VALID, -self.drive.voltage_v(time_s)*self._unit_gradient(position_m))
+        return FieldSample(FieldStatus.VALID, self._electric(position_m, time_s))
 
     def sample(self, position_m, time_s):
         return sample_regions(self.regions, position_m, time_s)
