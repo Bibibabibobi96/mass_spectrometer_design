@@ -1,9 +1,9 @@
 """Advance MR operating point from sealed inputs, independent of stage window."""
 from dataclasses import asdict, replace
 
-from ..store.assets import asset, published_asset, reconciled_inputs, verify_inputs
-from ..store.index import Candidate, snapshot
-from ..store.workpoints import (
+from ...store.assets import asset, published_asset, reconciled_inputs, verify_inputs
+from ...store.index import Candidate, snapshot
+from ...store.workpoints import (
     candidate_attempts, digest, find_point, point_chain, record_analysis, record_point,
 )
 
@@ -107,7 +107,7 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
 
     Bind the candidate and attempt in the same reservation transaction.
     """
-    from ..components.multi_reflection_tof.prism import PrismTrial, choose_prism_trial
+    from .tuning import PrismTrial, choose_prism_trial
 
     controls = asdict(policy)
     del controls["max_flights"]  # An adjusted limit cannot erase a measured candidate or its cost.

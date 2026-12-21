@@ -8,8 +8,7 @@ import numpy as np
 from ....analysis.beam import segment_times
 from ....components.orthogonal_accelerator.acceleration import Accelerator
 from ....components.ion_mirror.gridded import GriddedMirror
-from ....components.detector.disk import DiskDetector
-from .housing import FlightTube
+from ....components.detector.collector import PlanarDetector
 from ....fields.drive import StaticDrive
 from ....fields.wiring import DriveTable
 from ....fields.accuracy import FieldAccuracy, Refinement
@@ -19,6 +18,7 @@ from ...assembly import Assembly, Mount
 from ....geometry.placement import Placement
 from ....geometry.shapes import check_connection
 from ....physics.quantities import real64
+from .housing import FlightTube
 
 
 def pulse_intervals(observation, *, pulse_start_s):
@@ -33,13 +33,18 @@ def pulse_intervals(observation, *, pulse_start_s):
 class Instrument:
     accelerator: Accelerator
     mirror: GriddedMirror
-    detector: DiskDetector
+    detector: PlanarDetector
     tube: FlightTube
     name: str
     mirror_placement: Placement
     detector_placement: Placement
     tube_placement: Placement
     oa_placement: Placement = field(default_factory=Placement)
+
+    def __post_init__(self):
+        if not (type(self.accelerator) is Accelerator and type(self.mirror) is GriddedMirror
+                and type(self.detector) is PlanarDetector and type(self.tube) is FlightTube):
+            raise TypeError("The coaxial design requires an OA, gridded mirror, collector and flight tube")
 
     @cached_property
     def assembly(self):
@@ -110,6 +115,8 @@ class OperatingPoint:
         oa_edges = np.asarray(oa.edges_m) + design.oa_placement.require_translation()[2]
         mirror_edges = np.asarray(mirror.edges_m) + design.mirror_placement.require_translation()[2]
         design.detector_placement.require_translation()
+        if design.detector.offset_m:
+            raise ValueError("Axial stop at the collector requires a coincident incident plane")
         planes = {p.key: p for p in design.planes}
         drift = mirror_edges[0] - oa_edges[-1]
         if drift <= 0:

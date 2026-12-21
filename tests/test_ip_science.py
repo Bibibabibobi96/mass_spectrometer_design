@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from msdesign.analysis.beam import ordered_arrivals
-from msdesign.assemblies.designs.rf_ip_mr import IP_COMPATIBLE_FRAME
+from research.rf_ip_mr.run import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import (
     Extraction, extraction_wiring, functional_checks, occupancy_trigger, outcomes, dual_pressure,
 )
@@ -446,7 +446,7 @@ def test_joint_directed_apertures_and_time_order():
 
 
 def test_causal_return_after_retrospective_control_and_common_motion():
-    from msdesign.components.multi_reflection_tof.detector import return_control
+    from msdesign.assemblies.models.return_detection import return_control
     from msdesign.compute.replay import ReplayPass, ReplayBasis, replay
     from msdesign.fields.timing import Action, Control, Trigger
 

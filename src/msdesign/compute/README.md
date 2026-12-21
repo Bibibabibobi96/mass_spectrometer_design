@@ -44,7 +44,7 @@
 
 ## 从工作点继续
 
-[MR 计算](multi_reflection_tof.py)中 `operating_point` 是推进入口。`resume` 指定从哪个工作点继续，`start_from` 指定进入位置，省略 `stop_after` 时可能一直推进到探测器测量。只要求恢复历史时不要调用它。只推进到 P2 时传 `stop_after="second_prism"`。先读已有链，确认连续性与实际受影响的输入，再解析当前阶段需要的原件。读到漂移周期不需要下游六区场。
+[MR 计算](dual_stripe_mr_tof/operating.py)中 `operating_point` 是推进入口。`resume` 指定从哪个工作点继续，`start_from` 指定进入位置，省略 `stop_after` 时可能一直推进到探测器测量。只要求恢复历史时不要调用它。只推进到 P2 时传 `stop_after="second_prism"`。先读已有链，确认连续性与实际受影响的输入，再解析当前阶段需要的原件。读到漂移周期不需要下游六区场。
 
 **工作点使用同一份确定输入。** 输入解析器只接收阶段和工况，离线核对时另给封存记录。测量函数接收阶段、确定输入、前置工作点与已核对的前置试次位置。没有对应试次时位置为 `None`。禁止按批次目录结构拼路径，也不向解析器传 `Run`。 `operating_point` 先把当前阶段的小型记录固定为只读映射和元组，再据此确定身份、调用 `measure` 和保存。`Point.inputs` 和 `Point.result` 在新算与重读时都深层只读。调整电压等生效量时从基准另建请求。
 

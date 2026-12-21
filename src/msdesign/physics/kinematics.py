@@ -32,6 +32,19 @@ def electrostatic_work_j(species: Species, initial_v, final_v):
     return species.charge_c * (array64(initial_v) - array64(final_v))
 
 
+def barrier_factors(energy_v, barrier_v):
+    """Changes of sqrt(E) and its reciprocal for a single visit to a potential plateau.
+
+    Use K_normal / abs(q) and sign(q) * delta_phi. The transmitted branch only.
+    """
+    energy, barrier = real64(energy_v), array64(barrier_v)
+    if energy <= 0 or np.any(barrier >= energy):
+        raise ValueError("Require positive incident and transmitted normal energy")
+    free, shifted = sqrt(energy), np.sqrt(energy - barrier)
+    change = -barrier / (free + shifted)
+    return change, -change / (free * shifted)
+
+
 def cyclotron_angular_frequency_rad_s(species: Species, magnetic_t):
     """Signed coefficient of v cross the magnetic unit vector."""
     return species.charge_to_mass_c_kg * hypot(*vector(magnetic_t, 3))

@@ -10,19 +10,35 @@ from msdesign.tracing.terminal import StopReason, TrackEnd
 from msdesign.geometry.curves import BSplineCurve, Polynomial
 from msdesign.geometry.placement import scale_points
 from msdesign.geometry.shapes import ObservationPlane
+from msdesign.geometry.solids import Box
 from msdesign.physics import ion
-from msdesign.components.multi_reflection_tof import drift, geometry, mirror, prism, stripe
+from msdesign.assemblies.models import isochronous_drift as drift, mirror_period, return_phase
+from msdesign.assemblies.models.prism_injection import measure_prism_handoff
+from msdesign.components.detector.collector import PlanarDetector
+from msdesign.components.ion_mirror import reflection
+from msdesign.compute.dual_stripe_mr_tof import tuning as proposals
+from msdesign.components.ion_mirror.planar_gridless import PlanarGridlessMirror, Plate
+from msdesign.components.stripe_corrector import StripeCorrector
+from msdesign.components.electrostatic_prism import RightAnglePrism, required_barrier_v, exit_angle_rad
+from msdesign.physics.interfaces import potential_step
+from research.compact_mr import geometry
 
 
 def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
     species = ion(mass_u=100, charge_state=1)
     speed = 18000.
-    initial = mirror.reflect(species, speed, [0, .1, .2], [0, -30, 600])
-    compact = mirror.reflect(species, speed, [0, .06, .12], [0, -30, 600])
+    initial = reflection.reflect(species, speed, [0, .1, .2], [0, -30, 600])
+    compact = reflection.reflect(species, speed, [0, .06, .12], [0, -30, 600])
     assert compact.turn_m == pytest.approx(.6 * initial.turn_m)
     assert compact.round_trip_s == pytest.approx(.6 * initial.round_trip_s)
     assert compact.return_velocity_m_s == initial.return_velocity_m_s == -speed
     assert compact.entrance_axial_energy_j == initial.entrance_axial_energy_j
+
+    edge_speed = math.sqrt(2*species.charge_to_mass_c_kg*100.)
+    assert reflection.reflect(species, edge_speed, (0., .1, .2), (0., 100., 110.)).turn_m == .1
+    for profile in [(0., 100.), (0., 100., 100.), (0., 100., 90.)]:
+        with pytest.raises(ValueError, match="isolated"):
+            reflection.reflect(species, edge_speed, np.arange(len(profile))*.1, profile)
 
     points = [[0, .03], [.1, .04], [.2, .08], [.3, .04]]
     edge = BSplineCurve(knots=[0, 0, 0, 0, 1, 1, 1, 1], control_points_m=points, degree=np.int32(3))
@@ -38,6 +54,7 @@ def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
         edge.position_m([0., 1.001])
     line = BSplineCurve(degree=1, knots=[2, 2, 3, 5, 5],
                         control_points_m=[(0, 0, 0), (1, 0, 0), (1, 0, 2)])
+    np.testing.assert_allclose(line.reversed().position_m(3.), line.position_m(4.))
     np.testing.assert_allclose(line.position_m(4.), [1., 0., 1.])
     with pytest.raises(ValueError, match="(?i)continuous"):
         replace(line, knots=[2, 2, 3, 3, 5, 5], control_points_m=line.control_points_m + ((1, 1, 2),))
@@ -59,58 +76,160 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch():
                     control_points_yz_mm=[(y, height) for y in (0, 10, 20, 30)])
 
     first = dict(lower_edge=curve(10), upper_edge=dict(basis="constant_z", z_mm=22))
-    second = dict(lower_edge=curve(3), upper_edge=curve(12))
-    record = dict(coordinate_system=dict(frame_id="test"),
-                  mirror=dict(length_y_mm=40, half_separation_mm=30, outer_width_x_mm=10,
-                              beam_slot=dict(length_y_mm=20), beam_slot_width_mm=2,
-                              electrode_thicknesses_mm=[1, 1], inter_electrode_gaps_mm=[2]),
+    second = dict(lower_edge=curve(2), upper_edge=curve(8))
+    record = dict(coordinate_system=dict(frame_id="astral.xyz.reflection_z.drift_y.transverse_x.v2"),
+                  mirror=dict(length_y_mm=600, half_separation_mm=104.5, centre_y_mm=158,
+                              inner_face_z_mm=102, outer_width_x_mm=125,
+                              grounded_inner_shield=dict(thickness_z_mm=5, slot_width_x_mm=4, slot_length_y_mm=580),
+                              outer_e_closure=dict(thickness_z_mm=5),
+                              beam_slot=dict(length_y_mm=580), beam_slot_width_mm=30,
+                              electrode_thicknesses_mm=[55, 57, 27, 25, 29], inter_electrode_gaps_mm=[5]*4),
                   dual_stripe_l0=dict(manufactured_design_abs_drift_length_L_mm=30),
                   dual_stripe=dict(theory_profile=dict(set_1=first, set_2=second)))
     mr = geometry.from_physical_model(record)
-    assert mr.set_1_lower.parameter_range == (2., 5.)
-    assert mr.stripe_1_path_m(.015) == pytest.approx(.024)
-    controls = list(mr.set_1_lower.control_points_m)
+    edge = mr.outer.lower
+    assert edge.parameter_range == (2., 5.)
+    controls = list(edge.control_points_m)
     controls[1] = (.01, .014)
-    variant = replace(mr, set_1_lower=replace(mr.set_1_lower, control_points_m=controls))
-    assert variant.stripe_1_path_m(.015) == pytest.approx(.021)
-    assert variant.scaled(.6).stripe_1_path_m(.009) == pytest.approx(.0126)
-    assert mr.stripe_1_path_m(.015) == pytest.approx(.024)
-    assert variant.stripe_2_path_m(.015) == mr.stripe_2_path_m(.015) == pytest.approx(.018)
-    reversed_edge = replace(mr.set_1_lower, control_points_m=controls[::-1])
-    assert replace(mr, set_1_lower=reversed_edge).stripe_1_path_m(.01) == pytest.approx(variant.stripe_1_path_m(.01))
+    changed = replace(edge, control_points_m=controls)
+    variant = replace(mr, outer=replace(mr.outer, lower=changed))
+    assert variant.widths_m(.015) == pytest.approx((.021, .012))
+    assert variant.scaled(.6).widths_m(.009) == pytest.approx((.0126, .0072))
+    assert mr.widths_m(.015) == pytest.approx((.024, .012))
+    assert mr.outer.width_m(.015) == pytest.approx(.012)
+    for sign in (-1, 1):
+        particle = ion(100., sign)
+        delay = mr.outer.transit_delay_s(.015, species=particle, energy_v=100., delta_v=-21.*sign)
+        assert delay == pytest.approx(.012*(1/11-1/10)/math.sqrt(2*abs(particle.charge_to_mass_c_kg)))
+    assert replace(mr.outer, lower=changed.reversed()).width_m(.01) == pytest.approx(variant.outer.width_m(.01))
+    with pytest.raises(ValueError, match="separate"):
+        replace(mr, inner=mr.outer)
     controls[1] = (.025, .014)
     with pytest.raises(ValueError, match="(?i)monotonic"):
-        replace(mr, set_1_lower=replace(mr.set_1_lower, control_points_m=controls))
+        replace(mr.outer, lower=replace(edge, control_points_m=controls))
     first["lower_edge"] = dict(basis="polyline", samples=[(0, 10), (30, 10)])
     with pytest.raises(ValueError, match="(?i)cubic"):
         geometry.from_physical_model(record)
 
+    outer = StripeCorrector(mr.outer.outline(), .004, .010, slot_y_m=(.002, .025))
+    inner = StripeCorrector(mr.inner.outline(), .004, .010)
+    assert len(outer.electrodes) == 1 and len(inner.electrodes) == 2
+    with pytest.raises(ValueError, match="bridge"):
+        replace(outer, slot_y_m=(0., .028)).electrodes
+    assembly = mr.assembly(outer=outer, inner=inner, share_mirror_supplies=True)
+    installed = assembly.layout("test", planes=True)
+    assert [plane.key for plane in installed.planes] == [("positive", "entrance"), ("negative", "entrance")]
+    layout = installed.electrode_geometry
+    assert len(layout.members) == 2*7 + 2 + 4
+    starts = [part.body.bounds_m[0][2] for key, part in layout.members if key == "positive"]
+    assert starts == pytest.approx([.102, .107, .167, .229, .261, .291, .320])
+    assert assembly.frame("negative", "entrance").translation_m == pytest.approx((0., .158, -.102))
+    wiring = assembly.wiring()
+    assert len(wiring.inputs) == 6 and wiring.rows["negative", "A"].gains == {}
+    assert wiring.rows["negative", "E"].gains == {("positive", "E"): 1.}
+    assert wiring.rows["outer_opposite", "bias"].gains == {("outer", "bias"): 1.}
+    assert len(mr.assembly(outer=outer, inner=inner, share_mirror_supplies=False).wiring().inputs) == 10
+    with pytest.raises(ValueError, match="share"):
+        PlanarGridlessMirror((Plate(.1, .2, .01, "A", (.01, .1)), Plate(.1, .2, .01, "B")), (0.,))
+
+
+def test_prism_bias_agrees_with_two_physical_steps_and_both_charge_signs():
+    a, b = np.radians([4., 1.8])
+    energy = 4000.
+    barrier = required_barrier_v(energy, a, b)
+    assert -154 < barrier < -152
+    assert exit_angle_rad(energy, a, barrier) == pytest.approx(b)
+    for charge in (-1, 1):
+        qm = ion(100., charge).charge_to_mass_c_kg
+        incoming = np.sqrt(2*abs(qm)*energy)*np.array([0., np.sin(a), np.cos(a)])
+        inside = potential_step(incoming, (0., -1., 1.), qm, charge*barrier)
+        result = potential_step(inside, (0., 1., 1.), qm, -charge*barrier)
+        assert np.linalg.norm(result) == pytest.approx(np.linalg.norm(incoming))
+        assert np.arctan2(result[1], result[2]) == pytest.approx(b)
+    with pytest.raises(ValueError, match="transmitted"):
+        exit_angle_rad(energy, a, -energy)
+    prism = RightAnglePrism(.025, .004, .010)
+    assert len(prism.electrodes) == 2
+    left, right = prism.planes
+    assert np.dot(left.normal, right.normal) == pytest.approx(0.)
+    assert left.in_aperture((0., -.0125, -.0125)) and not left.in_aperture((.003, -.0125, -.0125))
+    assert prism.electrodes[0].body.bounds_m[0] == pytest.approx((-.012, -.025, -.025))
+    assert set(prism.wiring("p1").inputs).isdisjoint(prism.wiring("p2").inputs)
+
+
+def test_single_tilt_and_two_parallel_bands_match_locally_but_not_across_energy():
+    # The same bare period and common reference are used on both sides.
+    design = 4000.
+    voltages = (800., 400.)
+    length = .34
+
+    def shortening(y):
+        return 25e-6 * (1 + y/length)
+
+    def target(e, y):
+        return drift.axial_changes(e, widths_m=(.05,), biases_v=(800.,), shortening_m=shortening(y))
+
+    def widths(y):
+        a, b = target(design, y)
+        match = drift.match_two_bands(design, biases_v=voltages, action_change=a, period_change=b)
+        assert 103 < match.condition < 104
+        return match.changes_m
+
+    def parallel(e, y):
+        return drift.axial_changes(e, widths_m=widths(y), biases_v=voltages)
+
+    for y in (0., .17, .34):
+        assert min(widths(y)) > 0
+        assert parallel(design, y) == pytest.approx(target(design, y), abs=1e-15)
+    assert widths(length) == pytest.approx((.03478557462764, .03227467005795))
+    options = dict(axial_energy_v=design, mirror_reduced_period_m_v=.0087,
+                   entry_m=0., turn_m=length, quadrature_order=32)
+    single = drift.stripe_drift(**options, widths_m=lambda y: (.05,), biases_v=(800.,), shortening_m=shortening)
+    pair = drift.stripe_drift(**options, widths_m=widths, biases_v=voltages)
+    assert pair.period_ratio == pytest.approx(single.period_ratio, rel=1e-8)
+    assert pair.slow_energy_per_charge_v == pytest.approx(single.slow_energy_per_charge_v, rel=1e-12)
+
+    # Independent check from the sum of transit times in the physical intervals.
+    w1, w2 = widths(length)
+    for e, expected_ns in [(3900., -.14334025), (4100., .12636094)]:
+        delta = parallel(e, length)[1] - target(e, length)[1]
+        direct = ((w1-.05)/math.sqrt(e-800) + w2/math.sqrt(e-400)
+                  + (.05+shortening(length)-w1-w2)/math.sqrt(e))
+        assert delta == pytest.approx(direct, abs=1e-18)
+        assert delta * math.sqrt(2/ion(100., 1).charge_to_mass_c_kg)*1e9 == pytest.approx(expected_ns)
+        for response in (parallel, target):
+            derivative = (response(e+.01, length)[0] - response(e-.01, length)[0])/.02
+            assert derivative == pytest.approx(response(e, length)[1], rel=1e-9)
+    for biases in [(0., 400.), (800., 800.), (4000., -400.)]:
+        with pytest.raises(ValueError):
+            drift.match_two_bands(design, biases_v=biases, action_change=1., period_change=0.)
+
 
 def test_prism_preserves_spent_count_separately_from_field_fit():
-    target = prism.PrismTarget(0, 0, .0001, .01)
+    target = proposals.PrismTarget(0, 0, .0001, .01)
     seed, limits = [2, -2], [[1, 3], [-3, -1]]
-    policy = prism.PrismPolicy(seed, limits, max_flights=3)
+    policy = proposals.PrismPolicy(seed, limits, max_flights=3)
     seed[0] = limits[0][1] = 4
     assert policy.seed_v == (2., -2.) and policy.bounds_v[0] == (1., 3.)
     with pytest.raises(ValueError):
         replace(policy, active_axes=[False, 1])
-    old = prism.PrismTrial((1., -1.), "previous", "valid", .1, .1)
-    failure = prism.PrismTrial((2., -2.), "current", "not_started")
+    old = proposals.PrismTrial((1., -1.), "previous", "valid", .1, .1)
+    failure = proposals.PrismTrial((2., -2.), "current", "not_started")
     capped = replace(failure, status="truncated")
-    next_ = prism.choose_prism_trial(target, policy, [old, failure], field_id="current")
+    next_ = proposals.choose_prism_trial(target, policy, [old, failure], field_id="current")
     assert (next_.action, next_.flights, next_.fit_points, next_.voltages_v) == (
         "fly", 1, 0, (2., -2.))
-    next_ = prism.choose_prism_trial(target, policy, [old, failure, capped], field_id="current")
+    next_ = proposals.choose_prism_trial(target, policy, [old, failure, capped], field_id="current")
     assert (next_.action, next_.flights, next_.fit_points, next_.voltages_v) == (
         "fly", 2, 0, (1.5, -1.5))
     unknown = replace(capped, status="unknown")
-    assert prism.choose_prism_trial(target, policy, [old, capped, unknown],
+    assert proposals.choose_prism_trial(target, policy, [old, capped, unknown],
                                     field_id="current").reason == "execution_unknown"
-    flown = prism.PrismTrial(next_.voltages_v, "current", "flown")
-    recovery = prism.choose_prism_trial(target, policy, [old, capped, flown], field_id="current")
+    flown = proposals.PrismTrial(next_.voltages_v, "current", "flown")
+    recovery = proposals.choose_prism_trial(target, policy, [old, capped, flown], field_id="current")
     assert (recovery.action, recovery.flights) == ("analyze", 3)
     analyzed = replace(flown, status="valid", position_m=.002, angle_rad=.03)
-    final = prism.choose_prism_trial(target, policy, [old, capped, analyzed], field_id="current")
+    final = proposals.choose_prism_trial(target, policy, [old, capped, analyzed], field_id="current")
     assert (final.reason, final.flights, final.fit_points) == ("budget_exhausted", 3, 1)
 
 
@@ -170,7 +289,7 @@ def test_tangent_branch_exclusions_and_implicit_sensitivity():
 def test_stripe_reconstruction_retains_the_basis_for_an_archived_match():
     # sqrt(100-(-21))-sqrt(100) = 1. The endpoint width difference is 1.
     inputs = dict(axial_energy_v=100., mirror_reduced_period_m_v=2., entry_m=0.,
-                  turn_m=1., widths_m=(lambda y: 2-y,), quadrature_order=32)
+                  turn_m=1., widths_m=lambda y: (2-y,), quadrature_order=32)
     seed = drift.stripe_drift(**inputs, biases_v=(-21.,))
     assert seed.slow_energy_per_charge_v == pytest.approx(1.)
     result = drift.select_stripe_drift(**inputs, bias_seed_v=(-21.,), slow_search_v=(.25, 2.),
@@ -190,16 +309,26 @@ def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
     vy = 2 * (1.7 - t)
     pos = np.column_stack((np.zeros_like(t), y, z))
     v = np.column_stack((np.zeros_like(t), vy, vz))
-    result = stripe.phase_from_track(SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True)), target_k=1.5)
+    result = return_phase.phase_from_track(SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True)), target_k=1.5)
     assert result.fast_turn_numbers == (1, 2)
     assert result.central_direction_z == 1
     assert result.adjacent_slow_velocity_signs == (1, -1)
     assert result.slow_turn_time_s == pytest.approx(1.7)
+    residual = result.residual_m(turn_y_m=4.01, phase_y_m=4-1.3**2-.02)
+    options = dict(voltages_v=(1., 2.), bounds_v=((0., 1.005), (1., 3.)))
+    assert proposals.stripe_correction(residual, np.eye(2), **options) == pytest.approx((1.005, 1.99), abs=3e-5)
+    assert proposals.stripe_correction(residual, np.ones((2, 2)), **options) is None
     assert result.slow_turn_y_m == pytest.approx(4., abs=3e-5)
     assert result.phase_y_m == pytest.approx(4 - 1.3 ** 2, abs=3e-5)
+    # A later reversal cannot disappear behind the first accepted event.
+    rebound = v.copy()
+    rebound[t > 2.45, 1] *= -1
+    extra = SampledTrack(t, pos, rebound, TrackEnd(1, StopReason.DURATION, complete=True))
+    with pytest.raises(ValueError, match="reverse drift"):
+        return_phase.phase_from_track(extra, target_k=1.5)
     with pytest.raises(ValueError, match="complete Stripe fast phase"):
         short = SampledTrack(t[:-50], pos[:-50], v[:-50], TrackEnd(1, StopReason.DURATION, complete=True))
-        stripe.phase_from_track(short, target_k=1.5)
+        return_phase.phase_from_track(short, target_k=1.5)
 
 
 def test_sampled_axial_period_matches_constant_field_mirrors():
@@ -210,7 +339,7 @@ def test_sampled_axial_period_matches_constant_field_mirrors():
     energy = 200.
     exact_each = math.asin(.1 * math.sqrt(5000 / energy)) / math.sqrt(5000)
     exact_each += 2 * math.sqrt(energy - 50) / 1000
-    measured = mirror.sampled_period(z, electric, energy)
+    measured = mirror_period.sampled_period(z, electric, energy)
     assert measured.turns_m == pytest.approx((-.25, .25))
     assert measured.reduced_period_m_v == pytest.approx(2 * exact_each, abs=1e-14)
 
@@ -224,10 +353,10 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
                    negative_mirror_entrance=ObservationPlane.axial("mirror", -.102),
                    second_prism_entry=ObservationPlane.axial("p2", -.026), second_entry_y_m=(-.026, 0.))
     track = SampledTrack(t, pos, vel, TrackEnd(1, StopReason.DURATION, complete=True))
-    first = prism.measure_prism_handoff(track, **options)
+    first = measure_prism_handoff(track, **options)
     assert first.position_m[2] == pytest.approx(-.026)
     assert first.velocity_m_s[2] == 40000.
-    second = prism.measure_prism_handoff(
+    second = measure_prism_handoff(
         track, **options, stage="second_prism", p2_reference=ObservationPlane.axial("reference", .033),
         p2_aperture_xy_m=((-0.002, 0.002), (-.032, .003)),
         positive_mirror_bounds_z_m=(.102, .320))
@@ -235,15 +364,18 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
     assert second.angle_rad == pytest.approx(math.atan(1 / 40))
     assert second.turn_time_s > second.time_s
     with pytest.raises(ValueError, match="required signed"):
-        prism.measure_prism_handoff(track, **(options | {"second_entry_y_m": (-.004, 0.)}))
+        measure_prism_handoff(track, **(options | {"second_entry_y_m": (-.004, 0.)}))
 
 def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity():
-    from msdesign.components.multi_reflection_tof.detector import incident_crossing
+    from msdesign.components.detector.response import incident_crossing
 
     time = np.arange(6.)
     pos = np.column_stack((np.zeros(6), [7, 7, 7, 0, 0, 0], [1, -1, 0, 1, -1, -2]))
     velocity = np.column_stack((np.zeros(6), np.zeros(6), [-1, -1, 1, -1, -1, -1]))
-    plane = ObservationPlane.axial("detector", 0., half_widths_m=(1., 1.))
+    detector = PlanarDetector(Box(2., 2., .01))
+    plane, = detector.planes
+    assert replace(detector, offset_m=.001).planes[0].center_m == (0., 0., .001)
+    assert detector.electrodes[0].body.bounds_m[1][2] == 0.
     track = SampledTrack(time, pos, velocity, TrackEnd(1, StopReason.DURATION, complete=True))
     hit = incident_crossing(track, plane=plane)
     assert hit.time_s == pytest.approx(3.5)
@@ -251,10 +383,10 @@ def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity
 
 
 def test_archived_frame_and_signed_focus_after_oa_rotation():
-    from msdesign.assemblies.designs.oa_mr.geometry import (
+    from research.compact_mr.geometry import (
         detector_geometry, oa_placement, observation_planes, prism_geometry,
     )
-    from msdesign.components.multi_reflection_tof.detector import detector_focus
+    from msdesign.assemblies.models.return_detection import detector_focus
     from msdesign.particles import ParticleRelease
     from msdesign.tracing.observations import Observation
 
@@ -313,7 +445,7 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
 
 def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     from msdesign.analysis.beam import contact_outcomes
-    from msdesign.components.multi_reflection_tof.detector import detector_outcomes
+    from msdesign.assemblies.models.return_detection import detector_outcomes
     from msdesign.particles.release import ParticleRelease
     from msdesign.tracing.observations import Observation
     from msdesign.tracing.terminal import BoundaryEvent

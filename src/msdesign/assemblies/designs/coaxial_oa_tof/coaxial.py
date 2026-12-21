@@ -2,11 +2,12 @@
 
 from ....components.orthogonal_accelerator.acceleration import axial_accelerator
 from ....components.ion_mirror.gridded import GriddedMirror
-from ....components.detector.disk import DiskDetector
-from .housing import FlightTube
+from ....components.detector.collector import PlanarDetector
+from ....geometry.solids import Cylinder
 from ....components.orthogonal_accelerator.geometry import open_plates
 from ....physics.quantities import real64, vector
 from ....geometry.placement import Placement
+from .housing import FlightTube
 from .instrument import Instrument
 
 
@@ -35,7 +36,7 @@ def coaxial_design(*, oa_edges_m=(0., .005, .01, .02), oa_placement=None,
     tube = FlightTube(.03, .002, .001, exit_z + drift + depth + .01 + .005 + .001)
     z = exit_z if detector_z_m is None else real64(detector_z_m)
     face = Placement(translation_m=(*vector(detector_center_m, 2), z))
-    return Instrument(oa, mirror, DiskDetector(.004, .001), tube, "coaxial_oa_tof",
+    return Instrument(oa, mirror, PlanarDetector(Cylinder(.004, .001)), tube, "coaxial_oa_tof",
                       mirror_placement, front.compose(face),
                       front.compose(Placement(translation_m=(0., 0., -.005))), front)
 

@@ -53,6 +53,11 @@ class BSplineCurve:
             raise ValueError("Curve parameter outside domain")
         return self._spline(t)
 
+    def reversed(self):
+        low, high = self.parameter_range
+        return BSplineCurve(degree=self.degree, knots=tuple(low + (high-k) for k in reversed(self.knots)),
+                            control_points_m=self.control_points_m[::-1])
+
     def scaled(self, factor):
         return BSplineCurve(degree=self.degree, knots=self.knots,
                             control_points_m=np.multiply(self.control_points_m, scale_factor(factor)))

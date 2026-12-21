@@ -4,13 +4,13 @@
 
 ## 从理想到数值
 
-[drift.py](../drift.py) 的理想关系取轴向、慢向动能每单位电荷量 $E_z,E_y$，漂移长度 $L$、快向等效长度 $W$、形状因子 $\kappa$。
+[isochronous_drift.py](isochronous_drift.py) 的理想关系取轴向、慢向动能每单位电荷量 $E_z,E_y$，漂移长度 $L$、快向等效长度 $W$、形状因子 $\kappa$。
 
 $$
 K=\frac{\kappa L}{W}\sqrt{\frac{E_z}{E_y}},\qquad \theta=\arctan\sqrt{E_y/E_z}.
 $$
 
-固定形状可反求 $E_y=E_z(\kappa L/(WK))^2$ 作为初值。`stripe_drift` 使用条带作用量和随位置改变的局部快周期。对转向点 $y_t$ 用 $y=y_t-(y_t-y_0)u^2$ 消除端点奇异。若中途剩余慢能量非正，先检查是否存在更早的折返。
+固定形状可反求 $E_y=E_z(\kappa L/(WK))^2$ 作为初值。`stripe_drift` 接收 `widths_m(y)` 返回的单程总宽序列及同序势垒。倾斜时另传 `shortening_m(y)`，正值表示零势段缩短。`select_stripe_drift` 的共同幅度反求只适用于平行镜。局部快周期和比较假设见[两种结构推导](stripe_comparison.md)。对转向点 $y_t$ 用 $y=y_t-(y_t-y_0)u^2$ 消除端点奇异。若中途剩余慢能量非正，先检查是否存在更早的折返。
 
 固定 $W,L,\kappa,E_z$ 为正时，$K$ 关于 $E_y$ 严格递减，`ideal_slow_energy_v` 直接给出唯一正解。形状或周期随工作点变化时，`solve_slow_energy` 检查节点零值和变号区间。须把已知极值列为节点，否则可能漏掉相切根。能量容差控制定位，周期比残差另验，不把接近零的同号端点直接认作根。
 

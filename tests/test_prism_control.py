@@ -4,33 +4,34 @@ import sys
 import pytest
 
 from msdesign.adapters.simion.regional import response_settings_v
-from msdesign.components.multi_reflection_tof import prism
-from msdesign.compute.multi_reflection_tof import tune_prism
+from msdesign.compute.dual_stripe_mr_tof import tuning as proposals
+from msdesign.assemblies.models.prism_injection import prism_response_weights
+from msdesign.compute.dual_stripe_mr_tof import tune_prism
 from msdesign.execution import Run
 from msdesign.invocations.operation import Evidence, Files, Operation
 
 
 @pytest.mark.parametrize("old,active", [((500, 20), (0, 1)), ((90, 20), (1,))])
 def test_spent_seed_cannot_fallback_outside_constraints(old, active):
-    policy = prism.PrismPolicy((10, 20), ((1, 100), (1, 100)), 5, active)
-    history = [prism.PrismTrial(old, "old", "valid", .002, .01),
-               prism.PrismTrial((10, 20), "current", "truncated")]
-    target = prism.PrismTarget(0, 0, .0001, .001)
-    decision = prism.choose_prism_trial(target, policy, history, field_id="current")
+    policy = proposals.PrismPolicy((10, 20), ((1, 100), (1, 100)), 5, active)
+    history = [proposals.PrismTrial(old, "old", "valid", .002, .01),
+               proposals.PrismTrial((10, 20), "current", "truncated")]
+    target = proposals.PrismTarget(0, 0, .0001, .001)
+    decision = proposals.choose_prism_trial(target, policy, history, field_id="current")
     assert decision.action == "stop"
     assert decision.reason == "no_distinct_voltage"
 
 
 @pytest.mark.parametrize("status", ["truncated", "invalid"])
 def test_spent_probe_preserves_first_fit_and_float64_voltage(status):
-    policy = prism.PrismPolicy((10, 20), ((1, 100), (1, 100)), 5)
-    target = prism.PrismTarget(0, 0, .0001, .001)
-    first = prism.PrismTrial((10, 20), "current", "valid", .002, .01)
+    policy = proposals.PrismPolicy((10, 20), ((1, 100), (1, 100)), 5)
+    target = proposals.PrismTarget(0, 0, .0001, .001)
+    first = proposals.PrismTrial((10, 20), "current", "valid", .002, .01)
     def select(history):
-        return prism.choose_prism_trial(target, policy, history, field_id="current")
+        return proposals.choose_prism_trial(target, policy, history, field_id="current")
     probe = select([first])
     assert probe == select([replace(first, voltages_v=(10., 20.))])
-    spent = prism.PrismTrial(probe.voltages_v, "current", status)
+    spent = proposals.PrismTrial(probe.voltages_v, "current", status)
     decision = select([first, spent])
     assert (decision.action, decision.flights, decision.fit_points) == ("fly", 2, 1)
     assert 10 < decision.voltages_v[0] < probe.voltages_v[0]
@@ -47,10 +48,11 @@ def test_response_mapping_checks_physical_electrodes_and_polarity():
     settings = [-76957.14716796936, 76264.3586402541, 10692.78852771527]
     from research.compact_mr.run import historical_prism_basis
 
-    def weights(values, instance="first"):
+    def weights(values, instance="first", charge=1):
         baseline, endpoints = historical_prism_basis(basis, instance="first")
-        return prism.prism_response_weights(values, reference_charge_state=1, instance=instance,
-                                             baseline_v=baseline, endpoints_v=dict(reversed(endpoints.items())))
+        return prism_response_weights(values, reference_charge_state=charge,
+                                      channels=((instance, "P1"), (instance, "P2")),
+                                      baseline_v=baseline, endpoints_v=dict(reversed(endpoints.items())))
 
     with pytest.raises(ValueError, match="installed"):
         weights(pair, instance="second")
@@ -62,6 +64,7 @@ def test_response_mapping_checks_physical_electrodes_and_polarity():
     assert baseline["first", "P1"] == 200
 
     assert sum(weights(pair)) == pytest.approx(1.)
+    assert weights(pair, charge=2) == pytest.approx(weights(pair))
     assert response_settings_v(weights(pair), settings_v=settings) == pytest.approx(settings)
     with pytest.raises(ValueError, match="polarity"):
         weights(pair[::-1])
@@ -75,8 +78,8 @@ def test_response_mapping_checks_physical_electrodes_and_polarity():
 def test_named_tune_recovers_analysis_and_reuses_result(tmp_path, monkeypatch):
     # Only Python writes the trial marker. Resume does not use native software.
     run = Run(tmp_path, limits={"fly": 5, "solve": 0})
-    target = prism.PrismTarget(0, 0, .0001, .001)
-    policy = prism.PrismPolicy((10, 20), ((1, 100), (1, 100)), 5)
+    target = proposals.PrismTarget(0, 0, .0001, .001)
+    policy = proposals.PrismPolicy((10, 20), ((1, 100), (1, 100)), 5)
     calls = []
 
     def key(pair):
@@ -101,7 +104,7 @@ Path('trajectory.jsonl').write_bytes(b'test data')
     def analyze(pair, work):
         calls.append(("analyze", pair))
         offset = .002 if pair == policy.seed_v else 0
-        return prism.PrismTrial(pair, "field", "valid", offset, 0), {"attempt": work.name}
+        return proposals.PrismTrial(pair, "field", "valid", offset, 0), {"attempt": work.name}
 
     def control():
         return tune_prism(target, policy, run=run, field_id="field", upstream="p1",
@@ -149,8 +152,8 @@ def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
     from msdesign.store.index import reserve, transaction
 
     run = Run(tmp_path, limits={"fly": 1, "solve": 0})
-    target = prism.PrismTarget(0,0,.001,.001)
-    policy = prism.PrismPolicy((10,20), ((1,100),(1,100)), 1)
+    target = proposals.PrismTarget(0,0,.001,.001)
+    policy = proposals.PrismPolicy((10,20), ((1,100),(1,100)), 1)
 
     def prepare(work):
         raise ValueError("fixture stopped before launch")

@@ -4,7 +4,8 @@ from functools import partial
 import sqlite3
 import sys
 import pytest
-from msdesign.compute.multi_reflection_tof import operating_point, read_point
+from msdesign.assemblies.models.return_detection import detector_focus
+from msdesign.compute.dual_stripe_mr_tof import operating_point, read_point
 from msdesign.execution import Run
 from msdesign.execution.runner import _admit
 from msdesign.invocations.operation import Evidence, Files, Operation
@@ -162,6 +163,8 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     assert inputs["reference_id"] == 22
     assert inputs["extraction_method"] == mr.simion.EXTRACTION_METHOD
     legacy = dict(inputs, native={}, request={})
+    previous = SimpleNamespace(inputs=legacy)
+    assert not mr.check_archived_inputs(previous, dict(inputs, phase_method="new_branch_check"))
     del legacy["extraction_method"]
     assert not mr.check_archived_inputs(SimpleNamespace(inputs=legacy), inputs)
 
@@ -192,7 +195,7 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
                   replace(end, last=replace(end.last, position_m=(0., 0., -.2))),
                   replace(end, last=replace(end.last, position_m=(2., 0., -.1)))):
         with pytest.raises(ValueError, match="(?i)same-trial solid contact"):
-            mr.detector.detector_focus(replace(arrivals, ends=(wrong, *arrivals.ends[1:])), offset_m=.1,
+            detector_focus(replace(arrivals, ends=(wrong, *arrivals.ends[1:])), offset_m=.1,
                                        reference_ids=source.particle_id, birth_axis=config["birth_axis"])
 
 

@@ -75,9 +75,13 @@ def _check(source, target, families, where):
     if owner == other and owner in families and group in families[owner]:
         # A shared helper cannot call a concrete family, even as an intermediary.
         assert first == group, where
+        if owner == "components" and tuple(item.split(".")[:2]) in families["structures"]:
+            assert local.split(".")[:2] == item.split(".")[:2], where
     if owner == "assemblies":
         if first != "designs":
             assert other != "components", where
+        if first == "designs" and other == "assemblies":
+            assert group != "models", where
         if first == "models" and other == "assemblies":
             assert group == "models", where
         if other == "assemblies" and group == "designs":
@@ -155,6 +159,8 @@ def test_module_dependencies():
                 for owner in DESIGN | {"adapters"}}
     families["assemblies"].update(p.name for p in (root/"assemblies/designs").iterdir()
                                   if p.is_dir() and p.name != "__pycache__")
+    families["structures"] = {tuple(p.relative_to(root/"components").parts[:2])
+                              for p in (root/"components").glob("*/*/*.py")}
     graph = TopologicalSorter()
     for name, path in files.items():
         package = name if path.name == "__init__.py" else name.rpartition(".")[0]

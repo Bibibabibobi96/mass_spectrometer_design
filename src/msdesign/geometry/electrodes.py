@@ -5,10 +5,10 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from ..physics.quantities import vector
+from ..physics.quantities import real64, vector
 from .placement import Placement
 from .shapes import ObservationPlane, box_faces, cylinder_faces
-from .solids import Box, Cylinder, EllipticCylinder, Frustum, Solid, bore, bounds_m, inside, require_solid
+from .solids import Box, Extrude, Cylinder, EllipticCylinder, Frustum, Solid, bore, bounds_m, inside, require_solid
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,17 @@ class Electrode:
     def __post_init__(self):
         if type(self.body) is not Body or type(self.group) is not str or not self.group.strip():
             raise ValueError("Electrode requires solid and named potential group")
+
+
+def facing_plates(outline_yz, *, gap_m, thickness_m, group):
+    """Two equal extrusions facing across x=0, thickness specified per plate."""
+    gap = real64(gap_m)
+    if gap <= 0:
+        raise ValueError("Specify a positive plate gap")
+    shape = Extrude(outline_yz, thickness_m)
+    axes = ((0, 0, 1), (1, 0, 0), (0, 1, 0))
+    return tuple(Electrode(Body(name, shape, Placement(axes, (x, 0., 0.))), group)
+                 for name, x in (("left", -gap/2-shape.length_m), ("right", gap/2)))
 
 
 @dataclass(frozen=True)

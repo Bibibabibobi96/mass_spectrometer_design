@@ -6,7 +6,8 @@ from math import atan, isfinite, sqrt
 import numpy as np
 from scipy.optimize import brentq
 
-from ...physics.quantities import integer, real64
+from ...physics.kinematics import barrier_factors
+from ...physics.quantities import array64, integer, real64, vector
 
 
 class OutsideBranch(ValueError):
@@ -112,6 +113,47 @@ def solve_slow_energy(period_ratio_at, search_nodes_v, *, target_k: float,
     return DriftSolution(status, tuple(roots), tuple(map(residual, roots)), tuple(unresolved), tuple(rejected))
 
 
+def _round_trip(energy_v, biases_v):
+    offset, inverse = barrier_factors(energy_v, biases_v)
+    return 2*offset, inverse
+
+
+def axial_changes(energy_v, *, widths_m, biases_v, shortening_m=0.):
+    """Reduced action and period changes for one frozen y section.
+
+    Widths count disjoint intervals between the turns once. Positive shortening
+    removes field-free length. Relative to a common baseline, widths may be signed.
+    """
+    energy = real64(energy_v)
+    biases = array64(biases_v)
+    if biases.ndim != 1:
+        raise ValueError("Supply one effective barrier per band")
+    a, b = _round_trip(energy, biases)
+    return _changes(sqrt(energy), a, b, widths_m, shortening_m)
+
+
+def _changes(free, a, b, widths_m, shortening_m):
+    widths, h = vector(widths_m, len(a)), real64(shortening_m)
+    return float(a @ widths - 2*free*h), float(b @ widths - h/free)
+
+
+@dataclass(frozen=True)
+class WidthMatch:
+    changes_m: tuple[float, float]
+    condition: float
+
+
+def match_two_bands(energy_v, *, biases_v, action_change, period_change):
+    """Match two signed changes locally. Row two is scaled by energy before fitting."""
+    energy = real64(energy_v)
+    a, b = _round_trip(energy, vector(biases_v, 2))
+    matrix = np.stack((a, energy*b))
+    if np.linalg.matrix_rank(matrix) != 2:
+        raise ValueError("Two numerically independent transmitted responses required")
+    widths = np.linalg.solve(matrix, (real64(action_change), energy*real64(period_change)))
+    return WidthMatch(vector(widths, 2), float(np.linalg.cond(matrix)))
+
+
 @dataclass(frozen=True)
 class StripeDrift:
     period_ratio: float
@@ -120,51 +162,47 @@ class StripeDrift:
 
 
 def stripe_drift(*, axial_energy_v: float, mirror_reduced_period_m_v: float,
-                 entry_m: float, turn_m: float, widths_m, biases_v, quadrature_order=128):
+                 entry_m: float, turn_m: float, widths_m, biases_v, shortening_m=None, quadrature_order=128):
     """Integrate slow return against the local fast period from hard-boundary action.
 
-    Each width is the complete path length through physical bands sharing a
+    widths_m(y) returns the total one-way length of each set sharing a
     bias. The bare-mirror reduced period is in m/sqrt(V). The apparent endpoint
     singularity is removed with y=turn-(turn-entry)*u**2.
     """
     from scipy.special import roots_legendre
 
-    energy = axial_energy_v
-    period = mirror_reduced_period_m_v
-    width_functions = tuple(widths_m)
-    biases = np.asarray(biases_v, dtype=float)
-    if (not all(isfinite(x) for x in (energy, period, entry_m, turn_m))
-            or min(energy, period) <= 0 or entry_m == turn_m
-            or not len(width_functions) or biases.shape != (len(width_functions),)
-            or not np.isfinite(biases).all() or np.any(biases >= energy)
+    energy, period = real64(axial_energy_v), real64(mirror_reduced_period_m_v)
+    entry_m, turn_m = real64(entry_m), real64(turn_m)
+    biases = array64(biases_v)
+    if (period <= 0 or entry_m == turn_m or biases.ndim != 1
             or type(quadrature_order) is not int or quadrature_order < 2):
         raise ValueError("invalid hard-boundary drift input")
-    shifted = np.sqrt(energy - biases)
+    a, b = _round_trip(energy, biases)
     free = sqrt(energy)
-    action_factor = -2 * biases / (shifted + free)
-    period_factor = 1 / shifted - 1 / free
 
-    def widths(y):
-        values = np.asarray([evaluate(y) for evaluate in width_functions])
-        if not np.isfinite(values).all() or np.any(values <= 0):
+    def changes(y):
+        widths = tuple(widths_m(y))
+        if any(w <= 0 for w in widths):
             raise ValueError("stripe widths must be positive on the slow branch")
-        return values
+        h = 0. if shortening_m is None else real64(shortening_m(y))
+        return _changes(free, a, b, widths, h)
 
-    end = widths(turn_m)
-    slow_v = (widths(entry_m) - end) @ action_factor / period
+    end, end_delta = changes(turn_m)
+    start, start_delta = changes(entry_m)
+    if period + min(end_delta, start_delta) <= 0:
+        raise OutsideBranch("Nonpositive endpoint period")
+    slow_v = (start - end) / period
     if slow_v <= 0:
         raise OutsideBranch("declared slow turn does not have positive turning energy")
     nodes, weights = roots_legendre(quadrature_order)
     u = (nodes + 1) / 2
-    current = np.asarray([widths(turn_m - (turn_m - entry_m) * x * x) for x in u])
-    remain = (current - end) @ action_factor / period
-    local_period = period + current @ period_factor
+    action, delta = np.asarray([changes(turn_m - (turn_m - entry_m) * x * x) for x in u]).T
+    remain = (action - end) / period
+    local_period = period + delta
     if np.any(remain <= 0) or np.any(local_period <= 0):
         raise OutsideBranch("fast-period integration left the physical branch")
     ratio = abs(turn_m - entry_m) * (weights @ (u / (local_period * np.sqrt(remain))))
     return StripeDrift(float(ratio), float(slow_v), injection_angle_rad(slow_v, energy))
-
-
 
 
 @dataclass(frozen=True)
@@ -188,13 +226,16 @@ def select_stripe_drift(*, axial_energy_v, mirror_reduced_period_m_v, entry_m, t
     actions is fixed by the caller's shape branch. Recover the actual voltages
     from the action inverse before evaluating the fast period of each trial.
     """
-    profiles = tuple(widths_m)
-    biases = np.asarray(bias_seed_v, dtype=float)
+    @cache
+    def fixed_widths(y):
+        return tuple(widths_m(y))
+
+    biases = array64(bias_seed_v)
     options = dict(axial_energy_v=axial_energy_v, mirror_reduced_period_m_v=mirror_reduced_period_m_v,
-                   entry_m=entry_m, turn_m=turn_m, widths_m=profiles, quadrature_order=quadrature_order)
+                   entry_m=entry_m, turn_m=turn_m, widths_m=fixed_widths, quadrature_order=quadrature_order)
     seed = stripe_drift(**options, biases_v=biases)
     free = sqrt(axial_energy_v)
-    seed_offset = -biases / (np.sqrt(axial_energy_v - biases) + free)
+    seed_offset = barrier_factors(axial_energy_v, biases)[0]
 
     @cache
     def evaluate(slow_energy):

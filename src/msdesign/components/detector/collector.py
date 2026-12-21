@@ -1,0 +1,37 @@
+"""Grounded flat collector. The sensitive face is at local z=0 with normal +z."""
+from dataclasses import dataclass
+
+from ...fields.wiring import Connection, Wiring
+from ...geometry.electrodes import Body, Electrode
+from ...geometry.placement import Placement
+from ...geometry.shapes import ObservationPlane
+from ...geometry.solids import Box, Cylinder, half_widths
+from ...physics.quantities import real64
+
+
+@dataclass(frozen=True)
+class PlanarDetector:
+    plate: Box | Cylinder
+    offset_m: float = 0.
+
+    def __post_init__(self):
+        if type(self.plate) not in (Box, Cylinder):
+            raise TypeError("Expected a circular or rectangular collector")
+        offset = real64(self.offset_m)
+        if offset < 0:
+            raise ValueError("Incident plane must be on or in front of the active face")
+        object.__setattr__(self, "offset_m", offset)
+
+    @property
+    def planes(self):
+        aperture = (dict(radius_m=self.plate.radius_m) if type(self.plate) is Cylinder
+                    else dict(half_widths_m=half_widths(self.plate)))
+        return (ObservationPlane.axial("incident", self.offset_m, "detector", **aperture),)
+
+    @property
+    def electrodes(self):
+        pose = Placement(translation_m=(0., 0., -self.plate.length_m))
+        return (Electrode(Body("plate", self.plate, pose), "collector"),)
+
+    def wiring(self, instance):
+        return Wiring({(instance, "collector"): Connection(0., {})})

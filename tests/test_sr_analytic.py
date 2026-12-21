@@ -160,9 +160,10 @@ def test_two_stages_and_backplate(energy, turn_zone):
 
 @pytest.mark.parametrize(("x", "count"), [(.01, 1), (.01001, 0)])
 def test_effective_radius(x, count):
-    from msdesign.components.detector.disk import DiskDetector
+    from msdesign.components.detector.collector import PlanarDetector
+    from msdesign.geometry.solids import Cylinder
     mirror = GriddedMirror(stages_m=(.08,))
-    face = DiskDetector(.01, .001).planes[0]
+    face = PlanarDetector(Cylinder(.01, .001)).planes[0]
     face = replace(face, center_m=(0., 0., -.1))
     result = mirror.trace(release(-.1, 13891.388135, x=x), endpoint_voltages_v=(0.,160.),
                           tracer=trace_axial, stop_s=40e-6, upstream_m=.1,
@@ -237,6 +238,20 @@ def test_oa_divided_energy_focus_and_signed_particle():
     negative = oa.trace(release(.002, 500., charge=-1), drives=drives, tracer=trace_axial, stop_s=20e-6)
     assert negative.turns[0].state.position_m[2] < .005
     assert not len(negative.observation.select(plane="intermediate_grid_1", direction=1).time_s)
+
+
+@pytest.mark.parametrize("tracer", [trace_axial, trace_axial_reference])
+def test_virtual_oa_focus_from_two_positive_accelerations(tracer):
+    oa = axial_accelerator(edges_m=(0., .002, .014))
+    drives = {p.name: StaticDrive(v) for p, v in zip(oa.planes, (50., 30., 0.), strict=True)}
+    # 1 mm remaining in the first gap, a1/a2=4, v2/v1=2 at the central birth.
+    z = np.array([.0009999, .001, .0010001])
+    arrivals = [oa.trace(release(x, 0.), drives=drives, tracer=tracer, stop_s=4e-6)
+                .observation.select(plane="exit_grid", direction=1) for x in z]
+    t = np.array([a.time_s[0] for a in arrivals])
+    v = np.array([a.velocity_m_s[0, 2] for a in arrivals])
+    assert slope_focus_distance_m(z, t, v) == pytest.approx(-.016, abs=1e-8)
+    assert np.ptp(t+.01/v) > np.ptp(t)
 
 
 def test_cutoff_and_clock():

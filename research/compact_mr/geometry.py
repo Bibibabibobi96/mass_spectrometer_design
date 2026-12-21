@@ -2,9 +2,13 @@
 
 import numpy as np
 
-from ....geometry.placement import Placement, scale_factor
-from ....geometry.shapes import ObservationPlane
-from ....physics.quantities import integer, real64, vector
+from msdesign.assemblies.designs.dual_stripe_mr_tof import DualStripeAnalyzer
+from msdesign.components.ion_mirror.planar_gridless import PlanarGridlessMirror, Plate
+from msdesign.components.stripe_corrector import StripeProfile
+from msdesign.geometry.curves import BSplineCurve
+from msdesign.geometry.placement import Placement, scale_factor
+from msdesign.geometry.shapes import ObservationPlane
+from msdesign.physics.quantities import integer, real64, vector
 
 
 _MR_FRAME = "astral.xyz.reflection_z.drift_y.transverse_x.v2"
@@ -77,3 +81,46 @@ def prism_geometry(protocol, scale, *, reference_id):
         p2_reference=planes[arm["arm_observation_id"]],
         p2_aperture_xy_m=tuple(interval(arm["arm_aperture_mm"][key]) for key in ("x_mm", "y_mm")),
         positive_mirror_bounds_z_m=interval((limits["z_min_mm"], limits["z_max_mm"])))
+
+
+def from_physical_model(model) -> DualStripeAnalyzer:
+    """Read the explicit geometry fields of the frozen MR input at the SI boundary."""
+    def metres(mm):
+        return real64(mm) * 1e-3
+
+    frame = model["coordinate_system"]["frame_id"]
+    if frame != _MR_FRAME:
+        raise ValueError("Expected the archived (x,y,z) frame")
+    mirror = model["mirror"]
+    stripe = model["dual_stripe"]["theory_profile"]
+
+    def curve(edge):
+        if (edge["basis"] != "cubic_bspline" or integer(edge["order"]) != 4
+                or "weights" in edge or edge.get("periodic", False)):
+            raise ValueError("Expected nonrational nonperiodic cubic B-spline")
+        return BSplineCurve(degree=3, knots=edge["knots"],
+                            control_points_m=[tuple(map(metres, row)) for row in edge["control_points_yz_mm"]])
+
+    first, second = stripe["set_1"], stripe["set_2"]
+    if first["upper_edge"]["basis"] != "constant_z":
+        raise ValueError("First stripe upper edge needs constant z")
+    shield, cap = mirror["grounded_inner_shield"], mirror["outer_e_closure"]
+    entrance = metres(mirror["inner_face_z_mm"])
+    shield_m = metres(shield["thickness_z_mm"])
+    if abs(entrance + shield_m/2 - metres(mirror["half_separation_mm"])) > 1e-12:
+        raise ValueError("Shield centre and inner face disagree")
+    width, length = metres(mirror["outer_width_x_mm"]), metres(mirror["length_y_mm"])
+    slot = (metres(mirror["beam_slot_width_mm"]), metres(mirror["beam_slot"]["length_y_mm"]))
+    front = Plate(width, length, shield_m, "A",
+                  (metres(shield["slot_width_x_mm"]), metres(shield["slot_length_y_mm"])))
+    active = tuple(Plate(width, length, metres(t), key, slot)
+                   for t, key in zip(mirror["electrode_thicknesses_mm"], "ABCDE", strict=True))
+    # The archived outer E cover is narrower than the active plate. Its width
+    # is recorded in the CAD evidence, not in the active slot table.
+    end = Plate(.120, length, metres(cap["thickness_z_mm"]), "E")
+    gaps = tuple(map(metres, mirror["inter_electrode_gaps_mm"]))
+    stack = PlanarGridlessMirror((front, *active, end), (0., *gaps, 0.), grounded=("A",))
+    return DualStripeAnalyzer(stack, entrance, metres(mirror["centre_y_mm"]),
+                              StripeProfile.flat_top(curve(first["lower_edge"]), metres(first["upper_edge"]["z_mm"])),
+                              StripeProfile(curve(second["lower_edge"]), curve(second["upper_edge"])),
+                              metres(model["dual_stripe_l0"]["manufactured_design_abs_drift_length_L_mm"]))

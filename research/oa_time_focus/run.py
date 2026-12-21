@@ -15,7 +15,8 @@ from msdesign.assemblies.designs.coaxial_oa_tof import Instrument, coaxial_examp
 from msdesign.compute.coaxial_oa_tof import arrival_slope
 from msdesign.components.orthogonal_accelerator import axial_accelerator
 from msdesign.components.ion_mirror.gridded import GriddedMirror
-from msdesign.components.detector.disk import DiskDetector
+from msdesign.components.detector.collector import PlanarDetector
+from msdesign.geometry.solids import Cylinder
 from msdesign.assemblies.designs.coaxial_oa_tof.housing import FlightTube
 from msdesign.geometry.placement import Placement
 from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
@@ -61,7 +62,7 @@ def historical():
                            ring_thickness_m=t["ring_thickness"], ring_counts=(n["stage1_count"], n["stage2_count"]))
     back, cap = t["shield_outer_z_min"], t["shield_endcap_thickness"]
     end = t["L_flight"] + mirror.edges_m[-1] + t["ring_thickness"] + t["shield_axial_gap"]
-    device = Instrument(oa, mirror, DiskDetector(t["detector_radius"], t["detector_thickness"]),
+    device = Instrument(oa, mirror, PlanarDetector(Cylinder(t["detector_radius"], t["detector_thickness"])),
                         FlightTube(t["flight_tube_r"], t["flight_tube_wall"], cap, end+cap-back), HISTORICAL,
                         Placement(translation_m=(*axis, t["L_flight"])),
                         Placement(translation_m=(c["detector_x"]*1e-3, 0., t["detector_z"])),

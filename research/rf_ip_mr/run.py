@@ -5,7 +5,7 @@ import json
 import numpy as np
 
 from msdesign.analysis.beam import ordered_arrivals
-from msdesign.assemblies.designs.rf_ip_mr import IP_COMPATIBLE_FRAME
+from msdesign.geometry.placement import Placement
 from msdesign.compute.ion_processor import capture_replay
 from msdesign.compute.replay import ReplayPass, ReplayBasis
 from msdesign.particles import ParticleRelease
@@ -13,6 +13,9 @@ from msdesign.physics import ion
 from msdesign.physics.quantities import integer
 from msdesign.tracing.snapshots import Snapshots
 from msdesign.tracing.terminal import State, StopReason, TrackEnd
+
+
+IP_COMPATIBLE_FRAME = Placement([[0, 0, -1], [1, 0, 0], [0, -1, 0]], [0, 0, 0.0098])
 
 
 def automatic(source, trace, *, basis, instance, placement, candidate_times_s, window_s, in_capture_region, selections,

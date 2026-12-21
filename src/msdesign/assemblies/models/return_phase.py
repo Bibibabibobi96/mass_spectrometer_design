@@ -1,31 +1,21 @@
 """Slow-turn and return-phase qualification for S1/S2."""
 from dataclasses import dataclass
-from math import isfinite
 
 import numpy as np
 
+from ...physics.quantities import real64
 from ...tracing.crossings import linear_transitions
 
 
-def stripe_correction(residual_m, jacobian_m_v, *, voltages_v, bounds_v, corrections_used=0):
-    """One bounded S1/S2 proposal from a measured local response."""
-    if corrections_used != 0:
-        return None
-    r, jac, v, bounds = map(lambda value: np.asarray(value, dtype=float),
-                            (residual_m, jacobian_m_v, voltages_v, bounds_v))
-    if (r.shape != (2,) or jac.shape != (2, 2) or v.shape != (2,) or bounds.shape != (2, 2)
-            or not all(np.isfinite(value).all() for value in (r, jac, v, bounds))
-            or np.any(bounds[:, 0] > v) or np.any(bounds[:, 1] < v)):
-        raise ValueError("invalid S1/S2 response or voltage bounds")
-    if np.linalg.matrix_rank(jac) < 2:
-        return None
-    delta = np.linalg.solve(jac, -r)
-    limits = np.where(delta > 0, bounds[:, 1] - v, v - bounds[:, 0])
-    nonzero = delta != 0
-    if not np.any(nonzero):
-        return None
-    step = min(1., np.min(limits[nonzero] / np.abs(delta[nonzero])))
-    return tuple(map(float, v + step * delta)) if step > 0 else None
+TRACK_PHASE_METHOD = "ordered-fast-turns-single-drift-reversal-v2"
+
+
+def _half_cycles(target_k):
+    k = real64(target_k)
+    if k <= 0 or not (2*k).is_integer():
+        raise ValueError("Specify a positive half-cycle target")
+    return int(2*k)
+
 
 @dataclass(frozen=True)
 class StripePhase:
@@ -54,12 +44,11 @@ def measure_stripe_phase(time_s, position_m, velocity_m_s, kinds, half_cycles, d
     kinds = np.asarray(kinds)
     counts = np.asarray(half_cycles)
     directions = np.asarray(direction_z)
-    n = len(t)
+    n, count = len(t), _half_cycles(target_k)
     if (not coverage_complete or t.shape != (n,) or pos.shape != (n, 3) or vel.shape != pos.shape
             or any(column.shape != (n,) for column in (kinds, counts, directions))
             or not np.isfinite(t).all() or not np.isfinite(pos).all() or not np.isfinite(vel).all()
-            or np.any(np.diff(t) <= 0) or not isfinite(target_k) or target_k <= 0
-            or not float(2 * target_k).is_integer()):
+            or np.any(np.diff(t) <= 0)):
         raise ValueError("stripe phase requires complete chronological event columns and a half-cycle target")
     phase_origin = np.flatnonzero(kinds == "mr_phase_origin")
     slow_events = np.flatnonzero(kinds == "mr_first_slow_turn")
@@ -67,10 +56,10 @@ def measure_stripe_phase(time_s, position_m, velocity_m_s, kinds, half_cycles, d
     if len(phase_origin) != 1 or len(slow_events) != 1 or len(phase_events) != 1:
         raise ValueError("stripe phase requires unique origin, first slow turn, and target K")
     origin, slow, target = phase_origin[0], slow_events[0], phase_events[0]
-    if not origin < slow < target or counts[target] != 2 * target_k or counts[origin] != 0:
+    if not origin < slow < target or counts[target] != count or counts[origin] != 0:
         raise ValueError("stripe phases disagree with the declared ordering and K")
     fast = np.flatnonzero(np.isin(kinds, ("mr_phase_origin", "mr_fast_turn", "mr_target_k")))
-    if not np.array_equal(counts[fast], np.arange(int(2 * target_k) + 1)):
+    if len(fast) != count+1 or not np.array_equal(counts[fast], np.arange(len(fast))):
         raise ValueError("stripe fast-turn sequence is incomplete")
     if pos[origin, 2] <= 0 or np.any(pos[fast[:-1], 2] * pos[fast[1:], 2] >= 0):
         raise ValueError("stripe fast turns must alternate about the central plane")
@@ -79,7 +68,7 @@ def measure_stripe_phase(time_s, position_m, velocity_m_s, kinds, half_cycles, d
     center = np.flatnonzero((kinds == "mr_central_plane") & (t > t[left]) & (t < t[right]))
     if (len(center) != 1 or directions[center[0]] != np.sign(pos[right, 2] - pos[left, 2])
             or np.sign(vel[center[0], 2]) != directions[center[0]]
-            or min(abs(vel[left, 1]), abs(vel[right, 1])) == 0):
+            or not vel[left, 1] > 0 > vel[right, 1]):
         raise ValueError("slow turn has no unique signed central-plane phase")
     return StripePhase(float(t[origin]), float(t[slow]), float(t[target]), float(pos[slow, 1]),
                        float(pos[target, 1]), (int(counts[left]), int(counts[right])),
@@ -93,18 +82,19 @@ def phase_from_track(track, *, target_k, after_time_s=-np.inf):
     The input must sample the fast crossings and both velocity reversals.
     """
     t, pos, vel = track.continuous_columns()
-    if len(t) < 3 or not isfinite(target_k) or target_k <= 0 or not float(2 * target_k).is_integer():
+    if len(t) < 3:
         raise ValueError("stripe phase requires a complete ordered track and a half-cycle target")
-    count = int(2 * target_k)
+    count = _half_cycles(target_k)
     events = []
 
-    turns = [(ti, pi, vi) for ti, pi, vi, sign in linear_transitions(track, vel[:, 2])
-             if ti > after_time_s and sign * pi[2] < 0]
-    start = next((index for index, (_, pi, _) in enumerate(turns) if pi[2] > 0), None)
+    turns = [event for event in linear_transitions(track, vel[:, 2]) if event[0] > after_time_s]
+    start = next((i for i, (_, pi, _, sign) in enumerate(turns) if pi[2] > 0 and sign < 0), None)
     if start is None or len(turns) - start <= count:
         raise ValueError("track ends before the complete Stripe fast phase")
     turns = turns[start:start + count + 1]
-    for ordinal, (ti, pi, vi) in enumerate(turns):
+    for ordinal, (ti, pi, vi, sign) in enumerate(turns):
+        if sign*pi[2] >= 0:
+            raise ValueError("Unexpected axial reversal inside the selected branch")
         kind = {0: "mr_phase_origin", count: "mr_target_k"}.get(ordinal, "mr_fast_turn")
         events.append((ti, pi, vi, kind, ordinal, 0))
 
@@ -113,8 +103,9 @@ def phase_from_track(track, *, target_k, after_time_s=-np.inf):
         if begin < ti < end:
             events.append((ti, pi, vi, "mr_central_plane", 0, sign))
     for ti, pi, vi, sign in linear_transitions(track, vel[:, 1]):
-        if begin < ti < end and sign < 0:
+        if begin < ti < end:
+            if sign > 0:
+                raise ValueError("Unexpected reverse drift turn inside the selected branch")
             events.append((ti, pi, vi, "mr_first_slow_turn", 0, 0))
-            break
     events.sort(key=lambda event: event[0])
     return measure_stripe_phase(*zip(*events), target_k=target_k)

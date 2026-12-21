@@ -8,11 +8,12 @@ from pathlib import Path
 
 import numpy as np
 
-from msdesign.components.multi_reflection_tof.prism import (
-    PrismPolicy, PrismTarget, PrismTrial, choose_prism_trial, forward_angle_rad,
+from msdesign.compute.dual_stripe_mr_tof.tuning import (
+    PrismPolicy, PrismTarget, PrismTrial, choose_prism_trial,
 )
 
-from msdesign.components.multi_reflection_tof.stripe import measure_stripe_phase
+from msdesign.assemblies.models.prism_injection import forward_angle_rad
+from msdesign.assemblies.models.return_phase import measure_stripe_phase
 from msdesign.store.archive import open_archive
 
 

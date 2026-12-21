@@ -6,15 +6,18 @@ from types import MappingProxyType
 import numpy as np
 
 from msdesign import physics, particles
-from msdesign.assemblies.designs.oa_mr.geometry import (
+from research.compact_mr.geometry import (
     detector_geometry, oa_placement, observation_planes, prism_geometry,
 )
 from msdesign.geometry.placement import scale_points
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.physics.kinematics import kinetic_energy_j
 from msdesign.physics.quantities import array64, integer, real64, vector
-from msdesign.components.multi_reflection_tof import geometry, mirror, drift, prism, stripe, detector
-from msdesign.compute.multi_reflection_tof import operating_point, tune_prism
+from msdesign.assemblies.models import isochronous_drift as drift, mirror_period, return_phase, return_detection
+from msdesign.assemblies.models.prism_injection import measure_prism_handoff, prism_response_weights
+from msdesign.compute.dual_stripe_mr_tof import tuning as proposals
+from research.compact_mr import geometry
+from msdesign.compute.dual_stripe_mr_tof import operating_point, tune_prism
 from msdesign.compute.flight import extract, trace
 from msdesign.analysis.beam import terminal_counts
 from msdesign.adapters import simion
@@ -102,10 +105,10 @@ def problem(base, scale, *, step_s=4e-9, duration_s=DURATION_S, tuning=None, fie
             raise ValueError("Unknown prism tuning conditions")
         for key in ("position_tolerance_m", "angle_tolerance_rad"):
             if controls.get(key) is not None:
-                controls[key] = prism.tolerance(controls[key])
-        controls["max_flights"], controls["active_axes"] = prism.search_limits(
-            controls.get("max_flights", prism.PrismPolicy.max_flights),
-            controls.get("active_axes", prism.PrismPolicy.active_axes))
+                controls[key] = proposals.tolerance(controls[key])
+        controls["max_flights"], controls["active_axes"] = proposals.search_limits(
+            controls.get("max_flights", proposals.PrismPolicy.max_flights),
+            controls.get("active_axes", proposals.PrismPolicy.active_axes))
         tuning = MappingProxyType(controls)
     return MappingProxyType(dict(base=str(Path(base).resolve()), scale=scale, step_s=step_s, duration_s=duration_s,
                 field_versions=MappingProxyType(versions), grid=grid, tuning=tuning,
@@ -169,6 +172,7 @@ def stage_inputs(stage, config, *, identify, sealed=None, executable=None):
         paths += ["asset-0211/physical_model.json",f"{versions[stage]}/cache_manifest.json"]
         resolved.update(tuning=config["tuning"],prism_voltages_v=config["prism_voltages_v"])
     if stage == "stripe_focus":
+        resolved["phase_method"] = return_phase.TRACK_PHASE_METHOD
         paths.append("asset-0211/physical_model.json")
     if stage == "detector_measurement":
         paths.extend(STAGE_FILES["oa_focus"])
@@ -191,7 +195,7 @@ def check_archived_inputs(point, expected):
     if any(DEFAULT_FIELD_VERSIONS[key]!=value for key,value in expected.get("field_versions", {}).items()):
         return False
     for key in ("base","scale","grid","step_s","slow_search_v","programs","family","prism_v","tuning",
-                "extraction_method", "reference_id", "drift_selection"):
+                "extraction_method", "phase_method", "reference_id", "drift_selection"):
         if key in expected and archived.get(key) != expected[key]:
             return False
     if "duration_s" in expected and expected["duration_s"] != DURATION_S:
@@ -237,7 +241,7 @@ def _analytic(stage, inputs, parent, result):
         z = np.array(table["z_mm"])*.001*s
         field = sum(np.array(table[f"mirror_{letter}_ez_v_per_mm"])*v/10000
                     for letter,v in zip("BCDE",voltage,strict=True))*1000/s
-        period = mirror.sampled_period(z,field,energy)
+        period = mirror_period.sampled_period(z,field,energy)
         np.testing.assert_allclose(period.reduced_period_m_v,fit["reduced_period_mm_per_sqrt_v"]*.001*s,
                                    rtol=1e-9,atol=0)
         return dict(result,mode="axis_quadrature",voltages_v=voltage,axial_v=energy,**asdict(period))
@@ -248,7 +252,7 @@ def _analytic(stage, inputs, parent, result):
             raise ValueError("Mirror voltage changed")
         selection = drift.select_stripe_drift(axial_energy_v=parent.result["axial_v"],
             mirror_reduced_period_m_v=parent.result["reduced_period_m_v"],entry_m=0,
-            turn_m=g.drift_length_m,widths_m=(g.stripe_1_path_m,g.stripe_2_path_m),
+            turn_m=g.drift_length_m,widths_m=g.widths_m,
             bias_seed_v=fit["stripe_seed_biases_v"],quadrature_order=256,
             slow_search_v=inputs["slow_search_v"],target_k=fit["target_period_ratio"],
             energy_tolerance_v=1e-8,ratio_tolerance=1e-7)
@@ -284,7 +288,7 @@ def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
     tracks = recent.get(ident) if recent is not None else None
     obs = extract(previous_work, source, [plane], tracer=simion, tracks=tracks)
     arrivals = obs.select(plane=plane,direction=-1)
-    focus = detector.detector_focus(arrivals, offset_m=offset, reference_ids=source.particle_id,
+    focus = return_detection.detector_focus(arrivals, offset_m=offset, reference_ids=source.particle_id,
                                     birth_axis=inputs["birth_axis"])
     return dict(result,mode="extracted",attempt=ident,field=parent.result["field"],
                 target_k=parent.result["target_k"],scale=s,
@@ -324,12 +328,12 @@ def _native(stage, inputs, parent, run, recent, result):
 
     if stage=="second_prism":
         tuning = inputs["tuning"] or {}
-        target = prism.PrismTarget(0,parent.result["target_angle_rad"],
+        target = proposals.PrismTarget(0,parent.result["target_angle_rad"],
             tuning.get("position_tolerance_m"),tuning.get("angle_tolerance_rad"))
         model = load(base/"asset-0211/physical_model.json")
         polarity = model["prism_transport"]["two_prism_injection_l0"]["voltage_polarity_contract"]
         window = polarity["current_initial_search_window_v"]
-        policy = prism.PrismPolicy(inputs["prism_voltages_v"] or inputs["prism_v"],
+        policy = proposals.PrismPolicy(inputs["prism_voltages_v"] or inputs["prism_v"],
             (window["prism_1"], window["prism_2"]),
             **{k: tuning[k] for k in ("max_flights", "active_axes") if k in tuning})
         field_id = digest({k: v for k, v in inputs.items() if k not in ("tuning", "prism_voltages_v")})
@@ -338,8 +342,8 @@ def _native(stage, inputs, parent, run, recent, result):
 
         @lru_cache(maxsize=1)
         def response(pair):
-            weights = prism.prism_response_weights(
-                pair, instance="mr_entry", baseline_v=baseline_v, endpoints_v=endpoints_v,
+            weights = prism_response_weights(
+                pair, channels=(("mr_entry", "P1"), ("mr_entry", "P2")), baseline_v=baseline_v, endpoints_v=endpoints_v,
                 reference_charge_state=polarity["reference_charge_state_e"])
             return response_settings_v(weights, settings_v=settings if pair == tuple(inputs["prism_v"]) else None)
         response(policy.seed_v)
@@ -353,17 +357,17 @@ def _native(stage, inputs, parent, run, recent, result):
             observation = extract(path,source,planes,tracer=simion,tracks=tracks)
             data = evidence(path,field_regions(response(pair)),observation)
             try:
-                state = prism.measure_prism_handoff(tracks.tracks[reference], stage=stage, **handoff)
+                state = measure_prism_handoff(tracks.tracks[reference], stage=stage, **handoff)
             except ValueError as exc:
-                return prism.PrismTrial(pair,field_id,"invalid"), dict(data,valid=False,reason=str(exc))
-            trial = prism.PrismTrial(pair,field_id,"valid",state.turn_y_m,state.angle_rad)
+                return proposals.PrismTrial(pair,field_id,"invalid"), dict(data,valid=False,reason=str(exc))
+            trial = proposals.PrismTrial(pair,field_id,"valid",state.turn_y_m,state.angle_rad)
             return trial,dict(data,prism_v=pair,settings_v=response(pair),**asdict(state))
         decision,data = tune_prism(target,policy,run=run,field_id=field_id,upstream=parent.ref,
                                    request=request,analyze=analyze)
         if data is None or decision.action not in ("measured","qualified"):
             raise ValueError(f"No usable P2 measurement {decision}")
         return dict(data, angle_error_rad=data["angle_rad"]-target.angle_rad,
-                    accepted=prism.accepts_handoff(decision,data["angle_rad"]),
+                    accepted=proposals.accepts_handoff(decision,data["angle_rad"]),
                     qualified=True if decision.action=="qualified" else None)
 
     field = field_regions(settings)
@@ -372,13 +376,13 @@ def _native(stage, inputs, parent, run, recent, result):
     track = flight.tracks.tracks[reference]
     result = evidence(flight.work,field,flight.observation)
     if stage=="first_prism":
-        return dict(result,target_angle_rad=parent.result["injection_angle_rad"],**asdict(prism.measure_prism_handoff(track, stage=stage, **handoff)))
+        return dict(result,target_angle_rad=parent.result["injection_angle_rad"],**asdict(measure_prism_handoff(track, stage=stage, **handoff)))
     if stage=="stripe_focus":
         if recent is not None:
             recent.clear()
             recent[flight.work.name] = flight.tracks
         g = geometry.from_physical_model(load(base/"asset-0211/physical_model.json")).scaled(s)
-        phase = stripe.phase_from_track(track,
+        phase = return_phase.phase_from_track(track,
                                       target_k=target_k,after_time_s=parent.result["time_s"])
         return dict(result,residual_m=phase.residual_m(turn_y_m=g.drift_length_m,phase_y_m=0),**asdict(phase))
 

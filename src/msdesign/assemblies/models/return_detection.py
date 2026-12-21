@@ -9,8 +9,7 @@ from ...analysis.beam import contact_outcomes
 from ...fields.timing import Action, Control, Timing, Trigger
 from ...geometry.placement import unit_vector
 from ...physics.quantities import integer, real64, vector
-from ...tracing.crossings import sampled_crossings
-from ...tracing.terminal import State, StopReason
+from ...tracing.terminal import StopReason
 
 
 def return_control(observation, *, reference_id, plane, direction, crossing, through_s,
@@ -128,13 +127,3 @@ def detector_focus(arrivals, *, offset_m, reference_ids,
             raise ValueError("invalid detector slope tolerance")
         status = "qualified" if abs(slope) <= maximum_abs_slope_s_m else "outside_tolerance"
     return DetectorMeasurement(slope, tuple(source.particle_id[indices].tolist()), status)
-
-
-def incident_crossing(track, *, plane, after_time_s=-np.inf):
-    """First inward crossing through the declared finite aperture."""
-    if plane.radius_m is None and plane.half_widths_m is None:
-        raise ValueError("Detector entrance requires finite aperture")
-    for time, point, velocity, sign in sampled_crossings(track, plane):
-        if time > after_time_s and sign < 0:
-            return State(time, point, velocity)
-    raise ValueError("no inward detector incident aperture crossing")

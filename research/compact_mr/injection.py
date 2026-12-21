@@ -1,11 +1,11 @@
-"""Map OA crossings to MR entry preserving births and experiment clock."""
+"""Audit archived OA crossings at MR entry preserving births and experiment clock."""
 
 from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ....geometry.placement import Placement
-from ....particles.release import ParticleRelease
+from msdesign.geometry.placement import Placement
+from msdesign.particles.release import ParticleRelease
 
 
 @dataclass(frozen=True)

@@ -5,7 +5,7 @@ import pytest
 
 from msdesign import particles, physics, tracing
 from msdesign.analysis.beam import transmission
-from msdesign.assemblies.designs.oa_mr import injection_from_oa
+from research.compact_mr.injection import injection_from_oa
 from msdesign.components.orthogonal_accelerator import two_zone_field
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
