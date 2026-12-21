@@ -64,6 +64,15 @@ class _ContactGrid:
         self.maximum = maximum
         self.nodes = np.memmap(path, dtype="<f8", mode="r", offset=offset, shape=(nx,ny,nz), order="F")
 
+    def occupied(self, xyz):
+        # The labelled PA still includes full sheets. Fly retains only the rims.
+        sheets = [r[0] for r in self.config["owners"] if r[3] == "transparent"]
+        if sheets:
+            labels = self.nodes[tuple(xyz.T)]-2*self.maximum
+            inside = np.all((xyz[:, :2] > 0) & (xyz[:, :2] < self.shape[:2]-1), axis=1)
+            return xyz[~(inside & np.isin(labels, sheets))]
+        return xyz
+
     def contact(self, time, point):
         if "owners" not in self.config:
             return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
@@ -77,14 +86,15 @@ class _ContactGrid:
             return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
         block = self.nodes[tuple(map(slice, low, high))]
         keys = set()
-        for delta in np.argwhere(block > self.maximum):
-            label = block[tuple(delta)]-2*self.maximum
-            node = delta+low
+        for node in self.occupied(np.argwhere(block > self.maximum)+low):
+            label = self.nodes[tuple(node)]-2*self.maximum
             xyz = node*self.pitch
             matches = set()
             for group, instance, body, kind, a, b, *occupied in self.config["owners"]:
                 if label != group or np.any(xyz < a-self.pitch) or np.any(xyz > b+self.pitch):
                     continue
+                if kind == "transparent":
+                    kind = BoundaryKind.ELECTRODE
                 if occupied:
                     boxes = np.asarray(occupied[0])
                     if not np.any(np.all((node >= boxes[:, :3]) & (node <= boxes[:, 3:]), axis=1)):
@@ -144,7 +154,7 @@ class TerminalEvidence:
         plane = np.moveaxis(grid.nodes, axis, 0)[index]
         xyz = np.insert(np.argwhere(plane > grid.maximum), axis, index, axis=1)
         role = "field" if slot <= self.field_slots else "collision"
-        return role if "collision" in self.config else "both", immutable(grid.origin+xyz*grid.step)
+        return role if "collision" in self.config else "both", immutable(grid.origin+grid.occupied(xyz)*grid.step)
 
     def contact(self, instance, time, point):
         if not 1 <= instance <= len(self.grids):

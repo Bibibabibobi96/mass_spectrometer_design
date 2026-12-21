@@ -95,14 +95,49 @@ def correlated_cloud(*, count, seed, slope_s_inv, half_spread_m_s):
     n, half = integer(count), real64(half_spread_m_s)
     if n <= 0 or half < 0:
         raise ValueError("Positive sample size and nonnegative residual half-width required")
-    ids = np.arange(1, n+1, dtype=np.int64) + 2**53
-    u = uniforms(ids, 2, seed=seed, sample_group="oa", process="extraction")
+    u = uniforms(_ids(n), 2, seed=seed, sample_group="oa", process="extraction")
     z, noise = uniform(u, [-.0011, -half], [.0011, half]).T
     v = real64(slope_s_inv)*z + noise
+    return _packet(z, v, np.ones(n), f"oa_{seed}")
+
+
+def _ids(n):
+    return np.arange(1, n+1, dtype=np.int64) + 2**53
+
+
+def _packet(z, v, weights, cohort):
+    n = len(z)
     p, speed = np.zeros((n, 3)), np.zeros((n, 3))
     p[:, 2], speed[:, 0], speed[:, 2] = .002+z, 235., v
-    return ParticleRelease(ion(100, 1), ids, np.ones(n), np.full(n, 2e-6), p, speed,
-                           cohort=f"oa_{seed}", state_kind="cloud")
+    return ParticleRelease(ion(100, 1), _ids(n), weights, np.full(n, 2e-6), p, speed,
+                           cohort=cohort, state_kind="cloud")
+
+
+def conditioned_cloud(*, order):
+    """Integrate the correlated reference packet at fixed first-grid speed."""
+    a = 6000.*ion(100, 1).charge_to_mass_c_kg
+    length, slope, spread = .0011, 8e4, 100.
+    # Split the marginal where a support edge meets a corner or a turning point.
+    knots = sorted(x-v*v/(2*a) for x in (-length, length) for v in (0., slope*x-spread, slope*x+spread))
+    nodes, weights = np.polynomial.legendre.leggauss(integer(order))
+    rows = []
+    for lo, hi in zip(knots, knots[1:]):
+        # A square substitution resolves the square-root endpoints.
+        for u, w in zip((nodes+1)/2, weights):
+            xi = hi-(hi-lo)*u*u
+            inner, outer = np.sqrt(2*a*np.maximum(0., [-length-xi, length-xi]))
+            y = slope*xi + np.array([-spread, spread])
+            left, right = 2*y/(1+np.sqrt(1-2*slope*y/a))
+            for low, high in ((-outer, -inner), (inner, outer)):
+                l, r = max(left, low), min(right, high)
+                if l >= r:
+                    continue
+                weight = w*u*(hi-lo)*(r-l)/(8*length*spread)
+                for v in (l+r)/2 + np.array([-1., 1.])*(r-l)/(2*np.sqrt(3)):
+                    rows.append((xi, v, weight))
+    xi, v, w = np.array(rows).T
+    z = xi+v**2/(2*a)
+    return _packet(z, v, w, f"oa_quadrature_{order}"), xi
 
 
 def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, limit, stop_s):

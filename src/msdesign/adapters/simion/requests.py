@@ -285,11 +285,18 @@ def _electrodes(carrier, family, meta=None):
     return meta, groups
 
 
+def _interface_step(limit, maximum, transparent):
+    limit = real64(limit)
+    if not transparent or not 0 < limit <= maximum:
+        raise ValueError("Interface step requires transparent plates and a positive limit within max_step_s")
+    return limit
+
+
 def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa, source, duration_s,
                    _mapping=None, _module=None, magnetic_field=None, windows=(), _masks=(), _entries=None,
                    dependencies=None,
                    voltages_v=None, program=None, drive_record=False, origin_m=(0., 0., 0.), scale=1.,
-                   max_step_s, probes_m=(), regional=False, regions=(), quality=8,
+                   max_step_s, probes_m=(), regional=False, regions=(), quality=8, interface_step_s=None,
                    workbench_m=None, max_steps_per_particle=None, hs1: HS1 | None = None):
     """Prepare one Fly with raw callbacks and request/completion markers."""
     work = _absolute(work)
@@ -337,6 +344,11 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
             if program.program:
                 evidence.update(drive_groups=meta["groups"], inputs=sorted(program.inputs.items()),
                                 breaks_s=program.breaks_s)
+        internal = {row[0]: row[4][2]*1e3 for row in meta["owners"] if row[3] == "transparent"}
+        if internal:
+            if regional or windows or _masks or not domain.get("voltages"):
+                raise ValueError("Transparent plates require one explicitly adjusted reference PA")
+            domain["through_mm"] = internal
         if meta["owners"] and not regional and not windows:
             labels = carrier.with_suffix(".pa#")
             evidence.update(owners=meta["owners"], labels=labels.as_posix(), stamp=file_stamp(labels))
@@ -359,6 +371,8 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         evidence.update(gas=hs1.bath.channel.target.kind, model=hs1.bath.channel.model,
                         sample_group=hs1.sample_group)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
+    if interface_step_s is not None:
+        values["interface_step_us"] = _interface_step(interface_step_s, max_step_s, domain.get("through_mm"))*1e6
     if _entries is not None:
         values["ballistic_stop"] = 1
         cfg["contact_us"] = {i: row[0]*1e6 for i, row in enumerate(_entries, 1) if row}
@@ -641,7 +655,11 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     copied += tuple(extra)
     copies = sum(bound.watch(p)[2] for p in (*parts, *extra.values()))
     copies += sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
-    steps = options.get("max_steps_per_particle") or ceil(options["duration_s"]/options["max_step_s"])
+    step = options["max_step_s"]
+    if options.get("interface_step_s") is not None:
+        transparent = mapping and any(row[3] == "transparent" for row in mapping[0]["owners"])
+        step = _interface_step(options["interface_step_s"], step, transparent)
+    steps = options.get("max_steps_per_particle") or ceil(options["duration_s"]/step)
     samples = len(source.particle_id) * (2 + steps)
     peak = copies + 256*(samples + len(options.get("probes_m", ())))
 

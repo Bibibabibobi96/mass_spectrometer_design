@@ -648,7 +648,7 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
     import json
     import numpy as np
     from msdesign.adapters.comsol.drive import _read_arrays, _time_grid
-    from msdesign.adapters.comsol.drive_cell import _solve_inputs, cell_result
+    from msdesign.adapters.comsol.drive_cell import _solve_inputs, cell_result, cell_tracks
     from msdesign.fields.drive import PulseDrive, StaticDrive
     from msdesign.fields.wiring import DriveTable
     from msdesign.particles import ParticleRelease
@@ -658,6 +658,10 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
         _time_grid(np.array([0., 1.]), (.3, .1+.2), 5., .1)
     with pytest.raises(ValueError, match="(?i)clock"):
         _time_grid(np.array([0., .3, 1.]), (.1+.2,), 0., .1)
+    # The left bracket and third generated tick differ by one ulp on the model clock.
+    edge = .3 + .1e-7
+    guarded = _time_grid(np.array([0., 1.]), (edge,), 5., .1)
+    assert edge in guarded and np.all(np.diff(5.+guarded) > 0)
     # A decision made on the first flight cannot rescale the earlier time lattice.
     clock = np.linspace(0., 2e-6, 21)
     before = _time_grid(clock, (), 0., 20e-9)
@@ -679,10 +683,10 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
         _solve_inputs((b,a), table, source, .004, .004, [0., .3, 1.], .1)
     assert settings["label.plate0"] == "second/x" and settings["birth_digest"] == source.birth_digest
     grid = np.fromstring(settings["times"], sep=" ")
-    assert np.diff(grid).max() <= .1+1e-14 and min(np.diff(grid)) > 1e-7
+    assert np.diff(grid).max() <= .1+1e-14 and min(np.diff(grid)) > 8*np.spacing(5.)
     for edge in (5.3-5., 5.7-5.):
         i = grid.tolist().index(edge)
-        assert grid[i+1]-grid[i-1] < .001
+        np.testing.assert_allclose(np.diff(grid[i-1:i+2]), .1e-7, rtol=1e-8)
 
     # One representable step before the falling edge is still on the plateau.
     shifted = grid.copy()
@@ -698,14 +702,20 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
     # Reuse the retained output on its own. No model or executable present.
     settings["operation"] = "drive-read"
     (tmp_path/"input.properties").write_text("".join(f"{k}={v}\n" for k,v in settings.items()))
-    track = np.repeat(np.fromstring(settings["birth"], sep=",")[:, None], len(grid), axis=1)
+    track = np.zeros((11, 1, len(grid)))
+    track[0] = track[7] = track[9] = 1.
+    track[8] = source.species.mass_kg
+    track[1:7, 0] = np.fromstring(settings["birth"], sep=",")[:, None]
     data = dict(time_s=grid.tolist(), field_time_s=grid.tolist(),
                 field=np.zeros((4, len(grid), 3)).tolist(), track=track.tolist())
     (tmp_path/"drive.json").write_text(json.dumps(data))
     np.testing.assert_equal(cell_result(tmp_path, source)[0], grid)
     with pytest.raises(ValueError, match="(?i)birth"):
         cell_result(tmp_path, source.shifted(time_s=1.))
-    data["track"][2][-1] = .01
+    stamps, _, tracks = cell_tracks(tmp_path, source, trial="reopen")
+    np.testing.assert_array_equal(stamps, grid+5.)
+    assert tracks[0].end.particle_id == 17
+    data["track"][3][0][-1] = .01
     (tmp_path/"drive.json").write_text(json.dumps(data))
     with pytest.raises(ValueError, match="outer cell"):
         cell_result(tmp_path, source)
@@ -937,3 +947,44 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     rows[1,1,-1] = np.nan
     with pytest.raises(ValueError, match="(?i)after birth"):
         read()
+
+
+def test_transparent_intervals_bind_every_solver_slot_to_its_release(tmp_path):
+    import json
+    import numpy as np
+    from msdesign.adapters.comsol.drive_cell import _solve_inputs, cell_tracks
+    from msdesign.fields.drive import StaticDrive
+    from msdesign.fields.wiring import DriveTable
+    from msdesign.particles import ParticleRelease
+    from msdesign.physics import ion
+
+    keys = [("gap", s) for s in ("start", "grid", "end")]
+    table = DriveTable({k: StaticDrive(v) for k, v in zip(keys, [100., 70., 0.])})
+    src = ParticleRelease(ion(100, 1), [2**53+1, 21], [1., 3.], [2e-6]*2,
+                          [[.002, .002, .003]]*2, [[0., 0., -100.], [0., 0., 100.]])
+    def inputs(gaps):
+        return _solve_inputs(keys, table, src, .004, gaps, [0., 1e-6], 1e-7, mesh_level=6)
+    with pytest.raises(ValueError):
+        inputs([.005])
+    cfg = dict(inputs((.005, .01)), operation="drive-solve")
+    assert cfg["edges"] == "0.0,0.005,0.015" and cfg["mesh"] == 6
+    (tmp_path/"input.properties").write_text("".join(f"{k}={v}\n" for k,v in cfg.items()))
+    grid = np.fromstring(cfg["times"], sep=" ")
+    tr = np.zeros((11, 2, len(grid)))
+    tr[0] = [[1], [2]]
+    tr[1:4] = src.position_m.T[:, :, None]
+    tr[4:7] = src.velocity_m_s.T[:, :, None]
+    tr[7] = tr[9] = 1.
+    tr[8] = src.species.mass_kg
+    def read_rows():
+        data = dict(time_s=grid.tolist(), field_time_s=grid.tolist(), track=tr.tolist(),
+                    field=np.zeros((4, len(grid), 5)).tolist())
+        (tmp_path/"drive.json").write_text(json.dumps(data))
+        return cell_tracks(tmp_path, src)[2]
+    assert [t.end.particle_id for t in read_rows()] == src.particle_id.tolist()
+    for col in (0, 6, 7, 8, 9, 10):
+        value = tr[col, 1, 0]
+        tr[col, 1, 0] = 0. if value else 1.
+        with pytest.raises(ValueError):
+            read_rows()
+        tr[col, 1, 0] = value

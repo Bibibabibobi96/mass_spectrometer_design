@@ -80,30 +80,39 @@ class ElectrodeResult:
                          origin=self.origin, velocity_m_s=speed, velocity_side="recorded" if velocity else None)
 
 
-def _time_grid(times, events, epoch, step):
+def _time_grid(times, events, epoch, step, *, births=()):
     # Integration resolves both sides of each switch. Never merge distinct waveform edges.
     end = times[-1]
-    grid = np.unique([0., *(t for t in events if 0 <= t <= end), end])
-    eps = 4*np.spacing(max(abs(epoch), end))
+    switches = {t for t in events if 0 <= t <= end}
+    grid = np.unique([0., *switches, *births, end])
+    eps = 4*np.spacing(max(abs(epoch), abs(epoch+end), end))
     # The same experiment instant may appear as 5.3-5 or as 0.3. Keep the
     # native edge in that case, never collapse distinct releases or observations.
     required = np.union1d(grid, times[~np.isin(epoch+times, epoch+grid)])
     if (np.any(np.diff(required) <= eps) or np.any(np.diff(epoch+times) <= 0)
             or step <= eps):
         raise ValueError("Clock precision cannot resolve drive edges, births, samples or steps")
+    # The particle study interpolates stored fields. A step spanning a jump
+    # advances its impulse by half that interval, regardless of the particle step.
     guard = max(step*1e-4, 2*eps)
+    edge = max(step*1e-7, 2*eps)
     # Anchor the integration lattice at birth. A future switch must not stretch
     # every preceding step, changing the trajectory that determined the switch.
     extra = np.arange(1, int(np.ceil(end/step)))*step
     guards = []
     for left, right in zip(grid, grid[1:]):
-        if right-left > 2*guard+eps:
-            guards.extend((left+guard, right-guard))
+        for t, sign in ((left, 1), (right, -1)):
+            gap = edge if t in switches else guard
+            if right-left > 2*gap+eps:
+                guards.append(t+sign*gap)
     # Discard nearby generated steps, never a requested observation.
     nodes = np.union1d(extra[extra < end], guards)
     i = np.searchsorted(required, nodes)
     keep = (required[i]-nodes > eps) & (nodes-required[i-1] > eps)
-    return np.union1d(required, nodes[keep])
+    # A generated guard can coincide with a lattice tick to within one ulp.
+    # Preserve every required instant and keep only one synthetic neighbour.
+    nodes = nodes[keep]
+    return np.union1d(required, nodes[np.diff(nodes, prepend=-np.inf) > eps])
 
 
 def _release_order(source):
@@ -126,7 +135,7 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
         raise ValueError("Model clock must recover births before observation end")
     starts, indices = np.unique(offsets, return_index=True)
     plan = voltage_settings(drives, nodes, epoch_s=epoch, window_s=(epoch, epoch+times[-1]))
-    times = _time_grid(times, np.union1d(plan.events_s, starts), epoch, step)
+    times = _time_grid(times, plan.events_s, epoch, step, births=starts)
     if max_particle_step_s is not None:
         particle_step = real64(max_particle_step_s)
         if not 0 < particle_step <= step:

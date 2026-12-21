@@ -261,7 +261,11 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path
     with pytest.raises(ValueError, match="(?i)incomplete tracks"):
         list(sampled_crossings(incomplete, ObservationPlane.axial("probe", 1.)))
     assert not list(sampled_crossings(track, ObservationPlane.axial("turn", 2.)))
-    assert [row[-1] for row in sampled_crossings(track, ObservationPlane.axial("monitor", 1.))] == [1,-1]
+    monitor = ObservationPlane.axial("monitor", 1.)
+    assert [row[-1] for row in sampled_crossings(track, monitor, max_bracket_s=1.)] == [1,-1]
+    from msdesign.tracing.crossings import observe_tracks
+    with pytest.raises(ValueError, match="bracket"):
+        observe_tracks(group, [track], [monitor], method="linear", max_bracket_s=.99)
     with pytest.raises(ValueError):
         track.velocity_m_s.setflags(write=True)
     with pytest.raises(ValueError):

@@ -64,9 +64,11 @@ work, result = solve_electrodes(
 
 采样点写入 Global Definitions 的[内嵌插值表](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_definitions.21.067.html)，不重采样。线性直接查表。保持前值由 Variables 的 `if` 选已到达的节点，禁用最近邻替代。周期、末点、区间外置零、比例和参考电压在表达式中落实。拒绝外推时按实验秒传 `window_s`，有效段缺覆盖在启动前拒绝。表的常数外延不能作为允许外推的依据。
 
-[solve_cell](drive_cell.py) 用 `run.scope("solve", compile_first=True)`，依次传安装目录、版本、沿 z 排列的组、驱动表、单个参考离子。显式给 `width_m`、`gap_m`、从零递增的相对 `times_s` 和 `max_step_s`，独立收紧粒子步用 `max_particle_step_s`。只用于等长平行真空间隙，离子须在外盒内完成观测。中间等势面是假定完全透明、没有材料的理想网。每个内界面在粒子步必须有指向同一选择的 [Pass through](https://doc.comsol.com/5.3/doc/com.comsol.help.models.particle.sensitive_high_resolution_ion_microprobe/models.particle.sensitive_high_resolution_ion_microprobe.pdf#page=11)，重开核对激活状态、选择和条件。不显式定位场跳变时，即使每区的场都精确，往返冲量也可能错误。收紧步长不代替过界定位。实体孔板、丝网和边缘场另建真实几何。
+[solve_cell](drive_cell.py) 用 `run.scope("solve", compile_first=True)`，依次传安装目录、版本、沿 z 排列的组、驱动表、同种同刻释放的粒子。显式给 `width_m`、`gap_m`、从零递增的相对 `times_s` 和 `max_step_s`，独立收紧粒子步用 `max_particle_step_s`。`gap_m` 可统一或逐段指定，`mesh_level` 取 1 至 9。只用于平行真空间隙，所有粒子须在外盒内完成观测。中间等势面是假定完全透明、没有材料的理想网。每个内界面在粒子步必须有指向同一选择的 [Pass through](https://doc.comsol.com/5.3/doc/com.comsol.help.models.particle.sensitive_high_resolution_ion_microprobe/models.particle.sensitive_high_resolution_ion_microprobe.pdf#page=11)，重开核对激活状态、选择和条件。不显式定位场跳变时，即使每区的场都精确，往返冲量也可能错误。收紧步长不代替过界定位。实体孔板、丝网和边缘场另建真实几何。
 
-已有导出先用 `cell_result(work, source)` 按出生身份读数组。确需重开才用 `read_cell(run.scope("read", compile_first=True), bin_dir, version, work)` 读取副本，不重算。求解与重开返回工作目录和 `(t, field, track)`，离线读取只返回后三项。按 SI 读取局部秒、四行 V/Ex/Ey/Ez 和六行 xyz/vxyz。场的末轴交替排列极面中心和间隙中点，比较场取中点，内极面两侧场可不同。
+已有导出先用 `cell_result(work, source)` 按出生身份读数组。确需重开才用 `read_cell(run.scope("read", compile_first=True), bin_dir, version, work)` 读取副本，不重算。求解与重开返回工作目录和 `(t, field, track)`，离线读取只返回后三项。按 SI 读取相对首个出生的局部秒、四行 V/Ex/Ey/Ez 和形为 `(6,粒子,时间)` 的 xyz/vxyz。`cell_tracks` 逐槽查原生编号、质量、电荷、释放时刻、初态与全程在飞状态，再按原出生表还原实验时钟和 ID。缺状态的历史单粒子数据只读数组。场的末轴交替排列极面中心和间隙中点，比较场取中点，内极面两侧场可不同。
+
+两步研究在已存场之间插值。开关前后各保留场步上限的 $10^{-7}$ 作为邻点间隔，受时钟分辨率和相邻事件约束。不得合并用户时刻或相异开关。阶跃若被线性过渡代替，冲量会产生约半个过渡间隔的提前。独立改变开关附近场输出、粒子积分和穿面附近粒子输出，三者分别核验。
 
 [DriveRun](DriveRun.java) 在一个研究中先求时变电场，再追踪。核对每组 Electric Potential 的选择和 V0、粒子释放与物种、[Electric Force](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.22.html) 三分量引用的 `sol2` 同时刻场、粒子解 `sol1`。
 

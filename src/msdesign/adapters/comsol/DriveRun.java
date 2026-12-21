@@ -19,11 +19,15 @@ public class DriveRun {
         c.geom().create("geom1", 3);
         var g = c.geom("geom1");
         g.lengthUnit("m");
-        double width = number("width"), gap = number("gap");
+        double width = number("width");
+        double[] edges = numbers(get("edges"));
+        double tol = width;
+        for (int i=1; i<count; i++) tol = Math.min(tol,edges[i]-edges[i-1]);
+        tol *= 1e-5;
         for (int i=1; i<count; i++) {
             var b = g.create("gap"+i,"Block");
-            b.set("size", new double[]{width,width,gap});
-            b.set("pos", new double[]{0,0,(i-1)*gap});
+            b.set("size", new double[]{width,width,edges[i]-edges[i-1]});
+            b.set("pos", new double[]{0,0,edges[i-1]});
         }
         g.run();
         for (int i=0; i<count; i++) {
@@ -32,8 +36,8 @@ public class DriveRun {
             face.geom("geom1",2);
             face.set("entitydim",2);
             face.set("condition","inside");
-            face.set("zmin",(i-1e-5)*gap);
-            face.set("zmax",(i+1e-5)*gap);
+            face.set("zmin",edges[i]-tol);
+            face.set("zmax",edges[i]+tol);
             if (face.entities(2).length != 1) throw new IllegalStateException(tag);
         }
     }
@@ -42,6 +46,19 @@ public class DriveRun {
     // Force the particle integrator to locate each crossing, including the return leg.
     private static void interfaces(ModelNode c, int count, boolean build) {
         var pt = c.physics("cpt");
+        if (!build) {
+            var g = c.geom("geom1");
+            double width = number("width");
+            double[] edges = numbers(get("edges"));
+            if (g.getNDomains()!=count-1 || !"m".equals(g.lengthUnit()))
+                throw new IllegalStateException("Reference domain differs");
+            for (int i=1; i<count; i++) {
+                var block = g.feature("gap"+i);
+                if (!Arrays.equals(block.getDoubleArray("pos"),new double[]{0,0,edges[i-1]})
+                        || !Arrays.equals(block.getDoubleArray("size"),new double[]{width,width,edges[i]-edges[i-1]}))
+                    throw new IllegalStateException("Reference gap differs: "+i);
+            }
+        }
         for (int i=1; i<count-1; i++) {
             String tag="through"+i, selection="plate"+i;
             if (build) {
@@ -110,9 +127,6 @@ public class DriveRun {
         String[] records = get("collision_clock")==null ? new String[]{"mswall","msclock"}
                                                         : new String[]{"mswall","msclock","mslast"};
         if (build) {
-            pt.prop("StoreParticleReleaseStatistics").set("StoreParticleReleaseStatistics",true);
-            pt.prop("StoreParticleStatusData").set("StoreParticleStatusData",true);
-            pt.prop("ReuseParticleDegreesOfFreedom").set("ReuseParticleDegreesOfFreedom","NoneParticle");
             for (String name : records) {
                 var aux = pt.create(name,"AuxiliaryField",-1);
                 aux.set("fieldVariableName",name);
@@ -121,10 +135,6 @@ public class DriveRun {
                 aux.set("StudyStep","std1/time");
             }
         }
-        if (!pt.prop("StoreParticleReleaseStatistics").getBoolean("StoreParticleReleaseStatistics")
-                || !pt.prop("StoreParticleStatusData").getBoolean("StoreParticleStatusData")
-                || !"NoneParticle".equals(pt.prop("ReuseParticleDegreesOfFreedom").getString("ReuseParticleDegreesOfFreedom")))
-            throw new IllegalStateException("Missing particle status or reused slots");
         for (String name : records) {
             var aux = pt.feature(name);
             if (!aux.isActive() || !name.equals(aux.getString("fieldVariableName"))
@@ -222,6 +232,15 @@ public class DriveRun {
 
     private static void releases(ModelNode c, boolean build) throws Exception {
         var pt = c.physics("cpt");
+        if (build) {
+            pt.prop("StoreParticleReleaseStatistics").set("StoreParticleReleaseStatistics",true);
+            pt.prop("StoreParticleStatusData").set("StoreParticleStatusData",true);
+            pt.prop("ReuseParticleDegreesOfFreedom").set("ReuseParticleDegreesOfFreedom","NoneParticle");
+        }
+        if (!pt.prop("StoreParticleReleaseStatistics").getBoolean("StoreParticleReleaseStatistics")
+                || !pt.prop("StoreParticleStatusData").getBoolean("StoreParticleStatusData")
+                || !"NoneParticle".equals(pt.prop("ReuseParticleDegreesOfFreedom").getString("ReuseParticleDegreesOfFreedom")))
+            throw new IllegalStateException("Missing particle status or reused slots");
         String[] times = get("release_times").split(",");
         String[] groups = get("birth").split("[|]");
         if (times.length != groups.length) throw new IllegalStateException("Release times and tables differ");
@@ -606,9 +625,10 @@ public class DriveRun {
                 || !"sol1".equals(m.result().dataset("pdata").getString("solution")))
             throw new IllegalStateException("Particle force, solver or dataset differs");
         String[] probes = n>0 ? get("probes").split(";") : null;
+        double[] edges = n>0 ? null : numbers(get("edges"));
         double[][] points = new double[3][n>0 ? probes.length : 2*count-1];
         for (int i=0; i<points[0].length; i++) {
-            double[] v = n>0 ? numbers(probes[i]) : new double[]{number("width")/2,number("width")/2,i*number("gap")/2};
+            double[] v = n>0 ? numbers(probes[i]) : new double[]{number("width")/2,number("width")/2,(edges[i/2]+edges[(i+1)/2])/2};
             for (int k=0;k<3;k++) points[k][i]=v[k];
         }
         var interp = m.result().numerical().create("fields","Interp");
@@ -633,34 +653,26 @@ public class DriveRun {
             expr[14] = "cpt.coll1.Nc";
             if (expr.length==16) expr[15] = "mslast";
         }
+        if (n==0) expr = new String[]{expr[0],expr[1],expr[2],expr[3],expr[4],expr[5],expr[6],
+                                       expr[7],expr[9],expr[10],expr[13]};
         double[][][] tracks = new double[expr.length][][];
-        for (int i=n>0?0:1; i<(n>0?expr.length:7); i++) {
+        for (int i=0; i<expr.length; i++) {
             ev.set("expr",expr[i]);
             tracks[i] = ev.getReal();
         }
-        String result;
-        if (n>0) {
-            ev.set("expr","cpt.releaseindex");
-            double[][] index = ev.getReal();
-            int slot=0, release=0;
-            for (String group : get("birth").split("[|]")) {
-                release++;
-                for (String row : group.split(";")) {
-                    if (slot >= index.length) throw new IllegalStateException("Missing particle slots");
-                    double[] at = index[slot++];
-                    if (at[at.length-1] != release) throw new IllegalStateException("Release node differs: "+slot);
-                }
+        ev.set("expr","cpt.releaseindex");
+        double[][] index = ev.getReal();
+        int slot=0, release=0;
+        for (String group : get("birth").split("[|]")) {
+            release++;
+            for (String row : group.split(";")) {
+                if (slot >= index.length) throw new IllegalStateException("Missing particle slots");
+                double[] at = index[slot++];
+                if (at[at.length-1] != release) throw new IllegalStateException("Release node differs: "+slot);
             }
-            if (index.length != slot) throw new IllegalStateException("Unexpected particle slots");
-            result=Arrays.deepToString(tracks).replace("NaN","null"); // Undefined before release.
-        } else {
-            double[][] track = new double[6][];
-            for (int i=0;i<6;i++) {
-                if (tracks[i+1].length!=1) throw new IllegalStateException("Expected one reference ion");
-                track[i]=tracks[i+1][0];
-            }
-            result=Arrays.deepToString(track);
         }
+        if (index.length != slot) throw new IllegalStateException("Unexpected particle slots");
+        String result=Arrays.deepToString(tracks).replace("NaN","null"); // Undefined before release.
         Files.writeString(Path.of("drive.json"),"{\"time_s\":"+Arrays.toString(m.sol("sol1").getPVals())
             +",\"field_time_s\":"+Arrays.toString(m.sol("sol2").getPVals())
             +",\"field\":"+Arrays.deepToString(interp.getData())+",\"faces\":"+Arrays.deepToString(faces)

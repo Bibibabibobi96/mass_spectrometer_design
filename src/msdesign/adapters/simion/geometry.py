@@ -17,7 +17,7 @@ from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Extrude,
     Frustum, Moved, Revolve, Sweep, bore, half_widths,
 )
-from ...physics.quantities import integer, real64, vector
+from ...physics.quantities import array64, boolean, integer, real64, vector
 from ..desktop import file_stamp
 from .inputs import _absolute, _GEOMETRY_ONLY_PREFIX
 
@@ -307,20 +307,35 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
     return StlProjection("\n".join(lines)+"\n"+owners, groups, tuple(files))
 
 
-def plate_gem(*, pitch_m, width_m, gap_m, backing_m, groups=(("plates", "lower"), ("plates", "upper"))):
+def plate_gem(*, pitch_m, width_m, gap_m, backing_m, transparent_internal=False,
+              groups=(("plates", "lower"), ("plates", "upper"))):
     """Ordered parallel electrodes along z with solid backing only at the last plane."""
-    width, gap, backing = vector((width_m, gap_m, backing_m), 3)
+    width, backing = vector((width_m, backing_m), 2)
+    gap = array64(gap_m)
     keys = tuple(map(channel_key, groups))
-    if min(width, gap, backing) <= 0 or not 2 <= len(keys) <= 127 or len(set(keys)) != len(keys):
+    if min(width, backing) <= 0 or not 2 <= len(keys) <= 127 or len(set(keys)) != len(keys):
         raise ValueError("Specify positive plate dimensions and 2 to 127 ordered independent groups")
-    end = (len(keys)-1)*gap+backing
+    if gap.ndim == 0:
+        gap = np.repeat(gap, len(keys)-1)
+    if gap.shape != (len(keys)-1,) or np.any(gap <= 0):
+        raise ValueError("Require one positive gap per electrode interval")
+    edges = np.r_[0., np.cumsum(gap)]
+    end = edges[-1]+backing
     lines = [_grid((width, width, end), pitch_m)]
+    transparent = boolean(transparent_internal)
+    if transparent:
+        dx, dy, dz = np.broadcast_to(np.asarray(pitch_m, dtype=float), (3,))
+        nodes = np.r_[width/dx, width/dy, edges/dz]
+        if (len(keys) < 3 or min(nodes[:2]) < 2 or np.any(np.diff(np.rint(nodes[2:])) < 1)
+                or np.any(np.abs(nodes-np.rint(nodes)) > 1e-9)):
+            raise ValueError("Transparent reference plates require aligned internal planes")
     owners = []
     for i, key in enumerate(keys, 1):
-        a = (i-1)*gap
+        a = float(edges[i-1])
         b = end if i == len(keys) else a
         box = _mm((0, 0, a, width, width, b))
         lines.append(f"e({i}) {{ fill {{ within {{ box3d({box}) }} }} }}")
-        owners.append([i, *key, "electrode", [0,0,a], [width,width,b]])
+        kind = "transparent" if transparent and 1 < i < len(keys) else "electrode"
+        owners.append([i, *key, kind, [0,0,a], [width,width,float(b)]])
     lines.append("; msdesign owners " + json.dumps(owners))
     return "\n".join(lines)+"\n", MappingProxyType({key: i for i, key in enumerate(keys, 1)})

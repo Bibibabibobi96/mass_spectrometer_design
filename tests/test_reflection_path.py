@@ -195,6 +195,28 @@ def test_equal_energy_pairs_retain_exact_conditional_delay_through_different_mir
         assert result.between[0, 0] > 0
 
 
+def test_conditional_lower_bound_uses_equal_speed_curves_and_original_weights():
+    from research.oa_time_focus.run import conditioned_cloud
+
+    for order in (6, 12):
+        src, xi = conditioned_cloud(order=order)
+        v, w = src.velocity_m_s[:, 2], src.weight
+        a = 6000*src.species.charge_to_mass_c_kg
+        np.testing.assert_allclose([w.sum(), w@v, w@(v*v)], [1., 0., (88**2+100**2)/3], atol=1e-10, rtol=0.)
+        x = src.position_m[:, 2]-.002
+        assert np.all(np.abs(x) <= .0011) and np.all(abs(v-8e4*x) <= 100.)
+        np.testing.assert_allclose(x-v*v/(2*a), xi, atol=1e-18, rtol=0.)
+        variance = conditional_moments(v/a, given=xi, edges=None, weights=w).within[0, 0]
+        assert np.sqrt(variance)*1e9 == pytest.approx(9.969590335, abs=2e-7)
+    for voltage in (200., 210.):
+        device, _ = demonstration(mirror_potentials_v=(0., voltage), pulse_stop_s=50e-6)
+        obs = device.trace(src, tracer=trace_axial, stop_s=60e-6).observation
+        hit = obs.select(plane=("detector", "incident"), direction=-1, crossing=1)
+        t = hit.time_s[hit.event_rows_in_birth_order()]
+        within = conditional_moments(t, given=xi, edges=None, weights=w).within[0, 0]
+        assert np.sqrt(within) == pytest.approx(np.sqrt(variance), abs=1e-16, rel=0.)
+
+
 def test_mixed_term_from_independent_directions_matches_paired_corners():
     device, source = demonstration()
     def expansion(z, v, k):

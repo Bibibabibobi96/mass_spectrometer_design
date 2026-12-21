@@ -369,6 +369,9 @@ def test_contact_control_requires_unforced_motion_and_preserves_a_native_stop(tm
         return simion.read_flight(tmp_path, source(), ()).end_for(17)
 
     assert run("controlled", 2).boundary.basis is Attribution.CONTROL
+    assert run("controlled", 2-1e-14).boundary.basis is Attribution.CONTROL
+    with pytest.raises(ValueError, match="(?i)predicted first contact"):
+        run("controlled", 2-1e-9)
     with pytest.raises(ValueError, match="(?i)predicted first contact"):
         run("controlled", 1)
     early = run("terminal", 1, -1)
@@ -645,6 +648,8 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
         simion.flight_command(sys.executable, work, inputs=Inputs(), **dict(settings, voltages_v={("A","g"): 40.}))
     inputs = Inputs()
     op = simion.flight_request(inputs, executable=sys.executable, namespace="test", **settings)
+    with pytest.raises(ValueError, match="transparent"):
+        simion.flight_request(inputs, executable=sys.executable, namespace="test", interface_step_s=1e-10, **settings)
     settings["voltages_v"]["A","g"] = 99.
     assert op.prepare(work)[0] == sys.executable
     assert set(op.collect(work).copies) == {"carrier.pa0", "carrier.pa1", "carrier.pa2", "carrier.pa-surf"}
@@ -798,6 +803,11 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path, mode):
     role, layer = simion.occupied_nodes(tmp_path, source(), slot=1, axis=2, index=1)
     assert role == "both" and not layer.flags.writeable
     np.testing.assert_array_equal(layer, [[.002, 0., 0.]])
+    config["owners"][0][3] = "transparent"
+    assert read().end_for(17).boundary.basis is Attribution.UNKNOWN
+    assert not simion.occupied_nodes(tmp_path, source(), slot=1, axis=2, index=1)[1].size
+    config["owners"][0][3] = "electrode"
+    read()
     with pytest.raises(ValueError, match="(?i)slot"):
         simion.occupied_nodes(tmp_path, source(), slot=0, axis=2, index=1)
     config["collision"] = [dict(config, shape=data["shape"], pitch_mm=data["pitch_mm"],
@@ -858,7 +868,7 @@ def test_native_callbacks_report_one_start_and_require_ordered_completion(tmp_pa
     assert observe(tmp_path, 0, action="fly") == Evidence(True, "fly", 1)
 
 
-def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
+def test_offline_voltage_translation_keeps_steady_groups_in_the_pa(tmp_path):
     from msdesign.adapters.simion.geometry import plate_gem
     from msdesign.adapters.simion.voltages import _clock_s, voltage_settings
     from msdesign.fields.drive import PulseDrive, Ramp, StaticDrive, Sweep
@@ -868,6 +878,34 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     x, y, z = ("A", "x"), ("A", "y"), ("B", "shield")
     gem, groups = plate_gem(pitch_m=.00025, width_m=.004, gap_m=.01, backing_m=.001, groups=(y,z,x))
     assert groups == {z: 2, y: 1, x: 3}
+    from msdesign.adapters.simion.grid import owners
+    args = dict(pitch_m=(.0005, .0005, .00025), width_m=.004, backing_m=.001, groups=(y,z,x))
+    assert all(row[3] == "electrode" for row in owners(gem))
+    via, _ = plate_gem(gap_m=(.005,.01), transparent_internal=True, **args)
+    assert [row[3] for row in owners(via)] == ["electrode", "transparent", "electrode"]
+    assert "box3d(0,0,15,4,4,16)" in via
+    settings = flight_settings(tmp_path)
+    pa = settings["carrier_pa"]
+    pa.with_suffix(".pa3").write_bytes(b"fixture")
+    pa.with_suffix(".json").write_text(json.dumps(dict(groups=[y,z,x], owners=owners(via))))
+    settings.pop("voltages_v")
+    settings.update(executable=sys.executable, namespace="test", drive_record=True, drives=DriveTable({
+        y: StaticDrive(40.), z: PulseDrive(25., 3e-6, 4e-6), x: StaticDrive(0.)}))
+    request = simion.flight_request(Inputs(), interface_step_s=1e-10, **settings)
+    assert request.key != simion.flight_request(Inputs(), interface_step_s=2e-10, **settings).key
+    with pytest.raises(ValueError, match="Interface step"):
+        simion.flight_request(Inputs(), interface_step_s=1e-7, **settings)
+    work = tmp_path/"through"
+    work.mkdir()
+    request.prepare(work)
+    assert '["through_mm"]={[2]=5}' in (work/"config.lua").read_text()
+    assert "adjustable _interface_step_us = 0.0001" in (work/"run.lua").read_text()
+    for width in (.0005, .0039):
+        with pytest.raises(ValueError, match="aligned"):
+            plate_gem(gap_m=.005, transparent_internal=True, **{**args, "width_m": width})
+    for gaps in ((.0051,.01), (.005,), (.005,0.), (1e-16,.01)):
+        with pytest.raises(ValueError):
+            plate_gem(gap_m=gaps, transparent_internal=True, **args)
     assert "box3d(0,0,10,4,4,10)" in gem and "box3d(0,0,20,4,4,21)" in gem
     table = DriveTable({mode: RFDrive(70., 1e6, stop_s=2e-6), gate: PulseDrive(3., 1e-6, 2e-6)},
                        Wiring({x: Connection(4, {gate: 1, mode: 1}), y: Connection(4, {mode: -1}),

@@ -88,7 +88,7 @@ function segment.load()
   sim_grouped = 0
   sim_relativity = 0
 end
-local gradient, steps
+local gradient, steps, through, band, stalled
 function segment.initialize_run()
   assert(sim_trajectory_quality == _trajectory_quality and sim_trajectory_image_control == 1
     and sim_repulsion == 'none' and sim_grouped == 0 and sim_relativity == 0,
@@ -96,9 +96,25 @@ function segment.initialize_run()
   assert(not checked, 'HS1 requires a fresh Fly process for initialization')
   sim_segment_global = 1
   active, stopped, last_splat, last_instance = {}, {}, {}, {}
-  previous, steps = {}, {}
+  previous, steps, stalled = {}, {}, {}
   if cfg.contact_us then assert(_ballistic_stop==1,'ballistic stop changed') end
   for i,d in ipairs(cfg.domains) do
+    if d.through_mm then
+      local p = simion.wb.instances[i].pa
+      if _interface_step_us then
+        assert(0<_interface_step_us and _interface_step_us<=_max_step_us, 'invalid interface step')
+        through, band = {}, 2*p.dz_mm*d.scale
+        for _,z in pairs(d.through_mm) do through[#through+1]=d.origin[3]+d.scale*z end
+      end
+      for id,z in pairs(d.through_mm) do
+        local k = math.floor(z/p.dz_mm+0.5)
+        for x=0,p.nx-1 do for y=0,p.ny-1 do
+          local edge = x==0 or x==p.nx-1 or y==0 or y==p.ny-1
+          assert(p:electrode(x,y,k)==edge and math.abs(p:potential(x,y,k)-d.voltages[id])<1e-7,
+                 'loaded interface does not match the transparent reference')
+        end end
+      end
+    end
     if d.references then
       local p = simion.wb.instances[i].pa
       d.readback = {}
@@ -214,6 +230,16 @@ end
 function segment.tstep_adjust()
   if not (ion_time_step > 0) then ion_time_step = _max_step_us end
   if hs1 then hs1.segment.tstep_adjust() end
+  if through then
+    -- Resolve the transition on both sides. Include the approach from the current step.
+    local reach = band+math.abs(ion_vz_mm)*math.min(ion_time_step,_max_step_us)
+    for _,z in ipairs(through) do
+      if math.abs(ion_pz_mm-z)<=reach then
+        ion_time_step=math.min(ion_time_step,_interface_step_us)
+        break
+      end
+    end
+  end
   if drive_edges then
     -- RK stages can evaluate either side of a jump, including an isolated final sample.
     local t = ion_time_of_flight
@@ -327,21 +353,29 @@ function segment.other_actions()
     steps[ion_number] = (steps[ion_number] or 0)+1
     assert(steps[ion_number] <= _max_steps_per_particle, 'Exceeded step budget for ion '..ion_number)
   end
+  local start = previous[ion_number]
+  local contact = cfg.contact_us and cfg.contact_us[ion_number]
+  local elapsed = ion_time_of_flight-ion_time_of_birth
+  local stuck = ion_time_of_flight == start and ion_splat == 0
+  -- The native wall can round the last step back onto the same clock tick.
+  -- Accept a controlled stop only within the independently checked ray endpoint.
+  local clock_error = 32*2^-52*math.abs(ion_time_of_flight)
+  local at_contact = contact and math.abs(elapsed-contact)<=math.min(clock_error,2e-12*contact)
+  assert(not (stuck and stalled[ion_number]), 'SIMION clock stalled before stop')
+  stalled[ion_number] = stuck
+  previous[ion_number] = ion_time_of_flight
   if drive_edges then
-    local start = previous[ion_number]
     local edge = drive_edges[index_at(drive_edges,start)+1]
     local eps = math.max(math.abs(start),_duration_us)*1e-15
     assert(ion_time_of_flight <= start + _max_step_us + eps and
            (not edge or ion_time_of_flight <= edge + eps),
            'SIMION skipped a drive step or edge; check stationary release')
-    previous[ion_number] = ion_time_of_flight
   end
   local splat, instance = ion_splat, ion_instance
   last_splat[ion_number], last_instance[ion_number] = splat, instance
   if hs1 and splat == 0 then hs1.segment.other_actions() end
   record('step', splat, instance)
-  local contact = cfg.contact_us and cfg.contact_us[ion_number]
-  if ion_splat == 0 and ion_time_of_flight >= ion_time_of_birth+(contact or _duration_us) then
+  if ion_splat == 0 and (at_contact or ion_time_of_flight >= ion_time_of_birth+(contact or _duration_us)) then
     stopped[ion_number] = contact and 'controlled' or 'duration'
   end
 end

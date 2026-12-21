@@ -36,6 +36,22 @@ if #wb.instances ~= #cfg.domains then
   mark('MSDESIGN_SEED_REJECTED')
   error(string.format('Workbench has %d slots, require %d PA domains', #wb.instances, #cfg.domains))
 end
+local function clear_interfaces(p,domain,volts)
+  for id,z in pairs(domain.through_mm) do
+    local k = math.floor(z/p.dz_mm+0.5)
+    assert(k>0 and k<p.nz-1 and math.abs(k*p.dz_mm-z)<1e-9, 'misaligned interface')
+    for i=0,p.nx-1 do for j=0,p.ny-1 do
+      local v = p:potential(i,j,k)
+      assert(p:electrode(i,j,k) and (not volts or math.abs(v-volts[id])<1e-7),
+             'missing internal electrode or incorrect potential')
+      -- Fast Adjust needs its reference electrode on the plane boundary when PA0 reopens.
+      if i>0 and i<p.nx-1 and j>0 and j<p.ny-1 then
+        p:electrode(i,j,k,false)
+        assert(not p:electrode(i,j,k) and p:potential(i,j,k)==v, 'response node changed')
+      end
+    end end
+  end
+end
 for slot, domain in ipairs(cfg.domains) do
   domain.pa = here..domain.pa
   local instance = wb.instances[slot]
@@ -53,7 +69,19 @@ for slot, domain in ipairs(cfg.domains) do
       if p:electrode(x,y,z) then p:point(x,y,z,0,true) end
     end
   elseif domain.voltages then
-    instance.pa:fast_adjust(domain.voltages)
+    local p = instance.pa
+    p:fast_adjust(domain.voltages)
+    if domain.through_mm then
+      clear_interfaces(p,domain,domain.voltages)
+      -- Fast Adjust reads the electrode bit from PA0 when decoding ALL response arrays.
+      for n=1,#domain.voltages do
+        local path=domain.pa:gsub('0$',tostring(n))
+        local response=assert(simion.pas:open(path))
+        clear_interfaces(response,domain)
+        response:save(path)
+        response:close()
+      end
+    end
   end
   if cfg.regional then instance.pa.refinable = false end
   if domain.voltages or domain.occupancy then
