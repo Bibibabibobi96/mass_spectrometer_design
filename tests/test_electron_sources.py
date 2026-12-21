@@ -7,11 +7,11 @@ import sys
 import numpy as np
 import pytest
 
-from msdesign.components.apertured_tube_electron_impact_ion_source import (
+from msdesign.components.electron_ionization_source import (
     IonizationEvent, PrimaryStudy, example_tube,
 )
-from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import (
-    GunBias, GunGeometry, GunSetup, example_gun, thermal_emission, utilization,
+from msdesign.components.electron_gun import (
+    GunBias, WehneltGun, GunSetup, example_gun, thermal_emission, utilization,
 )
 from msdesign.physics import ELEMENTARY_CHARGE_C, electron
 from msdesign.store.codecs.parameters import read_parameters, write_parameters
@@ -30,8 +30,8 @@ def test_cold_reopen_stages_and_tube(tmp_path):
     program = """
 import sys
 from pathlib import Path
-from msdesign.components.apertured_tube_electron_impact_ion_source import PrimaryStudy
-from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import GunSetup
+from msdesign.components.electron_ionization_source import PrimaryStudy
+from msdesign.components.electron_gun import GunSetup
 from msdesign.store.codecs.parameters import read_parameters
 models = Path(sys.argv[1])
 for stage in ('geometry', 'electrostatics', 'emission'):
@@ -213,7 +213,7 @@ def test_gun_release_and_ei_probability_and_counting():
     assert tube.summarize(thermal_emission(gun.geometry, [], temperature_k=gun.temperature_k, seed=0, sample_group="empty"), [], {})["weighted_yield"] is None
 
 
-@pytest.mark.parametrize("emit", [partial(thermal_emission, GunGeometry(), temperature_k=2700.),
+@pytest.mark.parametrize("emit", [partial(thermal_emission, WehneltGun(), temperature_k=2700.),
                                   example_tube().source.release])
 def test_source_draws_are_independent_of_splitting_and_order(emit):
     with pytest.raises(ValueError, match="(?i)sample group"):
@@ -232,7 +232,7 @@ def test_electron_source_step_cold_read(tmp_path):
     from msdesign.adapters.cadquery import cold_read, export_step
     from msdesign.geometry.electrodes import ElectrodeSet
 
-    gun = ElectrodeSet.local("gun", GunGeometry().electrodes)
+    gun = ElectrodeSet.local("gun", WehneltGun().electrodes)
     from msdesign.adapters.comsol.geometry import projection
     features, box = projection(gun)
     assert features["b0.shape"] == "Helix" and features["b1.shape"] == "Revolve"
@@ -251,12 +251,12 @@ def test_electron_source_step_cold_read(tmp_path):
     program = """
 import sys
 from msdesign.adapters.cadquery import cold_read, geometry_relations
-from msdesign.components.transverse_helical_filament_wehnelt_electron_gun import GunGeometry
-from msdesign.components.apertured_tube_electron_impact_ion_source import AperturedTube
+from msdesign.components.electron_gun import WehneltGun
+from msdesign.components.electron_ionization_source import AperturedTubeSource
 from msdesign.geometry.electrodes import ElectrodeSet
-g = GunGeometry()
+g = WehneltGun()
 gun = cold_read(sys.argv[1], ElectrodeSet.local("gun", g.electrodes), atol_m3=1e-15)
-parts = cold_read(sys.argv[2], ElectrodeSet.local("ei", AperturedTube().electrodes))
+parts = cold_read(sys.argv[2], ElectrodeSet.local("ei", AperturedTubeSource().electrodes))
 assert len(gun) == 3 and not any(geometry_relations(gun, cross_instance_only=False)[:2])
 wire, cup, anode = (gun["gun", n] for n in ("filament", "wehnelt", "anode"))
 assert 0.62 < wire.distance(cup) < 0.63
@@ -355,7 +355,7 @@ def test_joined_gun_and_tube_do_not_create_a_second_population():
     from msdesign.physics import Species
     from msdesign.physics.gas import Gas
 
-    gun = GunGeometry()
+    gun = WehneltGun()
     tube = replace(example_tube(), source=None)
     pose = align(tube.geometry.frames["entrance"], gun.frames["anode_exit"], gap_m=.004)
     parent = Placement(((0, 0, 1), (1, 0, 0), (0, 1, 0)), (.01, .02, .03))

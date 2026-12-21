@@ -187,6 +187,8 @@ Markdown 正文可以用中文，示例代码及其他自主编写内容用英�
 
 用一致的领域名词。函数名说明动作，物理量在边界写出单位，如 `pitch_m`、`time_s`、`velocity_m_s`。区分峰值与峰峰值、时刻与持续时间、实验系与局部系。代码名和正文术语一致，不靠旧别名维持两套入口。
 
+部件族在 `components` 平级，用简洁专业全称，如 `electron_gun`、`orthogonal_accelerator`。结构名说明区别，如 `WehneltGun`、`RoundRodQuadrupole`。设计名取稳定结构特征或正式型号，不串联所有上下游。局部实例用职责或物理位置命名，编号只在身份确实固定时使用。OA、EI、IP、TOF 等缩写限含义明确的语境，RF 只说明射频。新增仪器或工况不改部件族名，不从缩写推断物理模型。目录只表达归属，按研究用途在任务导航分类。研究目录按问题取名。
+
 设计名用英文描述结构、对象或用途。可变电压和频率留在工况中。普通演示用 `example`。以 `reference`、`standard`、`validated` 表示正式认定时，只能用于已确认的相应用途。参考粒子等物理术语仍按原义使用。名称、安装实例、版本和执行试次分别辨认，不把它们拼成长文件名。
 
 实验工况从具名参数传入。默认值和签名写在代码中，docstring 补充形状、前提、返回含义和副作用。
@@ -258,10 +260,10 @@ Markdown 正文可以用中文，示例代码及其他自主编写内容用英�
 
 | 需要表达什么 | 写法 | 例子 |
 |---|---|---|
-| 定义结构的独立参数 | 用不可变数据类保存，每个独立量只填一次。构造时检查结构约束 | [圆杆四极杆](../src/msdesign/components/multipole/quadrupole.py)的 `CircularQuadrupole` 接收两个半径与轴向起止位置，检查相邻杆是否相交 |
+| 定义结构的独立参数 | 用不可变数据类保存，每个独立量只填一次。构造时检查结构约束 | [圆杆四极杆](../src/msdesign/components/multipole/quadrupole.py)的 `RoundRodQuadrupole` 接收两个半径与轴向起止位置，检查相邻杆是否相交 |
 | 由设计直接确定的量 | 用只读属性按需推导，避免再维护一份可单独修改的值 | `rod_centers_xy_m` 由两个半径给出杆心坐标，无需再填杆心距 |
-| 结构自身的操作 | 用少量对象方法表达，例如生成局部几何、确定电极分组或查询曲线上的点 | [灯丝几何](../src/msdesign/components/transverse_helical_filament_wehnelt_electron_gun/geometry.py)的 `GunGeometry.filament_center_m` 按绕行圈数和旋向求中心线上的位置 |
-| 能独立选择的科学算法 | 用普通函数，只传实际需要的量。部件专有公式留在该部件，通用算法归对应公共模块 | [OA 聚焦计算](../src/msdesign/components/orthogonal_accelerator/acceleration.py)的 `focus_distance_m` 用出生位置、出口飞行时间和速度求焦距，无需整套 OA 设计 |
+| 结构自身的操作 | 用少量对象方法表达，例如生成局部几何、确定电极分组或查询曲线上的点 | [灯丝几何](../src/msdesign/components/electron_gun/geometry.py)的 `WehneltGun.filament_center_m` 按绕行圈数和旋向求中心线上的位置 |
+| 能独立选择的科学算法 | 用普通函数，只传实际需要的量。部件专有公式留在该部件，通用算法归对应公共模块 | [OA 聚焦计算](../src/msdesign/components/orthogonal_accelerator/acceleration.py)的 `slope_focus_distance_m` 用出生位置、出口飞行时间和速度求样本到达时间对位置斜率为零的漂移距离，无需整套 OA 设计 |
 
 **从基准产生新条件。** 单个或多个独立量用 `dataclasses.replace` 一次替换，沿用构造时的推导和约束。只加长第二个实例就产生新设计并只替换该实例的设计。结构规律改变时构造对应的新结构。专业操作复用已有方法，研究选定的联动用普通函数表达。无需逐字段添加方法、建立全局参数表、解释参数路径或自动推断联动。
 

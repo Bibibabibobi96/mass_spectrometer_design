@@ -10,7 +10,7 @@ from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store.codecs.observations import read_observations
 from msdesign.store.codecs.parameters import read_parameters
 from msdesign.geometry.placement import scale_points
-from msdesign.components.orthogonal_accelerator import focus_distance_m
+from msdesign.components.orthogonal_accelerator import slope_focus_distance_m
 
 
 def oa_reference(base):
@@ -56,7 +56,7 @@ def oa_reference(base):
         z.append(row["position_m"][2])
         t.append(event["time_s"]-row["time_s"])
         v.append(-event["velocity_m_s"][2])
-    return dict(tof_s=t,linear_focus_m=focus_distance_m(z,t,v))
+    return dict(tof_s=t,linear_focus_m=slope_focus_distance_m(z,t,v))
 
 
 def local_fields(base, scale):

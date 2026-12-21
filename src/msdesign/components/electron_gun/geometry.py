@@ -12,7 +12,7 @@ from ...physics.quantities import integer, real64
 
 
 @dataclass(frozen=True)
-class GunGeometry:
+class WehneltGun:
     coil_radius_m: float = 0.0003
     wire_radius_m: float = 0.00005
     turns: int = 5

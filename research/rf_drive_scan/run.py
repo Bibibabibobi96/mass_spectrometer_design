@@ -17,7 +17,7 @@ from msdesign.physics.quantities import real64
 from msdesign.analysis.beam import arrival_totals, terminal_counts
 from msdesign.analysis.comparison import paired_arrivals
 from msdesign.analysis.population import moments
-from msdesign.components.multipole import CircularQuadrupole, IdealQuadrupole
+from msdesign.components.multipole import RoundRodQuadrupole, IdealQuadrupole
 from msdesign.components.multipole.transport import exit_statistics
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.fields.drive import RFDrive
@@ -29,7 +29,7 @@ from msdesign.physics.kinematics import speed_m_s
 from msdesign.tracing import trace_field
 from msdesign.tracing.observations import recording_planes
 
-RODS = CircularQuadrupole(.004, .004 * 1.148, .001, .009)
+RODS = RoundRodQuadrupole(.004, .004 * 1.148, .001, .009)
 CENTER_M = .015
 PITCH_M = .00025
 CONVERGENCE_V = 1e-7

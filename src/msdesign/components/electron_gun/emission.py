@@ -13,7 +13,7 @@ from ...physics.kinematics import thermal_sigma_m_s
 from ...physics.quantities import array64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 
-from .geometry import GunGeometry
+from .geometry import WehneltGun
 
 LEGACY_ELECTRON_MASS_KG = 9.1093837139e-31
 
@@ -50,7 +50,7 @@ class GunDomain:
 @dataclass(frozen=True)
 class GunSetup:
     """Stage-specific evidence. Missing bias or temperature stays absent after recovery."""
-    geometry: GunGeometry
+    geometry: WehneltGun
     domain: GunDomain
     bias: GunBias | None = None
     temperature_k: float | None = None
@@ -86,7 +86,7 @@ class GunSetup:
     @classmethod
     def from_snapshot(cls, data):
         bias = GunBias(**data["potentials_v"]) if "potentials_v" in data else None
-        model = cls(GunGeometry(**data["geometry"]), GunDomain(**data["domain"]), bias,
+        model = cls(WehneltGun(**data["geometry"]), GunDomain(**data["domain"]), bias,
                     data.get("emission", {}).get("temperature_k"))
         if data != model.snapshot(data["stage"]):
             raise ValueError("Stored gun stage contradicts its construction parameters.")
@@ -94,7 +94,7 @@ class GunSetup:
 
 
 def example_gun():
-    return GunSetup(GunGeometry(), GunDomain(.003, .010, .001), GunBias(0., -.5, 70.), 2700.)
+    return GunSetup(WehneltGun(), GunDomain(.003, .010, .001), GunBias(0., -.5, 70.), 2700.)
 
 
 def _temperature(value):

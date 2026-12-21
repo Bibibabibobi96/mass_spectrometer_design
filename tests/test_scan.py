@@ -9,7 +9,7 @@ from msdesign.analysis.search import bisect, bounded_correction, local_search
 from msdesign.analysis.selection import Assessment, meets_limit, select
 from msdesign.analysis.sensitivity import central_slopes
 from msdesign.analysis.uncertainty import repeatability, scenarios
-from msdesign.components.multipole import CircularQuadrupole
+from msdesign.components.multipole import RoundRodQuadrupole
 from msdesign.compute.iteration import iterate
 from msdesign.compute.scan import combinations, levels, scan, stratified
 from msdesign.fields.drive import StaticDrive
@@ -17,7 +17,7 @@ from msdesign.fields.wiring import DriveTable
 
 
 def test_scan_positions_and_independent_geometry():
-    rods = CircularQuadrupole(.004, .004592, 0., .02)
+    rods = RoundRodQuadrupole(.004, .004592, 0., .02)
     radii = levels(.004, .005, 2, spacing="linear")
     rules = ("rod_radius", "ratio")
     paired = tuple(combinations(radii, rules, mode="paired"))

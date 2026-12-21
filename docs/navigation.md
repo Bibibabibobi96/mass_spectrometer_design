@@ -60,7 +60,7 @@
 | 粒子与统计 | [物种、能量和碰撞](../src/msdesign/physics/README.md) · [出生、ID 和权重](../src/msdesign/particles/README.md) · [束流统计与分辨率分析](../src/msdesign/analysis/theory.md) |
 | 建模与传播 | [几何、位姿与电极](../src/msdesign/geometry/README.md) · [场响应与驱动](../src/msdesign/fields/theory.md) · [气体分布](../src/msdesign/fields/theory.md#给定气体分布) · [追踪、事件与终态](../src/msdesign/tracing/README.md) · [逐次碰撞和级联](../src/msdesign/tracing/README.md#逐次碰撞和级联) |
 | 结果与运行 | [计算与恢复](../src/msdesign/compute/README.md) · [存储与复用](../src/msdesign/store/README.md) · [单次调用约定](../src/msdesign/invocations/operation.py) · [执行、资源与试次](../src/msdesign/execution/README.md) |
-| 电子发射与电离 | [Wehnelt 电子枪](../src/msdesign/components/transverse_helical_filament_wehnelt_electron_gun/README.md) · [电子轰击离子源 EI](../src/msdesign/components/apertured_tube_electron_impact_ion_source/README.md) |
+| 电子发射与电离 | [Wehnelt 电子枪](../src/msdesign/components/electron_gun/README.md) · [电子电离源 EI](../src/msdesign/components/electron_ionization_source/README.md) |
 | 传输、捕获与加速 | [RF 多极杆](../src/msdesign/components/multipole/README.md) · [离子处理器 IP](../src/msdesign/components/ion_processor/README.md) · [正交加速器 OA](../src/msdesign/components/orthogonal_accelerator/README.md) |
 | 反射与聚焦 | [单反射 TOF](../src/msdesign/components/single_reflection_tof/README.md) · [多反射 TOF（MR、棱镜与条带）](../src/msdesign/components/multi_reflection_tof/README.md) |
 | 装配 | [通用安装、复用和专业分工](../src/msdesign/assemblies/README.md) · [OA → 单反射 TOF 的共轴传播、焦面和投影](../src/msdesign/assemblies/designs/oa_reflectron/README.md) · [RF → IP → MR 的占据触发与重放](../src/msdesign/assemblies/designs/rf_ip_mr/README.md) · [OA → MR 既有入口表的坐标与时钟](../src/msdesign/assemblies/designs/oa_mr/README.md) |

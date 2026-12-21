@@ -7,7 +7,7 @@ from scipy.integrate import solve_ivp
 
 from msdesign import particles, physics, tracing
 from msdesign.analysis.beam import transmission
-from msdesign.components.multipole import CircularQuadrupole, IdealQuadrupole
+from msdesign.components.multipole import RoundRodQuadrupole, IdealQuadrupole
 from msdesign.fields.drive import PulseDrive, RFDrive, StaticDrive, SumDrive
 from msdesign.fields.wiring import DriveTable
 from msdesign.fields.electric import UniformField
@@ -220,7 +220,7 @@ def test_static_response_fixed_once_and_domains():
 
 
 def test_installed_quadrupoles_keep_independent_modes_and_rotate_their_fields():
-    rods = CircularQuadrupole(.002, .001, 0., .01)
+    rods = RoundRodQuadrupole(.002, .001, 0., .01)
     rf = RFDrive(10., 1e6)
     from msdesign.fields.wiring import Wiring
     a, b = (rods.wiring(name) for name in ("A", "B"))
@@ -844,7 +844,7 @@ def test_ideal_rf_with_independent_rk45(amplitude, phase):
     # Compare analytical potential with independent second-order RK45 using separate rod geometry.
     radius, frequency, clock_zero = .004, 1.1e6, .07e-6
     geometry = IdealQuadrupole(radius, 0, .008)
-    circular = CircularQuadrupole(radius, radius * 1.148, 0, .008)
+    circular = RoundRodQuadrupole(radius, radius * 1.148, 0, .008)
     assert circular.rod_centers_xy_m[2][1] - circular.rod_radius_m == pytest.approx(radius)
     wave = RFDrive(amplitude, frequency, phase, clock_zero)
     field = geometry.driven_by(wave)
@@ -987,7 +987,7 @@ def test_integrated_chirp_phase_reset_and_relative_clock():
     assert phase.after(exact, {key: rf}) == exact
     assert phase.after(np.nextafter(exact, np.inf), {key: rf}) == 12/rf.frequency_hz
 
-    rods = CircularQuadrupole(.004, .004, .001, .01)
+    rods = RoundRodQuadrupole(.004, .004, .001, .01)
     scan = rods.ratio_scan("filter", RFDrive(Ramp(0, 1, 0, 40, "linear"), 1), dc_per_peak=.2, common_v=3)
     assert scan.voltages_v(.25) == pytest.approx({("filter", "x"): 15, ("filter", "y"): -9})
     assert scan.voltages_v(.75) == pytest.approx({("filter", "x"): -21, ("filter", "y"): 27})

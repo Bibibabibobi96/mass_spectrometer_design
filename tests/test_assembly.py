@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from msdesign.assemblies.designs.oa_reflectron.coaxial import coaxial_design
-from msdesign.components.multipole import CircularQuadrupole
+from msdesign.components.multipole import RoundRodQuadrupole
 from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
 from msdesign.fields.coverage import Coverage, FieldWindow
 from msdesign.geometry.curves import Arc, Line, Path
@@ -21,7 +21,7 @@ def test_two_installed_quadrupoles_have_distinct_spatial_and_electrical_symmetri
     from msdesign.fields.wiring import Wiring
     from msdesign.geometry.symmetry import Isometry
 
-    q = CircularQuadrupole(.002, .002296, 0., .005)
+    q = RoundRodQuadrupole(.002, .002296, 0., .005)
     turn = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
     shared = ((("B", "rf"), ("A", "rf")),)
     pair = Assembly((Mount("A", q, Placement(translation_m=(.008, .008, .001))),
@@ -94,7 +94,7 @@ def test_installed_bend_and_component_accuracy_follow_design():
     assert not any(b.contains(pose.position([0., 0., 0.])) for b in boxes)
     for x, y in path.segments[1].position_m(np.linspace(0., 1., 300)):
         assert any(b.contains(pose.position([x, y, .001])) for b in boxes)
-    rods = CircularQuadrupole(.002, .001, 0., .01)
+    rods = RoundRodQuadrupole(.002, .001, 0., .01)
     def local(q):
         return q.refinements(divisions=4, fringe_m=.001)[0].placed(pose, instance="Q2")
     first = local(rods)
@@ -251,7 +251,7 @@ def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
     from msdesign.fields.wiring import PhaseLock
     from msdesign.geometry.placement import align
 
-    q = CircularQuadrupole(.002, .001, -.003, .007)
+    q = RoundRodQuadrupole(.002, .001, -.003, .007)
     b = align(q.frames["entrance"], q.frames["exit"], gap_m=.002, roll_rad=np.pi/2)
     a_rf, b_rf = ("a", "rf"), ("b", "rf")
     mounts = (Mount("a", q), Mount("b", q, b))
@@ -330,7 +330,7 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
     from msdesign.adapters.comsol.voltages import voltage_settings as fem
     from msdesign.adapters.simion.voltages import voltage_settings as pa
 
-    q = CircularQuadrupole(.002, .001, 0., .01)
+    q = RoundRodQuadrupole(.002, .001, 0., .01)
     rf, da, db = ("a", "rf"), ("a", "dc"), ("b", "dc")
     shared = ((("b", "rf"), rf),)
     pair = Assembly((Mount("a", q), Mount("b", q, Placement(translation_m=(0., 0., .012)))), shared)

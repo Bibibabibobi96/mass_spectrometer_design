@@ -490,13 +490,13 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
 def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path):
     from msdesign.adapters.simion.grid import grid_problem, project_grid
     from msdesign.adapters.simion.windows import TRANSFER, native_windows, plan_windows
-    from msdesign.components.multipole import CircularQuadrupole
+    from msdesign.components.multipole import RoundRodQuadrupole
     from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
     from msdesign.geometry.extent import Extent
     from msdesign.geometry.layout import Instance, Layout
     from msdesign.geometry.placement import Placement
 
-    q = CircularQuadrupole(.001, .0005, 0., .002)
+    q = RoundRodQuadrupole(.001, .0005, 0., .002)
     pose = Placement(translation_m=(0., 0., -.001))
     geo = Layout("test", (Instance("Q", pose, electrodes=q.electrodes),)).electrode_geometry
     drives = q.group_drives("Q", RFDrive(1., 1e6))

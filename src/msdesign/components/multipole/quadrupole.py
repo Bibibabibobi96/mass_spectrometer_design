@@ -17,7 +17,7 @@ from ...physics.quantities import integer, real64
 
 
 @dataclass(frozen=True)
-class CircularQuadrupole:
+class RoundRodQuadrupole:
     """Finite rods grouped along x and y."""
 
     inscribed_radius_m: float

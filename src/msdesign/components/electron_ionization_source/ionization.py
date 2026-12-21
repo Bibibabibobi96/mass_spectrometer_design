@@ -17,7 +17,7 @@ from ...physics.gas import first_event_probability
 from ...physics.kinematics import kinetic_energy_j, velocity_m_s
 from ...physics.quantities import boolean, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
-from .geometry import AperturedTube
+from .geometry import AperturedTubeSource
 
 
 @dataclass(frozen=True)
@@ -85,7 +85,7 @@ class ConstantLoss:
 @dataclass(frozen=True)
 class PrimaryStudy:
     """Prescribed primary-loss experiment. No local source is required for supplied electrons."""
-    geometry: AperturedTube
+    geometry: AperturedTubeSource
     model: ConstantLoss
     neutral_density_m3: float
     cathode_v: float
@@ -133,7 +133,7 @@ class PrimaryStudy:
     @classmethod
     def from_snapshot(cls, data):
         params = dict(data["parameters"])
-        study = cls(geometry=AperturedTube(**params.pop("geometry")), model=ConstantLoss(**params.pop("model")),
+        study = cls(geometry=AperturedTubeSource(**params.pop("geometry")), model=ConstantLoss(**params.pop("model")),
                     source=VolumeSource(**params.pop("source")), **params)
         if data != study.snapshot():
             raise ValueError("Stored tube settings contradict the primary-electron experiment")
@@ -221,6 +221,6 @@ class PrimaryStudy:
 
 
 def example_tube():
-    return PrimaryStudy(AperturedTube(), ConstantLoss(2e-20, 15*ELEMENTARY_CHARGE_C),
+    return PrimaryStudy(AperturedTubeSource(), ConstantLoss(2e-20, 15*ELEMENTARY_CHARGE_C),
                         neutral_density_m3=1e19, cathode_v=0., anode_v=70., collector_backoff_m=.001,
                         source=VolumeSource(.001, .001, .0005, 10000.))

@@ -26,7 +26,7 @@ def _groups(count):
     return ("repeller", *(f"intermediate_grid_{i}" for i in range(1, count-1)), "exit_grid")
 
 
-def focus_distance_m(birth_z_m, exit_tof_s, outward_speed_m_s):
+def slope_focus_distance_m(birth_z_m, exit_tof_s, outward_speed_m_s):
     """Drift for zero least-squares arrival slope against initial z. Negative denotes virtual focus."""
     z, t, v = map(array64, (birth_z_m, exit_tof_s, outward_speed_m_s))
     if (z.ndim!=1 or z.size<2 or t.shape!=z.shape or v.shape!=z.shape
@@ -36,7 +36,7 @@ def focus_distance_m(birth_z_m, exit_tof_s, outward_speed_m_s):
     inverse = 1/v
     slope = dz @ (inverse-inverse.mean())
     if slope == 0:
-        raise ValueError("No unique first-order time focus")
+        raise ValueError("No unique zero-slope distance for this sample")
     return float(-(dz @ (t-t.mean())) / slope)
 
 

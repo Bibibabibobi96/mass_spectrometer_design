@@ -1,6 +1,6 @@
-# 开孔长管电子轰击离子源（EI）
+# 开孔长管电子电离源（EI）
 
-[AperturedTube](geometry.py) 只给出两片开孔电极和孔道。`example_tube()` 给出独立原电子算例。[VolumeSource.release](ionization.py) 按 ID 从 `tube_release` 过程抽取出生位置。先核对孔轴、电子出生范围、入射能量与方向。`first_event_probability` 用直线路径和恒截面，不能描述偏转后实际路程或能量依赖截面。
+[AperturedTubeSource](geometry.py) 只给出两片开孔电极和孔道。`example_tube()` 给出独立原电子算例。[VolumeSource.release](ionization.py) 按 ID 从 `tube_release` 过程抽取出生位置。先核对孔轴、电子出生范围、入射能量与方向。`first_event_probability` 用直线路径和恒截面，不能描述偏转后实际路程或能量依赖截面。
 
 `electrodes` 只有阴极和阳极。管内气体给出粒子碰撞的介质条件。释放体积限定初始电子的抽样位置，示例在阴极下游 0.5 至 1.5 mm、半径 1 mm 的圆柱内。该范围仍可有气体，抽样无需把空间从气体里切走。改变气体密度或出生范围不改变两极几何。
 

@@ -12,7 +12,7 @@ from ...physics.quantities import real64
 
 
 @dataclass(frozen=True)
-class AperturedTube:
+class AperturedTubeSource:
     length_m: float = 0.1
     bore_radius_m: float = 0.005
     thickness_m: float = 0.001

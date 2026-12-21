@@ -2,11 +2,11 @@
 
 `refinements(divisions=…, fringe_m=…)` 从内切半径、圆杆半径与相邻杆净距取最小尺度，按给定分段数细分，轴向另含两端余量。换孔径重算。截面几何和端场收敛须分别确认。理想场 `driven_by` 可传安装位姿，只旋转场矢量。
 
-[现有实现](quadrupole.py)把有限圆杆几何与理想双曲四极场分开，两者需要分别验证。`CircularQuadrupole.electrodes` 给出四根有独立名称的圆杆，沿 x 的两根归 `x` 组，沿 y 的两根归 `y` 组。各安装实例分别绑定驱动。杆外透镜和下游 OA 由各自部件及装配决定。
+[现有实现](quadrupole.py)把有限圆杆几何与理想双曲四极场分开，两者需要分别验证。`RoundRodQuadrupole.electrodes` 给出四根有独立名称的圆杆，沿 x 的两根归 `x` 组，沿 y 的两根归 `y` 组。各安装实例分别绑定驱动。杆外透镜和下游 OA 由各自部件及装配决定。
 
 | 任务 | 需要的知识 |
 |---|---|
-| 只改圆杆尺寸或查杆心 | `CircularQuadrupole` 接收内切半径、杆半径与轴向起止位置。`rod_centers_xy_m` 给出杆心，离轴距离为两半径之和。以同一基准调用 `with_aperture(radius_m, keep="rod_radius")` 保持杆半径，`keep="ratio"` 保持杆半径与内切半径之比 |
+| 只改圆杆尺寸或查杆心 | `RoundRodQuadrupole` 接收内切半径、杆半径与轴向起止位置。`rod_centers_xy_m` 给出杆心，离轴距离为两半径之和。以同一基准调用 `with_aperture(radius_m, keep="rod_radius")` 保持杆半径，`keep="ratio"` 保持杆半径与内切半径之比 |
 | 确认圆杆接线 | `balanced_mode(instance)` 给出 x 组 +1、y 组 −1 的单位响应接线。`group_drives` 在公共偏置上分别加减差分偏置和 RF。差分偏置参数与 RF 一样取单组的幅度。固定关系来自 `wiring(instance)`，独立输入为 `rf` 和 `dc`。省略 `common_v` 时以实验参考为零。显式提供时即使为零也引入可调的 `common`，不得仅用差分响应。用 `balanced_response(instance)` 取得单位空间接线和幅值对应，可以共用一个 `balanced` 响应。飞行中按固定比例扫描用 `ratio_scan`，给 RF 幅值斜坡和带符号的 `dc_per_peak`，由此派生差分直流 |
 | 施加驱动或核对稳定区 | `IdealQuadrupole` 的场沿轴向不变，用 `driven_by` 得到独立的二阶解析场。核对相位、电压约定和稳定条件时读[四极杆](theory/quadrupole.md) |
 | 比较四、六、八极杆 | [高阶多极场](theory/higher_multipoles.md)，可用 [MultipoleField](../../fields/multipole.py) 的 2、3、4 阶对照理想场。已用三粒子核对四、六、八极带关断的理想场穿面和轴向离域。六、八极的真实端场与传输仍待验 |

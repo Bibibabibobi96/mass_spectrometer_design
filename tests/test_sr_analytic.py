@@ -8,7 +8,7 @@ from msdesign.adapters.simion.inputs import birth_binding
 from msdesign.analysis.beam import final_transmission, transmission
 from msdesign.assemblies.designs.oa_reflectron import coaxial_example
 from msdesign.compute.oa_reflectron import arrival_slope
-from msdesign.components.orthogonal_accelerator import focus_distance_m, axial_accelerator
+from msdesign.components.orthogonal_accelerator import slope_focus_distance_m, axial_accelerator
 from msdesign.components.single_reflection_tof import Reflectron
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign.fields.electric import AxialField, AxialVoltages
@@ -225,9 +225,9 @@ def test_oa_divided_energy_focus_and_signed_particle():
         time.append(exit.time_s[0])
         speed.append(exit.velocity_m_s[0,2])
         assert speed[-1]**2 == pytest.approx(2*q_m*(100.-6000*z))
-    focus = focus_distance_m(positions,time,speed)
+    focus = slope_focus_distance_m(positions,time,speed)
     assert abs(np.polyfit(positions, np.array(time)+focus/np.array(speed),1)[0]) < 1e-12
-    assert focus_distance_m([0.,1.], [1.,2.], [1.,.5]) == -1.
+    assert slope_focus_distance_m([0.,1.], [1.,2.], [1.,.5]) == -1.
     negative = oa.trace(release(.002, 500., charge=-1), drives=drives, tracer=trace_axial, stop_s=20e-6)
     assert negative.turns[0].state.position_m[2] < .005
     assert not len(negative.observation.select(plane="intermediate_grid_1", direction=1).time_s)
