@@ -138,6 +138,15 @@ class Stage(NamedTuple):
         return self.arrived.weight_ratio_to(self.entered)
 
 
+def directed_crossings(path):
+    """Number a complete ordered list of (plane key, direction) from the start of observation."""
+    counts = {}
+    for key, direction in path:
+        count = counts.get((key, direction), 0) + 1
+        counts[key, direction] = count
+        yield dict(plane=key, direction=direction, crossing=count)
+
+
 def _path(source, observation, selections):
     """Stream ordered rows. Reject downstream-only IDs even for same-time surfaces."""
     observation.require_recorded_window()

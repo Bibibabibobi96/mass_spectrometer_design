@@ -5,8 +5,8 @@ from math import sqrt
 import numpy as np
 from scipy.optimize import brentq
 
-from ...analysis.focus import focus_lengths
-from ...physics.axial import inverse_speed
+from ...analysis.focus import focus_lengths, require_balance
+from ...physics.axial import inverse_speed, speed_scale
 from ...physics.quantities import integer, real64, vector
 from .acceleration import axial_accelerator
 from .focusing import static_exit
@@ -22,24 +22,32 @@ def repeller_voltage_v(species, *, birth_fraction, downstream_v, field_gain_v):
     return real64(downstream[0] + (birth-downstream[0])/(1-fraction))
 
 
-def two_gap_voltages(accelerator, species, *, birth_z_m, field_gain_v, exit_v, focus_m):
-    """All strictly accelerating designs at rest for an assigned signed local position focus."""
-    z, gain, end, target = map(real64, (birth_z_m, field_gain_v, exit_v, focus_m))
+def two_gap_voltages(accelerator, species, *, birth_z_m, birth_vz_m_s, exit_energy_v, exit_v, focus_m):
+    """All strictly accelerating designs at fixed initial velocity and final axial energy."""
+    z, v, w, end, target = map(real64, (birth_z_m, birth_vz_m_s, exit_energy_v, exit_v, focus_m))
     start, grid, exit_z = vector(accelerator.edges_m, 3)
-    if not start < z < grid or gain <= 0 or not species.charge_c:
-        raise ValueError("Require positive field gain, charged species and birth inside first gap")
-    s, d = grid-z, exit_z-grid
+    initial = (v/speed_scale(species))**2
+    if not start < z < grid or w <= initial:
+        raise ValueError("Require positive field gain and birth inside first gap")
+    s, d, y = grid-z, exit_z-grid, initial/w
+    lower = sqrt(y*(grid-start)/(z-start)) if v < 0 else sqrt(y)
+    if lower >= 1:
+        return ()
     if target == 0:
-        r = (s + sqrt(s*s + 4*d*s))/(2*d)
-        ratios = [r] if d > 2*s else []
+        r = (s + sqrt(s*s + 4*d*(s+d*y)))/(2*d)
+        ratios = [r] if lower < r < 1 else []
     else:
-        # D(r) has at most one stationary point in (0, 1). Scale by r^3 (1+r).
         def residual(r):
-            return 2*s*(1+r) - 2*d*r*r - target*r**3*(1+r)
+            return 2*s*(1+r) - (r*r-y)*(2*d + target*r*(1+r))
 
-        cuts = [0., 1.]
-        if d > 4*s:
-            r = brentq(lambda x: d*x*x*(1+2*x)-3*s*(1+x)**2, 0., 1., xtol=1e-30)
+        # D has at most one stationary point above the initial speed ratio.
+        def stationary(r):
+            term = (r*r-y)**2/(3*r*r-y) if r else 0.
+            return d*(1+2*r)*term - s*(1+r)**2
+
+        cuts = [lower, 1.]
+        if stationary(lower) < 0 < stationary(1.):
+            r = brentq(stationary, lower, 1., xtol=1e-30)
             cuts.insert(1, r)
         ratios = []
         if len(cuts) == 3 and abs(residual(r)) <= 16*np.finfo(float).eps*(s+d*r*r):
@@ -50,12 +58,18 @@ def two_gap_voltages(accelerator, species, *, birth_z_m, field_gain_v, exit_v, f
                     ratios.append(brentq(residual, lo, hi, xtol=1e-30))
     solutions = []
     for r in ratios:
-        middle = end + np.sign(species.charge_c)*gain*(1-r*r)
+        middle = end + np.sign(species.charge_c)*w*(1-r*r)
         repeller = repeller_voltage_v(species, birth_fraction=(z-start)/(grid-start),
-                                       downstream_v=(middle, end), field_gain_v=gain)
-        if not 0 < r < 1 or middle in (end, repeller):
+                                       downstream_v=(middle, end), field_gain_v=w-initial)
+        if not lower < r < 1 or middle in (end, repeller):
             raise ArithmeticError("Voltage precision cannot resolve this accelerating design")
-        solutions.append((repeller, float(middle), end))
+        candidate = (repeller, float(middle), end)
+        check = static_exit(accelerator, species, potentials_v=candidate, birth_z_m=z, birth_vz_m_s=v,
+                            birth_time_s=0., variable="position", order=1)
+        slopes = np.r_[check.gap_times_s[1], target*inverse_speed(check.speed_m_s)[1]]
+        require_balance(slopes)
+        require_balance((check.axial_energy_v[0], -w))
+        solutions.append(candidate)
     return tuple(solutions)
 
 

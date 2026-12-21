@@ -95,9 +95,9 @@ def _check(source, target, families, where):
     if owner == "visualization" and other != owner:
         assert name in {"physics.quantities", "geometry.placement", "particles.release",
                         "tracing.motion", "tracing.snapshots"}, where
-    if source in {"analysis.search", "analysis.selection", "analysis.sensitivity"}:
-        # Numerical proposals and comparisons take numbers only, including after a future split.
-        assert name == "physics.quantities", where
+    if source in {"analysis.search", "analysis.selection", "analysis.sensitivity", "analysis.focus"}:
+        # Numerical proposals and comparisons take numbers only. Sample objectives use shared moments.
+        assert name == "physics.quantities" or (source == "analysis.focus" and name == "analysis.population"), where
     if source in {"compute.iteration", "compute.scan"}:
         assert name in {"physics.quantities", "analysis.search", "analysis.selection"}, where
     if source in {"compute.refinement", "compute.replay"}:

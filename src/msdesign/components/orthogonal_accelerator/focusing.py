@@ -26,6 +26,18 @@ class Exit:
     def focus(self):
         return zero_slope(self.time_s[1], inverse_speed(self.speed_m_s)[1])
 
+    def exit_ray(self, *, start_xy_m, transverse_velocity_m_s, exit_z_m):
+        """Position and velocity coefficients in an aligned frame, at fixed transverse launch."""
+        xy = vector(start_xy_m, 2)
+        transverse = vector(transverse_velocity_m_s, 2)
+        position = np.zeros((len(self.time_s), 3))
+        position[:, :2] = np.outer(self.gap_times_s.sum(axis=1), transverse)
+        position[0] += (*xy, real64(exit_z_m))
+        velocity = np.zeros_like(position)
+        velocity[0, :2] = transverse
+        velocity[:, 2] = self.speed_m_s
+        return immutable(position), immutable(velocity)
+
 
 def _gaps(accelerator, species, potentials_v, z):
     field = AxialField.from_potentials(accelerator.edges_m, potentials_v)

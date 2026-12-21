@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import brentq
 
-from ....analysis.focus import focus_lengths
+from ....analysis.focus import focus_lengths, require_balance
 from ....physics.axial import energy_slowness
 from ....physics.quantities import integer, real64, vector
 from ..reflection import reflect, stage_response
@@ -43,16 +43,27 @@ def turn_voltage_v(mirror, species, *, energy_v, preceding_v, drift_m):
     rise = 2*mirror.stages_m[k-1]/(s[-1]*slope)
     if u[-1]+rise <= w:
         raise ValueError("Focus requires a turn at or beyond the stage end")
-    return real64(prefix[-1] + charge_sign*rise)
+    end = real64(prefix[-1] + charge_sign*rise)
+    # Recheck the representable voltages with the same threshold rule as the forward model.
+    status, stage, _, _, terms = stage_response(
+        species, energy_v=w, potentials_v=(*prefix, end), order=1)
+    if status != "return" or stage != k:
+        raise ArithmeticError("Voltage precision cannot separate the turn from a boundary")
+    slopes = np.r_[length*energy_slowness(species, w, order=1)[1],
+                   terms[1]*mirror.stages_m[:k]]
+    require_balance(slopes)
+    return end
 
 
 def two_stage_voltages(mirror, species, *, energy_v, entrance_v, drift_m):
     """Second-order voltage design for two increasing barriers and a turn in stage two."""
     w, length, start = map(real64, (energy_v, drift_m, entrance_v))
     first, _ = vector(mirror.stages_m, 2)
-    if w <= 0 or length <= 4*first:
+    if not species.charge_c or w <= 0 or length <= 4*first:
         raise ValueError("No interior second-stage solution for this first-stage length")
-    middle = start + np.sign(species.charge_c)*2*w*(length+2*first)/(3*length)
+    barrier = 2*w*(length+2*first)/(3*length)
+    middle = start + np.sign(species.charge_c)*barrier
+    require_balance((abs(middle-start), -barrier))
     end = turn_voltage_v(mirror, species, energy_v=w, preceding_v=(start, middle), drift_m=length)
     return start, float(middle), end
 
@@ -65,11 +76,14 @@ class VoltageSearch:
     unresolved_v: tuple[tuple[float, float], ...]
 
 
-def grid_voltages(mirror, species, *, energy_v, potentials_v, grid, turn_stage, drift_m,
+def grid_voltages(mirror, species, *, energy_v, potentials_v, turn_stage, drift_m,
                   samples_v, tolerance_v, slope_tolerance_s_per_v):
     """Bracket first-order roots for one transmitted grid. All nodes must share the turn stage."""
-    g, k = integer(grid), integer(turn_stage)
-    volts = list(vector(potentials_v, len(mirror.edges_m)))
+    k = integer(turn_stage)
+    volts = [None if v is None else real64(v) for v in potentials_v]
+    if len(volts) != len(mirror.edges_m) or volts.count(None) != 1:
+        raise ValueError("Mark one unknown grid voltage with None")
+    g = volts.index(None)
     nodes = tuple(map(real64, samples_v))
     drift, tol, limit = map(real64, (drift_m, tolerance_v, slope_tolerance_s_per_v))
     if (not 0 < g < k < len(volts) or len(nodes) < 2 or min(np.diff(nodes)) <= 0

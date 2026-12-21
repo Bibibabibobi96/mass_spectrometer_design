@@ -20,8 +20,9 @@ def test_compact_fixed_work_voltage_and_signed_roots(charge):
     particle = ion(100, charge)
     gain = 4371.2351565
 
-    def designs(target):
-        return two_gap_voltages(oa, particle, birth_z_m=.002, field_gain_v=gain, exit_v=0., focus_m=target)
+    def designs(target, velocity=0.):
+        return two_gap_voltages(oa, particle, birth_z_m=.002, birth_vz_m_s=velocity,
+                                exit_energy_v=gain, exit_v=0., focus_m=target)
 
     def exit_at(volts, velocity, variable):
         return static_exit(oa, particle, potentials_v=volts, birth_z_m=.002, birth_vz_m_s=velocity,
@@ -39,7 +40,17 @@ def test_compact_fixed_work_voltage_and_signed_roots(charge):
     moving = exit_at(volts, v, "position")
     assert moving.field_gain_v == pytest.approx(gain)
     assert moving.axial_energy_v[0] == pytest.approx(gain+.001, abs=1e-10)
-    assert abs(moving.focus.distance_m) > 1e-9
+    assert moving.focus.distance_m == pytest.approx(7.95761e-8, abs=1e-13)
+    for speed in [v, -v]:
+        corrected, = designs(0., speed)
+        assert np.sign(charge)*np.array(corrected) == pytest.approx([4748.231457, 3994.236856, 0.], abs=1e-6)
+        response = exit_at(corrected, speed, "position")
+        assert response.axial_energy_v[0] == pytest.approx(gain, abs=1e-10)
+        assert abs(response.focus.distance_m) < 1e-14
+        assert len(designs(-.04, speed)) == 2
+    with pytest.raises(ArithmeticError, match="precision"):
+        two_gap_voltages(oa, particle, birth_z_m=.002, birth_vz_m_s=0.,
+                          exit_energy_v=gain, exit_v=1e15, focus_m=0.)
     assert designs(-.1) == ()
     first, second = designs(-.04)
     assert first != second

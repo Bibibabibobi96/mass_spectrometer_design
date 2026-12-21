@@ -32,6 +32,13 @@ def sample_focus(position_m, time_s, outward_speed_m_s, *, weights):
     return zero_slope(cov[0, 1], cov[0, 2]), zero_slope(cov[1, 2], cov[2, 2])
 
 
+def require_balance(terms):
+    """Reject unresolved cancellation after back-substitution, independently for each row."""
+    values = array64(terms)
+    if np.any(abs(values.sum(axis=-1)) > np.sqrt(np.finfo(float).eps)*abs(values).sum(axis=-1)):
+        raise ArithmeticError("Voltage precision cannot resolve the requested constraints")
+
+
 class LengthSolution(NamedTuple):
     status: str
     lengths_m: tuple[float, ...] | None

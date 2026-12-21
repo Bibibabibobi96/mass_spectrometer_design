@@ -230,6 +230,26 @@ print(b.observation.select(plane=reference.key, direction=-1).time_s * 1e6)
 
 联合示例使用同一批出生粒子。保留研究目录结构，在含 `research/` 的目录运行 `python -m research.oa_time_focus.run`，应看到 ID 1、2、3 的负向到达、各自 TOF 和斜率，以及历史冲突点。固定出生时间和速度，仅改变初始 z。这里没有引入 z 与初速的相关性。需要独立数值对照时，向同一 `run_case` 传 `tracer=trace_axial_reference`，从 `msdesign.tracing` 导入。基准与四次扰动一起换算法。
 
+要独立核对解析联合焦距，复用同一轨迹在推斥开启后的实际状态。例如下例计算共轴示例中 ID 2 的位置导数和等效末面位移。位置和速度均在实验系，时刻扰动不能直接跨越脉冲起点。
+
+```python
+from research.oa_time_focus.run import demonstration
+from msdesign.compute.coaxial_oa_tof import joint_focus
+from msdesign.tracing import trace_axial
+from msdesign.tracing.terminal import State
+
+point, source = demonstration()
+flight = point.trace(source, tracer=trace_axial, stop_s=60e-6)
+trigger = point.drives.channels["oa", "repeller"].start_s
+frame = flight.snapshots_at([trigger], velocity_side="after")
+row = frame.particle_ids.tolist().index(2)
+state = State(trigger, frame.position_m[0, row], frame.velocity_m_s[0, row])
+path = joint_focus(point, source.species, state, variable="position", order=3)
+print(path.time_s[-1, 1], path.focus_shift)
+```
+
+预期约 −1.495514×10⁻⁵ s/m、+5.716614 mm。如何换算为可安装的镜距和复核时钟，见[共轴推导](../src/msdesign/assemblies/designs/coaxial_oa_tof/theory.md)。
+
 ## 同时调整 OA 电压与投影格距
 
 在仓根运行下面的 Python 代码。每次调用从上游值重新构造装配、脉冲和默认出生。只看一次飞行时传 `delta_z_m=None`，省略 `pitch_m` 可跳过投影。沿用 `run_case` 的默认位置扰动会在基准之外再追踪四次，供比较两档斜率。投影可用 `max_memory_bytes` 限制分配前的内存估算值。

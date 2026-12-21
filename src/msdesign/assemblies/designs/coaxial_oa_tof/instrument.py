@@ -5,9 +5,12 @@ from functools import cached_property
 
 import numpy as np
 
-from ....analysis.beam import segment_times
+from ....analysis.beam import directed_crossings, segment_times
 from ....components.orthogonal_accelerator.acceleration import Accelerator
 from ....components.ion_mirror.gridded import GriddedMirror
+from ....components.ion_mirror.reflection import reflect
+from ....components.orthogonal_accelerator.focusing import static_exit
+from ....fields.drive import breaks_s
 from ....components.detector.collector import PlanarDetector
 from ....fields.wiring import DriveTable
 from ....fields.accuracy import FieldAccuracy, Refinement
@@ -22,10 +25,9 @@ from .housing import FlightTube
 
 def pulse_intervals(observation, *, pulse_start_s):
     """Four time contributions for the first complete single-reflection branch."""
-    path = (("oa", "exit_grid", 1), ("mirror", "entrance", 1),
-            ("mirror", "entrance", -1), ("detector", "incident", -1))
-    selections = (dict(plane=(instance, plane), direction=d, crossing=1) for instance, plane, d in path)
-    return segment_times(observation, selections, origin_s=real64(pulse_start_s))
+    path = ((("oa", "exit_grid"), 1), (("mirror", "entrance"), 1),
+            (("mirror", "entrance"), -1), (("detector", "incident"), -1))
+    return segment_times(observation, directed_crossings(path), origin_s=real64(pulse_start_s))
 
 
 @dataclass(frozen=True)
@@ -127,3 +129,30 @@ class OperatingPoint:
         plate = mirror.backplate.placed(design.mirror_placement, instance="mirror")
         return field, dict(planes=design.planes, end_electrodes=(plate,),
                            stop_on=(("detector", "incident"), -1))
+
+    def plateau_responses(self, species, state, *, variable, order, velocity_gradient_s_inv):
+        """Local coefficients at a specified OA state, with a field-free approach to the mirror."""
+        field, options = self.axial_inputs()
+        n = len(self.design.accelerator.planes)
+        front, back = field.drives[:n], field.drives[n:]
+        t = state.time_s
+        z = state.position_m[2] - self.design.oa_placement.require_translation()[2]
+        exit = static_exit(self.design.accelerator, species,
+                           potentials_v=tuple(d.voltage_v(t) for d in front), birth_z_m=z,
+                           birth_vz_m_s=state.velocity_m_s[2], birth_time_s=t, variable=variable,
+                           velocity_gradient_s_inv=velocity_gradient_s_inv, order=order)
+        end = exit.time_s[0]
+        if any(t < edge <= end or (variable == "birth_time" and edge == t) for edge in breaks_s(front)):
+            raise ValueError("Extraction spans an OA switch")
+        potentials = tuple(d.voltage_v(end) for d in back)
+        if front[-1].voltage_v(end) != potentials[0]:
+            raise ValueError("Biased drift requires continuous propagation")
+        visit = reflect(species, energy_v=exit.axial_energy_v[0], distance_m=self.design.mirror.edges_m,
+                        potential_v=potentials, order=order)
+        if visit.status != "return":
+            raise ValueError("No interior return on this mirror branch")
+        planes = {p.key: p for p in options["planes"]}
+        detector = planes["detector", "incident"]
+        if not field.edges_m[n-1] <= detector.z_m < field.edges_m[n]:
+            raise ValueError("Detector must be in the external drift")
+        return exit, visit, planes, breaks_s((front[-1], *back))

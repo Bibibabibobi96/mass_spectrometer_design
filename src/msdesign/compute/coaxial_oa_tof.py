@@ -1,9 +1,10 @@
-"""Single-reflection arrival sensitivity from paired flights."""
+"""Coaxial arrival from a local expansion or paired continuous flights."""
 
 from dataclasses import replace
 
 import numpy as np
 
+from ..assemblies.models.reflection_path import reflection_path
 from ..assemblies.models.time_focus import arrival_branch, compare_branches
 from ..physics.quantities import real64
 
@@ -46,3 +47,21 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
         accepted, branches = arrival_branch(trace, arrivals)
         by_scale.append((accepted, branches))
     return compare_branches(by_scale, original_ids, step=delta, variable=variable, unit=unit)
+
+
+def joint_focus(instrument, species, state, *, variable, order, velocity_gradient_s_inv=0.):
+    """Expand from one actual extraction state on the experiment clock, with fixed transverse velocity."""
+    exit, visit, planes, switches = instrument.plateau_responses(
+        species, state, variable=variable, order=order, velocity_gradient_s_inv=velocity_gradient_s_inv)
+    plane = planes["oa", "exit_grid"]
+    position, velocity = exit.exit_ray(start_xy_m=state.position_m[:2],
+                                       transverse_velocity_m_s=state.velocity_m_s[:2], exit_z_m=plane.z_m)
+    if not plane.in_aperture(position[0]):
+        raise ValueError("Reference misses the OA exit")
+    entrance = planes["mirror", "entrance"]
+    path = reflection_path(species, time_s=exit.time_s, position_m=position, velocity_m_s=velocity,
+                           visits=[(entrance, visit.energy_v, visit.round_trip_s)],
+                           target=planes["detector", "incident"], direction=-1)
+    if any(exit.time_s[0] <= edge <= path.time_s[-1, 0] for edge in switches):
+        raise ValueError("Mirror or drift switch requires continuous propagation")
+    return path

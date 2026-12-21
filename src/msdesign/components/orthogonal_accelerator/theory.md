@@ -22,11 +22,13 @@ $$
 
 ## 从增能和焦距反求
 
-令 $r=v_1/v_e$。将 $a_1=v_1^2/(2d)$、$a_2=(v_e^2-v_1^2)/(2l)$ 代入，得到
-$$D(r)=2d/r^3-2l/[r(1+r)],\quad 0<r<1.$$
-出口聚焦时 $lr^2=d(1+r)$。其他目标按 $D'=0$ 分段求根，临界式 $lr^2(1+2r)=3d(1+r)^2$ 左右相除在正区间严格递增，故最多一个内极值。两端不包含，切根单列。返回整个严格正加速域内所有可分辨解，空集只针对上述解析域。若给定从出生到出口的增能 $G=\Delta K/|q|$，中栅电势为 $V_e+\mathrm{sgn}(q)G(1-r^2)$。出生电势 $V_e+\mathrm{sgn}(q)G$ 按出生比例在线性段内反解推斥极。该插值也适用于给定任意后续电势的第一区。
+固定出生位置和轴向初速。给定目标出口轴向动能每绝对电荷 $W$、初始值 $H$、出口电势 $V_e$，要求两区均严格加速。记 $y=H/W,\ r=v_1/v_e$。第一段剩余长度 $d$，第二段长度 $l$，第一段全长 $g$。对出生位置求导时 $v_0$ 固定，$-v_0/a_1$ 不贡献导数。把 $a_1=v_e^2(r^2-y)/(2d)$ 和 $a_2=v_e^2(1-r^2)/(2l)$ 代入，得到
+$$D(r)=\frac{2d}{r(r^2-y)}-\frac{2l}{r(1+r)},\qquad \sqrt y<r<1.$$
+反向出生还须 $r^2>yg/(g-d)$。零初速直接取 $y=0$。出口聚焦时解 $l(r^2-y)=d(1+r)$ 的正根。其他目标按 $D'=0$ 分段求根，临界式为
+$$\frac{l(1+2r)(r^2-y)^2}{(3r^2-y)(1+r)^2}=d.$$
+左侧对数导数中 $4r/(r^2-y)-6r/(3r^2-y)\ge2/r$，其余两项之和大于 $-2/r$，故最多一个内极值。两端不包含，切根单列。`two_gap_voltages` 返回该域的可分辨解，空集只针对上述解析域。中栅电势为 $V_e+\mathrm{sgn}(q)W(1-r^2)$。出生电势 $V_e+\mathrm{sgn}(q)(W-H)$ 按出生比例在线性段内反解推斥极。给定任意后续电势和增能 $G=W-H$ 时，`repeller_voltage_v` 也使用同一插值。
 
-例如 4+30 mm，中心静止，$G=4371.2351565$ V，正离子，出口 0 V。$D=0$ 得推斥极 4748.232329 V、中栅 3994.237984 V。改成 −40 mm 有两解。另加 0.001 eV 轴向动能时正一价出口为 4371.2361565 eV，应重算焦距。由首段时间直接得静止点 $\partial T/\partial v_0=-1/a_1$，后续速度只依赖初速平方，空间聚焦不能消除此项。
+例如 4+30 mm，中心正一价，$D=0$，出口 0 V。按[旧设计请求及见证值](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/tests/components/orthogonal_accelerator/analysis/fixtures/oa_focus_design_retired_witness.json)重算，旧电压 4748.232329、3994.237984 V 对应静止假设 $W=4371.2351565$ V，改为 −40 mm 有两解。原请求还给了沿提取方向的 0.001 eV。保持旧电压得到 4371.2361565 V、焦距约 +79.6 nm。严格保持目标 W 和出口聚焦时则为 4748.231457、3994.236856 V。此差异仅是理想关系，不能由此断言实际栅网可分辨。由首段时间直接得静止点 $\partial T/\partial v_0=-1/a_1$，后续速度只依赖初速平方，空间聚焦不能消除此项。
 
 ## 局部系数与有效范围
 
@@ -43,4 +45,4 @@ b_k=-\frac{\sum_{i=1}^k v_i b_{k-i}}{v_0}.$$
 
 用同一组 ID、同一时基和同一权重。令 $b=1/v_e$，位置回归斜率为零给出 $D=-\mathrm{cov}(z,t_e)/\mathrm{cov}(z,b)$，最小时间方差给出 $D=-\mathrm{cov}(t_e,b)/\mathrm{var}(b)$。分母和分子均为零表示任意距离，只有分母为零表示无有限解。近零须复核条件数和扰动误差。三粒子参考组不能给出仪器分辨率。
 
-若实际束流还有速度残差 $\epsilon$，一阶时间偏差还含 $b_v\epsilon$。消除相关斜率不能同时消除随机速度展宽。[Wiley 与 McLaren 的空间聚焦](https://masspec.scripps.edu/learn/ms/pdf/1955_WileyWC.pdf)、[多场高阶空间聚焦](https://doi.org/10.1016/j.ijms.2009.12.014)及[旧仓相空间算例](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/orthogonal_accelerator/docs/theory/affine_phase_space_time_focus.md#L175)给出背景。
+若实际束流还有速度残差 $\epsilon$，一阶时间偏差还含 $T_v\epsilon$。消除相关斜率不能同时消除随机速度展宽。[Wiley 与 McLaren 的空间聚焦](https://masspec.scripps.edu/learn/ms/pdf/1955_WileyWC.pdf)、[多场高阶空间聚焦](https://doi.org/10.1016/j.ijms.2009.12.014)及[旧仓相空间算例](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/orthogonal_accelerator/docs/theory/affine_phase_space_time_focus.md#L175)给出背景。

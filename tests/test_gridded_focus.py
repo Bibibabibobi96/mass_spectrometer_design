@@ -81,14 +81,17 @@ def test_inverse_nonphysical_incomplete_and_branch_change():
     assert design(3).status == "inconsistent"
     mirror = GriddedMirror(stages_m=(.02, .014472135955))
     def search(nodes):
-        return grid_voltages(mirror, species, energy_v=100., potentials_v=(0, 79, 120),
-                             grid=1, turn_stage=2, drift_m=.2, samples_v=nodes,
+        return grid_voltages(mirror, species, energy_v=100., potentials_v=(0, None, 120),
+                             turn_stage=2, drift_m=.2, samples_v=nodes,
                              tolerance_v=1e-11, slope_tolerance_s_per_v=1e-19)
     result = search([55, 76, 83, 98])
     assert result.roots_v == pytest.approx([80.])
     assert result.unbracketed_v == ((55, 76), (83, 98))
     with pytest.raises(ValueError, match="branch"):
         search([70, 105])
+    with pytest.raises(ArithmeticError, match="boundary"):
+        turn_voltage_v(GriddedMirror(stages_m=(np.nextafter(.05, 1.),)), species,
+                       energy_v=100, preceding_v=(0.,), drift_m=.2)
     with pytest.raises(ValueError, match="beyond"):
         two_stage_voltages(GriddedMirror(stages_m=(.02, .001)), species, energy_v=100, entrance_v=0., drift_m=.2)
 

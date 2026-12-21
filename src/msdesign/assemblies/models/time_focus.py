@@ -1,5 +1,7 @@
 """First-order time sensitivity on a common ordered sequence of axial zones and turns."""
 
+from bisect import bisect_left, bisect_right
+
 import numpy as np
 
 from ...analysis.sensitivity import central_slopes
@@ -9,15 +11,19 @@ def arrival_branch(trace, arrivals):
     accepted = dict(zip(arrivals.particle_id.tolist(), arrivals.time_s.tolist(), strict=True))
     if len(accepted) != len(arrivals.particle_id):
         raise ValueError("Repeated particle crossing prevents arrival slope calculation")
-    branches = {pid: ([], []) for pid in accepted}
+    breaks = trace.field.breaks_s
+    def phase(t):
+        return bisect_left(breaks, t), bisect_right(breaks, t)
+
+    branches = {pid: ([], [], phase(t)) for pid, t in accepted.items()}
     for segment in trace.segments:
         pid = segment.particle_id
         if pid in accepted and segment.start_s < accepted[pid]:
-            branches[pid][0].append(segment.zone)
+            branches[pid][0].append((segment.zone, phase(segment.start_s)))
     for turn in trace.turns:
         pid = turn.particle_id
         if pid in accepted and turn.state.time_s < accepted[pid]:
-            branches[pid][1].append(turn.zone)
+            branches[pid][1].append((turn.zone, phase(turn.state.time_s)))
     return accepted, branches
 
 
