@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from ..fields.gas import AxialGas
-from ..physics.collisions.rates import Channel
+from ..physics.collisions.rates import Channel, collision_rate
 from ..physics.gas import Gas
 
 
@@ -27,3 +27,11 @@ class ElasticBath:
     def require_projectile(self, source):
         if source.species != self.channel.projectile:
             raise ValueError("Incident species differs from native population")
+
+    def birth_rates_s_inv(self, source):
+        """One local rate per release, in source order. No bound on later motion."""
+        self.require_projectile(source)
+        axis = "xyz".index(self.gas.axis) if isinstance(self.gas, AxialGas) else None
+        for x, v in zip(source.position_m, source.velocity_m_s, strict=True):
+            gas = self.gas if axis is None else self.gas.at(x[axis])
+            yield collision_rate(self.channel, gas, v)

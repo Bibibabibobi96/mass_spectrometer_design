@@ -50,6 +50,8 @@ work, result = solve_electrodes(
 
 实体追踪 `solve_electrodes` 可传 `elastic=ElasticBath(gas, channel)`。只接受与母群匹配的单组分均匀或[沿轴变化](../../fields/theory.md#给定气体分布)的等温热气浴、各向同性正的定截面弹性碰撞。[DriveRun](DriveRun.java) 在运动域建 Collisions 和 Elastic。指定粒子属性、数密度 m⁻³、摩尔质量 kg/mol、温度 K、流速 m/s、截面 m²、按求解器时间步检测及计数。构建和读回均核设置。不得为加速换用[冷气体近似](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.34.html)。
 
+该检测方式每步至多处理一次碰撞。按每个粒子实际出生处的热浴碰撞率 ν 检查粒子步长上限（至多取剩余时长）。若 νΔt ≥ 1，建模前拒绝。显式给出远小于平均自由时间的 `max_particle_step_s`，单独选择电场输出间距。还须覆盖下游最高密度和最大相对速度，以细步对照检验计数、漂移及能量分布。通过出生检查不能证明碰撞已收敛。
+
 需要改变弹性碰撞随机历程时，传 `collision_argument=5241` 这样的非负 32 位有符号整数。不传时使用 Generate unique arguments。传入时在带电粒子追踪的[随机数生成方式](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_modeling.05.13.html)核对 User defined，若物理接口隐藏高级项，通过 [Show More Options](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_environment.18.40.html) 展开。核对 Parameters 的 `ms_collision_i`，在 Collisions 看附加参数 `i` 对它的引用。6.4.0.293 的定截面单通道对照中，Elastic 页无独立随机参数框。只经 API 改该子节点的 `i`，两对各 128 个粒子的保存结果均逐字节相同。仅改父节点，63 个粒子的首个非零计数帧或是否发生碰撞改变。只提供父节点参数。它不能指定跨软件共用的事件序列。
 
 沿轴变化时在 Parameters 核对 `msgas` 开头的 SI 数值（节点序号从 0 开始），在 Variables 核对空间表达式，在 Collisions 确认实际引用及单位。对保存解用粒子求值逐帧对照 `msgasn` 和 `msgasvx/vy/vz` 与实际位置。两区阶跃和三环梯度已核，变更密度的请求被原生重开检查拒绝。

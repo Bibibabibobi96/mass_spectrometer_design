@@ -96,12 +96,12 @@ class DriveSample(NamedTuple):
     field_source: str | None
 
 
-def _clock_s(us, edges_us, edges_s):
-    # A multiply followed by the inverse conversion can change the side of a jump.
+def _clock_s(us, edges_us, edges_s, birth_s=0.):
+    # Match the native trajectory's elapsed-us clock, including its rounding.
     i = bisect_right(edges_us, us)
     if i and edges_us[i-1] == us:
         return edges_s[i-1]
-    t = us/1e6
+    t = birth_s+(us-birth_s*1e6)*1e-6
     if i and t < edges_s[i-1]:
         return edges_s[i-1]
     if i < len(edges_s) and t >= edges_s[i]:
@@ -143,8 +143,32 @@ def drive_samples(flight):
             track = flight.tracks[v[1]-1]
             if track.time_s[0]*1e6 <= v[2] <= np.nextafter(track.time_s[-1]*1e6, np.inf):
                 found = True
-                yield DriveSample(int(flight.source.particle_id[v[1]-1]), _clock_s(v[2], edges_us, edges_s),
+                yield DriveSample(int(flight.source.particle_id[v[1]-1]),
+                                  _clock_s(v[2], edges_us, edges_s, track.time_s[0]),
                                   MappingProxyType(dict(zip(keys, v[3:]))), immutable(np.array(e[3:6])*1e-3),
                                   e[6], immutable(np.array(e[7:10])*1e3), name)
         if not found:
             raise ValueError("No paired drive callbacks during trajectory")
+
+
+def accepted_fields_v_m(flight):
+    """Fields at accepted states, in track order. Ignore RK trials at other positions."""
+    slots, fields = {}, []
+    for track in flight.tracks:
+        values = np.full_like(track.position_m, np.nan)
+        fields.append(values)
+        slots[track.particle_id] = (track.position_m, dict(zip(track.time_s, range(len(values)))), values)
+    for row in drive_samples(flight):
+        x, index, values = slots[row.particle_id]
+        i = index.get(row.time_s)
+        if i is None or not np.array_equal(x[i], row.position_m):
+            continue
+        if not np.isnan(values[i, 0]) and not np.array_equal(values[i], row.field_v_m):
+            raise ValueError("Conflicting fields at one accepted state")
+        values[i] = row.field_v_m
+    for track, values in zip(flight.tracks, fields, strict=True):
+        jumps = np.flatnonzero(np.diff(track.time_s) == 0)
+        values[jumps] = values[jumps+1]
+        if np.isnan(values).any():
+            raise ValueError(f"Missing field at accepted state for particle {track.particle_id}")
+    return tuple(map(immutable, fields))

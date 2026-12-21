@@ -56,6 +56,20 @@ def occupied_nodes(work, source, *, slot, axis, index):
     return evidence.occupied_nodes(slot, axis, index)
 
 
+def _track_clock_s(stamps_us, birth_s, edges_s):
+    """Preserve both states of a collision on the same side of each drive edge."""
+    time = birth_s+stamps_us*1e-6
+    if len(edges_s):
+        edges = np.r_[-np.inf, edges_s, np.inf]
+        offsets = edges*1e6-birth_s*1e6
+        right = np.searchsorted(offsets, stamps_us, side="right")
+        lo, hi = edges[right-1], edges[right]
+        time = np.where(stamps_us == offsets[right-1], lo, np.clip(time, lo, np.nextafter(hi, -np.inf)))
+    if np.any((np.diff(time) <= 0) & (np.diff(stamps_us) > 0)):
+        raise ValueError("Clock cannot resolve adjacent native steps")
+    return time
+
+
 def read_trajectories(work, source, *, trial=None):
     """Check native evidence and initial phase space, returning SI tracks in parent order."""
     work = Path(work).absolute()
@@ -150,9 +164,8 @@ def read_trajectories(work, source, *, trial=None):
             if np.array_equal(native[j], native[j+1]):
                 raise ValueError("Collision lacks velocity change")
             keep[j+1] = True
-        time = source.time_s[i]+elapsed[keep]
-        if np.any((np.diff(time) <= 0) & (np.diff(elapsed[keep]) > 0)):
-            raise ValueError("Clock cannot resolve adjacent native steps")
+        edges = evidence.config.get("breaks_s", ()) if evidence else ()
+        time = _track_clock_s(native[keep, 0], source.time_s[i], edges)
         points = position[keep]
         if evidence and "ballistic" in evidence.config:
             path = source.position_m[i]+elapsed[:, None]*source.velocity_m_s[i]

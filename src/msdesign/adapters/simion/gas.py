@@ -61,7 +61,7 @@ class HS1:
         if not body or tail.strip():
             raise ValueError("Missing HS1 module boundaries")
         profile = _profile(self.bath.gas) if len(self.bath.states) > 1 else ""
-        text = "\n".join((head+"simion.workbench_program()", _streams(source, self.seed, self.sample_group),
+        text = "\n".join((head+"simion.workbench_program()", _streams(source, self),
                           _CALLBACKS.format(seed=self.seed), body, profile, _STEPS))
         for key, value in values.items():
             text, n = re.subn(rf"^adjustable {key}\s*=.*$", f"adjustable {key} = {_number(value)}",
@@ -100,11 +100,14 @@ end
 """
 
 
-def _streams(source, seed, sample_group):
+def _streams(source, hs1):
     # L'Ecuyer / RANECU. Integer products fit exactly in Lua doubles.
-    streams = particle_rngs(seed, source.particle_id, "hs1-ranecu", sample_group=sample_group)
+    streams = particle_rngs(hs1.seed, source.particle_id, "hs1-ranecu", sample_group=hs1.sample_group)
     pairs = (r.integers(1, (2147483563, 2147483399)) for r in streams)
-    states = ",\n".join(f"{{{a},{b}}}" for a, b in pairs)
+    # HS1 only sets the next limit after an accepted step. Prime the first one in us.
+    rates = hs1.bath.birth_rates_s_inv(source)
+    states = ",\n".join(f"{{{a},{b},{_number(1e6/(rate*hs1.steps_per_mfp))}}}"
+                        for (a, b), rate in zip(pairs, rates, strict=True))
     return """local streams = {
 """ + states + """
 }

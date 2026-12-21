@@ -248,11 +248,19 @@ def test_hs1_scope_readback_and_witnessed_jump(tmp_path):
     assert knobs["_gas_x2_mm"] == 1 and knobs["_pressure2_pa"] == pytest.approx(.2)
     assert "ion_px_mm" in _profile(profile) and "_vx2_gas_mmusec" in _profile(profile)
     # Prepared stream rows follow stable IDs across reordering and batching.
-    first, second = _streams(group, 5, "cool").splitlines()[1:3]
-    assert _streams(group.batch(group.particle_id[::-1]), 5, "cool").splitlines()[1:3] == [
+    first, second = _streams(group, hs1).splitlines()[1:3]
+    assert _streams(group.batch(group.particle_id[::-1]), hs1).splitlines()[1:3] == [
         second+",", first.rstrip(",")]
-    assert second in _streams(group.batch(group.particle_id[1:]), 5, "cool")
-    assert second not in _streams(group, 5, "other")
+    assert second in _streams(group.batch(group.particle_id[1:]), hs1)
+    assert second not in _streams(group, replace(hs1, sample_group="other"))
+    cold = replace(hs1, bath=replace(bath, gas=Gas.ideal(n, 6, 3)), steps_per_mfp=40)
+    moving = replace(group, velocity_m_s=[[1100., 0, 0]]*2)
+    limit_us = float(_streams(moving, cold).splitlines()[1].rstrip("},").split(",")[-1])
+    assert 0 < limit_us < 1e6/(40*1100*cold.bath.gas.density_m3*bath.channel.area_m2)
+    mixed = replace(bath, gas=AxialGas("x", (0.,), (bath.gas, replace(bath.gas, density_m3=bath.gas.density_m3/2)), "step"))
+    across = replace(moving, position_m=[[-.001, 0, 0], [0, 0, 0]])
+    left, right = mixed.birth_rates_s_inv(across)
+    assert left == 2*right
     cfg = hs1.settings(source())
     assert (cfg["_gas_mass_amu"], cfg["_temperature_k"], cfg["_vx_bar_gas_mmusec"],
             cfg["_random_seed"]) == (28, 300, .1, 5)
@@ -465,6 +473,22 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
         row.field_v_m.setflags(write=True)
     with pytest.raises(TypeError):
         row.voltages_v['A','g'] = 1.
+    from msdesign.adapters.simion.voltages import accepted_fields_v_m
+    states = SimpleNamespace(particle_id=83, time_s=np.array([3e-6, 3e-6]),
+                             position_m=np.array([[0., .001, .002]]*2))
+    accepted = SimpleNamespace(work=driven, source=fake.source, tracks=[
+        SimpleNamespace(particle_id=17, time_s=np.array([2e-6]), position_m=np.array([[.001, 0., 0.]])), states])
+    matching = ('["v",1,2,4,0]\n["e",1,2,1,0,0,3,0,0,0.2]\n' + record.read_text())
+    trial = '["v",2,3,4,0]\n["e",2,3,0,1,1,3,0,0,0.8]\n'
+    record.write_text(matching + trial)
+    a, b = accepted_fields_v_m(accepted)
+    assert a[0, 2] == 200 and b[:, 2].tolist() == [400, 400]
+    record.write_text(matching + matching.replace("0.4]", "0.5]"))
+    with pytest.raises(ValueError, match="Conflicting"):
+        accepted_fields_v_m(accepted)
+    record.write_text(trial)
+    with pytest.raises(ValueError, match="Missing"):
+        accepted_fields_v_m(accepted)
     for invalid in ("", '["v",2,3,4,0]\n["e",2,4,0,1,2,3,0,0,0.4]\n'):
         record.write_text(invalid)
         with pytest.raises(ValueError, match="(?i)callback"):
@@ -994,6 +1018,17 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     us = edge*1e6
     assert _clock_s(us, [us], [edge]) == edge
     assert _clock_s(np.nextafter(us, 0), [us], [edge]) < edge
+    stamp = .02800000000000001
+    assert _clock_s(stamp, [], []) == stamp*1e-6
+    birth = 2.71e-6
+    assert _clock_s(2.85, [], [], birth) == birth+(2.85-birth*1e6)*1e-6
+    from msdesign.adapters.simion.trajectories import _track_clock_s
+    switch = 2.85e-6
+    node = switch*1e6
+    native = np.array([birth*1e6, np.nextafter(node, 0), node, node, 2.9])
+    ticks = _track_clock_s(native-birth*1e6, birth, [switch])
+    assert ticks[1] < ticks[2] == ticks[3] == switch
+    np.testing.assert_array_equal(ticks, [_clock_s(t, [node], [switch], birth) for t in native])
     assert "ion_time_of_flight<_ms_switch2_us" in plan.program and "math.sin" in plan.program
     with pytest.raises(ValueError):
         voltage_settings(table, {y: 1, x: 2}, display_s=0.)

@@ -288,7 +288,11 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     if elastic is not None:
         if type(elastic) is not ElasticBath:
             raise ValueError("Specify native elastic gas")
-        elastic.require_projectile(source)
+        # A step-based collision detector cannot realize multiple events in one step.
+        elapsed = source.time_s - source.time_s.min()
+        for rate, start in zip(elastic.birth_rates_s_inv(source), elapsed, strict=True):
+            if rate*min(settings["step"], times_s[-1]-start) >= 1:
+                raise ValueError("Reduce particle step well below the mean free time at release")
         gas = elastic.states[0]
         settings.update(gas_name=json.dumps(gas.species.kind)[1:-1],
                         gas_model=json.dumps(elastic.channel.model)[1:-1],
