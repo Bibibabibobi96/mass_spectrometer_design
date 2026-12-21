@@ -12,6 +12,7 @@ from ...tracing.crossings import observe_tracks
 from ...tracing.motion import MotionOrigin, SampledTrack, checked_tracks
 from .inputs import birth_binding, selected_window
 from .terminal import TerminalEvidence, terminal
+from .voltages import _accepted_fields_v_m
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,7 @@ class FlightTracks:
     work: Path
     source: ParticleRelease = field(repr=False)
     tracks: tuple[SampledTrack, ...]
+    accepted_fields_v_m: tuple[np.ndarray, ...] | None = field(default=None, repr=False, kw_only=True)
 
     def __post_init__(self):
         object.__setattr__(self, "work", Path(self.work).absolute())
@@ -70,7 +72,7 @@ def _track_clock_s(stamps_us, birth_s, edges_s):
     return time
 
 
-def read_trajectories(work, source, *, trial=None):
+def read_trajectories(work, source, *, trial=None, with_fields=False):
     """Check native evidence and initial phase space, returning SI tracks in parent order."""
     work = Path(work).absolute()
     evidence = _evidence(work, source)
@@ -145,6 +147,7 @@ def read_trajectories(work, source, *, trial=None):
                 raise ValueError("SIMION particle callback kind differs")
 
     result = []
+    states = []
     origin = MotionOrigin(source, trial)
     for i, raw in enumerate(tracks):
         if len(raw) < 14 or endpoints[i] is None:
@@ -167,6 +170,8 @@ def read_trajectories(work, source, *, trial=None):
         edges = evidence.config.get("breaks_s", ()) if evidence else ()
         time = _track_clock_s(native[keep, 0], source.time_s[i], edges)
         points = position[keep]
+        if with_fields:
+            states.append(native[keep, :4])
         if evidence and "ballistic" in evidence.config:
             path = source.position_m[i]+elapsed[:, None]*source.velocity_m_s[i]
             if (not np.allclose(velocity, source.velocity_m_s[i], atol=1e-10, rtol=2e-12)
@@ -174,10 +179,15 @@ def read_trajectories(work, source, *, trial=None):
                 raise ValueError("Nonballistic trajectory invalidates contact control")
         end = terminal(evidence, i, source.particle_id[i], endpoints[i], time, points, terminal_us[i], velocity[-1])
         result.append(SampledTrack(time, points, velocity[keep], end, origin=origin))
-    return FlightTracks(work, source, tuple(result))
+    fields = None
+    if with_fields:
+        if not evidence or "drive_groups" not in evidence.config:
+            raise ValueError("Need native dynamic drive records for accepted fields")
+        fields = _accepted_fields_v_m(work, source, states, evidence.births_us)
+    return FlightTracks(work, source, tuple(result), accepted_fields_v_m=fields)
 
 
-EXTRACTION_METHOD = "simion_accepted_step_linear_v10"
+EXTRACTION_METHOD = "simion_accepted_step_linear_v11"
 
 
 def require_tracks(work, source, tracks, *, trial=None):

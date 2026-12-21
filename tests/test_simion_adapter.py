@@ -261,6 +261,9 @@ def test_hs1_scope_readback_and_witnessed_jump(tmp_path):
     across = replace(moving, position_m=[[-.001, 0, 0], [0, 0, 0]])
     left, right = mixed.birth_rates_s_inv(across)
     assert left == 2*right
+    front = replace(bath, gas=AxialGas("x", (0.,), (Gas.ideal(n, 0, 300), bath.gas), "step"))
+    vacuum, dense = _streams(across, replace(hs1, bath=front)).splitlines()[1:3]
+    assert "nil" in vacuum and "nil" not in dense
     cfg = hs1.settings(source())
     assert (cfg["_gas_mass_amu"], cfg["_temperature_k"], cfg["_vx_bar_gas_mmusec"],
             cfg["_random_seed"]) == (28, 300, .1, 5)
@@ -473,22 +476,24 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
         row.field_v_m.setflags(write=True)
     with pytest.raises(TypeError):
         row.voltages_v['A','g'] = 1.
-    from msdesign.adapters.simion.voltages import accepted_fields_v_m
-    states = SimpleNamespace(particle_id=83, time_s=np.array([3e-6, 3e-6]),
-                             position_m=np.array([[0., .001, .002]]*2))
-    accepted = SimpleNamespace(work=driven, source=fake.source, tracks=[
-        SimpleNamespace(particle_id=17, time_s=np.array([2e-6]), position_m=np.array([[.001, 0., 0.]])), states])
-    matching = ('["v",1,2,4,0]\n["e",1,2,1,0,0,3,0,0,0.2]\n' + record.read_text())
-    trial = '["v",2,3,4,0]\n["e",2,3,0,1,1,3,0,0,0.8]\n'
+    from msdesign.adapters.simion.voltages import _accepted_fields_v_m
+    x, trial_x = .496491940832279, .49649194083227904
+    assert x != trial_x and x*1e-3 == trial_x*1e-3
+    states = [np.array([[0., 1., 0., 0.]]), np.array([[0., x, 1., 2.]]*2)]
+    def accepted():
+        return _accepted_fields_v_m(driven, fake.source, states, [2., 3.])
+    matching = ('["v",1,2,4,0]\n["e",1,2,1,0,0,3,0,0,0.2]\n' +
+                f'["v",2,3,4,0]\n["e",2,3,{x},1,2,3,0,0,0.4]\n')
+    trial = f'["v",2,3,4,0]\n["e",2,3,{trial_x},1,2,3,0,0,0.8]\n'
     record.write_text(matching + trial)
-    a, b = accepted_fields_v_m(accepted)
+    a, b = accepted()
     assert a[0, 2] == 200 and b[:, 2].tolist() == [400, 400]
     record.write_text(matching + matching.replace("0.4]", "0.5]"))
     with pytest.raises(ValueError, match="Conflicting"):
-        accepted_fields_v_m(accepted)
+        accepted()
     record.write_text(trial)
     with pytest.raises(ValueError, match="Missing"):
-        accepted_fields_v_m(accepted)
+        accepted()
     for invalid in ("", '["v",2,3,4,0]\n["e",2,4,0,1,2,3,0,0,0.4]\n'):
         record.write_text(invalid)
         with pytest.raises(ValueError, match="(?i)callback"):
@@ -532,6 +537,17 @@ def test_angular_sector_and_contact_grid_keep_shared_rod_identity():
     assert masks.problem == physical.problem and "revolve_zx" in physical.gem
     assert any(len(row) == 7 for row in owners(masks.gem))
     assert all(len(row) == 6 for row in owners(physical.gem))
+    from msdesign.adapters.simion.ownership import _unanimous, body_gems
+    front, back = body_gems(geometry, pitch_m=.00025, extent_m=(.02, .013, .008),
+                            origin_m=args["domain"].low_m, ideal_grids=(), surface="fractional",
+                            deflection_m=1e-6)
+    assert len(front[1]) == 8 and tuple(front[1]) == tuple(reversed(back[1]))
+    a, _, b, *_ = front[1]
+    same = {a: 1, b: 1}
+    assert _unanimous({0: 1}, {0: a}, {0: a}, same) == a
+    assert _unanimous({0: 1}, {0: a}, {0: b}, same) is None
+    with pytest.raises(ValueError, match="occupancy"):
+        _unanimous({0: 1}, {0: a}, {}, same)
 
     from msdesign.components.multipole import Equipotential
     rods = Multipole.equipotential(Equipotential(2, .001, .45, .0022, 1e-7),

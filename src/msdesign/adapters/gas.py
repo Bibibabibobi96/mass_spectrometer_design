@@ -19,10 +19,10 @@ class ElasticBath:
     def __post_init__(self):
         g, c = self.states[0], self.channel
         if (type(g) is not Gas or type(c) is not Channel or c.target != g.species
-                or g.temperature_k <= 0 or any(s.density_m3 <= 0 for s in self.states)
+                or g.temperature_k <= 0
                 or c.process != "elastic"
                 or callable(c.area_m2) or not c.area_m2 or c.cosine is not None):
-            raise ValueError("Native bath requires one species, positive temperature and density and isotropic constant elastic cross section")
+            raise ValueError("Native bath requires one species, positive temperature and isotropic constant elastic cross section")
 
     def require_projectile(self, source):
         if source.species != self.channel.projectile:

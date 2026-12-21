@@ -73,9 +73,7 @@ class _ContactGrid:
             return xyz[~(inside & np.isin(labels, sheets))]
         return xyz
 
-    def contact(self, time, point):
-        if "owners" not in self.config:
-            return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
+    def touching(self, point):
         if self.nodes is None:
             self._labels()
         # Query only the touching cells. Never rank candidates by distance.
@@ -83,11 +81,16 @@ class _ContactGrid:
         low = np.maximum(0, np.floor(q-1e-8).astype(int))
         high = np.minimum(self.shape, np.ceil(q+1e-8).astype(int)+1)
         if np.any(high <= low):
-            return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
+            return {}
         block = self.nodes[tuple(map(slice, low, high))]
+        nodes = self.occupied(np.argwhere(block > self.maximum)+low)
+        return {tuple(node): self.nodes[tuple(node)]-2*self.maximum for node in nodes}
+
+    def contact(self, time, point):
+        if "owners" not in self.config:
+            return BoundaryEvent(time, BoundaryKind.UNKNOWN, Attribution.UNKNOWN)
         keys = set()
-        for node in self.occupied(np.argwhere(block > self.maximum)+low):
-            label = self.nodes[tuple(node)]-2*self.maximum
+        for node, label in self.touching(point).items():
             xyz = node*self.pitch
             matches = set()
             for group, instance, body, kind, a, b, *occupied in self.config["owners"]:
@@ -120,12 +123,14 @@ class TerminalEvidence:
         if (len(data["ends"]) != count or any(type(i) is not int for i in self.ends)
                 or self.ends.keys() != set(range(1, count+1))):
             raise ValueError("Expected one SIMION terminal per slot")
+        self.births_us = source.time_s*1e6
         if self.config.get("native_births"):
             for i, _, _, _, birth, mass, charge in data["ends"]:
                 expected = (source.time_s[i-1]*1e6, source.species.mass_kg/ATOMIC_MASS_KG,
                             source.species.charge_c/ELEMENTARY_CHARGE_C)
                 if not np.allclose((birth, mass, charge), expected, atol=0., rtol=2e-14):
                     raise ValueError("SIMION birth clock, mass or charge differs from population")
+                self.births_us[i-1] = birth
         self.grids = (tuple(_ContactGrid(row, row) for row in self.config["windows"])
                       if "windows" in self.config else (_ContactGrid(self.config, data),))
         self.field_slots = len(self.grids)

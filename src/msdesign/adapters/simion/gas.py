@@ -105,9 +105,9 @@ def _streams(source, hs1):
     streams = particle_rngs(hs1.seed, source.particle_id, "hs1-ranecu", sample_group=hs1.sample_group)
     pairs = (r.integers(1, (2147483563, 2147483399)) for r in streams)
     # HS1 only sets the next limit after an accepted step. Prime the first one in us.
-    rates = hs1.bath.birth_rates_s_inv(source)
-    states = ",\n".join(f"{{{a},{b},{_number(1e6/(rate*hs1.steps_per_mfp))}}}"
-                        for (a, b), rate in zip(pairs, rates, strict=True))
+    limits = (_number(1e6/(rate*hs1.steps_per_mfp)) if rate else "nil"
+              for rate in hs1.bath.birth_rates_s_inv(source))
+    states = ",\n".join(f"{{{a},{b},{limit}}}" for (a, b), limit in zip(pairs, limits, strict=True))
     return """local streams = {
 """ + states + """
 }

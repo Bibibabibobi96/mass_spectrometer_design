@@ -906,6 +906,8 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     bath = ElasticBath(Gas.ideal(n, 1, 300, (0, 2, 0)), Channel("test", src.species, n, "elastic", 2e-18))
     with pytest.raises(ValueError, match="mean free time"):
         _inputs(geo, drives, src, **args, elastic=bath)
+    vacuum = replace(bath, gas=Gas.ideal(n, 0, 300))
+    assert _inputs(geo, drives, src, **args, elastic=vacuum)["density"] == 0
     args = dict(args, max_particle_step_s=1e-9)
     gas = _inputs(geo, drives, src, **args, elastic=bath)
     assert (gas["gas_name"], gas["gas_model"]) == ("N2", "test")

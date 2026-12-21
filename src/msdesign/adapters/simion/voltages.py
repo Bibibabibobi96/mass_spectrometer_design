@@ -109,22 +109,20 @@ def _clock_s(us, edges_us, edges_s, birth_s=0.):
     return t
 
 
-def drive_samples(flight):
-    """Stream native field evaluations, including repeated RK stages, never the stop guard."""
-    with (flight.work/"config.lua").open(encoding="ascii") as config:
-        if config.readline().strip() != birth_binding(flight.source):
+def _drive_rows(work, source):
+    with (work/"config.lua").open(encoding="ascii") as config:
+        if config.readline().strip() != birth_binding(source):
             raise ValueError("Drive record differs from birth population")
         meta = json.loads(config.readline().removeprefix("-- msdesign terminal "))
     keys = tuple(map(tuple, meta["drive_groups"]))
     edges_s = meta["breaks_s"]
     edges_us = [x*1e6 for x in edges_s]
-    with (flight.work/"drive.jsonl").open(encoding="ascii") as rows:
-        found = False
+    with (work/"drive.jsonl").open(encoding="ascii") as rows:
         for line in rows:
             v = json.loads(line)
             e = json.loads(next(rows, "null"))
             if (not e or len(v) != 3+len(keys) or len(e) not in (10, 11) or v[0] != "v" or e[0] != "e"
-                    or v[1:3] != e[1:3] or type(v[1]) is not int or not 1 <= v[1] <= len(flight.tracks)
+                    or v[1:3] != e[1:3] or type(v[1]) is not int or not 1 <= v[1] <= len(source.particle_id)
                     or not np.isfinite(v[2:]+e[3:]).all()):
                 raise ValueError("Unpaired or invalid voltage and field callbacks")
             name = None
@@ -140,35 +138,41 @@ def drive_samples(flight):
                 if len(e) != 11 or type(e[10]) is not int or e[10] != 1:
                     raise ValueError("Unexpected field source in separate contact mode")
                 name = "carrier"
-            track = flight.tracks[v[1]-1]
-            if track.time_s[0]*1e6 <= v[2] <= np.nextafter(track.time_s[-1]*1e6, np.inf):
-                found = True
-                yield DriveSample(int(flight.source.particle_id[v[1]-1]),
-                                  _clock_s(v[2], edges_us, edges_s, track.time_s[0]),
-                                  MappingProxyType(dict(zip(keys, v[3:]))), immutable(np.array(e[3:6])*1e-3),
-                                  e[6], immutable(np.array(e[7:10])*1e3), name)
-        if not found:
-            raise ValueError("No paired drive callbacks during trajectory")
+            yield v, e, name, keys, edges_us, edges_s
 
 
-def accepted_fields_v_m(flight):
-    """Fields at accepted states, in track order. Ignore RK trials at other positions."""
-    slots, fields = {}, []
-    for track in flight.tracks:
-        values = np.full_like(track.position_m, np.nan)
-        fields.append(values)
-        slots[track.particle_id] = (track.position_m, dict(zip(track.time_s, range(len(values)))), values)
-    for row in drive_samples(flight):
-        x, index, values = slots[row.particle_id]
-        i = index.get(row.time_s)
-        if i is None or not np.array_equal(x[i], row.position_m):
+def drive_samples(flight):
+    """Stream native field evaluations, including repeated RK stages, never the stop guard."""
+    found = False
+    for v, e, name, keys, edges_us, edges_s in _drive_rows(flight.work, flight.source):
+        track = flight.tracks[v[1]-1]
+        if track.time_s[0]*1e6 <= v[2] <= np.nextafter(track.time_s[-1]*1e6, np.inf):
+            found = True
+            yield DriveSample(int(flight.source.particle_id[v[1]-1]),
+                              _clock_s(v[2], edges_us, edges_s, track.time_s[0]),
+                              MappingProxyType(dict(zip(keys, v[3:]))), immutable(np.array(e[3:6])*1e-3),
+                              e[6], immutable(np.array(e[7:10])*1e3), name)
+    if not found:
+        raise ValueError("No paired drive callbacks during trajectory")
+
+
+def _accepted_fields_v_m(work, source, states, births_us):
+    """Join before unit conversion. Adjacent native RK trials can round to the same SI point."""
+    indices = [{tuple(row): i for i, row in enumerate(rows)} for rows in states]
+    fields = [np.full((len(rows), 3), np.nan) for rows in states]
+    for _, e, *_ in _drive_rows(work, source):
+        slot = e[1]-1
+        i = indices[slot].get((e[2]-births_us[slot], *e[3:6]))
+        if i is None:
             continue
-        if not np.isnan(values[i, 0]) and not np.array_equal(values[i], row.field_v_m):
+        values = fields[slot]
+        if not np.isnan(values[i, 0]) and not np.array_equal(values[i], e[7:10]):
             raise ValueError("Conflicting fields at one accepted state")
-        values[i] = row.field_v_m
-    for track, values in zip(flight.tracks, fields, strict=True):
-        jumps = np.flatnonzero(np.diff(track.time_s) == 0)
+        values[i] = e[7:10]
+    for pid, rows, values in zip(source.particle_id, states, fields, strict=True):
+        jumps = np.flatnonzero(np.diff(rows[:, 0]) == 0)
         values[jumps] = values[jumps+1]
         if np.isnan(values).any():
-            raise ValueError(f"Missing field at accepted state for particle {track.particle_id}")
+            raise ValueError(f"Missing field at accepted state for particle {pid}")
+        values *= 1e3
     return tuple(map(immutable, fields))
