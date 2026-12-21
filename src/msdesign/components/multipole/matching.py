@@ -1,21 +1,20 @@
 """Single-mode guide estimates in the local transported frame. SI throughout."""
 
-from math import sqrt
+from math import sqrt, tau
 
-from ...physics.quantities import integer, real64
+from ...physics.quantities import circle_direction, integer, real64
 from .effective import depth_j
+from .stability import quadrupole_scale_per_v
 
 
 def peak_for_q_v(species, *, aperture_m, frequency_hz, abs_q):
-    from .stability import _factor
     q = real64(abs_q)
     if q < 0:
         raise ValueError("Specify a nonnegative q magnitude")
-    return q/abs(_factor(species, aperture_m, frequency_hz))
+    return q/abs(quadrupole_scale_per_v(species, aperture_m, frequency_hz))
 
 
 def peak_for_depth_v(species, *, order, aperture_m, frequency_hz, energy_j):
-    from math import tau
     r, f, u = map(real64, (aperture_m, frequency_hz, energy_j))
     n = integer(order)
     if n < 2 or u < 0 or min(r, f) <= 0 or not species.charge_c:
@@ -35,7 +34,6 @@ def bend_offset_m(field, species, *, axial_energy_j, bend_radius_m):
 
 def bend_reference(x_m, y_m, *, order, aperture_m, bend_radius_m, angle_rad=0.):
     """Normalized first-order Dirichlet solution, x outward from the bend center."""
-    from ...physics.quantities import circle_direction
     n, r, radius = integer(order), real64(aperture_m), real64(bend_radius_m)
     w = complex(real64(x_m), real64(y_m))/r
     if n < 2 or radius <= r or abs(w) > 1+1e-15:

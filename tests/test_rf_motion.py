@@ -10,7 +10,9 @@ from scipy.optimize import brentq
 from msdesign.analysis.acceptance import Outcomes
 from msdesign.analysis.peaks import level_intervals
 from msdesign.analysis.periodic import carrier_fit, electric_work_j, stability
-from msdesign.components.multipole.filtering import filter_setting, mass_response, mass_window_kg_c
+from msdesign.components.multipole.filtering import (
+    aperture_frequency_limit_m_s, filter_setting, mass_response, mass_window_kg_c, operating_voltages_v,
+)
 from msdesign.components.multipole.stability import (
     cycle_stability, first_margin, first_tip, mathieu_parameters, quadrupole_maps, stability_band,
 )
@@ -42,6 +44,11 @@ def test_first_region_reference_and_inverse():
         edges = mass_window_kg_c(**spec, rf_peak_v=peak, dc_v=dc)
         np.testing.assert_allclose(np.array(edges)/TH, [99.5, 100.5], rtol=1.e-12)
         point = mathieu_parameters(particle, **spec, rf_peak_v=peak, dc_v=dc)
+        coordinates = dict(a_x=point.a_x, q_x=point.q_x)
+        assert operating_voltages_v(particle, **spec, **coordinates) == pytest.approx((peak, dc))
+        limit = aperture_frequency_limit_m_s(particle, **coordinates, rf_limit_v=peak, dc_limit_v=80.)
+        assert limit/.004 == pytest.approx(2e6)
+        assert limit/4e6 == pytest.approx(.002)
         assert point.y[1] == pytest.approx(charge*band.center_q)
         drive = SumDrive((StaticDrive(dc), RFDrive(peak, 2.e6, waveform="cosine")))
         result = cycle_stability(particle, drive, aperture_m=.004, start_s=.123e-6,
@@ -110,7 +117,9 @@ def test_time_alias_and_work():
 
 def test_slow_motion_scaling_and_quench():
     from msdesign.components.multipole.effective import adiabaticity, depth_j, turning_radius_m
-    from msdesign.components.multipole.transport import carrier_cycles
+    from msdesign.components.multipole.transport import carrier_cycles, transit_cycles
+    count = transit_cycles(ion(100, 1), length_m=.15, axial_energy_j=10*ELEMENTARY_CHARGE_C, frequency_hz=2e6)
+    assert count == pytest.approx(68.29, abs=.01)
     from msdesign.physics.kinematics import micromotion
     rf = RFDrive(2., 1.)
     a = MultipoleField(3, 1., 0., 1., rf)

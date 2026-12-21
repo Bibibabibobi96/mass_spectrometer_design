@@ -3,7 +3,17 @@
 import numpy as np
 
 from ...analysis.phase_space import circular_mean, transverse
-from ...physics.quantities import array64
+from ...physics.kinematics import speed_m_s
+from ...physics.quantities import array64, real64
+
+
+def transit_cycles(species, *, length_m, axial_energy_j, frequency_hz):
+    """Constant forward speed and carrier. Use measured visits for the actual count."""
+    length, frequency = real64(length_m), real64(frequency_hz)
+    speed = speed_m_s(species, axial_energy_j)
+    if min(length, frequency) <= 0 or np.any(speed <= 0):
+        raise ValueError("Require positive length, frequency and axial energy")
+    return length*frequency/speed
 
 
 def carrier_cycles(rf, entry_s, exit_s):

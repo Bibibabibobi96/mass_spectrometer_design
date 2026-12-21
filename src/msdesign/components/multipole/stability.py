@@ -14,7 +14,7 @@ from ...physics.quantities import array64, integer, real64
 from ...tracing.solvers.linear import linear_map
 
 
-def _factor(species, aperture_m, frequency_hz):
+def quadrupole_scale_per_v(species, aperture_m, frequency_hz):
     r, f = real64(aperture_m), real64(frequency_hz)
     if min(r, f) <= 0 or not species.charge_c:
         raise ValueError("Require positive aperture, frequency and nonzero charge")
@@ -31,7 +31,7 @@ class Mathieu(NamedTuple):
 
 
 def mathieu_parameters(species, *, aperture_m, dc_v, rf_peak_v, frequency_hz):
-    k = _factor(species, aperture_m, frequency_hz)
+    k = quadrupole_scale_per_v(species, aperture_m, frequency_hz)
     if real64(rf_peak_v) < 0:
         raise ValueError("Specify a nonnegative peak referenced to cosine")
     return Mathieu(2*k*real64(dc_v), -k*real64(rf_peak_v))

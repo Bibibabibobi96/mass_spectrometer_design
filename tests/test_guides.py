@@ -94,6 +94,10 @@ def test_bend_frames_and_composite_smooth_transition():
         guide = Multipole(3, .001, Round(.0005), (Segment("", 0., route.line.length_m),), route=route)
         np.testing.assert_allclose(guide.planes[1].normal, normal, atol=1e-15)
         assert len(guide.electrodes) == 6 and len(guide.wiring("A").inputs) == 2
+    leads = AlongPath.circular(.01, pi, inlet_m=.004, outlet_m=.008)
+    continuous = replace(guide, route=leads, segments=(Segment("", 0., leads.line.length_m),))
+    np.testing.assert_allclose(continuous.planes[1].center_m, (-.01, -.008, 0.), atol=1e-15)
+    assert all(e.body.shape.operation == "union" for e in continuous.electrodes)
     line = Centerline(Path((Line((.01, -.01), (.01, 0.)), Arc((0., 0.), .01, 0., pi/2))))
     route = AlongPath(line, (1., 0., 0.), ((0., 0., 0.), (line.length_m, -.0002, .2)), 24)
     g = replace(guide, segments=(Segment("", 0., line.length_m),), route=route)

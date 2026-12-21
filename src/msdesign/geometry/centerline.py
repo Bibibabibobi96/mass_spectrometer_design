@@ -117,6 +117,11 @@ class Centerline:
     def length_m(self):
         return self._ends[-1]
 
+    @property
+    def span_edges_m(self):
+        """Arclengths at the endpoints of every analytic span, including spline knots."""
+        return self._ends
+
     def _locate(self, s_m, side):
         s = real64(s_m)
         if not 0 <= s <= self.length_m or side not in ("left", "right"):

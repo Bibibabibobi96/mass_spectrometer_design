@@ -11,6 +11,8 @@ $$
 
 $Q$ 是粒子电荷；更换电势归一化或相位原点时参数可能差一倍或变号。两个方向都要稳定。保持尺寸和频率时按 $Q/m$ 扫描工作点。有限杆中还要比较入口相位、横向幅度和实际经历的周期数，不能从无限长稳定区直接读出透过率。
 
+[operating_voltages_v](../filtering.py) 反算 x 对的有符号余弦系数与差分直流。余弦系数为负时显式反相，峰值取绝对值。指定两项电压上限，用 aperture_frequency_limit_m_s 得 r₀f 的上限，分别除以给定的孔径或频率，与硬件范围取交集。两路独立限幅不保证合成极值满足电源限制。匀速参考 transit_cycles=fL/√(2Kz/m)，100 u、10 eV、150 mm、2 MHz 约 68.3 周期。
+
 [旧仓电压约定](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/rf_multipole/docs/theory/quadrupole.md#L13) · [有限长度四极杆研究](https://www.liverpool.ac.uk/media/livacuk/massspectrometry/pdfs/Computer%2Csimulation%2Cof%2Cthe%2Cmass%2Cfilter%2Cfor%2Ca%2Cfinite%2Clength%2Cquadrupole.pdf)
 
 ## 周期与工作线

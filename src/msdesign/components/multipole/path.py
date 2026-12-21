@@ -7,11 +7,11 @@ import numpy as np
 from scipy.interpolate import make_interp_spline
 
 from ...geometry.centerline import Centerline
-from ...geometry.curves import Arc, BSplineCurve, Path
+from ...geometry.curves import Arc, BSplineCurve, Line, Path
 from ...geometry.electrodes import Body
 from ...geometry.placement import Placement
-from ...geometry.solids import Boolean, Box, Moved, Revolve, Sweep
-from ...physics.quantities import circle_direction, integer, vector
+from ...geometry.solids import Boolean, Box, Cylinder, Moved, Revolve, Sweep
+from ...physics.quantities import circle_direction, integer, real64, vector
 
 
 def _sector(radius, level, a, angle):
@@ -36,10 +36,19 @@ class AlongPath:
     spans: int | None = None
 
     @classmethod
-    def circular(cls, radius_m, sweep_rad):
-        if not 0 < sweep_rad <= pi:
-            raise ValueError("Choose a positive bend through at most a half turn")
-        return cls(Centerline(Path((Arc((0., 0.), radius_m, 0., sweep_rad),))), (1., 0., 0.))
+    def circular(cls, radius_m, sweep_rad, *, inlet_m=0., outlet_m=0.):
+        inlet, outlet = real64(inlet_m), real64(outlet_m)
+        if not 0 < sweep_rad <= pi or min(inlet, outlet) < 0:
+            raise ValueError("Choose a positive bend through at most a half turn and nonnegative leads")
+        arc = Arc((0., 0.), radius_m, 0., sweep_rad)
+        parts = [arc]
+        if inlet:
+            parts.insert(0, Line((radius_m, -inlet), arc.position_m(0.)))
+        if outlet:
+            c, s = circle_direction(sweep_rad)
+            end = arc.position_m(1.)
+            parts.append(Line(end, end+outlet*np.array([-s, c])))
+        return cls(Centerline(Path(parts)), (1., 0., 0.))
 
     def __post_init__(self):
         object.__setattr__(self, "initial_x", vector(self.initial_x, 3))
@@ -49,11 +58,11 @@ class AlongPath:
                      or any(a[0] >= b[0] for a, b in zip(keys, keys[1:]))):
             raise ValueError("Start at (0,0,0) and cover the full path in order")
         if self.spans is None:
-            arc = self.line.path.segments[0]
-            if (keys or len(self.line.path.segments) != 1 or type(arc) is not Arc
-                    or arc.center_m != (0., 0.) or arc.start_rad or not 0 < arc.sweep_rad <= pi
-                    or self.initial_x != (1., 0., 0.)):
-                raise ValueError("Explicit spline spans required outside the standard sector")
+            tangent, _ = self.line.tangent_curvature(0., side="right")
+            if (keys or not np.allclose(self.initial_x, [tangent[1], -tangent[0], 0.], atol=1e-14, rtol=0.)
+                    or not all((type(p) is Arc and abs(p.sweep_rad) <= pi)
+                               or (type(p) is Line and len(p.start_m) == 2) for p in self.line.path.segments)):
+                raise ValueError("Choose spline spans or planar lines and arcs with x to the right")
         elif integer(self.spans) < 3:
             raise ValueError("Use at least three spans and check convergence")
 
@@ -70,14 +79,35 @@ class AlongPath:
     def resolve(self, guide):
         if guide.start_m != 0. or guide.stop_m != self.line.length_m:
             raise ValueError("Use arclength from zero through the full guide length")
-        if self.spans is None:
-            if self.line.path.segments[0].radius_m <= guide.aperture_m+2*guide.profile.radius_m:
-                raise ValueError("Inside pole folds at bend axis")
+        if self.spans is None and any(type(p) is Arc and p.radius_m <= guide.aperture_m+2*guide.profile.radius_m
+                                      for p in self.line.path.segments):
+            raise ValueError("Inside pole folds at bend axis")
         if any((guide.aperture_m+guide.profile.radius_m+delta)*sin(pi/(2*guide.order))
                <= guide.profile.radius_m for _, delta, _ in self.stations):
             raise ValueError("Insufficient nominal spacing")
         self.section(guide.stop_m)
         return self
+
+    def _planar(self, segment, x, y, a):
+        pieces = []
+        for part, lo, hi in zip(self.line.path.segments, self.line.span_edges_m, self.line.span_edges_m[1:]):
+            start, end = max(lo, segment.start_m), min(hi, segment.stop_m)
+            if end <= start:
+                continue
+            if isinstance(part, Line):
+                frame, _ = self.section(start)
+                shape = Cylinder(a, end-start)
+                pose = Placement(frame.rotation, frame.position((x, y, 0.)))
+            else:
+                sense = np.sign(part.sweep_rad)
+                angle = part.start_rad+sense*((start if sense > 0 else end)-lo)/part.radius_m
+                c, s = circle_direction(angle)
+                shape = _sector(part.radius_m+sense*x, -y, a, (end-start)/part.radius_m)
+                pose = Placement(((c, -s, 0.), (s, c, 0.), (0., 0., 1.)), (*part.center_m, 0.))
+            pieces.append(Moved(shape, pose))
+        if len(pieces) == 1:
+            return pieces[0].shape, pieces[0].placement
+        return Boolean("union", pieces[0], tuple(pieces[1:])), Placement()
 
     def body(self, guide, segment, i):
         a = guide.profile.radius_m
@@ -85,10 +115,7 @@ class AlongPath:
         name = segment.label(f"rod_{i}")
         d = guide.aperture_m+a
         if self.spans is None:
-            radius = self.line.path.segments[0].radius_m
-            c, s = circle_direction(segment.start_m/radius)
-            shape = _sector(radius+d*x, -d*y, a, (segment.stop_m-segment.start_m)/radius)
-            return Body(name, shape, Placement(((c, -s, 0.), (s, c, 0.), (0., 0., 1.))))
+            return Body(name, *self._planar(segment, d*x, d*y, a))
         # This spline defines the actual continuous conductor. Never substitute
         # disconnected cylinders or infer a certified clearance from stations.
         t = np.unique([*np.linspace(segment.start_m, segment.stop_m, self.spans+1),
