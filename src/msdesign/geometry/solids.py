@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..physics.quantities import boolean, real64, vector
-from .curves import Path, Arc, bezier_spans
+from .curves import Path, Arc, bezier_spans, polyline_m
 from .placement import Placement
 
 
@@ -93,6 +93,19 @@ class Extrude:
         if type(self.profile) is not Path:
             raise TypeError("Extrusion requires Path profile")
         self.profile.require_loop()
+
+    def convex_prism(self, *, deflection_m):
+        """Explicit chord model for contact. Never fill concavities with a convex hull."""
+        from scipy.spatial import ConvexHull
+
+        p = polyline_m(self.profile, deflection_m=deflection_m)[:-1]
+        if len(p) < 3:
+            raise ValueError("Insufficient section vertices")
+        contour = ConvexHull(p).vertices
+        if len(contour) != len(p) or not any(np.all(np.diff(contour) % len(p) == step)
+                                             for step in (1, len(p)-1)):
+            raise ValueError("Require a strictly convex, ordered section")
+        return ConvexPolyhedron(tuple((x, y, z) for z in (0., self.length_m) for x, y in p))
 
 
 @dataclass(frozen=True)

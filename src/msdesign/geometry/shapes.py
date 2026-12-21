@@ -7,7 +7,7 @@ from math import atan2
 import numpy as np
 
 from ..physics.quantities import real64, vector
-from .placement import projection_roundoff, scale_points, unit_vector, xyz
+from .placement import Placement, projection_roundoff, scale_points, unit_vector, xyz
 
 
 @dataclass(frozen=True)
@@ -190,13 +190,48 @@ class RadialSurface:
         return np.ones(xyz(positions).shape[:-1], dtype=bool)
 
 
-Surface = ObservationPlane | RoundSide | RadialSurface
+@dataclass(frozen=True)
+class EllipticSide:
+    """Supporting quadric in scaled transverse coordinates. End planes clip the solid."""
+
+    instance: str
+    pose: Placement
+    radii_m: tuple[float, float]
+
+    def __post_init__(self):
+        object.__setattr__(self, "radii_m", vector(self.radii_m, 2))
+        if min(self.radii_m) <= 0 or not self.instance or type(self.pose) is not Placement:
+            raise ValueError("Require a named elliptic cylinder with positive radii")
+
+    @property
+    def key(self):
+        return self.instance, "ellipse"
+
+    @property
+    def radius_m(self):
+        return min(self.radii_m)
+
+    def radial_m(self, positions):
+        return self.pose.local_position(positions)[..., :2]/self.radii_m*self.radius_m
+
+    def signed_distance_m(self, positions):
+        # A signed residual for root finding, not a Euclidean clearance.
+        return np.linalg.norm(self.radial_m(positions), axis=-1)-self.radius_m
+
+    def in_aperture(self, positions):
+        return np.ones(xyz(positions).shape[:-1], dtype=bool)
+
+
+Surface = ObservationPlane | RoundSide | RadialSurface | EllipticSide
 
 
 def normal_at(surface: Surface, point_m):
     if isinstance(surface, ObservationPlane):
         return np.asarray(surface.normal)
     radial = surface.radial_m(point_m)
+    if isinstance(surface, EllipticSide):
+        gradient = radial / surface.radii_m
+        return surface.pose.vector((*np.divide(gradient, np.linalg.norm(gradient)), 0.))
     if isinstance(surface, RadialSurface):
         return radial / np.linalg.norm(radial) * (-1 if surface.inward else 1)
     n = radial / np.linalg.norm(radial) - surface.slope*np.asarray(surface.base.normal)
@@ -211,6 +246,9 @@ def _zero_within_roundoff(value, error):
 
 def boundary_distance_m(face: Surface, points):
     """Classify a sampled point. Continuous root finding uses raw signed distances."""
+    if isinstance(face, EllipticSide):
+        error = face.pose.local_roundoff_m(points)[..., :2]
+        return _zero_within_roundoff(face.signed_distance_m(points), np.linalg.norm(error, axis=-1))
     if isinstance(face, RadialSurface):
         axes = (1, 1, 1) if face.axis is None else np.any(np.cross(np.eye(3), face.axis), axis=1)
         err = projection_roundoff(points, axes, face.center_m)

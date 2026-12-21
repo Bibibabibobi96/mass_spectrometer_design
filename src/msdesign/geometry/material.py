@@ -6,8 +6,8 @@ import numpy as np
 
 from ..physics.quantities import array64
 from .electrodes import Body
-from .shapes import ObservationPlane, inside_faces
-from .solids import Boolean, Box, ConvexPolyhedron, Cylinder, Frustum, Moved
+from .shapes import EllipticSide, ObservationPlane, inside_faces
+from .solids import Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Frustum, Moved
 
 
 def section_points(frame, u_m, v_m):
@@ -63,6 +63,11 @@ def supporting_faces(body):
     if isinstance(shape, (Moved, Boolean)):
         for part in _parts(body):
             yield from supporting_faces(part)
+    elif isinstance(shape, EllipticCylinder):
+        for key, z, sign in (("z-", 0., -1), ("z+", shape.length_m, 1)):
+            yield ObservationPlane(key, (0., 0., z), normal=(0., 0., sign)).placed(
+                body.placement, instance=body.name)
+        yield EllipticSide(body.name, body.placement, (shape.x_radius_m, shape.y_radius_m))
     elif isinstance(shape, ConvexPolyhedron):
         for i, (x, y, z, d) in enumerate(dict.fromkeys(shape.planes)):
             n = np.asarray((x, y, z))

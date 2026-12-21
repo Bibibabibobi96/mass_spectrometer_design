@@ -182,3 +182,28 @@ def test_finite_profiles_keep_one_identity_in_cad_and_native_projections():
                                  surface="fractional", ideal_grids=(), deflection_m=1e-6)
         assert len(solids) == cfg["bodies"] == 2*guide.order
         assert len(groups) == 2 and all(e.body.name in gem for e in guide.electrodes)
+
+
+def test_finite_rod_contact_with_ellipse_and_controlled_front():
+    from msdesign.geometry.curves import Path
+    from msdesign.geometry.solids import Extrude
+    from msdesign.particles import ParticleRelease
+    from msdesign.physics import ion
+    from msdesign.tracing.solvers.intersections import ballistic_entries
+    rays = ParticleRelease(ion(100, 1), [1, 2], [1., 1.], [0., 0.],
+                           [[0., .00015, 0.], [0., .00015, .005]], [[1000., 0., 0.]]*2)
+    segments = (Segment("", -.002, .002),)
+    for profile in (Ellipse(.0005, .0003), Equipotential(2, .001, .45, .0022, 1e-8)):
+        e = Multipole(2, .001, profile, segments).electrodes[0]
+        if isinstance(e.body.shape, Extrude):
+            solid = e.body.shape.convex_prism(deflection_m=1e-7)
+            e = replace(e, body=replace(e.body, shape=solid))
+            expected = np.hypot(.001, .00015)
+        else:
+            expected = .0015-.0005*np.sqrt(.75)
+        hit, miss = ballistic_entries(rays, ElectrodeSet.local("guide", [e]), 4e-6)
+        assert miss is None and hit[1] == ("guide", "rod_0")
+        assert hit[2][0] == pytest.approx(expected, abs=1.2e-7 if type(profile) is Equipotential else 1e-15)
+    concave = Path.polygon((0., 0.), (1., 0.), (.5, .5), (1., 1.), (0., 1.))
+    with pytest.raises(ValueError, match="convex"):
+        Extrude(concave, 1.).convex_prism(deflection_m=.01)
