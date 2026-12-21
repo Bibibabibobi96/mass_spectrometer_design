@@ -256,7 +256,8 @@ public final class GeometryRun {
                     + ",\"definition\":\"" + definition + "\",\"features\":{");
             String separator = "";
             double[][] vertices = null;
-            for (String tag : geom.feature().tags()) {
+            var tags = Arrays.asList(geom.feature().tags());
+            for (String tag : tags) {
                 if (!tag.matches("(body|grid)[0-9]+")) continue;
                 String label = geom.feature(tag).label();
                 if (!label.matches("[A-Za-z0-9_]+,[A-Za-z0-9_]+")) {
@@ -267,12 +268,30 @@ public final class GeometryRun {
                 writer.write(separator + "\"" + tag + "\":{\"name\":\"" + pair[0] + "\",\"group\":\""
                         + pair[1] + "\",\"boundaries\":" + Arrays.toString(faces));
                 var measure = comp.measure();
+                String prefix = tag.charAt(0) + tag.substring(4);
                 if (tag.startsWith("body")) {
                     int[] ids = comp.selection("geom1_" + tag + "_dom").entities(3);
                     if (ids.length != 1) {
                         throw new IllegalStateException("Expected one domain for " + tag);
                     }
                     measure.selection().geom(3).set(ids);
+                    // Inspect the native primitive before our Rotate and Move nodes, also on cold reads.
+                    GeomFeature f = geom.feature(tags.contains(tag+"s") ? tag+"s" : tags.contains(tag+"r") ? tag+"r" : tag);
+                    String type = f.getType();
+                    if (type.equals("Cylinder") || type.equals("Cone") || type.equals("ECone")) {
+                        double[] radii;
+                        if (type.equals("ECone")) {
+                            if (f.getDouble("rat") != 1.) throw new IllegalStateException("Expected an elliptic cylinder");
+                            radii = f.getDoubleArray("semiaxes");
+                        } else {
+                            double a = f.getDouble("r");
+                            radii = new double[]{a, type.equals("Cone") ? f.getDouble("rtop") : a};
+                        }
+                        writer.write(",\"primitive\":\"" + type + "\",\"dimensions_m\":"
+                                + Arrays.toString(new double[]{radii[0], radii[1], f.getDouble("h")}));
+                    }
+                    if (inputs.containsKey(prefix+".edge_hull") && !type.equals("Intersection"))
+                        throw new IllegalStateException("Expected an intersection");
                     int[] groupIds = comp.selection("geom1_group_" + pair[1] + "_dom").entities(3);
                     writer.write(",\"domain\":" + ids[0] + ",\"volume_m3\":" + measure.getVolume()
                             + ",\"group_domains\":" + Arrays.toString(groupIds));
@@ -280,7 +299,6 @@ public final class GeometryRun {
                     measure.selection().geom(2).set(faces);
                     writer.write(",\"area_m2\":" + measure.getArea());
                 }
-                String prefix = tag.charAt(0) + tag.substring(4);
                 if (inputs.containsKey(prefix + ".vertices_m")) {
                     if (vertices == null) vertices = geom.getVertexCoord();
                     int[] points = comp.selection("geom1_" + tag + "_pnt").entities(0);
@@ -292,6 +310,20 @@ public final class GeometryRun {
                 if (inputs.containsKey(prefix + ".edge_check")) {
                     int[] edges = comp.selection("geom1_" + tag + "_edg").entities(1);
                     writer.write(",\"edge_bounds_m\":" + Arrays.toString(edgeBounds(geom, edges)));
+                    if (inputs.containsKey(prefix + ".edge_hull")) {
+                        int count = Integer.parseInt(inputs.getProperty(prefix + ".edge_hull"));
+                        writer.write(",\"edge_samples_m\":[");
+                        for (int j=0; j<edges.length; ++j) {
+                            int edge = edges[j];
+                            double[] r = geom.edgeParamRange(edge);
+                            double[] t = new double[count+1];
+                            for (int i=0; i<t.length-1; ++i) t[i] = r[0] + (r[1]-r[0])*i/(t.length-1);
+                            t[t.length-1] = r[1];
+                            if (j>0) writer.write(",");
+                            writer.write(Arrays.deepToString(geom.edgeX(edge, t)));
+                        }
+                        writer.write("]");
+                    }
                 }
                 // Preserve both raw enclosures for diagnostics.
                 String[] objects = geom.feature(tag).objectNames();

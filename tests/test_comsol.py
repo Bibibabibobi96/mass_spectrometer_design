@@ -307,6 +307,9 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
         prefix = tag[0]+tag[4:]+"."
         feature["kernel_bounds_m"] = list(map(float, parameters[prefix+"bounds"].split()))
         feature["edge_bounds_m"] = feature["kernel_bounds_m"].copy()
+        if parameters[prefix+"shape"] in ("Cylinder", "Cone", "ECone"):
+            feature.update(primitive=parameters[prefix+"shape"],
+                           dimensions_m=[parameters[prefix+k] for k in ("rx", "ry", "h")])
         if tag.startswith("grid"):
             feature["area_m2"] = parameters[prefix+"area"]
     report = dict(length_unit="m", domains=10, kernel_bounds_m=bounds, features=features,

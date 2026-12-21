@@ -445,6 +445,54 @@ def test_step_edge_extrema_resolve_padding_without_trusting_rendering(tmp_path):
         check()
 
 
+def test_native_round_solid_dimensions_are_independent_of_render_tessellation(tmp_path):
+    from msdesign.adapters.comsol.geometry import verify_geometry
+
+    rod = Electrode(Body("rod", Cylinder(.0002, .008)), "drive")
+    projected = projection(ElectrodeSet.local("guide", [rod]))
+    params, box = projected
+    ratio = np.sinc(2/36)  # volume of an inscribed 36-sided prism relative to a cylinder
+    item = dict(name=params["b0.name"], group=params["b0.group"], domain=1, group_domains=[1],
+                volume_m3=params["b0.volume"]*ratio, boundaries=[1, 2, 3], kernel_bounds_m=box,
+                edge_bounds_m=box, primitive="Cylinder", dimensions_m=[.0002, .0002, .008])
+    path = tmp_path/"geometry.json"
+
+    def check():
+        path.write_text(json.dumps(dict(length_unit="m", domains=1, kernel_bounds_m=box,
+                                        features={"body0": item}, definition=params["definition"])))
+        return verify_geometry(path, projected)
+
+    assert check()["relative_render_volume_errors"][item["name"]] == pytest.approx(ratio-1)
+    for dimensions in ([.00021, .00021, .008], [.0002, .0002, .00801], []):
+        item["dimensions_m"] = dimensions
+        with pytest.raises(ValueError, match="dimensions"):
+            check()
+
+
+def test_edge_volume_only_for_convex_intersections_with_straight_generators():
+    from msdesign.adapters.comsol.geometry import _check_edge_volume
+    from msdesign.geometry.solids import SolidMeasure
+
+    a = .001
+    tool = Moved(Box(.004, .004, .05), Placement(translation_m=(0., 0., .001)))
+    clipped = Boolean("intersection", Cylinder(a, .052), (tool,))
+    shape = Body("clipped", clipped)
+    geo = ElectrodeSet.local("guide", [Electrode(shape, "drive")])
+    expected = pi*a*a*.05
+    ref = SolidMeasure(((-a, -a, .001), (a, a, .051)), expected, straight_generators=True)
+    settings, _ = projection(geo, measurements={("guide", "clipped"): ref})
+    t = np.linspace(0, 2*pi, settings["b0.edge_hull"]+1)
+    edges = np.array([np.c_[a*np.cos(t), a*np.sin(t), np.full_like(t, z)] for z in (.001, .051)])
+    _check_edge_volume({"edge_samples_m": edges}, expected)
+    # A reduced cross section with the same six extrema must still fail.
+    edges[:, :, :2] *= 1-.08*np.sin(2*t)[None, :, None]**2
+    with pytest.raises(ValueError, match="volume"):
+        _check_edge_volume({"edge_samples_m": edges}, expected)
+    hole = Body("ring", bored(Cylinder(a, .05), Cylinder(a/2, .05)))
+    settings, _ = projection(ElectrodeSet.local("guide", [Electrode(hole, "drive")]))
+    assert "b0.edge_hull" not in settings
+
+
 def test_knot_insertion_and_adaptive_subdivision_preserve_definition():
     edge = BSplineCurve(degree=3, knots=(0.,)*4+(.4,)+(1.,)*4,
                         control_points_m=[(0.,0.),(.001,.003),(.002,-.004),(.003,.001),(.004,0.)])

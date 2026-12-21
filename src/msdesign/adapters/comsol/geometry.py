@@ -20,6 +20,8 @@ from ...physics.quantities import real64
 from ..desktop import BoundFiles, file_stamp
 from .batch import _batch, _run_model
 
+_EDGE_INTERVALS = 128
+
 
 def _numbers(values):
     return " ".join(str(float(x)) for x in values)
@@ -164,6 +166,10 @@ def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, mea
             values["bounds"] = _numbers(boxes[-1])
             if ref.straight_generators:
                 values["edge_check"] = "on"
+                if values["shape"] == "Intersection" and all(
+                        v in {"Intersection", "Cylinder", "Cone", "Block", "ECone"}
+                        for k, v in values.items() if k.endswith("shape")):
+                    values["edge_hull"] = _EDGE_INTERVALS
         elif any(k.endswith("shape") and v == "Import" for k, v in values.items()):
             raise ValueError(f"Exact import of {instance}/{b.name} needs independent installed bounds and volume")
         if key in sample_atol_m:
@@ -225,7 +231,7 @@ def geometry_batch(bin_dir, bytecode, work, projected, *, input_model=None, inpu
         _check_steps(values)
         settings = dict(values, operation="geometry-build")
     else:
-        settings = {k: v for k, v in projected[0].items() if k.endswith((".edge_check", ".vertices_m"))}
+        settings = {k: v for k, v in projected[0].items() if k.endswith((".edge_check", ".edge_hull", ".vertices_m"))}
         settings["operation"] = "geometry-read"
     return _batch(bin_dir, bytecode, work, settings=settings,
                   input_model=input_model, input_identity=input_identity, inputs=inputs)
@@ -242,6 +248,23 @@ def _native_box(item, tag, field):
                             for a, b in zip(box[::2], box[1::2])):
         raise ValueError(f"{tag} lacks valid solid or grid bounds {field}")
     return box
+
+
+def _check_edge_volume(item, expected):
+    # Each point lies between two edge points on a generator or in a plane
+    # bounded by edges. The convex hull therefore recovers a convex solid.
+    from scipy.spatial import ConvexHull, QhullError
+
+    points = np.asarray(item.get("edge_samples_m", ()), dtype=float)
+    if (points.ndim != 3 or not points.size or points.shape[1:] != (_EDGE_INTERVALS+1, 3)
+            or not np.isfinite(points).all()):
+        raise ValueError("Missing or invalid native edge samples")
+    try:
+        coarse, fine = (ConvexHull(points[:, ::stride].reshape(-1, 3)).volume for stride in (2, 1))
+    except QhullError as error:
+        raise ValueError("Degenerate native edge hull") from error
+    if abs(fine-expected)+abs(fine-coarse) > .005*expected:
+        raise ValueError("Finalized edge volume differs from design or has not converged")
 
 
 def verify_geometry(path: Path, projected, *, atol_m=1e-8):
@@ -261,7 +284,7 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
     domains, boundaries, unchecked = {}, {}, []
     groups, selections, faces = {}, [], set()
     strict_boxes, sample_boxes = [], []
-    sampled, edges = {}, {}
+    sampled, edges, render_errors = {}, {}, {}
 
     def selection(tag, prefix):
         item = features.pop(tag, None)
@@ -319,10 +342,25 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
         selections.append((group, set(_ids(item["group_domains"]))))
         expected = settings.get(prefix+"volume")
         volume = real64(item["volume_m3"])
-        if expected is None:
+        if volume <= 0:
+            raise ValueError("Nonpositive domain volume.")
+        kind = settings[prefix+"shape"]
+        if kind in ("Cylinder", "Cone", "ECone"):
+            # getVolume() integrates the rendering mesh. Check the generating
+            # dimensions and final edge extrema independently of polygon count.
+            actual = tuple(map(real64, item.get("dimensions_m", ())))
+            target = [settings[prefix+k] for k in ("rx", "ry", "h")]
+            if (item.get("primitive") != kind or len(actual) != 3 or name not in edges
+                    or not np.allclose(actual, target, atol=0., rtol=1e-12)):
+                raise ValueError(f"{name} native primitive or dimensions differ from design")
+        elif prefix+"edge_hull" in settings:
+            _check_edge_volume(item, expected)
+        elif expected is None:
             unchecked.append(name)
-        if volume <= 0 or (expected is not None and not math.isclose(volume, expected, rel_tol=0.005)):
+            continue
+        elif not math.isclose(volume, expected, rel_tol=0.005):
             raise ValueError("Native selected electrode volume differs from the SI input.")
+        render_errors[name] = (volume-expected)/expected
     for i in range(settings["grids"]):
         item, ids = selection(f"grid{i}", f"g{i}.")
         if not math.isclose(real64(item["area_m2"]), settings[f"g{i}.area"], rel_tol=0.005):
@@ -342,7 +380,8 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
         raise ValueError("Combined native bounds differ from independent reference")
     return {"domains": count, "bounds_m": envelope if checked else None, "kernel_bounds_m": bounds,
             "boundaries": boundaries, "domain_ids": domains, "unchecked_volumes": tuple(unchecked),
-            "bounds_checked": checked, "edge_bounds_m": edges, "sample_bounds_m": sampled}
+            "bounds_checked": checked, "edge_bounds_m": edges, "sample_bounds_m": sampled,
+            "relative_render_volume_errors": render_errors}
 
 
 def _ids(values):

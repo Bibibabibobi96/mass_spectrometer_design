@@ -16,7 +16,13 @@
 
 保留原生 `geometry.mph`，将定义摘要放在几何节点注释中，模型树保留原生名称。只把核对所需的定义摘要、单位、包络、顶点、体积、栅面面积及选择映射提取到 `geometry.json`。实体与组用带长度的实例名前缀区分。重开时核对定义摘要、长度单位、各实体唯一域、组的全部域和独立面号。域号、面号只对本次建模有效。摘要仅用于辨别输入，不证明孔未堵或物理条件已绑定。
 
-解析体和凸多面体的包络与体积按设计计算。其他实体按「实例、实体」提供 `measurements`，已有安装后实体时直接用 [measure_solid](../cadquery/README.md#查询复杂实体) 构造 `{k: measure_solid(s) for k, s in solids.items()}`。只给 `(上下界_m, 体积_m3)` 时曲面类型未知。精确导入缺参考即停止。其他缺项进入 `unchecked_volumes`。体积和栅面面积的 0.5% 相对容差只用于[离散测量](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_geom.48.047.html)。
+解析体和凸多面体的包络与体积按设计计算。其他实体按「实例、实体」提供 `measurements`，已有安装后实体时直接用 [measure_solid](../cadquery/README.md#查询复杂实体) 构造 `{k: measure_solid(s) for k, s in solids.items()}`。只给 `(上下界_m, 体积_m3)` 时曲面类型未知。精确导入缺参考即停止。其他缺项进入 `unchecked_volumes`。
+
+[体积和面积读数](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_geom.48.047.html)使用显示网格。显示体积须为正，保留相对参考的带符号偏差 `relative_render_volume_errors`。半径 0.2 mm、长 8 mm 的圆柱曾低估约 0.507%，与内接正 36 边形的误差相符。不得据此改杆径、扩大包络容差或补填原生测量。
+
+- 独立圆柱、椭圆柱和圆锥台从原生特征读取类型、两径向尺寸和高，与 SI 定义逐项相符，另核最终域和边线极值。
+- 这些实体和盒子仅作交集，且独立参考确认各面由直母线或平面构成时，最终实体等于全部边线的凸包。对[最终边线](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/api/com/comsol/model/GeomInfo.html)用两档嵌套采样，细档体积对参考的偏差与两档漂移的绝对值之和不得超过参考的 0.5%。这只筛查体积，不能证明求场精度。
+- 带孔、并集、导入件等其余有参考的实体和栅面仍按 0.5% 相对容差筛查离散体积或面积，禁止套用凸包填平孔洞。
 
 新建必须取得完成标记，冷重开另须一次加载标记。只改变核对条件时用 `verify_geometry` 读已有摘要。旧摘要缺少明确的内核包络字段、必要顶点或边线时，须按原生读取规则重开工作副本，不得用参考值补写测量。
 
