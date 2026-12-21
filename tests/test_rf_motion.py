@@ -88,6 +88,10 @@ def test_mid_cycle_exit_and_resolution_bounds():
     assert level_intervals(np.arange(8.), [1, 0, 1, 1, 0, .5, 0, 1], level=.5) == (
         (None, .5), (1.5, 3.5), (5., 5.), (6.5, None))
     pending = replace(missed, pending_ids=[17], failed_ids=[])
+    species = mass_response([1., 2.], [pending, missed], scan="species")
+    assert species.leakage(target_row=0, interference_row=1, incident_ratio=2.) == (0., 0.)
+    with pytest.raises(ValueError):
+        species.leakage(target_row=1, interference_row=-1, incident_ratio=2.)
     with pytest.raises(ValueError):
         mass_response([1., 2., 3.], [missed, passed, pending], scan="settings").peak(background=0.)
 

@@ -1,0 +1,102 @@
+"""Independent limits of routed RF guides."""
+
+from dataclasses import replace
+from math import atan, pi
+
+import numpy as np
+import pytest
+
+from msdesign.components.multipole import AlongPath, Multipole, Round, Segment, Taper
+from msdesign.components.multipole.effective import depth_j, effective_energy_j, effective_force_n
+from msdesign.components.multipole.matching import (
+    bend_offset_m, bend_reference, compressed_energy_j, peak_for_depth_v, peak_for_q_v,
+)
+from msdesign.components.multipole.stability import mathieu_parameters
+from msdesign.components.multipole.taper import tilted_rod_limit_m
+from msdesign.fields.drive import RFDrive
+from msdesign.fields.multipole import MultipoleField
+from msdesign.geometry.centerline import Centerline
+from msdesign.geometry.curves import Arc, Line, Path
+from msdesign.physics import ion
+
+
+def test_inclined_rods_and_actual_end_cuts():
+    guide = Multipole(4, .004, Round(.001), (Segment("", 0., .05),), route=Taper(.002))
+    line = guide.layout
+    assert line.tilt_rad == pytest.approx(atan(-.04))
+    assert line.rod_length_m == pytest.approx(np.hypot(.05, .002))
+    assert line.min_gap_m(4)*1e3 == pytest.approx(.296478, abs=1e-6)
+    assert tilted_rod_limit_m(4, aperture_m=.002, tilt_rad=line.tilt_rad,
+                              gap_m=line.min_gap_m(4)) == pytest.approx(.001)
+    with pytest.raises(ValueError, match="intersect"):
+        replace(guide, profile=Round(.00144))
+    for end in (Taper(.002), Taper(.002, .0005), Taper(.006, .0014), Taper(.004)):
+        g = replace(guide, route=end)
+        b = g.electrodes[0].body
+        for z in (1e-9, .025, .05-1e-9):
+            section = g.layout.section(z)
+            r = section.aperture_m
+            assert b.contains((r+1e-9, 0., z))
+            assert not b.contains((r-1e-9, 0., z))
+            assert not b.contains((r+2*section.radial_m+1e-9, 0., z))
+        assert not b.contains((end.exit_aperture_m+.0002, 0., .05+1e-9))
+        assert g.planes[1].radius_m == end.exit_aperture_m
+
+
+@pytest.mark.parametrize("exit_radius", [.002, .004, .006])
+def test_conical_harmonic(exit_radius):
+    field = MultipoleField(4, .004, 0., .05, RFDrive(75., 1e6, waveform="cosine"),
+                           exit_radius_m=exit_radius)
+    p = np.array([.0015, .0006, .024])
+    e = field.electric_v_m(p, 0.)
+    h = 1e-7
+    species = ion(100, 1)
+    def gradient(f):
+        return np.array([(f(p+v)-f(p-v))/(2*h) for v in np.eye(3)*h])
+    np.testing.assert_allclose(-gradient(lambda q: field.potential_v(q, 0.)), e, rtol=2e-8, atol=1e-6)
+    assert abs(np.trace(gradient(lambda q: field.electric_v_m(q, 0.)))) < .1
+    force = effective_force_n(field, species, p)
+    np.testing.assert_allclose(-gradient(lambda q: effective_energy_j(field, species, q)),
+                               force, rtol=5e-8, atol=1e-25)
+    assert np.sign(force[2]) == np.sign(field.slope)
+    edge = .5*(.004+exit_radius)
+    assert field.potential_v((edge*(1-1e-10), 0., .025), 0.) == pytest.approx(75., rel=5e-10)
+    with pytest.raises(ValueError):
+        field.potential_v((edge, 0., .025), 0.)
+    with pytest.raises(ValueError):
+        field.potential_v((exit_radius+.00001, 0., .05), 0.)
+
+
+def test_matching_and_bend_residual():
+    species = ion(100, 1)
+    k = dict(aperture_m=.004, frequency_hz=2e6)
+    peak = peak_for_q_v(species, abs_q=.7, **k)
+    assert mathieu_parameters(species, rf_peak_v=peak, dc_v=0., **k).q_x == pytest.approx(-.7)
+    field = MultipoleField(3, .004, 0., .05, RFDrive(peak, 2e6))
+    u = depth_j(field, species)
+    assert peak_for_depth_v(species, order=3, energy_j=u, **k) == pytest.approx(peak)
+    assert compressed_energy_j(u, entrance_m=.004, exit_m=.002)/u == pytest.approx(4.)
+    assert bend_offset_m(field, species, axial_energy_j=100*u, bend_radius_m=.04) is None
+    assert bend_offset_m(field, species, axial_energy_j=2.5*u, bend_radius_m=.04) == pytest.approx(.002)
+    def residual(radius):
+        def v(x, y):
+            return bend_reference(x, y, order=3, aperture_m=1., bend_radius_m=radius)
+        x, y, h = .35, .1, .0001
+        assert v(1., 0.) == pytest.approx(1.)
+        return ((v(x+h,y)+v(x-h,y)+v(x,y+h)+v(x,y-h)-4*v(x,y))/h**2
+                +(v(x+h,y)-v(x-h,y))/(2*h*(radius+x)))
+    assert residual(20.)/residual(40.) == pytest.approx(4., rel=.02)
+
+
+def test_bend_frames_and_composite_smooth_transition():
+    for arc, normal in ((pi/2, (-1, 0, 0)), (pi, (0, -1, 0))):
+        route = AlongPath.circular(.01, arc)
+        guide = Multipole(3, .001, Round(.0005), (Segment("", 0., route.line.length_m),), route=route)
+        np.testing.assert_allclose(guide.planes[1].normal, normal, atol=1e-15)
+        assert len(guide.electrodes) == 6 and len(guide.wiring("A").inputs) == 2
+    line = Centerline(Path((Line((.01, -.01), (.01, 0.)), Arc((0., 0.), .01, 0., pi/2))))
+    route = AlongPath(line, (1., 0., 0.), ((0., 0., 0.), (line.length_m, -.0002, .2)), 24)
+    g = replace(guide, segments=(Segment("", 0., line.length_m),), route=route)
+    assert g.planes[-1].radius_m == pytest.approx(.0008)
+    for metal in g.electrodes:
+        assert np.all(np.subtract(*metal.body.bounds_m) < 0.)

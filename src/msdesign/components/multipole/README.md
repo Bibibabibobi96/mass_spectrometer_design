@@ -1,4 +1,4 @@
-# 直线多极杆
+# 多极杆
 
 按位置从零编号。设计只确定金属实体、局部基准与固定连接。仪器的安装和公共边界由装配确定，实际驱动和选用模型由工况确定。独立设计、共同求场、机械交付、碰撞和展示使用同一份电极。物理标识为实例与实体名，和电势组、软件编号分开。
 
@@ -10,6 +10,14 @@ parts = guide.electrodes
 sections = tuple(Segment(f"s{i}", .005*i, .005*i+.0046) for i in range(4))
 stack = Multipole(4, .002, Round(.0006), sections)
 wire = stack.wiring("guide")
+
+from math import pi
+from msdesign.components.multipole import AlongPath, Taper
+
+cone = Multipole(4, .004, Round(.001), (Segment("", 0., .05),), route=Taper(.002))
+u = AlongPath.circular(.01, pi)
+bend = Multipole(4, .002, Round(.0006), (Segment("", 0., u.line.length_m),), route=u)
+exit_pose = bend.frames["exit"]
 ```
 
 | 任务 | 直接入口 |
@@ -17,6 +25,7 @@ wire = stack.wiring("guide")
 | 周期运动和稳定边界 | [稳定性](stability.py) 给理想正弦特征值边界、一般周期双平面传播及任意余段。先看[参数约定](theory/quadrupole.md) |
 | 反求质量过滤条件、评价通过峰 | [filtering](filtering.py) 分开计算理想质量窗口和原母群的实际质量响应 |
 | 高阶导引与运动诊断 | [有效势与绝热性](theory/higher_multipoles.md) 估计可用区间。[输运](theory/transport.md) 以实际通过、作用周期、载波拟合和做功核查 |
+| 倾斜、变径、弯道及扭转 | [沿程定义与净空](theory/electrode_profiles.md)。section 给标架和名义孔径，layout 给解出的尺寸。出口标架可直接用于安装下游器件。局部缩放、弯中偏移和反求见 [matching](matching.py) |
 | 设计杆径与间隙 | [排列与有限截面](theory/electrode_profiles.md)。圆杆改孔径调用 `with_aperture(radius_m, keep="rod_radius")` 或显式保持 `keep="ratio"`。改标称杆径用 `replace(guide, profile=Round(a))` |
 | 建立真实实体 | [Multipole](electrodes.py) 采用 Round、Ellipse、Equipotential 或公共闭合 Path。自定义轮廓坐标相对设计轴，名义孔径仅作基准。分段给稳定名称、起止位置和可选的位置编号子集。不同子集允许交错分段。同位置各段必须分离 |
 | 调整一块金属 | 用 `replace(guide, changes=(RodChange("rod_1", adjustment=pose),))`。以局部底面坐标原点为旋转中心再平移，也可替换单片截面。只改变所选候选，重新检查实际净空、场身份与对称性 |

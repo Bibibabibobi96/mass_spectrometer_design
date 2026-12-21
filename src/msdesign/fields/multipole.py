@@ -1,7 +1,8 @@
-"""Ideal 2n-pole harmonic on a cylindrical region in its axial frame."""
+"""Regular cylindrical and self-similar conical electrostatic harmonics."""
 
 from dataclasses import dataclass, field
 from functools import cached_property
+from math import hypot
 from typing import get_args
 
 from ..geometry.placement import Placement
@@ -32,7 +33,7 @@ class Harmonic:
 
 @dataclass(frozen=True)
 class MultipoleField:
-    """One mode or a finite sum on a common cylinder. No end fields or material."""
+    """Modes share an aperture and axis. No end fields or material."""
 
     order: int
     radius_m: float
@@ -43,6 +44,7 @@ class MultipoleField:
     placement: Placement = field(default_factory=Placement)
     angle_rad: float = 0.
     additional: tuple[Harmonic, ...] = ()
+    exit_radius_m: float | None = None
 
     def __post_init__(self):
         first = Harmonic(self.order, self.drive, self.angle_rad)
@@ -53,6 +55,10 @@ class MultipoleField:
             raise TypeError("Additional modes require Harmonic")
         for name in ("radius_m", "z_min_m", "z_max_m"):
             object.__setattr__(self, name, real64(getattr(self, name)))
+        if self.exit_radius_m is not None:
+            object.__setattr__(self, "exit_radius_m", real64(self.exit_radius_m))
+            if self.exit_radius_m <= 0:
+                raise ValueError("Positive exit radius required")
         if self.radius_m <= 0 or self.z_min_m >= self.z_max_m:
             raise ValueError("Specify positive multipole order, aperture and increasing axial extent")
         if type(self.instance) is not str or not self.instance.strip() or type(self.placement) is not Placement:
@@ -70,7 +76,21 @@ class MultipoleField:
     def faces(self):
         base = ObservationPlane.axial("radius", self.z_min_m, radius_m=self.radius_m)
         base = base.placed(self.placement, instance=self.instance)
-        return cylinder_faces(base, self.z_max_m-self.z_min_m)
+        return cylinder_faces(base, self.z_max_m-self.z_min_m, top_radius_m=self.exit_radius_m)
+
+    @cached_property
+    def slope(self):
+        return ((self.exit_radius_m or self.radius_m)-self.radius_m)/(self.z_max_m-self.z_min_m)
+
+    def harmonic_scale(self, x, y, z):
+        """Local inverse length and minus its logarithmic gradient in the axial frame."""
+        k = self.slope
+        if not k:
+            return 1/self.radius_m, (0., 0., 0.)
+        radius = self.radius_m+k*(z-self.z_min_m)
+        d = hypot(radius, k*x, k*y)
+        h = k*k/(d*(d+radius))
+        return (1+hypot(1., k))/(d+radius), (x*h, y*h, k/d)
 
     @cached_property
     def regions(self):
@@ -82,17 +102,20 @@ class MultipoleField:
 
     def potential_v(self, position_m, time_s):
         self._require_domain(position_m)
-        x, y, _ = self.placement.local_position(position_m)
-        w, t = complex(x, y)/self.radius_m, real64(time_s)
+        x, y, z = self.placement.local_position(position_m)
+        w, t = complex(x, y)*self.harmonic_scale(x, y, z)[0], real64(time_s)
         return sum(m.drive.voltage_v(t)*(m.phase*w**m.order).real for m in self.modes)
 
     def _electric(self, position_m, time_s):
-        x, y, _ = self.placement.local_position(position_m)
-        w = complex(x, y)/self.radius_m
+        x, y, z = self.placement.local_position(position_m)
+        scale, (gx, gy, gz) = self.harmonic_scale(x, y, z)
+        w = complex(x, y)*scale
         derivative = sum(m.phase*m.order*w**(m.order-1) *
                          (1. if time_s is None else m.drive.voltage_v(time_s))
-                         for m in self.modes)/self.radius_m
-        return self.placement.vector((-derivative.real, derivative.imag, 0.))
+                         for m in self.modes)*scale
+        dilation = (derivative*complex(x, y)).real
+        return self.placement.vector((-derivative.real+dilation*gx,
+                                      derivative.imag+dilation*gy, dilation*gz))
 
     def unit_electric_per_m(self, position_m):
         self._require_domain(position_m)

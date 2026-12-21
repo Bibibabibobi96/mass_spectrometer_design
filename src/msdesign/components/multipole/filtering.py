@@ -7,7 +7,7 @@ import numpy as np
 from scipy.optimize import brentq
 
 from ...analysis.peaks import peak_width
-from ...physics.quantities import array64, immutable, real64
+from ...physics.quantities import array64, immutable, integer, real64
 from .stability import Band, _factor, first_tip, stability_band
 
 
@@ -71,12 +71,15 @@ class MassResponse(NamedTuple):
     def leakage(self, *, target_row, interference_row, incident_ratio):
         """Bounds on interference relative to transmitted target, before detector effects."""
         ratio = real64(incident_ratio)
-        if ratio < 0 or self.scan != "species" or target_row == interference_row:
+        target_row, interference_row = integer(target_row), integer(interference_row)
+        if (ratio < 0 or self.scan != "species" or target_row == interference_row
+                or not all(0 <= i < len(self.totals) for i in (target_row, interference_row))):
             raise ValueError("Compare distinct species at one setting, with nonnegative abundance")
         target, other = self.bounds[[target_row, interference_row]]
         if target[1] == 0:
             raise ValueError("No transmitted reference")
-        return ratio*other[0]/target[1], ratio*other[1]/target[0] if target[0] else inf
+        hi = ratio*other[1]
+        return ratio*other[0]/target[1], (hi/target[0] if target[0] else inf) if hi else 0.
 
 
 def mass_response(mass_kg_c, outcomes, *, scan):

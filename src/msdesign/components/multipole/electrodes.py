@@ -1,4 +1,4 @@
-"""Finite straight arrays. The mechanical key survives changes to position and wiring."""
+"""Finite arrays. The mechanical key survives changes to position and wiring."""
 
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -19,6 +19,8 @@ from ...geometry.solids import Cylinder
 from ...physics.quantities import integer, real64
 from .layout import Segment, rod_body, transverse_gap_m
 from .profiles import Ellipse, Equipotential, Profile, Round
+from .path import AlongPath
+from .taper import Taper, TiltedRods
 
 
 @dataclass(frozen=True)
@@ -39,6 +41,7 @@ class Multipole:
     angle_rad: float = 0.
     changes: tuple[RodChange, ...] = ()
     connections: tuple[tuple[str, str], ...] = ()
+    route: Taper | AlongPath | None = None
 
     @classmethod
     def equipotential(cls, profile: Equipotential, segments, **options):
@@ -58,6 +61,14 @@ class Multipole:
             raise ValueError("Require order >= 2, positive aperture and distinct segment names")
         if type(self.profile) is Equipotential and self.profile.aperture_m != r:
             raise ValueError("Use the profile's own aperture")
+        if self.route is not None:
+            if (type(self.route) not in (Taper, AlongPath) or type(self.profile) is not Round
+                    or any(c.profile is not None for c in self.changes)):
+                raise ValueError("A routed array requires round profiles")
+            if self.layout is None:
+                raise ValueError("Missing physical route")
+        if any(not 0 <= i < 2*n for s in self.segments for i in s.sites):
+            raise ValueError("Site outside the array")
         if type(self.profile) is Path:
             self.profile.require_loop()
         elif transverse_gap_m(n, r, self.profile) <= 0:
@@ -77,6 +88,10 @@ class Multipole:
                 raise ValueError("Rod segments intersect or touch")
 
     @cached_property
+    def layout(self):
+        return self.route.resolve(self) if self.route is not None else None
+
+    @cached_property
     def electrodes(self):
         changes = {c.name: c for c in self.changes}
         groups = dict(self.connections)
@@ -88,7 +103,8 @@ class Multipole:
                 key = segment.label(f"rod_{i}")
                 edit = changes.pop(key, None)
                 profile = edit.profile if edit and edit.profile is not None else self.profile
-                body = rod_body(self.order, i, self.angle_rad, segment, self.aperture_m, profile)
+                body = (self.layout.body(self, segment, i) if self.route else
+                        rod_body(self.order, i, self.angle_rad, segment, self.aperture_m, profile))
                 if edit:
                     p, delta = body.placement, edit.adjustment
                     body = replace(body, placement=Placement(delta.rotation @ p.rotation,
@@ -102,6 +118,8 @@ class Multipole:
     @cached_property
     def circular_gap_m(self):
         """Actual minimum over parallel round solids including axial gaps, or unavailable."""
+        if self.route:
+            return None
         if not self.changes and type(self.profile) is Round and not any(s.sites for s in self.segments):
             intervals = sorted(self.segments, key=lambda s: s.start_m)
             return min([transverse_gap_m(self.order, self.aperture_m, self.profile),
@@ -120,25 +138,42 @@ class Multipole:
         return best
 
     @property
-    def z_min_m(self):
+    def start_m(self):
         return min(s.start_m for s in self.segments)
 
     @property
-    def z_max_m(self):
+    def stop_m(self):
         return max(s.stop_m for s in self.segments)
+
+    def section(self, station_m):
+        """Transported reference frame and nominal aperture at a design station."""
+        s = real64(station_m)
+        if not self.start_m <= s <= self.stop_m:
+            raise ValueError("Outside guide")
+        r = self.aperture_m
+        if isinstance(self.layout, AlongPath):
+            pose, offset = self.layout.section(s)
+            return pose, r+offset
+        if isinstance(self.layout, TiltedRods):
+            r = self.layout.section(s).aperture_m
+        return Placement(translation_m=(0., 0., s)), r
+
+    @cached_property
+    def _ends(self):
+        return (("entrance", *self.section(self.start_m)), ("exit", *self.section(self.stop_m)))
 
     @property
     def planes(self):
-        return (ObservationPlane.axial("entrance", self.z_min_m, radius_m=self.aperture_m),
-                ObservationPlane.axial("exit", self.z_max_m, radius_m=self.aperture_m))
+        return tuple(ObservationPlane(name, pose.translation_m, normal=pose.rotation[:, 2], radius_m=r)
+                     for name, pose, r in self._ends)
 
     @property
     def frames(self):
-        return {p.name: Placement(translation_m=p.center_m) for p in self.planes}
+        return {name: pose for name, pose, _ in self._ends}
 
     def with_aperture(self, radius_m, *, keep):
         r = real64(radius_m)
-        if type(self.profile) is not Round or keep not in ("rod_radius", "ratio"):
+        if self.route or type(self.profile) is not Round or keep not in ("rod_radius", "ratio"):
             raise ValueError("Choose fixed rod radius or ratio for round rods")
         a = self.profile.radius_m
         if keep == "ratio":

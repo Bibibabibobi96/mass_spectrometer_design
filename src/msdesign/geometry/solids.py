@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..physics.quantities import boolean, real64, vector
-from .curves import Path, Arc, bezier_spans, polyline_m
+from .curves import Arc, BSplineCurve, Path, bezier_spans, polyline_m
 from .placement import Placement
 
 
@@ -254,6 +254,9 @@ def bounds_m(shape, pose):
             outer = Box(c-a, d-b, shape.length_m)
             offset = ((a+c)/2, (b+d)/2, 0.)
         return bounds_m(outer, pose.compose(Placement(translation_m=offset)))
+    if isinstance(shape, Sweep) and all(isinstance(part, BSplineCurve) for part in shape.path.segments):
+        points = pose.position([p for part in shape.path.segments for p in part.control_points_m])
+        return points.min(axis=0)-shape.radius_m, points.max(axis=0)+shape.radius_m
     if not isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum)):
         raise ValueError(f"Bounds of {type(shape).__name__} require exact kernel")
     u, v, w = pose.rotation.T
