@@ -7,18 +7,52 @@ import numpy as np
 from ...analysis.comparison import compare_members
 from ...analysis.population import Tally, occupancy, tally
 from ...fields.timing import Action, Control, Trigger
-from ...physics.quantities import array64, real64, vector
+from ...physics.quantities import array64, immutable, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C
 
 
-def capture_control(region, *, window_s, instance):
-    """The retrospective optimum fixes the first quench. Relative actions follow from wiring."""
+def quench_candidates(region, *, window_s, instance, minimum_fraction=None, timing=None, rf=None,
+                      latency_s=0.):
+    """Earliest peak, or every positive sample above a specified fraction of the peak."""
+    latency = real64(latency_s)
+    if latency < 0:
+        raise ValueError("Negative hardware latency")
+    channel = (instance, "lp_primary")
+    if timing is None or timing.oscillator is None:
+        if rf is not None:
+            raise ValueError("Carrier only used for phase or cycle timing")
+    elif timing.oscillator != channel or rf is None:
+        raise ValueError("Specify the primary oscillator for this instance")
+    if minimum_fraction is not None and not 0 <= real64(minimum_fraction) <= 1:
+        raise ValueError("Peak fraction must be in [0,1]")
     peaks = region.peak_times_s(window_s)
     if not len(peaks):
-        return None, peaks
-    t = float(peaks[0])
-    last = region.time_s[region.time_s <= window_s[1]][-1]
-    return Control(Trigger("retrospective", t, last), (Action((instance, "lp_primary"), t, t),)), peaks
+        return (), peaks
+    t = region.time_s
+    last = t[t <= window_s[1]][-1]
+    chosen = peaks[:1]
+    if minimum_fraction is not None:
+        minimum = float(minimum_fraction)*region.weights[t.searchsorted(peaks[0])]
+        chosen = t[(t >= window_s[0]) & (t <= last) & (region.weights > 0) & (region.weights >= minimum)]
+    controls = []
+    for when in chosen:
+        time = when if timing is None else timing.after(when, {channel: rf})
+        if latency and time+latency <= time:
+            raise ValueError("Clock cannot resolve hardware latency")
+        controls.append(Control(Trigger("retrospective", when, last), (Action(channel, time, time+latency),)))
+    return tuple(controls), peaks
+
+
+def retained_ids(region, *, start_s, stop_s):
+    """Present at every supplied sample on a closed hold interval, not continuous residence."""
+    t = region.time_s
+    start, stop = map(real64, (start_s, stop_s))
+    i, j = t.searchsorted([start, stop])
+    if start >= stop or j >= len(t) or t[i] != start or t[j] != stop:
+        raise ValueError("Hold interval requires two recorded endpoints")
+    if not np.isfinite(region.weights[i:j+1]).all():
+        raise ValueError("Missing samples during storage")
+    return immutable(region.particle_ids[region.inside[i:j+1].all(axis=0)])
 
 
 def occupancy_trigger(snapshots, *, window_s, capture_mask):

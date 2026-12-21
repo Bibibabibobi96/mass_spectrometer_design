@@ -16,8 +16,8 @@ from ...geometry.extent import Extent
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane
 from ...geometry.solids import Cylinder
-from ...physics.quantities import integer, real64
-from .layout import Segment, rod_body, rod_direction, transverse_gap_m
+from ...physics.quantities import integer, paired_direction, real64
+from .layout import Segment, rod_body, transverse_gap_m
 from .profiles import Ellipse, Equipotential, Profile, Round
 from .path import AlongPath
 from .taper import Taper, TiltedRods
@@ -103,7 +103,7 @@ class Multipole:
             else:
                 frame, aperture = self.section(z)
                 radius = aperture+self.profile.radius_m
-            x, y = rod_direction(self.order, site, self.angle_rad)
+            x, y = paired_direction(self.order, site, self.angle_rad)
             arm = pose.translation_m-frame.position((radius*x, radius*y, 0.))
             shift = shift+(delta.rotation @ arm-arm)
         return replace(body, placement=Placement(delta.rotation @ pose.rotation, pose.translation_m+shift))

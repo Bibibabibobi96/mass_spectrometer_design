@@ -11,8 +11,7 @@ from ...geometry.curves import Arc, BSplineCurve, Line, Path
 from ...geometry.electrodes import Body
 from ...geometry.placement import Placement
 from ...geometry.solids import Boolean, Box, Cylinder, Moved, Revolve, Sweep
-from ...physics.quantities import circle_direction, integer, real64, vector
-from .layout import rod_direction
+from ...physics.quantities import circle_direction, integer, paired_direction, real64, vector
 
 
 def _sector(radius, level, a, angle):
@@ -112,7 +111,7 @@ class AlongPath:
 
     def body(self, guide, segment, i):
         a = guide.profile.radius_m
-        x, y = rod_direction(guide.order, i, guide.angle_rad)
+        x, y = paired_direction(guide.order, i, guide.angle_rad)
         name = segment.label(f"rod_{i}")
         d = guide.aperture_m+a
         if self.spans is None:

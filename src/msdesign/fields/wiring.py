@@ -7,7 +7,7 @@ from types import MappingProxyType
 from typing import get_args
 
 from ..physics.quantities import real64
-from .drive import Drive, PulseDrive, RFDrive, StaticDrive, breaks_s
+from .drive import Drive, PulseDrive, RFDrive, Ramp, SampledDrive, Segments, StaticDrive, breaks_s
 
 
 Channel = tuple[str, str]
@@ -48,7 +48,14 @@ class PhaseLock:
         object.__setattr__(self, "phase_rad", real64(self.phase_rad))
 
     def require(self, channels):
-        a, b = channels.get(self.reference), channels.get(self.follower)
+        def carrier(d):
+            if (type(d) is Segments and len(d.pieces) == 2 and type(d.pieces[0]) is RFDrive
+                    and d.pieces[0].stop_s == d.switches_s[0] and type(d.pieces[1]) in (SampledDrive, Ramp)
+                    and d.pieces[1].breaks_s[0] == d.switches_s[0]):
+                return d.pieces[0]
+            return d
+
+        a, b = (carrier(channels.get(k)) for k in (self.reference, self.follower))
         if (type(a) is not RFDrive or type(b) is not RFDrive
                 or a.frequency_hz != b.frequency_hz or a.time_zero_s != b.time_zero_s
                 or a.waveform != b.waveform

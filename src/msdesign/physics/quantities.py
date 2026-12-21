@@ -73,6 +73,14 @@ def circle_direction(angle_rad):
                      np.where(on_axis & (axis % 2 == 0), 0., np.sin(angle))), axis=-1)
 
 
+def paired_direction(pair_count, site, angle_rad):
+    """Uniform circle sites with exact antipodes, counted from the given orientation."""
+    n, i = integer(pair_count), integer(site)
+    if not 0 <= i < 2*n:
+        raise ValueError("Site outside the array")
+    return circle_direction(real64(angle_rad)+(i % n)*np.pi/n) * (1 if i < n else -1)
+
+
 def immutable(array: np.ndarray) -> np.ndarray:
     """Share immutable storage or detach from a caller-owned numeric buffer."""
     if array.dtype.kind not in "iuf":

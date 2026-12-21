@@ -10,8 +10,7 @@ from scipy.optimize import brentq
 from ...geometry.electrodes import Body
 from ...geometry.placement import Placement
 from ...geometry.solids import Boolean, Box, Cylinder, Frustum, Moved
-from ...physics.quantities import real64
-from .layout import rod_direction
+from ...physics.quantities import paired_direction, real64
 from .design import _sine
 
 
@@ -98,7 +97,7 @@ class TiltedRods:
     def body(self, guide, segment, i):
         a, b = map(self.section, (segment.start_m, segment.stop_m))
         c, s = cos(self.tilt_rad), sin(self.tilt_rad)
-        x, y = rod_direction(guide.order, i, guide.angle_rad)
+        x, y = paired_direction(guide.order, i, guide.angle_rad)
         length = segment.stop_m-segment.start_m
         # Extend the generators beyond both cutting planes, never the metal.
         pad = 2*abs(s)*max(a.radial_m, b.radial_m)

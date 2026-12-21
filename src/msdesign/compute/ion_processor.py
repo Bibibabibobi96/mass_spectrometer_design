@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..analysis.population import occupancy
-from ..components.ion_processor.capture import capture_control
+from ..components.ion_processor.capture import quench_candidates
 from ..fields.timing import Control
 from ..geometry.placement import Placement
 from ..particles.release import ParticleRelease
@@ -35,13 +35,15 @@ class CaptureReplay:
 
 def capture_replay(source, trace, *, window_s, **options):
     """Evaluate one control window from the original release."""
+    if options.get("minimum_fraction") is not None:
+        raise ValueError("Use capture_scan for multiple candidate times")
     return capture_scan(source, trace, windows_s=(window_s,), **options)[0]
 
 
 def capture_scan(source, trace, *, basis: ReplayBasis, instance, candidate_times_s, windows_s,
                  in_capture_region, position_atol_m, velocity_atol_m_s, required_prefix_keys,
                  placement: Placement, preflight: ReplayPass | None = None, time_atol_s=0.,
-                 resolve_drives=None):
+                 resolve_drives=None, minimum_fraction=None, timing=None, rf=None, latency_s=0.):
     """One preflight and occupancy grid, one replay per distinct physical action."""
     windows = tuple(vector(w, 2) for w in windows_s)
     if not windows:
@@ -64,7 +66,12 @@ def capture_scan(source, trace, *, basis: ReplayBasis, instance, candidate_times
     grid = preflight.snapshots.at_times(times)
     local = placement.local_position(grid.position_m, allow_absent=True)
     region = occupancy(grid, mask=in_capture_region(local))
-    choices = [capture_control(region, window_s=w, instance=instance) for w in windows]
+    choices = []
+    for window in windows:
+        controls, peaks = quench_candidates(region, window_s=window, instance=instance,
+                                           minimum_fraction=minimum_fraction, timing=timing,
+                                           rf=rf, latency_s=latency_s)
+        choices.extend((control, window, peaks) for control in controls or (None,))
     representatives = {}
 
     def effective(control):
@@ -77,11 +84,17 @@ def capture_scan(source, trace, *, basis: ReplayBasis, instance, candidate_times
 
     def measure(control, *, fresh):
         if control is None:
-            return source.particle_id[:0], None
-        selected = immutable(region.ids_at(control.trigger.observed_s))
+            return None
         result = replay(trace, preflight, control, basis=basis, check=check, resolve_drives=resolve_drives)
-        return selected, result.observation
+        return result.observation
 
-    return tuple(CaptureReplay(source, times, windows[row.position], row.requested, region.counts,
-                               region.weights, choices[row.position][1], *row.result)
-                 for row in scan((control for control, _ in choices), measure, resolve=effective))
+    selected = {}
+    results = []
+    for row in scan((item[0] for item in choices), measure, resolve=effective):
+        control, window, peaks = choices[row.position]
+        t = control.trigger.observed_s if control else None
+        if t not in selected:
+            selected[t] = source.particle_id[:0] if t is None else immutable(region.ids_at(t))
+        results.append(CaptureReplay(source, times, window, control, region.counts,
+                                     region.weights, peaks, selected[t], row.result))
+    return tuple(results)

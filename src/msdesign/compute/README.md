@@ -30,7 +30,7 @@
 2. `first = trace(source, controls=())` 返回 `ReplayPass`。记录实际使用的出生、条件、已落实控制、共同状态 `prefix`，按需交付 `snapshots`、`observation` 及逐粒子停止证据。读取已有结果时先核对这些事实。改变判据或缩小窗口且观测充足可以重选，缺时刻、改相位、换随机流或场覆盖不能直接重用。下游改动也要先确认共同运动条件。
 3. `second = replay(trace, first, control, basis=basis, check=check)` 从同一原始母群执行独立追踪。一次选择能推导的多个动作一次给全。B 依赖 A 之后的运动时，以第二次的观测选 B，再将 `second` 传给同一函数，第三次从原出生执行 A+B。两次生效之间也需有约定的共同运动采样。不得截取被选中的粒子、从中途状态续接或把不同飞行的观测拼起来。后一个控制会反过来影响前一个决定时改作联合求解。实时群体反馈未实现。
 
-[capture_replay](ion_processor.py) 评价一个 IP 选时窗口。`capture_scan` 接受多个 `windows_s`，共用一次预飞和逐时刻占据，逐窗保留全部并列正峰 `peak_times_s`、最早峰成员 `selected_ids`、控制及正式观测。同一预飞下，相同的捕获动作和生效驱动共用一次重放，各自保留峰值窗口和信息可用时刻。重放仍使用全部出生。无触发不启动正式追踪。换候选间隔时可传入 `preflight` 复用同条件无控制的完整预飞，必须逐项有候选时刻，禁止用邻帧替代。
+[capture_replay](ion_processor.py) 评价一个 IP 窗口的最早正峰。`capture_scan` 接受多个 `windows_s`，共用一次预飞和逐时刻占据。需要比较多个候选时按[专业选时规则](../components/ion_processor/theory.md#预飞)给出 `minimum_fraction`、时序与延迟。逐候选保留窗口、全部并列正峰 `peak_times_s`、观测成员 `selected_ids`、控制及正式观测。`trigger_s` 为原观测时刻，实际最早影响看 `control.first_effect_s`。相同动作和生效驱动共用一次重放。重放仍使用全部出生。无触发不启动正式追踪。换候选间隔时可传入 `preflight` 复用同条件无控制的完整预飞，必须逐项有候选时刻，禁止用邻帧替代。
 
 ## 精度与控制迭代
 

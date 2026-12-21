@@ -176,6 +176,35 @@ def occupancy(snapshots, *, mask):
                      immutable(counts), immutable(weights))
 
 
+class Residence(NamedTuple):
+    intervals_s: tuple[tuple[float, float], ...]
+    observed_s: float
+    open_at_end: bool
+
+
+def residence(*, window_s, initially_inside, times_s, entering):
+    """One particle. All directed boundary events in (start, stop], including returns."""
+    start, stop = vector(window_s, 2)
+    times, signs = array64(times_s), np.asarray(entering)
+    if (type(initially_inside) not in (bool, np.bool_) or start >= stop or times.ndim != 1
+            or signs.shape != times.shape or (times.size and signs.dtype.kind != "b")
+            or np.any(np.diff(times) <= 0) or np.any((times <= start) | (times > stop))):
+        raise ValueError("Provide definite initial membership and ordered boundary events")
+    since = start if initially_inside else None
+    intervals = []
+    for t, inward in zip(times, signs):
+        if inward == (since is not None):
+            raise ValueError("Missing or repeated crossing")
+        if inward:
+            since = float(t)
+        else:
+            intervals.append((since, float(t)))
+            since = None
+    if since is not None:
+        intervals.append((since, stop))
+    return Residence(tuple(intervals), fsum(b-a for a, b in intervals), since is not None)
+
+
 def bin_indices(x, edges):
     """Array inputs. Left closed except for the inclusive final right endpoint."""
     if edges.ndim != 1 or len(edges) < 2 or np.any(edges[1:] <= edges[:-1]):

@@ -7,6 +7,7 @@ import numpy as np
 from ..physics.kinematics import BOLTZMANN_J_K, kinetic_energy_j
 from ..physics.quantities import array64, immutable, real64, vector
 from ..tracing.snapshots import SampleStatus
+from .periodic import electric_work_j
 from .phase_space import linear_trend
 from .population import Moments, moments
 
@@ -94,6 +95,8 @@ def cooling(source, particle_ids, final_velocity_m_s, *, flow_m_s):
 
 def collision_work_j(history, ends):
     """Signed kinetic jumps over whole recorded flights, in birth order, laboratory frame."""
+    if ends is None or tuple(e.particle_id for e in ends) != tuple(history.source.particle_id):
+        raise ValueError("Supply the corresponding ends in birth order")
     history.require_replay(history.conditions.random_stream, ends)
     species = history.source.species
     work = np.zeros(len(ends))
@@ -104,3 +107,22 @@ def collision_work_j(history, ends):
         work[row] += (kinetic_energy_j(species, event.result.primary_m_s)
                       - kinetic_energy_j(species, event.incoming_m_s))
     return immutable(work)
+
+
+class EnergyBalance(NamedTuple):
+    kinetic_change_j: float
+    electric_j: dict[str, float]
+    collisions_j: float
+    other_j: float
+    residual_j: float
+
+
+def energy_balance(species, *, initial_m_s, final_m_s, positions_m, fields_v_m, collisions_j, other_j):
+    """One path with resolved edges. Use one total field or a disjoint decomposition."""
+    if not fields_v_m or any(type(k) is not str or not k.strip() for k in fields_v_m):
+        raise ValueError("Specify the actual field or its named contributions")
+    collision, other = map(real64, (collisions_j, other_j))
+    k = kinetic_energy_j(species, [vector(v, 3) for v in (initial_m_s, final_m_s)])
+    change = float(k[1]-k[0])
+    work = {key: float(electric_work_j(species.charge_c, positions_m, e)[-1]) for key, e in fields_v_m.items()}
+    return EnergyBalance(change, work, collision, other, change-sum(work.values())-collision-other)

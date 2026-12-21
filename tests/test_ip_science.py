@@ -7,7 +7,11 @@ from msdesign.analysis.beam import ordered_arrivals
 from research.rf_ip_mr.run import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import (
     Extraction, extraction_wiring, functional_checks, occupancy_trigger, outcomes, dual_pressure,
+    two_pressure_design,
 )
+from msdesign.components.ion_processor.capture import retained_ids
+from msdesign.components.ion_processor.confinement import axial_wells
+from msdesign.fields.timing import Timing
 from msdesign.geometry.shapes import ObservationPlane, check_connection
 from msdesign.geometry.placement import Placement
 from msdesign.particles import ParticleRelease
@@ -25,8 +29,50 @@ def release():
                            np.zeros((2, 3)), np.zeros((2, 3)))
 
 
+def test_ip_independent_physical_slits_clearance_and_connection_groups():
+    d = two_pressure_design()
+    parts = {e.body.name: e for e in d.electrodes}
+    assert len(parts) == len(d.electrodes) == 30
+    assert {("trap", e.group) for e in parts.values()} == set(extraction_wiring("trap").rows)
+    for z, metal in ((0., False), (.00045, True)):
+        assert bool(parts["pull"].body.contains((d.extraction_x_m, .00225, z))) == metal
+        assert bool(parts["low_shield"].body.contains((d.extraction_x_m, .00325, z))) == metal
+    change = replace(d, shield_slit_m=(.008, .001))
+    changed = {e.body.name: e for e in change.electrodes}
+    assert changed["pull"] == parts["pull"]
+    assert not changed["low_shield"].body.contains((d.extraction_x_m, .00325, .00045))
+    assert not parts["entrance"].body.contains((.02975, 0., 0.))
+    with pytest.raises(ValueError, match="clearances"):
+        replace(d, split_half_gap_m=d.auxiliary_thickness_m/2)
+
+
+def test_axial_well_uses_signed_energy_and_detects_secondary_minima():
+    from msdesign.physics.kinematics import BOLTZMANN_J_K
+    x = np.array([-.002, -.0002, .0005, .001])
+    potential = 4000+1e5*(x-.0001)**2
+    for sign in (-1, 1):
+        particle = ion(524, sign)
+        well, = axial_wells(particle, x, sign*potential, temperature_k=300)
+        assert well.position_m == pytest.approx(.0001)
+        assert well.left_barrier_j/ELEMENTARY_CHARGE_C == pytest.approx(.441)
+        assert well.right_barrier_j/ELEMENTARY_CHARGE_C == pytest.approx(.081)
+        assert well.stiffness_n_m/ELEMENTARY_CHARGE_C == pytest.approx(2e5)
+        assert well.thermal_sigma_m**2*well.stiffness_n_m/(BOLTZMANN_J_K*300) == pytest.approx(1)
+    range_array = np.arange(5)
+    assert len(axial_wells(ion(100, 1), range_array, [3, 0, 3, 1, 3], temperature_k=0)) == 2
+    assert not axial_wells(ion(100, 1), range_array, [2, 1, 1, 2, 3], temperature_k=0)
+
+
+def test_residence_includes_returns_without_inventing_final_exit():
+    from msdesign.analysis.population import residence
+    visits = residence(window_s=(0, 10), initially_inside=False, times_s=[1, 3, 5], entering=[True, False, True])
+    assert visits.intervals_s == ((1, 3), (5, 10)) and visits.open_at_end and visits.observed_s == 7
+    with pytest.raises(ValueError, match="crossing"):
+        residence(window_s=(0, 10), initially_inside=True, times_s=[1, 3], entering=[True, False])
+
+
 def test_ip_quench_uses_the_same_clock_for_scalar_types():
-    from msdesign.fields.drive import RFDrive, StaticDrive
+    from msdesign.fields.drive import RFDrive, StaticDrive, SampledDrive
     from msdesign.fields.wiring import Wiring
 
     rf = RFDrive(50, np.float32(1e6), waveform="cosine")
@@ -56,6 +102,15 @@ def test_ip_quench_uses_the_same_clock_for_scalar_types():
     assert table.voltages_v(2e-6)["trap", "E04"] == pytest.approx(-50.)
     assert table.voltages_v(2e-6)["trap", "E08"] == pytest.approx(310.)
     assert len(table.channels) == len(table.groups) == 15
+    tail = SampledDrive([0, .1e-6, .2e-6], [50, -3, 0], 1e-6, 0, None, "linear", "zero", 1)
+    delayed, when = replace(conditions, pulse_delay_s=.1e-6, hp_phase_rad=np.pi).resolve(
+        "trap", quench_s=1e-6, primary_tail=tail)
+    assert delayed.voltages_v(0)["trap", "E03"] == -50.
+    assert delayed.voltages_v(1.1e-6)["trap", "E05"] == pytest.approx(-3+0.28)
+    assert delayed.voltages_v(2e-6)["trap", "E07"] == pytest.approx(10.)
+    assert delayed.voltages_v(when)["trap", "E07"] == pytest.approx(-290.)
+    with pytest.raises(ValueError, match="shutdown trace"):
+        conditions.resolve("trap", quench_s=None, primary_tail=tail)
     with pytest.raises(ValueError, match="lock"):
         table.updated({("trap", "hp_rf"): replace(rf, frequency_hz=2e6)})
     changed = table.updated({("trap", "outer"): StaticDrive(3.)})
@@ -337,6 +392,20 @@ def test_capture_scan_shares_preflight_keeps_ties_and_replays_distinct_controls(
     assert rows[1].peak_times_s.tolist() == [3., 4.]
     assert rows[0].selected_ids is rows[2].selected_ids
     assert rows[0].occupancy_weight is rows[1].occupancy_weight
+    from msdesign.fields.drive import RFDrive
+    prefix += ((23, State(2.5, [0.]*3, [0.]*3)),)
+    args["required_prefix_keys"].append((23, 2.5))
+    pre = trace(source, controls=())
+    mask = np.array([[True, False], [False, True], [True, True]])
+    args["in_capture_region"] = lambda p: mask
+    timing = Timing(oscillator=("ip", "lp_primary"), phase_rad=0.)
+    rows = capture_scan(source, trace, windows_s=[(2., 4.)], preflight=pre, minimum_fraction=.25,
+                        timing=timing, rf=RFDrive(1, .25), latency_s=.1, **args)
+    assert calls[-2:] == [None, 4.1] and [r.trigger_s for r in rows] == [2., 3., 4.]
+    assert [r.selected_ids.tolist() for r in rows] == [[11], [23], [11, 23]]
+    _, region = occupancy_trigger(grid, window_s=(2., 4.), capture_mask=mask)
+    assert retained_ids(region, start_s=2., stop_s=4.).size == 0
+    assert retained_ids(region, start_s=3., stop_s=4.).tolist() == [23]
 
 
 def test_bath_masks_and_random_restart():

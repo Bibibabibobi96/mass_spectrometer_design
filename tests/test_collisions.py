@@ -6,7 +6,7 @@ from math import pi, sqrt
 import numpy as np
 import pytest
 
-from msdesign.analysis.transport import collision_work_j, cooling, drift, thermal_spread
+from msdesign.analysis.transport import collision_work_j, cooling, drift, energy_balance, thermal_spread
 from msdesign.components.electron_ionization_source import AperturedTubeSource, VolumeSource
 from msdesign.components.ion_processor import dual_pressure
 from msdesign.fields.multipole import MultipoleField
@@ -115,6 +115,24 @@ def test_gas_frame_drift_thermal_tensor_and_loss_bias():
         drift(replace(samples, position_m=x), field_v_m=2, **kwargs)
     change = cooling(source, [3, 2], source.velocity_m_s[[3, 2]], flow_m_s=ZERO)
     assert change.motion_j == 0 and change.selection_j < 0
+
+
+@pytest.mark.parametrize("exit_radius", [None, .002])
+def test_rf_gas_and_vacuum_have_separate_energy_contributions(exit_radius):
+    source = replace(ROOT, position_m=[[.0007, 0, .01]], velocity_m_s=[[0, 0, 1000]])
+    field = MultipoleField(4, .004, 0., .05, RFDrive(20., 1e6), exit_radius_m=exit_radius)
+    for gas in (None, BATH):
+        run = trace_field(source, field, collisions=gas, stop_s=4e-6, max_step_s=.1e-6,
+                          sample_times_s={1: np.linspace(0, 4e-6, 401)})
+        path, = run.tracks
+        electric = [field.electric_v_m(x, t) for x, t in zip(path.position_m, path.time_s)]
+        jumps = collision_work_j(run.collisions, run.observation.ends)[0] if gas else 0.
+        balance = energy_balance(IP, initial_m_s=source.velocity_m_s[0], final_m_s=path.velocity_m_s[-1],
+                                 positions_m=path.position_m, fields_v_m={"rf": electric},
+                                 collisions_j=jumps, other_j=0.)
+        assert abs(balance.residual_j)/e < 1e-4
+        if gas:
+            assert run.collisions.events and balance.collisions_j < 0
 
 
 def test_competing_gases_share_one_depth_and_ignore_channel_order():
