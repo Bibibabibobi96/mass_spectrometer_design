@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, real64
+from ..physics.quantities import array64, circle_direction, real64
 from .phase_space import linear_trend
 from .population import moments
 
@@ -100,8 +100,8 @@ def sector_optics(*, radius_m, angle_rad, radial_index, vertical_index, variable
 
     def plane(index):
         phase = np.sqrt(index)*angle
-        b = r*angle*np.sinc(phase/np.pi)
-        c = np.cos(phase)
+        c, sine = circle_direction(phase)
+        b = r*angle*(sine/phase if phase else 1.)
         return RayMap(c, b, -index*b/r**2, c)
 
     radial = plane(n)

@@ -10,8 +10,8 @@ from scipy.integrate import quad, solve_ivp
 from scipy.interpolate import BPoly, PPoly
 from scipy.optimize import brentq
 
-from ..physics.quantities import real64, vector
-from .curves import Arc, BSplineCurve, Helix, Path, bezier_spans, circle_direction
+from ..physics.quantities import circle_direction, real64, vector
+from .curves import Arc, BSplineCurve, Helix, Path, bezier_spans, polyline_m
 from .placement import Placement, align, unit_vector
 
 
@@ -75,9 +75,9 @@ def _projection_parameters(part, point):
     amplitude = part.radius_m*np.hypot(x, y)
     angle = start-atan2(y, x)
     if not amplitude:
-        if not rise:
-            raise ValueError("A circular arc has no unique projection from its axis")
-        return [z/rise]
+        # A whole arc ties on its axis. Its interval endpoints already compete
+        # with all other spans, one of which may actually be closer.
+        return [z/rise] if rise else []
     # The distance derivative is sinusoidal plus linear. Split at every extremum.
     def slope(t):
         return amplitude*sweep*sin(angle+sweep*t) + rise*(rise*t-z)
@@ -131,6 +131,11 @@ class Centerline:
     def position_m(self, s_m):
         i, t = self._locate(s_m, "right")
         return _jet(self._parts[i], t)[0]
+
+    def polyline_m(self, *, deflection_m):
+        """Bounded chords in local XYZ for drawing or geometric coverage only."""
+        p = polyline_m(self.path, deflection_m=deflection_m)
+        return np.pad(p, ((0, 0), (0, 1))) if p.shape[1] == 2 else p
 
     def parameter_at(self, s_m, *, side):
         """Original segment index and parameter, including nonuniform spline knots."""

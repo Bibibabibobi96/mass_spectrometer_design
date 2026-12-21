@@ -20,6 +20,13 @@ def test_turn_and_return_have_distinct_stations_and_minimal_rotation():
     with pytest.raises(ValueError, match="Ambiguous"):
         u.project_m((.5, 1, 0), interval_m=(0, u.length_m))
     assert u.project_m((.5, 1, 0), interval_m=(0, 1)) == .5
+    with pytest.raises(ValueError, match="Ambiguous"):
+        u.project_m((1, 1, 0), interval_m=(1., 1.+pi))
+    extending = Centerline(Path((*u.path.segments, Line((0, 2), (1, 1)))))
+    assert extending.project_m((1, 1, 0), interval_m=(0., extending.length_m)) == extending.length_m
+    points = u.polyline_m(deflection_m=.01)
+    np.testing.assert_array_equal(points[[0, -1]], [[0, 0, 0], [0, 2, 0]])
+    assert len(points) > 4
     with pytest.raises(ValueError, match="corner"):
         Centerline(Path.polygon((0, 0), (1, 0), (1, 1))).frame(1.5, initial_x=(0, 1, 0))
 

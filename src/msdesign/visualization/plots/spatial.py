@@ -92,6 +92,12 @@ class Section:
                            vmin=scale.limits[0], vmax=scale.limits[1])
         return self.ax.scatter(*xy.T, label=label, **(options | style))
 
+    def reference(self, xyz_m, *, label, **style):
+        """Project one open design path or section axis without closing it."""
+        xy = self.project(s.reference_points(xyz_m))
+        options = dict(color=s.PALETTE[2], linestyle=s.LINE["ideal"], zorder=s.ORDER["edge"])
+        return self.ax.plot(*xy.T, label=label, **(options | style))[0]
+
     def tracks(self, rows, *, label, **style):
         """Return independent handles for paths and isolated samples, either may be absent."""
         from matplotlib.collections import LineCollection

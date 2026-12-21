@@ -9,7 +9,7 @@ from scipy.optimize import brentq, minimize_scalar
 from ...analysis.population import moments
 from ...fields.cylindrical import SteppedTube
 from ...physics.quantities import array64, real64, vector
-from .paraxial import paraxial
+from .paraxial import TurningPoint, paraxial
 
 
 def ideal_tube(lens, *, edges_m, group_v):
@@ -53,7 +53,13 @@ def image_voltages(base, response, species, *, entrance_energy_j, object_distanc
         a, b = vector(bracket, 2)
         if not a < b:
             raise ValueError("Specify increasing voltage bounds")
-        left, right = height(a), height(b)
+        try:
+            left, right = height(a), height(b)
+        except TurningPoint:
+            # At any fixed z the interpolated energy is affine in the control.
+            # Only two strictly passing endpoints establish the whole bracket.
+            fits.append(VoltageFit((a, b), "turning", None, None))
+            continue
         if left == right == 0:
             fits.append(VoltageFit((a, b), "nonunique", None, None))
         elif left and right and np.signbit(left) == np.signbit(right):

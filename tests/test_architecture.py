@@ -97,10 +97,11 @@ def _check(source, target, families, where):
                         "tracing.motion", "tracing.snapshots"}, where
     if source in {"analysis.search", "analysis.selection", "analysis.sensitivity"}:
         assert name == "physics.quantities", where
-    if source in {"analysis.focus", "analysis.phase_space", "analysis.peaks", "analysis.calibration"}:
+    if source in {"analysis.focus", "analysis.phase_space", "analysis.peaks", "analysis.calibration", "analysis.optics"}:
         # These fits take aligned numbers, never tracks, apparatus or hidden truth labels.
         assert name in {"physics.quantities", "analysis.population"} or (
-            source == "analysis.focus" and name == "analysis.search"), where
+            source == "analysis.focus" and name == "analysis.search") or (
+            source == "analysis.optics" and name == "analysis.phase_space"), where
     if source in {"compute.iteration", "compute.scan"}:
         assert name in {"physics.quantities", "analysis.search", "analysis.selection"}, where
     if source in {"compute.refinement", "compute.replay"}:

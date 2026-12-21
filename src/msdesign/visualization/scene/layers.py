@@ -58,6 +58,16 @@ def region(box):
     return mesh
 
 
+def reference_mesh(xyz_m):
+    """One design polyline. Its vertices cannot be picked as particle samples."""
+    import pyvista as pv
+
+    mesh = pv.PolyData()
+    mesh.points = s.reference_points(xyz_m).copy()
+    mesh.lines = np.r_[mesh.n_points, :mesh.n_points]
+    return mesh
+
+
 def trajectory_mesh(rows):
     """One vertex per original sample and one polyline per uninterrupted path."""
     import pyvista as pv

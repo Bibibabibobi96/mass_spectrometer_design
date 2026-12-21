@@ -4,7 +4,9 @@ import numpy as np
 import pytest
 
 from msdesign.assemblies.assembly import Assembly, Mount
-from msdesign.components.electrostatic_deflector.plates import ParallelPlates, gap_for_angle_m, length_for_angle_m
+from msdesign.components.electrostatic_deflector.plates import (
+    ParallelPlates, gap_for_angle_m, length_for_angle_m, length_for_shift_m,
+)
 from msdesign.components.electrostatic_deflector.sector import ElectricSector
 from msdesign.components.magnetic_deflector.sector import MagneticSector
 from msdesign.fields.query import FieldStatus
@@ -48,12 +50,14 @@ def test_finite_steering_gap_recovery_and_first_contact():
                                     drift_m=.03) == pytest.approx(value)
             assert length_for_angle_m(P, axial_energy_j=K, angle_rad=result.angle_rad,
                                       field_v_m=value/plates.gap_m) == pytest.approx(plates.length_m)
+            assert length_for_shift_m(P, axial_energy_j=K, field_v_m=value/plates.gap_m,
+                                      target_y_m=result.target_y_m, drift_m=.03) == pytest.approx(plates.length_m)
             assert gap_for_angle_m(P, axial_energy_j=K, angle_rad=result.angle_rad, difference_v=value,
                                    length_m=plates.length_m) == pytest.approx(plates.gap_m)
 
 
 @pytest.mark.parametrize("shape, sweep", [
-    ("cylinder", pi/2), ("cylinder", pi/sqrt(2)), ("sphere", pi/2), ("sphere", pi),
+    ("cylinder", pi/2), ("cylinder", pi/sqrt(2)), ("cylinder", pi), ("sphere", pi/2), ("sphere", pi),
     ("magnetic", -pi/2), ("magnetic", pi)])
 def test_orbit_radial_dispersion_and_angular_focus_against_continuous_motion(shape, sweep):
     window = SectorWindow(.045, .055, .01, sweep)
@@ -107,6 +111,27 @@ def test_orbit_radial_dispersion_and_angular_focus_against_continuous_motion(sha
 def test_cardinal_angle_does_not_hide_real_small_turns():
     assert Arc((0., 0.), 1., 0., pi).position_m(1.)[1] == 0.
     assert Arc((0., 0.), 1., 0., np.nextafter(pi, 0.)).position_m(1.)[1] > 0.
+    half_turn = MagneticSector(SectorWindow(.045, .055, .01, pi)).optics(radius_m=R)
+    assert half_turn.radial.cardinal is None and half_turn.dispersion_slope == 0.
+    assert half_turn.radial.image(object_distance_m=0.) == (0., -1.)
+    assert half_turn.radial.image(object_distance_m=None).distance_m is None
+    assert half_turn.vertical.b_m == pytest.approx(pi*R)
+
+
+def test_fixed_energy_mass_dispersion_in_the_same_magnetic_field():
+    part = MagneticSector(SectorWindow(.045, .055, .01, pi/2))
+    field = part.ideal_field(magnetic_t=part.magnetic_t(P, radius_m=R, kinetic_j=K), instance="magnet")
+    plane = part.planes[-1]
+    for mass in (99.9, 100.1):
+        particle = ion(mass, 1)
+        src = ParticleRelease(particle, [1], [1.], [0.], [[R, 0., 0.]], [[0., speed_m_s(particle, K), 0.]])
+        obs = trace_field(src, magnetic_field=field, planes=(plane,), stop_on=(plane, 1),
+                          duration_s=3e-6, max_step_s=1e-7).observation
+        # Exact displaced cyclotron circle intersecting the outgoing radial face.
+        radius = R*sqrt(mass/100.)
+        y = sqrt(radius**2-(R-radius)**2)
+        assert obs.position_m[0, 1] == pytest.approx(y, abs=1e-11)
+        assert (y-R)/(radius/R-1.) == pytest.approx(part.optics(radius_m=R).dispersion_m, rel=.0003)
 
 
 def test_nested_magnetic_branch_does_not_invent_or_drop_electric_inputs():

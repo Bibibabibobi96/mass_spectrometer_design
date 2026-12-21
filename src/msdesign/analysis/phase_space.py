@@ -47,7 +47,7 @@ class Transverse(NamedTuple):
         return np.arctan(self.coordinates[:, 1::2])
 
 
-def transverse(local_position_m, local_velocity_m_s, *, weights, direction, min_axial_speed_m_s):
+def ray_coordinates(local_position_m, local_velocity_m_s, *, direction, min_axial_speed_m_s):
     """s advances along direction × local z. Refuse grazing or reversed samples."""
     p, v = array64(local_position_m), array64(local_velocity_m_s)
     sign, limit = integer(direction), real64(min_axial_speed_m_s)
@@ -59,8 +59,14 @@ def transverse(local_position_m, local_velocity_m_s, *, weights, direction, min_
     x = np.empty((len(p), 4))
     x[:, ::2] = p[:, :2]
     x[:, 1::2] = v[:, :2]/axial[:, None]
+    return immutable(x)
+
+
+def transverse(local_position_m, local_velocity_m_s, *, weights, direction, min_axial_speed_m_s):
+    x = ray_coordinates(local_position_m, local_velocity_m_s, direction=direction,
+                        min_axial_speed_m_s=min_axial_speed_m_s)
     stats, deviations = _centered_moments(x, weights)
-    return Transverse(immutable(x), stats, _projection(deviations, stats, 0), _projection(deviations, stats, 2))
+    return Transverse(x, stats, _projection(deviations, stats, 0), _projection(deviations, stats, 2))
 
 
 class CircularMean(NamedTuple):

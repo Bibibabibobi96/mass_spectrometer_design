@@ -46,6 +46,30 @@ def central_slopes(*, steps, minus, plus, half_minus, half_plus):
     return Slopes(coarse, fine)
 
 
+class ResponseFit(NamedTuple):
+    coefficients: np.ndarray
+    residuals: np.ndarray
+    scaled_condition: float
+
+
+def fit_response(terms, values, *, weights):
+    """Explicit basis columns and response columns on identical rows. Keep zero-weight residuals."""
+    x, y, w = map(array64, (terms, values, weights))
+    if (x.ndim != 2 or y.ndim != 2 or not x.size or not y.size or len(x) != len(y)
+            or w.shape != (len(x),) or np.any(w < 0) or not w.any()):
+        raise ValueError("Align basis, responses and nonnegative weights with positive support")
+    root = np.sqrt(w/w.max())[:, None]
+    a = root*x
+    scale = np.max(abs(a), axis=0)
+    if np.any(scale == 0):
+        raise ValueError("Unresolved response columns")
+    beta, _, rank, singular = np.linalg.lstsq(a/scale, root*y, rcond=None)
+    if rank != x.shape[1]:
+        raise ValueError("Response terms are not independently resolved")
+    beta /= scale[:, None]
+    return ResponseFit(immutable(beta), immutable(y-x@beta), float(singular[0]/singular[-1]))
+
+
 class FactorEffects(NamedTuple):
     first: np.ndarray
     second: np.ndarray

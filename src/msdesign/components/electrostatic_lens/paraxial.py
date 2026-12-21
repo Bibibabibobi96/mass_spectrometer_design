@@ -47,6 +47,10 @@ def aperture_power_per_m(species, *, energy_j, before_v_m, after_v_m):
     return species.charge_c*(right-left)/(4*energy)
 
 
+class TurningPoint(ValueError):
+    """The specified profile has no strictly forward reference trajectory."""
+
+
 def paraxial(axis, species, *, entrance_energy_j, rtol=1e-10):
     """Picht integration on normalized length. Restore physical slopes even inside fields."""
     energy, tol = map(real64, (entrance_energy_j, rtol))
@@ -61,7 +65,7 @@ def paraxial(axis, species, *, entrance_energy_j, rtol=1e-10):
     profile = CubicHermiteSpline(t, k, dk, extrapolate=False)
     extrema = profile.derivative().roots(extrapolate=False)
     if min(k) <= 0 or np.any(profile(extrema[np.isfinite(extrema)]) <= 0):
-        raise ValueError("Turning or stopped reference particle inside the specified profile")
+        raise TurningPoint("Turning or stopped reference particle inside the specified profile")
     if np.all(dk == 0) and np.all(k == 1):
         return drift(length)
 

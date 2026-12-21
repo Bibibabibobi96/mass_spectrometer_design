@@ -4,8 +4,10 @@ from typing import NamedTuple
 
 import numpy as np
 
+from ..physics.kinematics import kinetic_energy_j
 from ..physics.quantities import array64, immutable, vector
 from ..tracing.terminal import StopReason, TrackEnd
+from .phase_space import ray_coordinates
 from .population import Tally, moments, tally
 
 
@@ -51,6 +53,54 @@ def _membership(source, left_rows, right_rows):
                       immutable(ids[left & ~right]), immutable(ids[right & ~left]),
                       immutable(ids[~left & ~right]), immutable(ids[common]), immutable(w[common]),
                       immutable(a[common]), immutable(b[common]))
+
+
+class RayPassage(NamedTuple):
+    """Local coordinates on a single forward pass. All arrays follow common_ids."""
+    members: Membership
+    entrance: np.ndarray
+    exit: np.ndarray
+    kinetic_in_j: np.ndarray
+    duration_s: np.ndarray
+
+    def residuals(self, *, x_map, y_map):
+        """Observed minus predicted x, x', y, y'. The caller specifies both uncoupled maps."""
+        predicted = np.column_stack((x_map.apply(self.entrance[:, :2]), y_map.apply(self.entrance[:, 2:])))
+        return self.exit - predicted
+
+
+def ray_passage(observation, *, entrance, exit, min_axial_speed_m_s):
+    """Each endpoint is a (plane key, frame) pair. Use full passive observations."""
+    obs = observation
+    if not obs.covers(obs.planes) or not obs.planes:
+        raise ValueError("Require complete observations in both directions")
+
+    def station(endpoint):
+        key, frame = endpoint
+        selected = obs.select(plane=key, direction=1, crossing=1)
+        plane = selected.event_scope()[0]
+        center = frame.local_position(plane.center_m)
+        if (abs(center[2]) > frame.local_roundoff_m(plane.center_m)[2]
+                or not np.allclose(frame.rotation[:, 2], plane.normal, rtol=0., atol=1e-12)):
+            raise ValueError("Section frame must lie in and follow the observed plane")
+        return selected
+
+    a, b = station(entrance), station(exit)
+    m = compare_members(obs.source, left_ids=a.particle_id, right_ids=b.particle_id)
+    dt = m.difference(a.time_s, b.time_s)
+    other = ((obs.direction < 0) | (obs.crossing > 1)) & np.isin(obs.plane_index, [a.selected_plane, b.selected_plane])
+    if (a.selected_plane == b.selected_plane or np.any(dt <= 0)
+            or np.any(np.isin(obs.particle_id[other], m.common_ids))):
+        raise ValueError("Separate reversed or repeated passes before comparing rays")
+
+    def rays(events, frame, rows):
+        return ray_coordinates(frame.local_position(events.position_m[rows]),
+                               frame.local_vector(events.velocity_m_s[rows]),
+                               direction=1, min_axial_speed_m_s=min_axial_speed_m_s)
+
+    energy = kinetic_energy_j(obs.source.species, a.velocity_m_s[m.left_rows])
+    return RayPassage(m, rays(a, entrance[1], m.left_rows), rays(b, exit[1], m.right_rows),
+                      immutable(energy), immutable(dt))
 
 
 class SpreadComparison(NamedTuple):

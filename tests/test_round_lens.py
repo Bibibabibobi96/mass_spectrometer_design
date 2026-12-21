@@ -9,10 +9,13 @@ from msdesign.components.electrostatic_lens.design import collimate, ideal_tube,
 from msdesign.components.electrostatic_lens.electrodes import Ring, RoundLens
 from msdesign.components.electrostatic_lens.paraxial import AxisPotential, aperture_power_per_m, paraxial
 from msdesign.fields.cylindrical import SteppedTube
-from msdesign.fields.query import FieldStatus
+from msdesign.fields.query import FieldSample, FieldStatus
 from msdesign.geometry.placement import Placement
+from msdesign.geometry.shapes import ObservationPlane
 from msdesign.geometry.solids import Revolve
+from msdesign.particles.release import ParticleRelease
 from msdesign.physics.species import ion
+from msdesign.tracing import trace_field
 
 
 def _lens():
@@ -72,6 +75,38 @@ def test_picht_matches_independent_quadratic_vacuum_motion_including_endpoint_fi
     c, s = np.cosh(w*t), np.sinh(w*t)
     np.testing.assert_allclose(m.matrix, [[c, v*s/w], [w*s/out, v*c/out]], rtol=2e-10)
 
+    class Saddle:
+        breaks_s = ()
+
+        def sample(self, position_m, time_s):
+            return FieldSample(FieldStatus.VALID, a*np.multiply(position_m, [1., 1., -2.]))
+
+    # A finite offset and a finite input tilt, keeping axial kinetic energy fixed.
+    initial = np.array([[.0002, .003], [-.0003, -.002]])
+    source = ParticleRelease(p, [4, 8], [1, 1], [0, 0],
+                             [[x, 0, 0] for x in initial[:, 0]], [[v*u, 0, v] for u in initial[:, 1]])
+    end = ObservationPlane.axial("out", length)
+    obs = trace_field(source, Saddle(), planes=(end,), stop_on=(end, 1),
+                      duration_s=t*1.1, max_step_s=t/8).observation
+    order = obs.event_rows_in_birth_order()
+    vel = obs.velocity_m_s[order]
+    np.testing.assert_allclose(obs.time_s, t, rtol=1e-10)
+    np.testing.assert_allclose(np.column_stack((obs.position_m[order, 0], vel[:, 0]/vel[:, 2])),
+                               m.apply(initial), rtol=2e-9)
+
+
+def test_multiple_wall_steps_are_linear_and_equal_neighbors_disappear():
+    axis = np.linspace(-.003, .003, 17)
+    z1, z2, z3 = -.002, 0., .002
+    stack = SteppedTube(.002, (z1, z2, z3), (3., -2., -2., 5.))
+    first, last = (SteppedTube(.002, (edge,), (0., 1.)) for edge in (z1, z3))
+    expected = -5*np.array(first.axis(axis))+7*np.array(last.axis(axis))
+    expected[0] += 3.
+    np.testing.assert_allclose(stack.axis(axis), expected, atol=1e-9)
+    single = RoundLens((_lens().rings[0],))
+    v, e = ideal_tube(single, edges_m=(), group_v={"outer": 8.}).axis(axis)
+    assert np.all(v == 8.) and np.all(e == 0.)
+
 
 def test_wall_step_mirror_symmetry_laplace_and_einzel_voltage_branches():
     h = .002
@@ -92,9 +127,9 @@ def test_wall_step_mirror_symmetry_laplace_and_einzel_voltage_branches():
     base, p = AxisPotential(z, z*0), ion(100, 1)
     k = 100*p.charge_c
     fits = image_voltages(base, response, p, entrance_energy_j=k, object_distance_m=None,
-                          image_distance_m=.02, brackets_v=((-150, -30), (10, 70), (75, 85)),
+                          image_distance_m=.02, brackets_v=((-150, -30), (10, 70), (90, 200), (75, 85)),
                           tolerance_v=1e-9, residual_tolerance=1e-9)
-    assert [r.status for r in fits] == ["resolved", "resolved", "unbracketed"]
+    assert [r.status for r in fits] == ["resolved", "resolved", "turning", "unbracketed"]
     fine_z = np.linspace(-.012, .012, 161)
     fine = AxisPotential(fine_z, *unit.axis(fine_z))
     for fit in fits[:2]:

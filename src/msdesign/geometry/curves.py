@@ -7,7 +7,7 @@ from itertools import groupby
 import numpy as np
 from scipy.interpolate import BSpline, PPoly, insert
 
-from ..physics.quantities import array64, integer, real64, vector
+from ..physics.quantities import array64, circle_direction, integer, real64, vector
 from .placement import scale_factor
 
 
@@ -92,16 +92,6 @@ class Line:
 
     def position_m(self, t):
         return self.start_m + _fraction(t)[..., None] * np.subtract(self.end_m, self.start_m)
-
-
-def circle_direction(angle_rad):
-    """Keep exact represented quadrant angles on their coordinate axes, including joins."""
-    angle = array64(angle_rad)
-    quarter = np.pi/2
-    axis = np.rint(angle/quarter)
-    on_axis = (angle == axis*quarter) & (abs(axis) < 2**52)
-    return np.stack((np.where(on_axis & (axis % 2 == 1), 0., np.cos(angle)),
-                     np.where(on_axis & (axis % 2 == 0), 0., np.sin(angle))), axis=-1)
 
 
 @dataclass(frozen=True)

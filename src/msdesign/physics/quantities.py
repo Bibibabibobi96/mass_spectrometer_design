@@ -63,6 +63,16 @@ def array64(values, *, allow_missing=False) -> np.ndarray:
     return result
 
 
+def circle_direction(angle_rad):
+    """Keep exact represented quadrant angles on their coordinate axes, including joins."""
+    angle = array64(angle_rad)
+    quarter = np.pi/2
+    axis = np.rint(angle/quarter)
+    on_axis = (angle == axis*quarter) & (abs(axis) < 2**52)
+    return np.stack((np.where(on_axis & (axis % 2 == 1), 0., np.cos(angle)),
+                     np.where(on_axis & (axis % 2 == 0), 0., np.sin(angle))), axis=-1)
+
+
 def immutable(array: np.ndarray) -> np.ndarray:
     """Share immutable storage or detach from a caller-owned numeric buffer."""
     if array.dtype.kind not in "iuf":

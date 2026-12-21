@@ -27,6 +27,14 @@ OPACITY = {"solid": 1., "interior": .28, "plane": .2, "gas": .15, "birth": .15,
            "refinement": .1, "selected": 1., "event": 1.}
 
 
+def reference_points(xyz_m):
+    """One uninterrupted reference line, with no particle or clock identity."""
+    points = array64(xyz_m)
+    if points.ndim != 2 or points.shape[1] != 3 or len(points) < 2:
+        raise ValueError("Specify at least two reference points in world XYZ")
+    return points
+
+
 @dataclass(frozen=True)
 class Scale:
     """One named quantity, in the labelled units. Reuse explicitly across views or frames."""

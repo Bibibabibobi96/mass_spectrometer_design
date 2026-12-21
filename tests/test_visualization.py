@@ -64,6 +64,9 @@ def test_layers_do_not_reset_axes_or_change_other_layers(rays):
     ax = fig.subplots()
     v = Section(ax, Placement(), u_limits_m=(-1.,2.), v_limits_m=(-1.,6.), title="Test", unit="m")
     lines, dots = v.tracks(rows, label="Projected")
+    path = v.reference([[0., 0., 0.], [1., 0., 0.], [1., 1., 0.]], label="Design orbit")
+    np.testing.assert_array_equal(path.get_xydata(), [[0, 0], [1, 0], [1, 1]])
+    assert path.get_linestyle() == style.LINE["ideal"]
     assert rows.isolated.tolist() == [4]
     np.testing.assert_equal(dots.get_offsets().data, [[1., 5.]])
     incomplete = replace(track, end=replace(track.end, complete=False))
@@ -104,6 +107,9 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     source, track = rays
     rows = trajectories([track], max_gap_s=1.)
     motion = scene.trajectory_mesh(rows)
+    orbit = scene.reference_mesh(np.eye(3))
+    np.testing.assert_array_equal(orbit.lines, [3, 0, 1, 2])
+    assert not orbit.point_data and not orbit.n_verts
     np.testing.assert_array_equal(motion.verts, [1,4])
     np.testing.assert_array_equal(motion.lines, [2,0,1,2,2,3])
     assert scene.pick_sample(motion, 2, rows) == rows.pick(2)

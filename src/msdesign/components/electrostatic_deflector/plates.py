@@ -1,7 +1,7 @@
 """Local +z is forward, positive differential voltage means lower minus upper."""
 
 from dataclasses import dataclass
-from math import atan, pi, tan
+from math import atan, hypot, pi, sqrt, tan
 from typing import NamedTuple
 
 import numpy as np
@@ -38,6 +38,17 @@ def length_for_angle_m(species, *, axial_energy_j, field_v_m, angle_rad):
     if not abs(angle) < pi/2 or not strength or tan(angle)/strength <= 0:
         raise ValueError("No unique positive length on the forward branch")
     return tan(angle)/strength
+
+
+def length_for_shift_m(species, *, axial_energy_j, field_v_m, target_y_m, drift_m):
+    """Positive kinematic length at fixed field. Check the physical gap separately."""
+    shift, drift = real64(target_y_m), real64(drift_m)
+    strength = real64(field_v_m)*_factor(species, axial_energy_j)
+    if drift < 0 or not strength or shift/strength <= 0:
+        raise ValueError("No unique positive length at the specified downstream shift")
+    # Rationalize the positive root to retain small deflections at long drifts.
+    square = 2*shift/strength
+    return square/(drift+hypot(drift, sqrt(square)))
 
 
 def gap_for_angle_m(species, *, axial_energy_j, difference_v, length_m, angle_rad):
