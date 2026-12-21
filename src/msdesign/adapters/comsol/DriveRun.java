@@ -38,6 +38,27 @@ public class DriveRun {
         }
     }
 
+    // At an ideal transparent grid the potential is continuous but its gradient can jump.
+    // Force the particle integrator to locate each crossing, including the return leg.
+    private static void interfaces(ModelNode c, int count, boolean build) {
+        var pt = c.physics("cpt");
+        for (int i=1; i<count-1; i++) {
+            String tag="through"+i, selection="plate"+i;
+            if (build) {
+                var wall=pt.create(tag,"Wall",2);
+                wall.label("Pass through "+get("label."+selection));
+                wall.selection().named(selection);
+                wall.set("StudyStep","std1/time");
+                wall.set("WallCondition","Pass");
+            }
+            var wall=pt.feature(tag);
+            if (!wall.isActive() || !"std1/time".equals(wall.getString("StudyStep"))
+                    || !"Pass".equals(wall.getString("WallCondition"))
+                    || !Arrays.equals(c.selection(selection).entities(2),wall.selection().entities()))
+                throw new IllegalStateException("Transparent interface differs: "+selection);
+        }
+    }
+
     private static double[] numbers(String s) {
         return Arrays.stream(s.split(",")).mapToDouble(Double::parseDouble).toArray();
     }
@@ -256,30 +277,27 @@ public class DriveRun {
             throw new IllegalStateException("Magnetic force count differs");
     }
 
+    // An explicit velocity state keeps the Lorentz term out of the mass matrix.
+    private static String formulation() {
+        return get("par.ms_bx_T")==null ? "Newtonian" : "NewtonianFirstOrder";
+    }
+
     private static void integrator(Model m, boolean build) {
-        // With v cross B the Newtonian system cannot use an explicit mass matrix.
         var trace = m.sol("sol1").feature("t2");
-        boolean coupled = get("par.ms_bx_T") != null;
-        String method = coupled ? "genalpha" : "dopri5";
-        String type = coupled ? "implicit" : "explicit";
         if (build) {
-            trace.set("odesolvertype",type);
-            if (coupled) trace.set("timemethod",method);
-            else {
-                trace.set("timemethodexp","rk");
-                trace.set("rkmethod",method);
-            }
-            trace.set("tsteps"+method,"strict");
-            trace.set("maxstepconstraint"+method,"const");
-            trace.set("maxstep"+method,get("step"));
+            trace.set("odesolvertype","explicit");
+            trace.set("timemethodexp","rk");
+            trace.set("rkmethod","dopri5");
+            trace.set("tstepsdopri5","strict");
+            trace.set("maxstepconstraintdopri5","const");
+            trace.set("maxstepdopri5",get("step"));
             trace.set("rtol",RTOL);
         }
-        if (!type.equals(trace.getString("odesolvertype")) || trace.getDouble("rtol") != RTOL
-                || !method.equals(trace.getString(coupled ? "timemethod" : "rkmethod"))
-                || !coupled && !"rk".equals(trace.getString("timemethodexp"))
-                || !"strict".equals(trace.getString("tsteps"+method))
-                || !"const".equals(trace.getString("maxstepconstraint"+method))
-                || number("step") != Double.parseDouble(trace.getString("maxstep"+method)))
+        if (!"explicit".equals(trace.getString("odesolvertype")) || trace.getDouble("rtol") != RTOL
+                || !"dopri5".equals(trace.getString("rkmethod")) || !"rk".equals(trace.getString("timemethodexp"))
+                || !"strict".equals(trace.getString("tstepsdopri5"))
+                || !"const".equals(trace.getString("maxstepconstraintdopri5"))
+                || number("step") != Double.parseDouble(trace.getString("maxstepdopri5")))
             throw new IllegalStateException("Particle solver differs");
     }
 
@@ -339,14 +357,14 @@ public class DriveRun {
         c.mesh("mesh1").run();
         c.physics().create("cpt","ChargedParticleTracing","geom1");
         var pt = c.physics("cpt");
-        pt.prop("Formulation").set("Formulation","Newtonian");
+        pt.prop("Formulation").set("Formulation",formulation());
         pt.prop("RelativisticCorrection").set("RelativisticCorrection",false);
         pt.feature("pp1").set("ParticleSpecies","UserDefined");
         pt.feature("pp1").set("mp",get("mass")+"[kg]");
         pt.feature("pp1").set("Z",get("charge"));
         var force = pt.create("ef1","ElectricForce",3);
         force.selection().all();
-        if (get("half_turn")!=null) force.label("Electric Force (180 degrees about the box centerline, parallel to z)");
+        if (get("half_turn")!=null) force.label("Electric Force (PPR then 180 degrees about the box centerline, parallel to z)");
         force.set("E",electricField(true));
         m.study().create("std1");
         var study = m.study("std1");
@@ -368,6 +386,7 @@ public class DriveRun {
         magnetic(c,true);
         releases(c,true);
         if (n>0) walls(c,faces,true);
+        else interfaces(c,count,true);
         bath(c,true);
         study.createAutoSequences("sol");
         var time = m.sol("sol1").feature("t1");
@@ -404,6 +423,10 @@ public class DriveRun {
     private static void plots(Model m, boolean create) {
         plot(m,create,"potential","Electric potential","fdata","Multislice","V");
         plot(m,create,"field","Electric field norm (raw)","fdata","Multislice","es.normE");
+        if (get("half_turn")!=null) {
+            plot(m,create,"sourceZ","Axial field before rotation (PPR)","fdata","Multislice",recovered("es.Ez"));
+            plot(m,create,"forceZ","Axial field used for force","fdata","Multislice",electricField(false)[2]);
+        }
         plot(m,create,"tracks","Particle trajectories","pdata","ParticleTrajectories",null);
     }
 
@@ -435,12 +458,19 @@ public class DriveRun {
         return c + (opposite ? "-" : "+") + delta;
     }
 
+    // The raw derivative has two or more traces on a shared element face.
+    // Recover it in the source solution, before either spatial lookup.
+    private static String recovered(String component) {
+        return "ppr("+component+")";
+    }
+
     private static String[] electricField(boolean particle) {
         String[] field = {"es.Ex","es.Ey","es.Ez"};
         for (int i=0; i<3; i++) {
             String v = field[i];
             if (get("half_turn")!=null) {
                 if (!"z".equals(get("half_turn"))) throw new IllegalArgumentException("Invalid half turn");
+                v = recovered(v);
                 v = "(comp1.at3("+samplePoint("x",0,false)+","+samplePoint("y",1,false)+",z,"+v+")"
                     +(i==2 ? "+" : "-")
                     +"comp1.at3("+samplePoint("x",0,true)+","+samplePoint("y",1,true)+",z,"+v+"))/2";
@@ -529,6 +559,7 @@ public class DriveRun {
         int[][] faces = n>0 ? surfaces(c,n) : null;
         String meshData=meshEvidence(c);
         if (n>0) walls(c,faces,false);
+        else interfaces(c,count,false);
         for (int i=0; i<count; i++) {
             String tag = (n>0 ? "group" : "plate")+i;
             var bc = c.physics("es").feature(tag);
@@ -541,7 +572,7 @@ public class DriveRun {
         magnetic(c,false);
         releases(c,false);
         bath(c,false);
-        if (!"Newtonian".equals(pt.prop("Formulation").getString("Formulation"))
+        if (!formulation().equals(pt.prop("Formulation").getString("Formulation"))
                 || pt.prop("RelativisticCorrection").getBoolean("RelativisticCorrection")
                 || !"std1/time".equals(pt.feature("pp1").getString("StudyStep"))
                 || !pt.feature("pp1").isActive() || !"UserDefined".equals(pt.feature("pp1").getString("ParticleSpecies"))
@@ -585,9 +616,12 @@ public class DriveRun {
         interp.set("coord",points);
         String[] probesExpr = {"V/1[V]","es.Ex/1[V/m]","es.Ey/1[V/m]","es.Ez/1[V/m]"};
         if (get("half_turn")!=null) {
-            probesExpr = Arrays.copyOf(probesExpr,7);
+            probesExpr = Arrays.copyOf(probesExpr,10);
             String[] components = electricField(false);
-            for (int i=0; i<3; i++) probesExpr[i+4] = "("+components[i]+")/1[V/m]";
+            for (int i=0; i<3; i++) {
+                probesExpr[i+4] = recovered("es.E"+"xyz".charAt(i))+"/1[V/m]";
+                probesExpr[i+7] = "("+components[i]+")/1[V/m]";
+            }
         }
         interp.set("expr",probesExpr);
         var ev = m.result().numerical().create("track","Particle");

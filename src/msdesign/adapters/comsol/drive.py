@@ -47,6 +47,7 @@ class ElectrodeResult:
     potential_v: np.ndarray
     field_v_m: np.ndarray
     force_field_v_m: np.ndarray
+    recovered_field_v_m: np.ndarray | None
     walls: tuple[WallBinding, ...]
     tracks: tuple[SampledTrack, ...] | None
     collisions: tuple[CollisionSamples, ...] | None = None
@@ -114,7 +115,7 @@ def _release_order(source):
     return epoch, order, source.time_s[order]-epoch
 
 
-def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=None):
+def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=None, *, max_particle_step_s=None):
     times = array64(times_s)
     step = real64(max_step_s)
     if (step <= 0 or times.ndim != 1 or times.size < 2 or times[0] != 0
@@ -126,6 +127,11 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
     starts, indices = np.unique(offsets, return_index=True)
     plan = voltage_settings(drives, nodes, epoch_s=epoch, window_s=(epoch, epoch+times[-1]))
     times = _time_grid(times, np.union1d(plan.events_s, starts), epoch, step)
+    if max_particle_step_s is not None:
+        particle_step = real64(max_particle_step_s)
+        if not 0 < particle_step <= step:
+            raise ValueError("Particle step limit must be positive and within field step limit")
+        step = particle_step
     charge = source.species.charge_c/ELEMENTARY_CHARGE_C
     if charge == 0 or abs(charge-round(charge)) > 1e-12:
         raise ValueError("Reference ion requires nonzero integer charge state")
@@ -156,7 +162,7 @@ def _read_arrays(data, cfg, npoints):
     times = np.fromstring(cfg["times"], sep=" ")
     # Both solvers store requested instants. Even one ulp can cross a switch.
     if (not np.array_equal(data["field_time_s"], times) or not np.array_equal(t, times)
-            or field.shape != (7 if "half_turn" in cfg else 4, len(times), npoints)
+            or field.shape != (10 if "half_turn" in cfg else 4, len(times), npoints)
             or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())):
         raise ValueError("Transient field, particle or clock mismatch")
     return t, field, track
@@ -229,12 +235,8 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
             or probes.ndim != 2 or not len(probes) or probes.shape[1] != 3):
         raise ValueError("Specify vacuum corners, mesh level and 3D probes")
     lo, hi = bounds
-    settings = _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field)
-    if max_particle_step_s is not None:
-        step = real64(max_particle_step_s)
-        if not 0 < step <= settings["step"]:
-            raise ValueError("Particle step limit must be positive and within field step limit")
-        settings["step"] = step
+    settings = _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field,
+                             max_particle_step_s=max_particle_step_s)
     if boolean(axial_half_turn):
         require_axial_half_turn(geometry, center_xy_m=lo[:2]+(hi[:2]-lo[:2])/2)
         settings["half_turn"] = "z"
@@ -389,10 +391,11 @@ def _result(work, cfg, source, *, trial=None):
             tracks[i] = SampledTrack(stamps, states[:, :3], states[:, 3:], end, origin=origin)
     field = immutable(field)
     raw = np.moveaxis(field[1:4], 0, -1)
-    force = np.moveaxis(field[4:], 0, -1) if "half_turn" in cfg else raw
+    recovered = np.moveaxis(field[4:7], 0, -1) if "half_turn" in cfg else None
+    force = np.moveaxis(field[7:], 0, -1) if recovered is not None else raw
     mesh = tuple((integer(n), real64(h)) for n, h in data.get("mesh_edges_m", ()))
     if "mesh_expr" in cfg and (len(mesh) != 1+len(list(filter(None, cfg["mesh_regions"].split(";"))))
                                or any(n <= 0 or h <= 0 for n, h in mesh)):
         raise ValueError("Missing global or local mesh evidence")
-    return ElectrodeResult(source, immutable(t+epoch), immutable(probes), field[0], raw, force, walls,
+    return ElectrodeResult(source, immutable(t+epoch), immutable(probes), field[0], raw, force, recovered, walls,
                            None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh, origin)

@@ -36,7 +36,8 @@ work, result = solve_electrodes(
 - `geometry_work` 取 `run_geometry` 建模试次。核对定义及实体顺序。有独立测量的扫掠体沿用同一建模试次验证过的安装包络（m），不按内核显示余量扩大计算域。在副本上用外盒减实体。只支持一个连通运动域、不共享边界面的具名电极、六个绝缘外表面，不接理想透明网。边界与网格级别 1 到 9 显式指定。探针给域内三维坐标，测电势可放在电极面上。
 - 单独检验粒子积分误差时，保持 `max_step_s` 与输出表不变，另传较小的 `max_particle_step_s`。前者控制场和公共采样，后者只收紧追踪器上限。显式输出时刻优先于自动插入的邻近步点。同一实验时刻的观测和开关保留开关在模型中的时刻。不同物理边沿、不同出生或两次观测不可分辨时拒绝输入。
 - 原场直接施力是默认行为。只有要检验理想半周对称模型时，才显式传 `axial_half_turn=True`。轴取外盒横向中心、平行实验 z。须证明外盒、逐实例实体和每组接线绕该轴转 180° 后不变。支持平移和绕 z 旋转的盒、圆柱、椭圆柱、圆台或单个同形贯通孔。按实例、组、形体、朝向和轴向位置分别配对，要求各对横向中点与盒中心在当前数值表示下完全相同。倾斜、失调、不同组恰巧同压或无法证明时拒绝。粒子出生无须成对。
-- 在 Electric Force 核对 [at3](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_definitions.21.039.html) 同时刻的两处取值。将对侧的矢量转回再平均，横向取半差，纵向取半和。两处查询共用相对轴线按 10⁻¹⁵ m 舍入的横向位移，保证两个映射请求在轴上共用坐标。这不保证 `at3` 与 `Interp` 直接取值在单元交界处相同。不改粒子坐标或场解。仅用于该取值尺度可忽略的研究。始终保留 `field_v_m` 原场，`force_field_v_m` 给同探针施力场。在轴上用 `PotentialSymmetry.fixed_point_force_residual_v_m` 核对原场与实际施力表达式的三个分量，再对照轨迹和正负偏心粒子。不能用轴上抵消结果证明离轴精度。
+- 在 Electric Force 核对先恢复、再取两点、最后投影的顺序。原始有限元电势连续，同一坐标在[相邻单元的导数](https://doc.comsol.com/6.3/doc/com.comsol.help.comsol/comsol_ref_results.37.211.html)却可不同。直接 `Interp` 与 [at3](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_definitions.21.039.html) 恰选不同单元时，轴上半和也会跳。两处都在同一个 `sol2`、同一时刻、同一真空域先取 [PPR 恢复的电场](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.22.html)，再把对侧矢量转回。横向取半差，纵向取半和。横向相对位移共用 10⁻¹⁵ m 舍入，仅限可忽略此尺度的研究。不得跨真实场跳变恢复，禁止给轴上点单独改值。
+- `field_v_m` 保留原始导数。显式对称时 `recovered_field_v_m` 是独立探针取得的投影输入，`force_field_v_m` 是实际施力表达式的同点值。先报告恢复对原场的影响，再用 `PotentialSymmetry.fixed_point_force_residual_v_m` 比较恢复场和施力场。另在成对离轴点独立重算半和、半差，核对原场、中心和偏心轨迹随网格的变化。轴上横场抵消和重开相同都不能证明轴向精度。旧双列记录无恢复场，不能补作三列证据。
 - 装配路径的各级名称、实体名和组名各用 ASCII 字母、数字或下划线。模型标签按路径段数和各段长度编码，读回壁面时只分离末端实体名，保留完整实例路径。原生面编号随布尔操作变化。取差集后的每个实体选择，按安装实例和电势组合并到 Electric Potential，按安装实例和实体分别建 Freeze 壁。外壁另列。实体没有边界面、重复认领同一面、选择错误或状态证据缺失均拒绝。冻结只说明接触或出域，吸收另需科学依据。
 - 一次只接收一个非空、同物种、非零整数电荷态的独立母群。模型零时刻对应最早出生。按精确出生时间稳定排序，同刻共用一个 [Release from Data File](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_math.06.27.html)，逐行内嵌位置和速度。各节点的 `rt` 均显式设置并加入输出时间表。出生须早于观察终点，时钟不可区分时拒绝，不量化或合并不同出生。`times_s` 给从零递增的相对秒。返回 `time_s` 为含边沿短步的实验秒，`potential_v`、`field_v_m` 按时刻和探针排列，矢量末轴为 xyz。无气体时 `tracks` 保持原 ID 和出生顺序，可直接做公共穿面分析。用 `cpt.st` 和壁面记录截断冻结尾段，`cpt.fs` 在早期输出帧也可能是最终状态。
 - 6.4 实体追踪已用六个乱序入射粒子核对三次分时释放及重开。当前独立路径显式选择牛顿方程，关闭相对论修正，物种自定义，质量按 kg 给定。逐节点指定粒子属性、时刻列表、文件列并保留全部输入行。打开释放统计与状态记录，禁止复用槽位。用 `cpt.releaseindex` 对释放节点，`cpt.pidx` 对原生槽，[实际释放时刻](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/ParticleTracingModuleUsersGuide.pdf#page=44) `cpt.rti` 对模型时钟，再逐行核质量、电荷、位置、速度并恢复原整数 ID。出生前可能已有编号与末态，但不得有运动数据。出生后缺测或变种均拒绝。旧解缺统计不能补认。连续流先评估不同出生时刻数和输出规模。
@@ -63,17 +64,19 @@ work, result = solve_electrodes(
 
 采样点写入 Global Definitions 的[内嵌插值表](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_definitions.21.067.html)，不重采样。线性直接查表。保持前值由 Variables 的 `if` 选已到达的节点，禁用最近邻替代。周期、末点、区间外置零、比例和参考电压在表达式中落实。拒绝外推时按实验秒传 `window_s`，有效段缺覆盖在启动前拒绝。表的常数外延不能作为允许外推的依据。
 
-[solve_cell](drive_cell.py) 用 `run.scope("solve", compile_first=True)`，依次传安装目录、版本、沿 z 排列的组、驱动表、单个参考离子，显式给 `width_m`、`gap_m`、从零递增的相对 `times_s` 和 `max_step_s`。只用于平行真空间隙，离子须在同一间隙内完成观测。已有对应试次的导出，先用 `cell_result(work, source)` 按出生身份读留存数组，无需模型或进程。确需重开模型才用 `read_cell(run.scope("read", compile_first=True), bin_dir, version, work)` 读取副本，不重算。求解与重开返回工作目录和 `(t, field, track)`，离线读取只返回后三项。按 SI 读取局部秒、四行 V/Ex/Ey/Ez 和六行 xyz/vxyz。场的末轴交替排列极面中心和间隙中点，比较场取中点，内极面两侧场可不同。
+[solve_cell](drive_cell.py) 用 `run.scope("solve", compile_first=True)`，依次传安装目录、版本、沿 z 排列的组、驱动表、单个参考离子。显式给 `width_m`、`gap_m`、从零递增的相对 `times_s` 和 `max_step_s`，独立收紧粒子步用 `max_particle_step_s`。只用于等长平行真空间隙，离子须在外盒内完成观测。中间等势面是假定完全透明、没有材料的理想网。每个内界面在粒子步必须有指向同一选择的 [Pass through](https://doc.comsol.com/5.3/doc/com.comsol.help.models.particle.sensitive_high_resolution_ion_microprobe/models.particle.sensitive_high_resolution_ion_microprobe.pdf#page=11)，重开核对激活状态、选择和条件。不显式定位场跳变时，即使每区的场都精确，往返冲量也可能错误。收紧步长不代替过界定位。实体孔板、丝网和边缘场另建真实几何。
+
+已有导出先用 `cell_result(work, source)` 按出生身份读数组。确需重开才用 `read_cell(run.scope("read", compile_first=True), bin_dir, version, work)` 读取副本，不重算。求解与重开返回工作目录和 `(t, field, track)`，离线读取只返回后三项。按 SI 读取局部秒、四行 V/Ex/Ey/Ez 和六行 xyz/vxyz。场的末轴交替排列极面中心和间隙中点，比较场取中点，内极面两侧场可不同。
 
 [DriveRun](DriveRun.java) 在一个研究中先求时变电场，再追踪。核对每组 Electric Potential 的选择和 V0、粒子释放与物种、[Electric Force](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.22.html) 三分量引用的 `sol2` 同时刻场、粒子解 `sol1`。
 
-**桌面读图。** 两步研究曾将默认场图指向末步粒子解。显式建立电势 `V` 和原始场强 `es.normE` 图，均与探针共用 Electrode fields（`fdata → sol2`）。半转投影后的施力场不能从原始场强图读取。轨迹图用 Particle motion（`pdata → sol1`）。保存和重开均检查图组、子图继承、表达式与解。旧模型缺少这些绑定时不通过此项核验，不回写原件。
+**桌面读图。** 电势 `V` 和原始场强 `es.normE` 图与探针共用 Electrode fields（`fdata → sol2`）。半转模型另有恢复后投影前、实际投影后两张轴向场图。在 Electric Force 查看用于粒子步的同一表达式与 `withsol` 时刻。轨迹图用 Particle motion（`pdata → sol1`）。保存和重开均检查图组、子图继承、表达式与解。旧模型缺少绑定时不通过此项核验，不回写原件。
 
-切换时刻后点 Plot，核对图内时间再与探针对照。用脉冲前、平台内、关断后三帧排除旧画面或错解，静态图不足以发现错位。手动场步和严格粒子步都须逐点还原指定的模型秒，禁止用相对容差把开关两侧当作同一时刻。
+切换时刻后点 Plot，核对图内时间再与探针对照。用脉冲前、平台内、关断后三帧排除旧画面或错解，静态图不足以发现错位。近匀强场的自动色标可将舍入量级的差异铺满整个色带。检查量纲、色标范围和实际探针极差，跨帧比较用相同范围。手动场步和严格粒子步都须逐点还原指定的模型秒，禁止用相对容差把开关两侧当作同一时刻。
 
-核对[时间求解器](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_solver.51.51.html)先看 `odesolvertype`。研究的两步与对应求解器都显式设置并复核相对容差 `1e-8`，逐步核对时刻表。电场步只启用静电，粒子步只启用追踪。电力、粒子属性、释放、碰撞和记录接触的壁都指向粒子步。不能从生成解成功推断研究树中的步骤和容差正确。场用隐式 `timemethod` 的一阶 BDF 手动步并保存实际步。无磁力时粒子用显式 `timemethodexp` 的严格 DOPRI5 与步长上限。时间网格加入边沿及两侧短步，核对两套实际时刻和数组。曾在联立求解时看到 100 V 脉冲过冲到 142.1875 V。改变初始化、步进或插值后，须复查开关前后和平台内的电压、场与冲量。
+核对[时间求解器](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_solver.51.51.html)先看 `odesolvertype`。研究的两步与对应求解器都显式设置并复核相对容差 `1e-8`，逐步核对时刻表。电场步只启用静电，粒子步只启用追踪。电力、粒子属性、释放、碰撞和记录接触的壁都指向粒子步。不能从生成解成功推断研究树中的步骤和容差正确。场用隐式 `timemethod` 的一阶 BDF 手动步并保存实际步。粒子用显式 `timemethodexp` 的严格 DOPRI5 与步长上限。时间网格加入边沿及两侧短步，核对两套实际时刻和数组。曾在联立求解时看到 100 V 脉冲过冲到 142.1875 V。改变初始化、步进或插值后，须复查开关前后和平台内的电压、场与冲量。
 
-**磁力。** 在实体或参考间隙中用 `magnetic_field=` 指定单独的实验系均匀磁场。全局参数 `ms_bx_T`、`ms_by_T`、`ms_bz_T` 乘 1 T 后绑定粒子步的 Magnetic Force，范围与 Electric Force 一致。带磁力时本版本牛顿方程的质量矩阵不满足显式方法的要求，粒子追踪也不接受 BDF。使用隐式广义 α 严格步，核对实际步长上限、方向、相位与轨道。此入口不接受非均匀场图。
+**磁力。** 在实体或参考间隙中用 `magnetic_field=` 指定单独的实验系均匀磁场。全局参数 `ms_bx_T`、`ms_by_T`、`ms_bz_T` 乘 1 T 后绑定粒子步的 Magnetic Force，范围与 Electric Force 一致。带磁力时显式选 [Newtonian, first order](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/ParticleTracingModuleUsersGuide.pdf#page=36)，同时积分位置和速度，避免含速度的洛伦兹力破坏显式积分所需的质量矩阵。无磁力仍用 Newtonian。两者都核对严格 DOPRI5 及步长上限。检查方向、漂移、展开相位和全程位置，不能只看末速度模长。此入口不接受非均匀场图。
 
 **模型交付。** 对已核对的模型试次用 [export_model](batch.py) 生成独立 MPH。重开已存几何或解无需把临时目录一起交付。需重新导入的外部 STEP、数据表或释放文件须另外交接并验证重建，不能仅凭可显示旧解就承诺能重新求解。读回平板只产生 `plate.json`，按窗口取固定粒子用 `particles.jsonl` 和一份布局摘要。原生缺席量用 null，原始粒子编号按整数传递，跨窗重复行必须一致。
 

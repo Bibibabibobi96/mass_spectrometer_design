@@ -54,16 +54,16 @@ class PotentialSymmetry:
         offset = np.asarray(self.offset.voltage_v(t)).reshape(t.shape+(1,)*(p.ndim-1))
         return u-(offset+self.sign*v), f-self.sign*(e @ self.transform.matrix.T)
 
-    def fixed_point_force_residual_v_m(self, position_m, raw_v_m, applied_v_m):
-        """Check the electric field used for force at fixed probes of a twofold symmetry."""
-        p, raw, applied = xyz(position_m), xyz(raw_v_m), xyz(applied_v_m)
+    def fixed_point_force_residual_v_m(self, position_m, source_v_m, applied_v_m):
+        """Compare against the field entering the projection, after any gradient recovery."""
+        p, source, applied = xyz(position_m), xyz(source_v_m), xyz(applied_v_m)
         r = self.transform.matrix
         if (self.shift_s or not np.array_equal(r @ r, np.eye(3))
                 or not self.transform.matches(p, p)):
             raise ValueError("Require a same-time involution at fixed probe positions")
-        if raw.shape != applied.shape or raw.shape[-p.ndim:] != p.shape:
-            raise ValueError("Align raw and applied fields to the same probes and times")
-        return applied-.5*(raw+self.sign*(raw @ r.T))
+        if source.shape != applied.shape or source.shape[-p.ndim:] != p.shape:
+            raise ValueError("Align source and applied fields to the same probes and times")
+        return applied-.5*(source+self.sign*(source @ r.T))
 
     def check_vacuum_box(self, geometry, drives, *, domain, outer_boundary):
         """Only for prescribed conductors in homogeneous, charge-free electrostatics."""

@@ -671,6 +671,12 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
     source = ParticleRelease(ion(100, 1), [17], [1.], [5.], [[.002,.002,.004]], [[0.,0.,100.]])
     table = DriveTable({a: StaticDrive(0), b: PulseDrive(100., 5.3, 5.7)})
     settings = _solve_inputs((b,a), table, source, .004, .01, [0., .3, 1.], .1)
+    refined = _solve_inputs((b,a), table, source, .004, .01, [0., .3, 1.], .1, max_particle_step_s=.002)
+    assert refined == {**settings, "step": .002}
+    with pytest.raises(ValueError, match="Particle step"):
+        _solve_inputs((b,a), table, source, .004, .01, [0., .3, 1.], .1, max_particle_step_s=.2)
+    with pytest.raises(ValueError, match="outer cell"):
+        _solve_inputs((b,a), table, source, .004, .004, [0., .3, 1.], .1)
     assert settings["label.plate0"] == "second/x" and settings["birth_digest"] == source.birth_digest
     grid = np.fromstring(settings["times"], sep=" ")
     assert np.diff(grid).max() <= .1+1e-14 and min(np.diff(grid)) > 1e-7
@@ -693,11 +699,16 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
     settings["operation"] = "drive-read"
     (tmp_path/"input.properties").write_text("".join(f"{k}={v}\n" for k,v in settings.items()))
     track = np.repeat(np.fromstring(settings["birth"], sep=",")[:, None], len(grid), axis=1)
-    (tmp_path/"drive.json").write_text(json.dumps(dict(time_s=grid.tolist(), field_time_s=grid.tolist(),
-        field=np.zeros((4, len(grid), 3)).tolist(), track=track.tolist())))
+    data = dict(time_s=grid.tolist(), field_time_s=grid.tolist(),
+                field=np.zeros((4, len(grid), 3)).tolist(), track=track.tolist())
+    (tmp_path/"drive.json").write_text(json.dumps(data))
     np.testing.assert_equal(cell_result(tmp_path, source)[0], grid)
     with pytest.raises(ValueError, match="(?i)birth"):
         cell_result(tmp_path, source.shifted(time_s=1.))
+    data["track"][2][-1] = .01
+    (tmp_path/"drive.json").write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="outer cell"):
+        cell_result(tmp_path, source)
 
 
 def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
@@ -770,6 +781,8 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
     def read(nfield=4):
         field = np.zeros((nfield, len(t), 1))
         field[1] = 50.
+        if nfield == 10:
+            field[3], field[4], field[6], field[9] = -1882., -23., -1791., -1791.
         data = dict(time_s=t.tolist(), field_time_s=t.tolist(), faces=[[7],[8],[1,2,3,4,5,6]],
                     field=field.tolist(), track=rows.tolist())
         (tmp_path/"drive.json").write_text(json.dumps(data))
@@ -784,14 +797,21 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path):
         with pytest.raises(ValueError):
             points.setflags(write=True)
     assert result.force_field_v_m is result.field_v_m
+    assert result.recovered_field_v_m is None
     raw = settings.read_bytes()
     settings.write_bytes(raw + b"half_turn=z\n")
     with pytest.raises(ValueError, match="(?i)transient field"):
         read()
-    projected = read(7)
-    with pytest.raises(ValueError):
-        projected.force_field_v_m.setflags(write=True)
-    assert np.all(projected.field_v_m[:, 0, 0] == 50.) and not projected.force_field_v_m.any()
+    # A previous two-array result has no evidence of the pre-projection field.
+    with pytest.raises(ValueError, match="(?i)transient field"):
+        read(7)
+    projected = read(10)
+    for values, expected in ((projected.field_v_m, [50., 0., -1882.]),
+                             (projected.recovered_field_v_m, [-23., 0., -1791.]),
+                             (projected.force_field_v_m, [0., 0., -1791.])):
+        with pytest.raises(ValueError):
+            values.setflags(write=True)
+        assert np.all(values == expected)
     settings.write_bytes(raw)
     hit, live = result.tracks
     positions = result.recorded_snapshots([5.5, 6.])
