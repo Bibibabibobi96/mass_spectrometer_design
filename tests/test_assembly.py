@@ -5,7 +5,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from msdesign.assemblies.designs.oa_reflectron.coaxial import coaxial_design
+from msdesign.assemblies.designs.coaxial_oa_tof.coaxial import coaxial_design
 from msdesign.components.multipole import RoundRodQuadrupole
 from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
 from msdesign.fields.coverage import Coverage, FieldWindow

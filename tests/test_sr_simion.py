@@ -7,9 +7,9 @@ import pytest
 
 from msdesign.adapters.simion import prepare_command
 from msdesign.adapters.simion.grid import project_grid
-from msdesign.assemblies.designs.oa_reflectron import coaxial_example
+from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_example
 from msdesign.tracing import trace_axial
-from research.oa_single_reflection_tof.run import demonstration
+from research.oa_time_focus.run import demonstration
 
 
 def project(instrument, **options):
@@ -24,15 +24,18 @@ def projection():
 
 def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     p = projection
-    assert p.nodes.shape == (137, 137, 484)
+    assert p.nodes.shape == (137, 137, 483)
+    # From -7 to 234 mm inclusive. A genuine extension must still add a node.
+    with pytest.raises(MemoryError, match=r"137, 137, 484"):
+        project(coaxial_example(drift_m=.1+1e-10), max_memory_bytes=1000)
     assert p.origin_m == pytest.approx((-.034, -.034, -.007))
     marker, header, *fills, owners = p.gem.splitlines()
     layout = coaxial_example().design.layout.electrode_geometry
     owners = json.loads(owners.removeprefix("; msdesign owners "))
     assert [(label, instance, body, kind) for label, instance, body, kind, *_ in owners] == [
                 (p.groups[key, e.group], key, e.body.name, "electrode") for key, e in layout.members]
-    assert marker == "; MSDesign geometry only: oa/intermediate_grid_2, oa/exit_grid, tof/reflectron_entry_grid"
-    assert header == "pa_define(137,137,484,planar,none,electrostatic,,0.5,unit=gu,surface=none)"
+    assert marker == "; MSDesign geometry only: oa/intermediate_grid_2, oa/exit_grid, mirror/entry_grid"
+    assert header == "pa_define(137,137,483,planar,none,electrostatic,,0.5,unit=gu,surface=none)"
     nodes = np.zeros_like(p.nodes)
     for fill in fills:
         group, rect = re.fullmatch(r"e\((\d+)\) \{ fill \{ within \{ box3d\(([0-9,]+)\) \} \} \}", fill).groups()
@@ -49,9 +52,9 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     contacts.maximum = 100.
     contacts.nodes = nodes.copy()
     contacts.nodes[contacts.nodes != 0] += 200
-    for point, expected in (((-.00958, 0., -.004), "shield_rear_cap"),
-                            ((.030, 0., .175), "shield_wall"), ((.010, 0., .020), "detector")):
-        assert contacts.contact(0., point).target == ("tof", expected)
+    for point, expected in (((-.00958, 0., -.004), ("tube", "rear_cap")),
+                            ((.030, 0., .175), ("tube", "wall")), ((.010, 0., .020), ("detector", "plate"))):
+        assert contacts.contact(0., point).target == expected
     assert contacts.contact(0., (.030, 0., -.004)).target is None
 
     def label(point):
@@ -63,19 +66,19 @@ def test_gem_represents_the_assembled_electrodes_and_open_bores(projection):
     assert label((.005, 0, .0055)) == p.groups["oa", "intermediate_grid_1"]
     assert label((0, 0, .01)) == 0
     assert label((0, 0, .145)) == 0
-    assert label((.017, 0, .145)) == p.groups["tof", "reflectron_stage1_ring_1"]
-    assert label((.010, 0, .019)) == p.groups["tof", "common_ground"]
+    assert label((.017, 0, .145)) == p.groups["mirror", "stage1_ring_1"]
+    assert label((.010, 0, .019)) == p.groups["detector", "collector"]
     assert label((.010, 0, .0185)) == 0
     assert label((.010, 0, .0205)) == 0
     assert p.open_bores["oa", "ring1"] == 2
     for ring in range(1, 4):
-        assert p.open_bores["tof", f"reflectron_stage1_ring_{ring}"] == 3
-    assert p.node_counts["tof", "detector"] == 591
-    detector, = [plane for plane in coaxial_example().design.planes if plane.name == "detector"]
+        assert p.open_bores["mirror", f"stage1_ring_{ring}"] == 3
+    assert p.node_counts["detector", "plate"] == 591
+    detector, = [plane for plane in coaxial_example().design.planes if plane.name == "incident"]
     assert (detector.instance, detector.center_m, detector.radius_m) == (
-        "tof", (.01, 0., .02), .004)
+        "detector", (.01, 0., .02), .004)
     assert set(p.unsupported_groups) == {("oa", "intermediate_grid_2"), ("oa", "exit_grid"),
-                                  ("tof", "reflectron_entry_grid")}
+                                  ("mirror", "entry_grid")}
 
 
 def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
@@ -85,7 +88,7 @@ def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
     assert (start, stop) == (2e-6, 12e-6)
     repeller = "oa", "repeller"
     ring = "oa", "intermediate_grid_1"
-    back = "tof", "reflectron_backplate"
+    back = "mirror", "backplate"
     _, source = demonstration()
     for elapsed in start - source.time_s:
         for birth in source.time_s:
@@ -108,7 +111,7 @@ def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
 
 @pytest.mark.parametrize("volts", [0., 30.])
 def test_explicit_ideal_grids_include_ground_and_shared_metal_group(volts, tmp_path):
-    from research.oa_single_reflection_tof.run import run_case
+    from research.oa_time_focus.run import run_case
     instrument, _, _, p = run_case(potentials_v=(100.,70.,volts,0.), pitch_m=(.0005,.0005,.00025))
     grids = instrument.design.ideal_grids
     p.require_field_support()
@@ -184,7 +187,7 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
 
 def test_two_electrodes_in_different_groups_cannot_share_nodes():
     overlapping = coaxial_example(detector_z_m=0., detector_center_m=(0., 0.))
-    with pytest.raises(ValueError, match="tof/detector shares nodes"):
+    with pytest.raises(ValueError, match="detector/plate shares nodes"):
         project(overlapping, pitch_m=.001)
 
 
@@ -206,7 +209,7 @@ def test_changed_grid_voltage_and_pitch(projection):
 
     def first_arrival(case):
         obs = case.trace(source, tracer=trace_axial, stop_s=60e-6).observation
-        return obs.select(plane="detector", direction=-1).time_s[0]
+        return obs.select(plane=("detector", "incident"), direction=-1).time_s[0]
 
     assert first_arrival(instrument) != pytest.approx(first_arrival(coaxial_example()), abs=1e-9)
     with pytest.raises(MemoryError, match="17661564 nodes"):

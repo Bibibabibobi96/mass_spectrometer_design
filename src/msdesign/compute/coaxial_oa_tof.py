@@ -9,7 +9,7 @@ from ..physics.quantities import real64
 
 
 def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_vz_m_s=None,
-                  plane=("tof", "detector"), direction=-1, crossing=1, base_trace=None):
+                  plane=("detector", "incident"), direction=-1, crossing=1, base_trace=None):
     """Differentiate arrival at fixed birth time in s/m (z) or s²/m (vz)."""
     if (delta_z_m is None) == (delta_vz_m_s is None):
         raise ValueError("Choose position or velocity perturbation exclusively")

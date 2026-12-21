@@ -6,10 +6,10 @@ import pytest
 from msdesign.adapters.simion import read_flight
 from msdesign.adapters.simion.inputs import birth_binding
 from msdesign.analysis.beam import final_transmission, transmission
-from msdesign.assemblies.designs.oa_reflectron import coaxial_example
-from msdesign.compute.oa_reflectron import arrival_slope
+from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_example
+from msdesign.compute.coaxial_oa_tof import arrival_slope
 from msdesign.components.orthogonal_accelerator import slope_focus_distance_m, axial_accelerator
-from msdesign.components.single_reflection_tof import Reflectron
+from msdesign.components.ion_mirror.gridded import GriddedMirror
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign.fields.electric import AxialField, AxialVoltages
 from msdesign.geometry.shapes import ObservationPlane
@@ -17,7 +17,7 @@ from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing import trace_axial, trace_axial_reference
 from msdesign.tracing.terminal import StopReason
-from research.oa_single_reflection_tof.run import demonstration, historical
+from research.oa_time_focus.run import demonstration, historical
 
 
 def release(z, v, *, x=0., t=0., charge=1):
@@ -27,9 +27,9 @@ def release(z, v, *, x=0., t=0., charge=1):
 
 def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
     instrument, source = demonstration()
-    oa, mirror = instrument.design.accelerator, instrument.design.downstream
+    oa, mirror = instrument.design.accelerator, instrument.design.mirror
     repeller = ("oa", "repeller")
-    backplate = ("tof", "reflectron_backplate")
+    backplate = ("mirror", "backplate")
     table = instrument.drives
     for mapping in (table.channels, table.wiring.rows, table.wiring.rows[backplate].gains):
         with pytest.raises(TypeError):
@@ -40,7 +40,7 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
     changes = {backplate: StaticDrive(240)}
     stronger = replace(instrument, drives=table.updated(changes))
     changes.clear()
-    ring = ("tof", "reflectron_stage1_ring_1")
+    ring = ("mirror", "stage1_ring_1")
     assert stronger.design is instrument.design
     assert ez(stronger, .15) == pytest.approx(-2400.) and stronger.drives.voltages_v(0)[ring] == 60.
     assert ez(instrument, .15) == pytest.approx(-2000.) and table.voltages_v(0)[ring] == 50.
@@ -55,7 +55,7 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
 
     def arrival(case):
         trace = case.trace(source, tracer=trace_axial, stop_s=60e-6)
-        return trace.observation.select(plane="detector", direction=-1).time_s
+        return trace.observation.select(plane=("detector", "incident"), direction=-1).time_s
 
     original = arrival(instrument)
     change = {repeller: replace(table.channels[repeller], amplitude_v=101)}
@@ -115,39 +115,42 @@ def test_boundary_launch_uses_force_at_actual_clock_without_zero_time_switches()
 
 @pytest.mark.parametrize("tracer", [trace_axial, trace_axial_reference])
 def test_reflection_oracle_tangent_and_reentry(tracer):
-    mirror = Reflectron(drift_m=.1, stages_m=(.08,))
-    source = release(0., 13891.388135)
-    tangent_z = .1 + source.velocity_m_s[0,2]**2/(2*2000*source.species.charge_to_mass_c_kg)
+    mirror = GriddedMirror(stages_m=(.08,))
+    source = release(-.1, 13891.388135)
+    tangent_z = source.velocity_m_s[0,2]**2/(2*2000*source.species.charge_to_mass_c_kg)
     tangent = ObservationPlane.axial("touch", tangent_z)
-    result = tracer(source, mirror.field((0., 160.)), planes=(*mirror.planes, tangent),
+    face = ObservationPlane.axial("incident", -.1, "detector")
+    result = tracer(source, mirror.field((0., 160.), upstream_m=.1), planes=(*mirror.planes, tangent, face),
                     stop_s=40e-6, end_electrodes=(mirror.backplate,))
     obs = result.observation
-    detector = obs.select(plane="detector", direction=-1, crossing=1)
+    detector = obs.select(plane=("detector", "incident"), direction=-1, crossing=1)
     assert detector.time_s[0] == pytest.approx(28.794818496e-6, abs=2e-10)
     assert detector.velocity_m_s[0,2] == pytest.approx(-13891.388135, abs=2e-4)
     turn = result.turns[0]
     assert turn.state.time_s == pytest.approx(14.397409248e-6, abs=2e-10)
-    assert turn.state.position_m[2] == pytest.approx(.15, abs=1e-7)
-    assert not len(obs.select(plane="detector", direction=1).time_s)
+    assert turn.state.position_m[2] == pytest.approx(.05, abs=1e-7)
+    assert not len(obs.select(plane=face, direction=1).time_s)
     assert not len(obs.select(plane="touch", direction=1).time_s)
     assert not len(obs.select(plane="touch", direction=-1).time_s)
-    assert len(obs.select(plane="mirror_entrance", direction=1).time_s) == 1
-    assert len(obs.select(plane="mirror_entrance", direction=-1).time_s) == 1
+    assert len(obs.select(plane="entrance", direction=1).time_s) == 1
+    assert len(obs.select(plane="entrance", direction=-1).time_s) == 1
 
 
 @pytest.mark.parametrize(("energy", "turn_zone"), [(60.,1),(170.,2),(250.,None)])
 def test_two_stages_and_backplate(energy, turn_zone):
-    mirror = Reflectron(drift_m=.1, stages_m=(.05,.05))
+    mirror = GriddedMirror(stages_m=(.05,.05))
     species = ion(100.,1)
-    source = release(0., np.sqrt(2*energy*species.charge_to_mass_c_kg))
-    result = mirror.trace(source, endpoint_voltages_v=(0., 100., 200.), tracer=trace_axial, stop_s=1e-4)
+    source = release(-.1, np.sqrt(2*energy*species.charge_to_mass_c_kg))
+    reference = ObservationPlane.axial("incident", -.1, "detector")
+    result = mirror.trace(source, endpoint_voltages_v=(0., 100., 200.), tracer=trace_axial, stop_s=1e-4,
+                          upstream_m=.1, planes=(reference,))
     if turn_zone is None:
         assert result.observation.ends[0].reason is StopReason.CONTACT
-        assert result.observation.ends[0].boundary.target == ("tof", "reflectron_backplate")
+        assert result.observation.ends[0].boundary.target == ("mirror", "backplate")
         assert result.observation.ends[0].status == "stopped"
         assert result.observation.ends[0].loss is None
-        assert result.observation.ends[0].last.position_m[2] == pytest.approx(.2)
-        detector = result.observation.select(plane="detector", direction=-1)
+        assert result.observation.ends[0].last.position_m[2] == pytest.approx(.1)
+        detector = result.observation.select(plane=("detector", "incident"), direction=-1)
         assert not len(detector.time_s)
         with pytest.raises(ValueError, match="(?i)unknown.*contact"):
             final_transmission(source, detector)
@@ -157,11 +160,14 @@ def test_two_stages_and_backplate(energy, turn_zone):
 
 @pytest.mark.parametrize(("x", "count"), [(.01, 1), (.01001, 0)])
 def test_effective_radius(x, count):
-    mirror = Reflectron(drift_m=.1, stages_m=(.08,),
-                        detector_radius_m=.01, detector_thickness_m=.001)
-    result = mirror.trace(release(0., 13891.388135, x=x), endpoint_voltages_v=(0.,160.),
-                          tracer=trace_axial, stop_s=40e-6)
-    assert len(result.observation.select(plane="detector", direction=-1).time_s) == count
+    from msdesign.components.detector.disk import DiskDetector
+    mirror = GriddedMirror(stages_m=(.08,))
+    face = DiskDetector(.01, .001).planes[0]
+    face = replace(face, center_m=(0., 0., -.1))
+    result = mirror.trace(release(-.1, 13891.388135, x=x), endpoint_voltages_v=(0.,160.),
+                          tracer=trace_axial, stop_s=40e-6, upstream_m=.1,
+                          planes=(face,), stop_on=(face.key, -1))
+    assert len(result.observation.select(plane=("detector", "incident"), direction=-1).time_s) == count
     assert result.observation.ends[0].reason == (StopReason.PLANE if count else StopReason.DOMAIN_EXIT)
 
 
@@ -259,7 +265,7 @@ def test_cutoff_and_clock():
     with pytest.raises(ValueError, match="(?i)tracer"):
         arrival_slope(instrument, source, tracer=trace_axial, stop_s=60e-6, base_trace=check, delta_z_m=1e-5)
     assert all(e.reason is StopReason.PLANE for e in long.observation.ends)
-    from msdesign.assemblies.designs.oa_reflectron.instrument import pulse_intervals
+    from msdesign.assemblies.designs.coaxial_oa_tof.instrument import pulse_intervals
     from msdesign.analysis.uncertainty import error_budget
     segments = pulse_intervals(long.observation, pulse_start_s=instrument.drives.channels["oa", "repeller"].start_s)
     budget = error_budget(segments.duration_s, weights=segments.weights, coefficients=[1]*4)
@@ -267,7 +273,7 @@ def test_cutoff_and_clock():
     assert np.sqrt(sum(budget.variances)) > 30*budget.sigma
     short = instrument.trace(source, tracer=trace_axial, stop_s=11e-6)
     assert all(e.reason is StopReason.DURATION for e in short.observation.ends)
-    arrivals = short.observation.select(plane="detector", direction=-1)
+    arrivals = short.observation.select(plane=("detector", "incident"), direction=-1)
     assert transmission(source, arrivals) == 0.
     with pytest.raises(ValueError, match="(?i)unknown"):
         final_transmission(source, arrivals)
@@ -281,7 +287,7 @@ def test_cutoff_and_clock():
     copy = shifted.trace(delayed,tracer=trace_axial,stop_s=60e-6+delay)
     np.testing.assert_allclose(copy.observation.time_s-delay,long.observation.time_s,rtol=0,atol=1e-16)
     late_birth = instrument.trace(replace(source,time_s=source.time_s+13e-6),tracer=trace_axial,stop_s=60e-6)
-    assert not len(late_birth.observation.select(plane="detector",direction=-1).time_s)
+    assert not len(late_birth.observation.select(plane=("detector", "incident"),direction=-1).time_s)
     first = [s for s in long.segments if s.particle_id == 1]
     assert first[0].end_s == 2e-6 and first[0].acceleration_m_s2 == 0.
     drive = PulseDrive(7.,2e-6,4e-6,3.)
@@ -325,7 +331,7 @@ def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
 
 
 def test_retune_per_geometry_keeps_incomplete_search_out_of_final_comparison():
-    from research.oa_single_reflection_tof.run import focus_scan
+    from research.oa_time_focus.run import focus_scan
 
     _, source = demonstration()
     options = dict(drifts_m=[.1, .105, .1], start_v=30, bounds_v=[10, 70],
@@ -337,7 +343,7 @@ def test_retune_per_geometry_keeps_incomplete_search_out_of_final_comparison():
         assert min(observed, key=lambda p: observed[p].values) == (expected,)
         instrument, _ = demonstration(drift_m=row.effective, potentials_v=(100., 70., expected, 0.))
         events = instrument.trace(source, tracer=trace_axial_reference, stop_s=60e-6).observation
-        time = events.select(plane=("tof", "detector"), direction=-1, crossing=1).time_s
+        time = events.select(plane=("detector", "incident"), direction=-1, crossing=1).time_s
         assert observed[(expected,)].values[0] == pytest.approx(np.ptp(time), abs=1e-12)
     rows, choice = focus_scan(source, limit=1, **options)
     assert not choice.front and choice.pending == (0, 1, 2)
@@ -345,7 +351,7 @@ def test_retune_per_geometry_keeps_incomplete_search_out_of_final_comparison():
 
 def test_historical_membership():
     case = historical()
-    assert case.design.layout.containing((.058,0.,-.0005)) == (("oa","shield_wall"),("tof","detector"))
+    assert case.design.layout.containing((.058,0.,-.0005)) == (("oa","shield_wall"),("detector","plate"))
     with pytest.raises(ValueError, match="plane drives"):
         case.axial_inputs()
 
@@ -354,18 +360,18 @@ def test_historical_membership():
 @pytest.mark.parametrize("birth", [0., 80e-6])
 def test_clock_origin_preserves_near_critical_events(birth, tracer):
     q_m = ion(100., 1).charge_to_mass_c_kg
-    mirror = Reflectron(drift_m=.1, stages_m=(.05, .05))
+    mirror = GriddedMirror(stages_m=(.05, .05))
     for energy, reason in ((200.-1e-8, StopReason.DOMAIN_EXIT),
                            (200., StopReason.CONTACT),
                            (200.+1e-8, StopReason.CONTACT)):
-        source = release(0., np.sqrt(2*energy*q_m), t=birth)
-        flight = mirror.trace(source, endpoint_voltages_v=(0., 100., 200.), tracer=tracer, stop_s=birth+100e-6)
+        source = release(-.1, np.sqrt(2*energy*q_m), t=birth)
+        flight = mirror.trace(source, upstream_m=.1, endpoint_voltages_v=(0., 100., 200.), tracer=tracer, stop_s=birth+100e-6)
         assert flight.observation.ends[0].reason is reason
-    mirror = Reflectron(drift_m=.1, stages_m=(.08,))
-    close_planes = tuple(ObservationPlane.axial(name, .11+offset) for name, offset in
+    mirror = GriddedMirror(stages_m=(.08,))
+    close_planes = tuple(ObservationPlane.axial(name, .01+offset) for name, offset in
                          (("below", -1e-13), ("touch", 0.), ("above", 1e-13)))
-    source = release(0., np.sqrt(40*q_m), t=birth)
-    obs = tracer(source, mirror.field((0., 160.)), planes=close_planes, stop_s=birth+100e-6).observation
+    source = release(-.1, np.sqrt(40*q_m), t=birth)
+    obs = tracer(source, mirror.field((0., 160.), upstream_m=.1), planes=close_planes, stop_s=birth+100e-6).observation
     assert obs.plane_index.tolist() == [0, 0]
     assert obs.direction.tolist() == [1, -1]
 
@@ -502,7 +508,7 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
     assert (t, trigger.available_s) == times and trigger.kind == "retrospective"
     control = Control(trigger, (Action(("oa", "extract"), t, t),))
     formal = replay(trace, first, control, basis=basis, check=PrefixCheck(source, keys, 0., 0.))
-    arrival = formal.observation.select(plane=("tof", "detector"), direction=-1)
+    arrival = formal.observation.select(plane=("detector", "incident"), direction=-1)
     assert set(arrival.particle_id) == set(births)
     expected = instrument.trace(source, tracer=trace_axial, stop_s=60e-6).observation
     np.testing.assert_array_equal(formal.observation.time_s, expected.time_s)
@@ -522,12 +528,12 @@ def test_arbitrary_axial_boundaries_and_dividers_have_one_source_of_voltage():
         assert len(axial_accelerator(edges_m=edges, half_width_m=.004).ideal_grids) == n
         with pytest.raises(ValueError, match="every group"):
             oa.pulse({}, {"repeller": 0.}, start_s=0., stop_s=1e-4)
-    mirror = Reflectron(drift_m=.1, stages_m=(.05,)*3, ring_counts=(2, 3, 1),
+    mirror = GriddedMirror(stages_m=(.05,)*3, ring_counts=(2, 3, 1),
                         bore_radius_m=.01, ring_radius_m=.02, ring_thickness_m=.001)
     fixed = mirror.wiring("m")
     assert len(fixed.inputs) == 4 and len(mirror.ideal_grids) == 3
     table = fixed.bind({("m", name): StaticDrive(v)
                         for name, v in zip(mirror.endpoints, (0., 90., 130., 200.), strict=True)})
-    assert table.voltages_v(0)["m", "reflectron_stage2_ring_1"] == 100
-    assert table.voltages_v(0)["m", "reflectron_stage3_ring_1"] == 165
-    assert mirror.field((0., 90., 130., 200.)).ez_v_m == pytest.approx([0, -1800, -800, -1400])
+    assert table.voltages_v(0)["m", "stage2_ring_1"] == 100
+    assert table.voltages_v(0)["m", "stage3_ring_1"] == 165
+    assert mirror.field((0., 90., 130., 200.)).ez_v_m == pytest.approx([-1800, -800, -1400])

@@ -10,11 +10,14 @@ from msdesign.analysis.population import moments
 from msdesign.analysis.search import local_search
 from msdesign.analysis.selection import Assessment, select
 from msdesign.analysis.uncertainty import error_budget
-from msdesign.assemblies.designs.oa_reflectron.instrument import pulse_intervals
-from msdesign.assemblies.designs.oa_reflectron import Instrument, coaxial_example
-from msdesign.compute.oa_reflectron import arrival_slope
+from msdesign.assemblies.designs.coaxial_oa_tof.instrument import pulse_intervals
+from msdesign.assemblies.designs.coaxial_oa_tof import Instrument, coaxial_example
+from msdesign.compute.coaxial_oa_tof import arrival_slope
 from msdesign.components.orthogonal_accelerator import axial_accelerator
-from msdesign.components.single_reflection_tof import Reflectron
+from msdesign.components.ion_mirror.gridded import GriddedMirror
+from msdesign.components.detector.disk import DiskDetector
+from msdesign.assemblies.designs.coaxial_oa_tof.housing import FlightTube
+from msdesign.geometry.placement import Placement
 from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
 from msdesign.compute.iteration import iterate
 from msdesign.compute.scan import scan
@@ -52,17 +55,19 @@ def historical():
     v = tof_design["electrodes_v"]
     c = tof_design["coordinate_convention"]
     n = tof_design["rings"]
-    tof = Reflectron(drift_m=t["L_flight"], stages_m=(t["L_stage1"], t["L_stage2"]),
-                     center_m=tuple(value*1e-3 for value in c["reflectron_axis"]),
-                     bore_radius_m=t["bore_r"], ring_radius_m=t["ring_outer_r"],
-                     ring_thickness_m=t["ring_thickness"], ring_counts=(n["stage1_count"], n["stage2_count"]),
-                     shield_radius_m=t["flight_tube_r"], shield_wall_m=t["flight_tube_wall"],
-                     shield_back_z_m=t["shield_outer_z_min"], shield_cap_m=t["shield_endcap_thickness"],
-                     shield_gap_m=t["shield_axial_gap"], detector_z_m=t["detector_z"],
-                     detector_center_m=(c["detector_x"]*1e-3, 0.),
-                     detector_radius_m=t["detector_radius"], detector_thickness_m=t["detector_thickness"])
+    axis = tuple(value*1e-3 for value in c["reflectron_axis"])
+    mirror = GriddedMirror(stages_m=(t["L_stage1"], t["L_stage2"]),
+                           bore_radius_m=t["bore_r"], ring_radius_m=t["ring_outer_r"],
+                           ring_thickness_m=t["ring_thickness"], ring_counts=(n["stage1_count"], n["stage2_count"]))
+    back, cap = t["shield_outer_z_min"], t["shield_endcap_thickness"]
+    end = t["L_flight"] + mirror.edges_m[-1] + t["ring_thickness"] + t["shield_axial_gap"]
+    device = Instrument(oa, mirror, DiskDetector(t["detector_radius"], t["detector_thickness"]),
+                        FlightTube(t["flight_tube_r"], t["flight_tube_wall"], cap, end+cap-back), HISTORICAL,
+                        Placement(translation_m=(*axis, t["L_flight"])),
+                        Placement(translation_m=(c["detector_x"]*1e-3, 0., t["detector_z"])),
+                        Placement(translation_m=(*axis, back)))
     off = {k: entry["off_voltage_v"] for k, entry in groups.items() if entry["kind"] == "pulse"}
-    return Instrument(oa, tof, name=HISTORICAL).bind(
+    return device.bind(
         oa.pulse(voltage, off, start_s=start, stop_s=end), (v["entgrid"], v["midgrid"], v["backplate"]))
 
 
@@ -92,7 +97,7 @@ def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, lim
         def measure(point):
             instrument = coaxial_example(drift_m=drift_m, potentials_v=(100., 70., point[0], 0.))
             flight = instrument.trace(source, tracer=trace_axial, stop_s=stop_s)
-            arrivals = flight.observation.select(plane=("tof", "detector"), direction=-1, crossing=1)
+            arrivals = flight.observation.select(plane=("detector", "incident"), direction=-1, crossing=1)
             totals = arrival_totals(source, arrivals)
             if totals.parents.count != totals.population.count:
                 return Assessment("incomplete", reason="missing arrivals in the observation window")
@@ -113,7 +118,7 @@ def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, lim
     return rows, select(best, mode="single", directions=("min",))
 
 
-def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction=-1, crossing=1,
+def run_case(*, pitch_m=None, stop_s=60e-6, plane=("detector", "incident"), direction=-1, crossing=1,
              delta_z_m=1e-5, tracer=trace_axial, max_memory_bytes=None, **parameters):
     """Run the baseline once. Set delta_z_m=None to skip the four perturbed flights."""
     instrument, source = demonstration(**parameters)
@@ -140,7 +145,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("tof", "detector"), direction
               from_pulse_s=float(sigma[1]), world_xyz_m=sigma[2:].tolist()))
         print("sample ranges (s)", dict(from_birth=float(np.ptp(birth_tof)),
                                          from_pulse=float(np.ptp(pulse_tof))))
-    if arrival.event_scope()[0].key == ("tof", "detector") and (direction, crossing) == (-1, 1):
+    if arrival.event_scope()[0].key == ("detector", "incident") and (direction, crossing) == (-1, 1):
         intervals = pulse_intervals(result.observation, pulse_start_s=pulse.start_s)
         if totals.parents.weight:
             budget = error_budget(intervals.duration_s, weights=intervals.weights, coefficients=[1]*4)

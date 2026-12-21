@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 import json
 from itertools import chain, product
-from math import atan2, ceil, degrees, hypot, prod
+from math import atan2, ceil, degrees, hypot, prod, ulp
 from types import MappingProxyType
 
 import numpy as np
@@ -42,6 +42,11 @@ def _mm(values):
     return ",".join(format(float(v)*1000, ".15g") for v in values)
 
 
+def _ceil_grid(value):
+    """Absorb four arithmetic roundoffs at a grid line, never a physical clearance."""
+    return ceil(value - 4 * ulp(value))
+
+
 def _grid(extent_m, pitch_m, surface="none", *, shape=None):
     if surface not in ("none", "fractional"):
         raise ValueError("Choose none or fractional for the entire PA")
@@ -49,7 +54,7 @@ def _grid(extent_m, pitch_m, surface="none", *, shape=None):
     if min(steps) <= 0 or min(extent_m) <= 0:
         raise ValueError("Pitch and domain must be positive")
     if shape is None:
-        shape = (ceil(size/step)+1 for size, step in zip(extent_m, steps, strict=True))
+        shape = (_ceil_grid(size/step)+1 for size, step in zip(extent_m, steps, strict=True))
     shape = ",".join(map(str, shape))
     return f"pa_define({shape},planar,none,electrostatic,,{_mm(steps)},surface={surface})"
 

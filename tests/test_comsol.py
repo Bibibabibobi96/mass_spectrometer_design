@@ -259,7 +259,7 @@ def test_fixed_release_audit(tmp_path, defect):
 
 def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch):
     from msdesign.adapters.comsol.geometry import geometry_batch, projection, verify_geometry
-    from msdesign.assemblies.designs.oa_reflectron import coaxial_design
+    from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_design
 
     device = coaxial_design()
     instrument = device.layout

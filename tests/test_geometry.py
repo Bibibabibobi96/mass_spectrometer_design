@@ -7,7 +7,7 @@ import pytest
 
 from msdesign.adapters.comsol.geometry import projection
 from msdesign.adapters.simion.grid import project_grid
-from msdesign.assemblies.designs.oa_reflectron import coaxial_design
+from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_design
 from msdesign.geometry.curves import Arc, BSplineCurve, Helix, Line, Path, Polynomial, bezier_spans, polyline_m
 from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
 from msdesign.geometry.layout import Instance, Layout
@@ -17,7 +17,7 @@ from msdesign.geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved, bored,
 )
 from msdesign.tracing import trace_axial
-from research.oa_single_reflection_tof.run import demonstration
+from research.oa_time_focus.run import demonstration
 
 
 def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
@@ -68,7 +68,7 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
 
     device = coaxial_design()
     assert device.planes == device.layout.planes
-    front, _ = device.layout.instances
+    front = device.layout.instance("oa")
     other = replace(front, name="second", placement=pose)
     with pytest.raises(ValueError, match="(?i)pose"):
         Instance("bad", device.accelerator)
@@ -114,7 +114,8 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     raster = project_grid(placed, pitch_m=.0005)
     assert raster.node_counts["second", "repeller"] > 0
     with pytest.raises(ValueError, match="(?i)displacement"):
-        shifted, source = demonstration(tof_placement=Placement(translation_m=[.001, 0, 0]))
+        case, source = demonstration()
+        shifted = replace(case, design=replace(case.design, mirror_placement=Placement(translation_m=[.001, 0, .12])))
         shifted.trace(source, tracer=trace_axial, stop_s=60e-6)
 
 

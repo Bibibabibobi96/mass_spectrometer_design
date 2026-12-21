@@ -3,7 +3,7 @@
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from math import ceil, floor, prod
+from math import prod
 from operator import index
 
 import numpy as np
@@ -17,7 +17,7 @@ from ...invocations.operation import Operation
 from ...physics.quantities import immutable, real64, vector
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
 from .evidence import observe, pa_files
-from .geometry import StlProjection, _grid, _native_member, group_numbers, owner_map
+from .geometry import StlProjection, _ceil_grid, _grid, _native_member, group_numbers, owner_map
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
@@ -170,8 +170,8 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
             raise ValueError("Local PA boundary must align with grid")
         shape = tuple(int(round(n))+1 for n in steps)
     elif domain is None:
-        origin = tuple(floor((float(lo)-padding_m)/h)*h for lo,h in zip(low, pitch_m))
-        shape = tuple(ceil((float(hi)+padding_m-lo)/h)+1
+        origin = tuple(-_ceil_grid((padding_m-float(lo))/h)*h for lo,h in zip(low, pitch_m))
+        shape = tuple(_ceil_grid((float(hi)+padding_m-lo)/h)+1
                       for hi, lo, h in zip(high, origin, pitch_m, strict=True))
         domain = Extent(origin, np.add(origin, np.multiply(np.subtract(shape, 1), pitch_m)))
     else:

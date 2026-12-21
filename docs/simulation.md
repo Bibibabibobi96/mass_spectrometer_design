@@ -207,7 +207,7 @@ print(first.particle_id.tolist(), first.tof_s()*1e9)
 ```python
 from msdesign.components.orthogonal_accelerator import axial_accelerator
 from msdesign.fields.drive import StaticDrive
-from msdesign.components.single_reflection_tof import Reflectron
+from msdesign.components.ion_mirror.gridded import GriddedMirror
 from msdesign.tracing import trace_axial
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
@@ -220,28 +220,31 @@ oa = axial_accelerator(edges_m=(0., .005, .01, .02))
 drives = {p.name: StaticDrive(v) for p, v in zip(oa.planes, (100., 70., 70., 0.), strict=True)}
 a = oa.trace(beam(.002, 0.), drives=drives, tracer=trace_axial, stop_s=20e-6)
 print(a.observation.select(plane="exit_grid", direction=1).velocity_m_s)
-mirror = Reflectron(drift_m=.1, stages_m=(.08,))
-b = mirror.trace(beam(0., 13891.388135), endpoint_voltages_v=(0., 160.), tracer=trace_axial, stop_s=40e-6)
-print(b.observation.select(plane="detector", direction=-1).time_s * 1e6)
+from msdesign.geometry.shapes import ObservationPlane
+mirror = GriddedMirror(stages_m=(.08,))
+reference = ObservationPlane.axial("reference", -.1)
+b = mirror.trace(beam(-.1, 13891.388135), endpoint_voltages_v=(0., 160.), tracer=trace_axial,
+                 stop_s=40e-6, upstream_m=.1, planes=(reference,))
+print(b.observation.select(plane=reference.key, direction=-1).time_s * 1e6)
 ```
 
-联合示例使用同一批出生粒子。保留研究目录结构，在含 `research/` 的目录运行 `python -m research.oa_single_reflection_tof.run`，应看到 ID 1、2、3 的负向到达、各自 TOF 和斜率，以及历史冲突点。固定出生时间和速度，仅改变初始 z。这里没有引入 z 与初速的相关性。需要独立数值对照时，向同一 `run_case` 传 `tracer=trace_axial_reference`，从 `msdesign.tracing` 导入。基准与四次扰动一起换算法。
+联合示例使用同一批出生粒子。保留研究目录结构，在含 `research/` 的目录运行 `python -m research.oa_time_focus.run`，应看到 ID 1、2、3 的负向到达、各自 TOF 和斜率，以及历史冲突点。固定出生时间和速度，仅改变初始 z。这里没有引入 z 与初速的相关性。需要独立数值对照时，向同一 `run_case` 传 `tracer=trace_axial_reference`，从 `msdesign.tracing` 导入。基准与四次扰动一起换算法。
 
 ## 同时调整 OA 电压与投影格距
 
 在仓根运行下面的 Python 代码。每次调用从上游值重新构造装配、脉冲和默认出生。只看一次飞行时传 `delta_z_m=None`，省略 `pitch_m` 可跳过投影。沿用 `run_case` 的默认位置扰动会在基准之外再追踪四次，供比较两档斜率。投影可用 `max_memory_bytes` 限制分配前的内存估算值。
 
 ```python
-from research.oa_single_reflection_tof.run import run_case
+from research.oa_time_focus.run import run_case
 
 for grid_v, pitch in [(30., .0005), (70., .00025)]:
     instrument, source, result, projection = run_case(
         potentials_v=(100., 70., grid_v, 0.), pulse_start_s=2e-6,
-        drift_m=.1, pitch_m=pitch, stop_s=60e-6, plane=("tof", "detector"), delta_z_m=None)
+        drift_m=.1, pitch_m=pitch, stop_s=60e-6, plane=("detector", "incident"), delta_z_m=None)
     print(projection.nodes.size)
 ```
 
-格距只影响投影。`oa_edges_m`、`oa_placement`、`tof_placement`、`detector_center_m`、`pulse_stop_s` 和实验系 `source` 都可直接传入。用 `geometry = instrument.design.layout.electrode_geometry` 取实体，再调用 `export_step(geometry, path)` 或 `run_geometry(..., geometry=geometry)`。斜率用 `arrival_slope` 的 `delta_z_m` 或 `delta_vz_m_s`，分别得到 s/m 或 s²/m。
+格距只影响投影。`oa_edges_m`、`oa_placement`、`detector_center_m`、`pulse_stop_s` 和实验系 `source` 都可直接传入。用 `geometry = instrument.design.layout.electrode_geometry` 取实体，再调用 `export_step(geometry, path)` 或 `run_geometry(..., geometry=geometry)`。斜率用 `arrival_slope` 的 `delta_z_m` 或 `delta_vz_m_s`，分别得到 s/m 或 s²/m。
 
 这个例子同时展示两种输入的传递。实际做因果对照时固定其中一项。第二中间栅缺少实体，节点投影仅用于几何核对，不得直接用来生成有效场。
 
@@ -265,7 +268,7 @@ for grid_v, pitch in [(30., .0005), (70., .00025)]:
 
 **提前确定取舍。** 先定不可违反的要求，再按单目标、明确优先级、带尺度的指定权重或保留互有优势方案进行[评价](../src/msdesign/analysis/theory.md#扰动与候选评价)。没有权重和优先级依据就保留选择。既不自行放宽要求，也不根据一次排名修改标准工况。多次选择后用未参与调参的独立样本检验拟推广的随机结论。网格、步长、记录和候选间隔是数值对照条件，除非专门研究计算方法，不能交给仪器优化器调节。
 
-示例见 [OA 研究](../research/oa_single_reflection_tof/run.py) 的 `focus_scan`。以同一原始出生，在每个漂移长度下独立调第二中间栅。只比较同一脉冲、完整单次反射的到达时间极差。单纯比较固定栅压时直接调用 `demonstration` 和仪器的 `trace`，无需内层搜索。一般选点、仅建议和恢复用[计算入口](../src/msdesign/compute/README.md#选点与继续)。
+示例见 [OA 研究](../research/oa_time_focus/run.py) 的 `focus_scan`。以同一原始出生，在每个漂移长度下独立调第二中间栅。只比较同一脉冲、完整单次反射的到达时间极差。单纯比较固定栅压时直接调用 `demonstration` 和仪器的 `trace`，无需内层搜索。一般选点、仅建议和恢复用[计算入口](../src/msdesign/compute/README.md#选点与继续)。
 
 ### 静电与 RF 扫描示例
 

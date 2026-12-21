@@ -20,7 +20,7 @@
 
 ```python
 from pathlib import Path
-from msdesign.assemblies.designs.oa_reflectron import coaxial_design
+from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_design
 from msdesign.adapters.cadquery import export_step
 geometry = coaxial_design().layout.electrode_geometry
 export_step(geometry, Path.home() / "oa_sr", mode="package")
@@ -30,7 +30,7 @@ export_step(geometry, Path.home() / "oa_sr", mode="package")
 
 ```python
 from pathlib import Path
-from msdesign.assemblies.designs.oa_reflectron import coaxial_design
+from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_design
 from msdesign.adapters.cadquery import cold_read, geometry_relations
 geometry = coaxial_design().layout.electrode_geometry
 solids = cold_read(Path.home() / "oa_sr", geometry)

@@ -7,7 +7,7 @@ from pathlib import Path
 from msdesign.adapters.comsol.geometry import run_geometry
 from msdesign.execution import Run
 from msdesign.store.index import has_index
-from msdesign.assemblies.designs.oa_reflectron import coaxial_design
+from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_design
 
 
 if __name__ == "__main__":
