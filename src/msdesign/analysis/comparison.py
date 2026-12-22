@@ -169,24 +169,26 @@ def event_sequence(obs):
 
 def require_same_path(observations):
     """Check complete observable branches. Return the matching event rows for each recording."""
-    from ..tracing.terminal import StopReason
-
     orders = []
 
     def path(obs):
         if not obs.covers(obs.planes) or not obs.complete:
             raise ValueError("Branch comparison requires full observations before filtering")
+        order, events = event_sequence(obs) if obs.planes else ([], [])
+        last_crossing = {obs.particle_id[i]: obs.time_s[i] for i in order}
         ends = {}
         for end in obs.ends:
             hit = end.boundary
-            if (end.reason in (StopReason.UNKNOWN, StopReason.SOLVER_FAILURE)
-                    or end.reason is StopReason.CONTACT and hit is None
-                    or hit is not None and hit.target is None):
-                raise ValueError("Ambiguous branch or termination")
-            cutoff = end.stop_s if end.reason is StopReason.DURATION else None
-            ends[end.particle_id] = (end.reason, end.status, end.loss, cutoff,
+            reason = end.reason
+            if (reason in (StopReason.UNKNOWN, StopReason.SOLVER_FAILURE)
+                    or hit is not None and hit.target is None
+                    or reason in (StopReason.CONTACT, StopReason.DOMAIN_EXIT) and (hit is None or hit.reflected)
+                    or reason in (StopReason.DURATION, StopReason.PLANE) and end.stop_s is None
+                    or reason is StopReason.PLANE and last_crossing.get(end.particle_id) != end.stop_s):
+                raise ValueError(f"Ambiguous branch for particle {end.particle_id} ({reason})")
+            cutoff = end.stop_s if reason is StopReason.DURATION else None
+            ends[end.particle_id] = (reason, end.status, end.loss, cutoff,
                                      None if hit is None else (hit.kind, hit.target, hit.reflected))
-        order, events = event_sequence(obs) if obs.planes else ([], [])
         orders.append(order)
         return ({p.key: p for p in obs.planes}, set(obs.directions), events, ends)
 

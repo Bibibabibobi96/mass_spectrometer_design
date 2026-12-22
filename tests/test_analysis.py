@@ -106,14 +106,14 @@ def test_ordered_clock_matching_and_compensating_segment_errors():
     from msdesign.analysis.uncertainty import error_budget
     from msdesign.geometry.shapes import ObservationPlane
     from msdesign.tracing.observations import Observation
-    from msdesign.tracing.terminal import StopReason, TrackEnd
+    from msdesign.tracing.terminal import BoundaryEvent, StopReason, TrackEnd
 
     src = beam()
     planes = tuple(ObservationPlane.axial("exit", z, instance) for instance, z in (("a", 1.), ("b", 2.)))
     path = [dict(plane=p.key, direction=1, crossing=1) for p in planes]
 
     def observe(shift):
-        ends = tuple(TrackEnd(i, StopReason.PLANE, complete=True) for i in src.particle_id)
+        ends = tuple(TrackEnd(i, StopReason.PLANE, complete=True, stop_s=5.) for i in src.particle_id)
         rows = [(pid, j+1., [0, 0, 1], [0, 0, 1], 0, 1, 1) for j, pid in enumerate(src.particle_id)]
         rows.extend((pid, 5., [shift, 0, 2], [0, 0, 1], 1, 1, 1) for pid in src.particle_id[::-1])
         return Observation.from_crossings(src, planes, rows, ends, method="test")
@@ -121,9 +121,14 @@ def test_ordered_clock_matching_and_compensating_segment_errors():
     from msdesign.analysis.uncertainty import refinement
     coarse, fine = observe(.04), observe(.01)
     assert refinement([4,2,1], [.04,.01,.0025], observations=(coarse, fine, obs)).observed_order == pytest.approx(2)
-    changed = replace(obs, ends=tuple(replace(e, reason=StopReason.UNKNOWN) for e in obs.ends))
+    for reason in (StopReason.UNKNOWN, StopReason.CONTACT, StopReason.DOMAIN_EXIT, StopReason.DURATION,
+                   StopReason.PLANE):
+        unresolved = replace(obs, ends=tuple(TrackEnd(i, reason, complete=True) for i in src.particle_id))
+        with pytest.raises(ValueError, match="(?i)branch"):
+            refinement([4, 2, 1], [16., 4., 1.], observations=(unresolved,)*3)
+    ends_only = Observation.from_ends(src, obs.ends, method="test")
     with pytest.raises(ValueError, match="(?i)branch"):
-        refinement([2,1], [1.,1.], observations=(obs, changed))
+        refinement([2, 1], [1., 1.], observations=(ends_only, ends_only))
     with pytest.raises(ValueError, match="(?i)filtering"):
         refinement([2,1], [1.,1.], observations=(obs, obs.select(**path[0])))
     with pytest.raises(ValueError, match="(?i)actual stop time"):
@@ -143,6 +148,21 @@ def test_ordered_clock_matching_and_compensating_segment_errors():
     np.testing.assert_array_equal(change.stop_distance_m, .125)
     with pytest.raises(ValueError, match="(?i)branch"):
         flight_changes(left, finished(src, 0., 7.))
+
+    def exit_at(side):
+        event = BoundaryEvent(6., "outer", "domain", ("box", side))
+        end = replace(left.ends[0], reason=StopReason.DOMAIN_EXIT, boundary=event)
+        return replace(left, ends=(end, *left.ends[1:]))
+
+    assert flight_changes(exit_at("z+"), exit_at("z+")).stop_time_s[0] == 0.
+    with pytest.raises(ValueError, match="(?i)branch"):
+        flight_changes(exit_at("z+"), exit_at("x+"))
+    reflected = BoundaryEvent(4., "wall", "model", ("box", "side"), reflected=True)
+    earlier = replace(left.ends[0], reason=StopReason.DOMAIN_EXIT, boundary=reflected)
+    unresolved = replace(left, ends=(earlier, *left.ends[1:]))
+    with pytest.raises(ValueError, match=str(src.particle_id[0])):
+        flight_changes(unresolved, unresolved)
+
     segments = segment_times(obs, path, origin_s="birth")
     assert segments.duration_s.tolist() == [[1, 4], [2, 3], [3, 2], [4, 1]]
     budget = error_budget(segments.duration_s, weights=segments.weights, coefficients=[1, 1])

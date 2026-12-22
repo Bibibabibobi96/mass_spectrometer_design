@@ -1,6 +1,7 @@
 """Target-specific diagnostics. Never drop unexpected modes or infer symmetry."""
 
 from dataclasses import dataclass
+from itertools import combinations
 
 import numpy as np
 
@@ -46,6 +47,6 @@ def planar_ratios(spectra, target_order, *, reference_m, noise_v, coefficient_to
             scaled.append(np.r_[s.mean_v, (s.cosine_v+1j*s.sine_v)*(ref/row.reference_m)**k])
             result.append(ModeRatios(s, row.target_order, ref, immutable(factor),
                                      immutable(factor*row.amplitude_ratio)))
-    if np.max(abs(np.asarray(scaled)-scaled[0])) > tol:
+    if any(np.any(abs(a-b) > tol) for a, b in combinations(scaled, 2)):
         raise ValueError("Radial law inconsistent with measured coefficients or precision")
     return tuple(result)

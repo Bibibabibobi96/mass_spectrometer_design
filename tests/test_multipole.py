@@ -141,6 +141,12 @@ def test_known_modes_noise_and_axial_counterexample():
     assert a.amplification[19] == pytest.approx(984.886748)
     assert a.amplitude_ratio[19] == pytest.approx(.003)
     assert b.amplitude_ratio[19] == pytest.approx(.003)
+    # Each extreme agrees with the middle ring, but not with the other extreme.
+    mid = measure(.7, 0., 64)
+    lo, hi = replace(rows[0], mean_v=-7e-11), replace(rows[1], mean_v=7e-11)
+    for rings in ((mid, lo, hi), (hi, mid, lo)):
+        with pytest.raises(ValueError, match="Radial"):
+            planar_ratios(rings, 4, **args)
     with pytest.raises(ValueError, match="Radial"):
         planar_ratios([measure(r, 0., 64, True) for r in (.65, .8)], 4, **args)
     with pytest.raises(ValueError, match="Target"):

@@ -220,6 +220,14 @@ def interior_samples(track, geometry, *, contains=None):
     return rows
 
 
+def first_interior_sample(rows):
+    """Reduce interior_samples once, retaining every installed solid at the earliest row."""
+    if not rows:
+        return None
+    first = min(indices[0] for indices in rows.values())
+    return int(first), frozenset(key for key, indices in rows.items() if indices[0] == first)
+
+
 def first_chord_entry(track, body, *, max_gap_s):
     """First chord crossing, never a proof of contact or clearance of a curved path."""
     if not track.end.complete:
@@ -227,6 +235,10 @@ def first_chord_entry(track, body, *, max_gap_s):
     points, t = track.position_m, track.time_s
     if np.any(gap_exceeded(t[:-1], t[1:], max_gap_s)):
         raise ValueError("Missing interval exceeds allowed gap for first entry estimate")
+    # A stationary prefix or an instantaneous jump has no incident chord.
+    first = np.argmax(np.any(points != points[0], axis=1))
+    if occupies(body, points[0], points[first]-points[0]):
+        raise ValueError("Record starts inside material or points inward from its surface")
     faces = tuple(supporting_faces(body))
     low, high = body.bounds_m
     possible = (np.maximum(points[:-1], points[1:]) >= low) & (np.minimum(points[:-1], points[1:]) <= high)

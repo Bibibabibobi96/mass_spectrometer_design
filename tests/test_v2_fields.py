@@ -702,7 +702,7 @@ def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
     from msdesign.analysis.comparison import compare_stops
     from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
     from msdesign.geometry.solids import Box
-    from msdesign.tracing.solvers.intersections import first_chord_entry, interior_samples
+    from msdesign.tracing.solvers.intersections import first_chord_entry, first_interior_sample, interior_samples
 
     beam = _beam()
     body = Body("thin", Box(.002, .002, 2e-7), Placement(translation_m=(0, 0, .002)))
@@ -721,11 +721,22 @@ def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
     entry = first_chord_entry(track, body, max_gap_s=2e-6)
     assert entry.bracket_s == (0., 2e-6) and entry.time_s == pytest.approx(1e-6, abs=1e-19)
     geometry = ElectrodeSet.local("B", (Electrode(body, "plate"),))
-    assert not interior_samples(track, geometry)  # The entire plate fits between frames.
+    assert first_interior_sample(interior_samples(track, geometry)) is None  # Plate between frames.
     sampled = tracing.trace_field(beam, _uniform(), duration_s=2e-6, max_step_s=2e-6,
                                   sample_times_s={17: [1.00005e-6]}).tracks[0]
     rows = interior_samples(sampled, geometry)
     np.testing.assert_array_equal(rows["B", "thin"], [1])
+    overlap = ElectrodeSet("overlap", (("B", Electrode(body, "plate")), ("A", Electrode(body, "plate"))))
+    assert first_interior_sample(interior_samples(sampled, overlap)) == (1, {("B", "thin"), ("A", "thin")})
+
+    def at_start(offset):
+        return replace(body, placement=Placement(translation_m=(0., 0., track.position_m[0, 2]+offset)))
+
+    with pytest.raises(ValueError, match="inside"):
+        first_chord_entry(track, at_start(-1e-7), max_gap_s=2e-6)
+    with pytest.raises(ValueError, match="inward"):
+        first_chord_entry(track, at_start(0.), max_gap_s=2e-6)
+    assert first_chord_entry(track, at_start(-2e-7), max_gap_s=2e-6) is None
     assert sampled.end.reason is StopReason.DURATION
     with pytest.raises(ValueError, match="membership"):
         interior_samples(track, geometry, contains=lambda key, points: True)
