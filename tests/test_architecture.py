@@ -46,6 +46,15 @@ def _check(source, target, families, where):
     owner, _, local = source.partition(".")
     first = local.split(".")[0]
     external, _, name = target.partition(".")
+    if owner == "msdesign_gui":
+        assert external not in {"src", "apps", "research", "tests", "subprocess", "sqlite3", "multiprocessing"}, where
+        if external == "msdesign":
+            assert name.split(".")[0] in DESIGN | {"fields", "geometry", "visualization", "model_io"} or name in {
+                "adapters.cadquery.exchange", "adapters.cadquery.queries", "adapters.cadquery.solids",
+                "adapters.cadquery.step", "adapters.desktop.file_stamp", "adapters.comsol.delivery", "adapters.simion.delivery",
+                "adapters.simion.geometry", "adapters.simion.grid"}, where
+        return
+    assert external not in {"msdesign_gui", "apps"}, where
     if owner == external == "research":
         assert name.split(".")[0] == first, where
         return
@@ -158,10 +167,14 @@ def test_module_dependencies():
              for p in root.rglob("*.py")}
     modules = {name.split(".")[1] for name in files if "." in name}
     assert modules == ALLOWED.keys()
+    desktop = project / "apps/desktop"
+    files.update({".".join(p.relative_to(desktop).with_suffix("").parts).removesuffix(".__init__"): p
+                  for p in (desktop/"msdesign_gui").rglob("*.py")})
     files.update({".".join(p.relative_to(project).with_suffix("").parts).removesuffix(".__init__"): p
                   for p in (project / "research").rglob("*.py")})
     names = {".".join(name.split(".")[:i]) for name in files for i in range(1, name.count(".")+2)}
     names.update(ATTEMPT_WRITES)
+    names.add("msdesign.adapters.desktop.file_stamp")
     families = {owner: {p.name for p in (root / owner).iterdir() if p.is_dir() and p.name != "__pycache__"}
                 for owner in DESIGN | {"adapters"}}
     families["assemblies"].update(p.name for p in (root/"assemblies/designs").iterdir()
@@ -173,7 +186,7 @@ def test_module_dependencies():
         package = name if path.name == "__init__.py" else name.rpartition(".")[0]
         for line, target in _imports(path, package, names):
             _check(name.removeprefix("msdesign."), target, families, f"{name}:{line} → {target}")
-            if target.startswith(("msdesign.", "research.")):
+            if target.startswith(("msdesign.", "research.", "msdesign_gui.")):
                 graph.add(name, target)
     # Check both module policy and actual source cycles, including function-local imports.
     TopologicalSorter(ALLOWED).prepare()

@@ -1,0 +1,117 @@
+"""Explicit revision, selection and offline delivery dialogs."""
+from pathlib import Path
+import numpy as np
+from PySide6 import QtWidgets as W
+from msdesign.adapters.cadquery.queries import bounds_m
+from msdesign.adapters.desktop import file_stamp
+from msdesign.model_io import pin, read_items
+
+from .document import Document
+from .editors import choice, form, numbers, scaled
+
+MODELS = "MSDesign (*.msd.json *.msd.zip)"
+
+
+def bind_step(bindings, source, path):
+    if not source or "/" in source or "\\" in source or ":" in source:
+        raise ValueError("Choose a portable source name without a path")
+    before = file_stamp(path)
+    digest = pin(path, name=source, revision="STEP").sha256
+    if file_stamp(path) != before:
+        raise ValueError("STEP changed while binding")
+    bindings[source, digest] = path, before
+    return digest
+
+
+def verified_paths(bindings, doc):
+    paths = {}
+    for member in doc.references():
+        key = member.source_id, member.version
+        if key not in bindings:
+            raise ValueError(f"Reconnect STEP source {key[0]} ({key[1]})")
+        path, before = bindings[key]
+        if file_stamp(path) != before:
+            raise ValueError(f"STEP source changed. Reconnect {key[0]}")
+        paths[key] = path
+    return paths
+
+
+def open_document(parent, path=None):
+    if not path:
+        raw = W.QFileDialog.getOpenFileName(parent, "Open a model", "", MODELS)[0]
+        if not raw:
+            return None
+        path = Path(raw)
+    items, read = read_items(path)
+    if None in items:
+        return Document.selected(read), path
+    designs = {f"{k}  /  {v}": k for k, v in items.items() if v and v not in ("drive_table", "resource")}
+    drives = {f"{k}  /  {v}": k for k, v in items.items() if v == "drive_table"}
+    if not designs:
+        raise ValueError("No editable design in the selected document")
+    listing = W.QLabel(", ".join(items))
+    listing.setWordWrap(True)
+    result = form(parent, "Open selected items",
+                  [("Design", choice(list(designs))), ("Supplies", choice([*drives, "Without drives"])),
+                   ("Original kept", listing)],
+                  lambda d, w, _: Document.selected(read, designs[d], drives.get(w)))
+    return (result, path) if result else None
+
+
+def save_document(parent, doc, scope):
+    if doc.references() and W.QMessageBox.question(
+            parent, "External STEP dependencies",
+            "This model references external STEP. Send the original STEP files separately. Continue?") != W.QMessageBox.Yes:
+        return
+    path = W.QFileDialog.getSaveFileName(parent, "Save a new revision", "",
+                                         "MSDesign model (*.msd.json);;MSDesign package (*.msd.zip)")
+    if path[0]:
+        p = Path(path[0])
+        if not p.name.lower().endswith((".msd.json", ".msd.zip")):
+            p = p.with_name(p.name + (".msd.zip" if "zip" in path[1] else ".msd.json"))
+        doc.save(p, scope=scope)
+        return p
+
+
+def export_options(parent, kind, solids, start, end):
+    rows = []
+    step = kind == "STEP"
+    if step:
+        rows = [("Output", choice(["assembly", "package", "parts"])),
+                ("Scope", choice(["All physical solids", "Electrode bodies"]))]
+    else:
+        rows = [("Content", choice(["Geometry and drives", "Geometry only"])),
+                ("Start / end (us)", f"{start} {end}")]
+        if kind == "COMSOL":
+            rows += [("Additional geometry Java", W.QCheckBox()), ("Individual STEP files", W.QCheckBox())]
+        else:
+            if not solids:
+                raise ValueError("Wait for the CAD preview first")
+            low, high = np.stack([bounds_m(s) for s in solids.values()]).transpose(1, 0, 2)*1000
+            origin, stop = np.floor(low.min(axis=0))-2, np.ceil(high.max(axis=0))+2
+            rows += [("Origin XYZ (mm)", " ".join(map(str, origin))),
+                     ("Extent XYZ (mm)", " ".join(map(str, stop-origin))),
+                     ("Pitch (mm)", .25), ("Surface", choice(["none", "fractional"])),
+                     ("Curve tolerance (mm)", .01)]
+
+    def options(mode, scope, *rest):
+        if step:
+            return dict(mode=mode, physical=scope == "All physical solids")
+        result = dict(include_drives=mode == "Geometry and drives", window_s=numbers(scope, 2, 1e-6))
+        if kind == "COMSOL":
+            result.update(java=rest[0], mode="parts" if rest[1] else "package")
+        else:
+            origin, extent, pitch, surface, distance = rest
+            result.update(origin_m=numbers(origin, 3, .001), extent_m=numbers(extent, 3, .001),
+                          pitch_m=scaled(pitch, .001), surface=surface, deflection_m=scaled(distance, .001))
+        return result
+
+    opts = form(parent, f"{kind}   /   offline inputs only", rows, options)
+    if not opts:
+        return
+    if opts.get("mode") == "assembly":
+        path = W.QFileDialog.getSaveFileName(parent, "New STEP file", "", "STEP (*.step *.stp)")[0]
+    else:
+        path = W.QFileDialog.getSaveFileName(parent, "Name a NEW output folder", "", "Folder name (*)")[0]
+    if path:
+        return Path(path), opts

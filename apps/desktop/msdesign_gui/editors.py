@@ -1,0 +1,329 @@
+"""Input editors. Keep drafts local until all related changes can be applied together."""
+from dataclasses import is_dataclass, replace
+from decimal import Decimal, InvalidOperation
+from math import degrees
+import json
+
+import numpy as np
+from PySide6 import QtCore as C, QtWidgets as W
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from matplotlib.figure import Figure
+
+from msdesign.geometry.curves import BSplineCurve
+from msdesign.geometry.placement import Placement
+from msdesign.model_io import parameters
+from msdesign.model_io.model import document, restore
+
+
+def button(text, call):
+    b = W.QPushButton(text)
+    b.clicked.connect(call)
+    return b
+
+
+def choice(items):
+    control = W.QComboBox()
+    control.addItems(items)
+    return control
+
+
+def buttons(dialog, validate):
+    box = W.QDialogButtonBox(W.QDialogButtonBox.Ok | W.QDialogButtonBox.Cancel)
+
+    def commit():
+        try:
+            dialog.result_value = validate()
+            dialog.accept()
+        except Exception as error:
+            W.QMessageBox.warning(dialog, "Check inputs", str(error))
+
+    box.accepted.connect(commit)
+    box.rejected.connect(dialog.reject)
+    dialog.finished.connect(dialog.deleteLater)
+    return box
+
+
+def form(parent, title, rows, convert):
+    dialog = W.QDialog(parent)
+    dialog.setWindowTitle(title)
+    dialog.setMinimumWidth(410)
+    layout = W.QFormLayout(dialog)
+    fields = []
+    for label, x in rows:
+        field = x if isinstance(x, W.QWidget) else W.QLineEdit(str(x))
+        fields.append(field)
+        layout.addRow(label, field)
+
+    def values():
+        return convert(*(f.currentText() if isinstance(f, W.QComboBox) else
+                         f.isChecked() if isinstance(f, W.QCheckBox) else f.text() for f in fields))
+
+    layout.addRow(buttons(dialog, values))
+    return dialog.result_value if dialog.exec() else None
+
+
+def scaled(value, factor):
+    """Round once after converting display units so a pulse edge stays on its exact SI time."""
+    try:
+        return float(Decimal(str(value))*Decimal(str(factor)))
+    except InvalidOperation as exc:
+        raise ValueError("Enter a number") from exc
+
+
+def numbers(s, count, factor=1.):
+    v = tuple(scaled(x, factor) for x in s.replace(",", " ").split())
+    if len(v) != count or not np.isfinite(v).all():
+        raise ValueError(f"Enter {count} finite values separated by spaces")
+    return v
+
+
+def pose_dialog(parent, pose):
+    from scipy.spatial.transform import Rotation
+    rotation = Rotation.from_matrix(pose.rotation).as_euler("xyz", degrees=True)
+    fmt = lambda x: "  ".join(format(v, ".15g") for v in x)
+    angles = fmt(rotation)
+    pos = fmt(pose.translation_m*1000)
+    return form(parent, "Placement in parent frame",
+                [("X Y Z  (mm)", pos), ("Fixed X Y Z  (deg)", angles)],
+                lambda xyz, r: Placement(pose.rotation if r == angles else
+                                         Rotation.from_euler("xyz", numbers(r, 3), degrees=True).as_matrix(),
+                                         pose.translation_m if xyz == pos else numbers(xyz, 3, .001)))
+
+
+def _scaled(value, factor):
+    if isinstance(value, (tuple, list)):
+        return tuple(_scaled(x, factor) for x in value)
+    if type(value) in (float, int) and factor != 1.:
+        return scaled(value, factor)
+    return value
+
+
+def _text(value, scale):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    return json.dumps(_scaled(value, scale), allow_nan=False)
+
+
+class ValueDelegate(W.QStyledItemDelegate):
+    def displayText(self, value, locale):
+        if isinstance(value, str) and "." in value:
+            try:
+                return format(float(value), ".14g")
+            except ValueError:
+                pass
+        return super().displayText(value, locale)
+
+    def createEditor(self, parent, option, index):
+        if index.column() != 1:
+            return None
+        values = index.data(C.Qt.UserRole)
+        if values:
+            editor = choice(values)
+            editor.setParent(parent)
+            return editor
+        return super().createEditor(parent, option, index)
+
+
+class Inputs(W.QTreeWidget):
+    def __init__(self):
+        super().__init__()
+        self.setHeaderLabels(["Input", "Value", "Unit"])
+        self.setItemDelegate(ValueDelegate(self))
+        self.setAlternatingRowColors(True)
+        self.setColumnWidth(0, 157)
+        self.setColumnWidth(1, 120)
+        self.setIndentation(13)
+        self.itemDoubleClicked.connect(self.special)
+        self.original = None
+        self.entries = {}
+
+    def set_object(self, obj):
+        self.clear()
+        self.original, self.entries = obj, {}
+        if obj is None:
+            return
+
+        def add(parent, name, value, meta, trail):
+            title = meta.get("label", str(name))
+            unit = meta.get("display_unit") or ""
+            scale = {"mm": 1000., "deg": degrees(1.), "µs": 1e6}.get(unit, 1.)
+            if unit and title.lower().endswith(" "+str(meta.get("unit")).lower()):
+                title = title.rsplit(" ", 1)[0]
+            item = W.QTreeWidgetItem(parent, [title, "", ""])
+            item.setToolTip(0, str(meta.get("hint", title)))
+            if is_dataclass(value):
+                item.setText(1, type(value).__name__)
+                for k, x, info in parameters(value):
+                    add(item, k, x, info, (*trail, k))
+                return
+            if isinstance(value, tuple) and any(is_dataclass(x) or (
+                    isinstance(x, tuple) and any(is_dataclass(v) for v in x)) for x in value):
+                for i, x in enumerate(value):
+                    label = x[0] if isinstance(x, tuple) and x and isinstance(x[0], str) else str(i+1)
+                    add(item, label, x, meta | {"label": label}, (*trail, i))
+                return
+            s = _text(value, scale)
+            item.setText(1, s)
+            item.setToolTip(1, s)
+            item.setText(2, unit)
+            item.setFlags(item.flags() | C.Qt.ItemIsEditable)
+            options = ("true", "false") if isinstance(value, bool) else meta.get("choices")
+            if not options and name == "waveform":
+                options = ("sine", "cosine")
+            if not options and name == "interpolation":
+                options = ("linear", "hold")
+            if not options and name == "outside":
+                options = ("reject", "hold", "zero")
+            if options:
+                item.setData(1, C.Qt.UserRole, list(options))
+            self.entries[trail] = item, s, scale, value
+
+        for k, v, meta in parameters(obj):
+            add(self, k, v, meta, (k,))
+        self.expandToDepth(0)
+
+    def changed(self):
+        return any(item.text(1) != s for item, s, _, _ in self.entries.values())
+
+    def candidate(self):
+        patches = {}
+        for trail, (item, s, scale, original) in self.entries.items():
+            raw = item.text(1)
+            if raw == s:
+                continue
+            try:
+                if isinstance(original, str):
+                    value = raw
+                elif original is None and raw != "null" and trail[-1] in ("group", "anchor", "material"):
+                    value = raw
+                else:
+                    value = _scaled(json.loads(raw), 1./scale)
+                    if isinstance(original, np.ndarray):
+                        value = np.asarray(value, dtype=original.dtype)
+                node = patches
+                for key in trail[:-1]:
+                    node = node.setdefault(key, {})
+                node[trail[-1]] = value
+            except ValueError as exc:
+                raise ValueError(f"{item.text(0)}: use a number, true/false, null or a JSON array") from exc
+
+        def update(x, changes):
+            if not isinstance(changes, dict):
+                return changes
+            if isinstance(x, tuple):
+                return tuple(update(v, changes[i]) if i in changes else v for i, v in enumerate(x))
+            return replace(x, **{k: update(getattr(x, k), patch) for k, patch in changes.items()})
+
+        result = update(self.original, patches) if patches else self.original
+        restore(document(result))
+        return result
+
+    def special(self, item, column):
+        for trail, (row, _, scale, value) in self.entries.items():
+            if row is not item:
+                continue
+            if column == 2 and row.text(2) in ("mm", "µm", "m", "µs", "s", "rad", "deg", "Hz", "MHz"):
+                units = next(opts for opts in ({"m": 1., "mm": 1000., "µm": 1e6}, {"s": 1., "µs": 1e6},
+                                               {"rad": 1., "deg": degrees(1.)}, {"Hz": 1., "MHz": 1e-6})
+                             if row.text(2) in opts)
+                u, ok = W.QInputDialog.getItem(self, "Display unit", row.text(0), list(units),
+                                               list(units).index(row.text(2)), False)
+                if ok:
+                    old = row.text(1)
+                    baseline = _text(value, units[u])
+                    try:
+                        new = (baseline if old == self.entries[trail][1] else
+                               _text(json.loads(old), units[u]/scale))
+                    except ValueError:
+                        return
+                    row.setText(1, new)
+                    row.setText(2, u)
+                    self.entries[trail] = row, baseline, units[u], value
+            if column == 0 and trail[-1] == "control_points_m":
+                try:
+                    spline = self.candidate()
+                    for k in trail[:-1]:
+                        spline = getattr(spline, k) if isinstance(k, str) else spline[k]
+                    if isinstance(spline, BSplineCurve) and len(spline.control_points_m[0]) == 2:
+                        dialog = ControlPoints(self, spline)
+                        if dialog.exec():
+                            row.setText(1, _text(dialog.result_value.control_points_m, scale))
+                except Exception as exc:
+                    W.QMessageBox.warning(self, "Curve", str(exc))
+            elif column == 0 and isinstance(value, tuple) and value and all(
+                    isinstance(x, (int, float)) or x is None for x in value):
+                try:
+                    cells = json.loads(row.text(1))
+                    result = form(self, row.text(0)+" ("+row.text(2)+")",
+                                  [(str(i+1), json.dumps(x)) for i, x in enumerate(cells)],
+                                  lambda *raw: [json.loads(v) for v in raw])
+                    if result:
+                        row.setText(1, json.dumps(result))
+                except ValueError as exc:
+                    W.QMessageBox.warning(self, "Array", str(exc))
+            return
+
+
+class ControlPoints(W.QDialog):
+    def __init__(self, parent, curve):
+        super().__init__(parent)
+        self.setWindowTitle("Spline controls  /  drag a handle or edit the table")
+        self.resize(800, 425)
+        self.curve, self.drag = curve, None
+        layout = W.QGridLayout(self)
+        self.canvas = FigureCanvasQTAgg(Figure(layout="constrained"))
+        self.axis = self.canvas.figure.subplots()
+        self.table = W.QTableWidget(len(curve.control_points_m), 2)
+        self.table.setHorizontalHeaderLabels(["U (mm)", "V (mm)"])
+        self.table.setMaximumWidth(260)
+        for i, pair in enumerate(curve.control_points_m):
+            for j, x in enumerate(pair):
+                self.table.setItem(i, j, W.QTableWidgetItem(str(scaled(x, 1000))))
+        self.table.cellChanged.connect(self.plot)
+        layout.addWidget(self.canvas, 0, 0)
+        layout.addWidget(self.table, 0, 1)
+        layout.addWidget(buttons(self, self.value), 1, 0, 1, 2)
+        self.canvas.mpl_connect("button_press_event", self.press)
+        self.canvas.mpl_connect("motion_notify_event", self.move)
+        self.canvas.mpl_connect("button_release_event", lambda e: setattr(self, "drag", None))
+        self.plot()
+
+    def value(self):
+        return replace(self.curve, control_points_m=tuple(
+            tuple(scaled(self.table.item(i, j).text(), .001) for j in range(2))
+            for i in range(self.table.rowCount())))
+
+    def plot(self):
+        try:
+            curve = self.value()
+        except ValueError:
+            return
+        self.axis.clear()
+        self.axis.plot(*(curve.position_m(np.linspace(*curve.parameter_range, 300))*1000).T, color="#157c80")
+        self.handles, = self.axis.plot(*(np.asarray(curve.control_points_m)*1000).T, "o--", color="#ce7339")
+        self.axis.set(xlabel="U (mm)", ylabel="V (mm)")
+        self.canvas.draw_idle()
+
+    def press(self, event):
+        hit, detail = self.handles.contains(event)
+        if hit:
+            self.drag = int(detail["ind"][0])
+
+    def move(self, event):
+        if self.drag is not None and event.inaxes is self.axis:
+            for j, x in enumerate((event.xdata, event.ydata)):
+                self.table.item(self.drag, j).setText(str(x))
+
+
+def edit(parent, title, obj):
+    dialog = W.QDialog(parent)
+    dialog.resize(600, 510)
+    dialog.setWindowTitle(title)
+    layout = W.QVBoxLayout(dialog)
+    entries = Inputs()
+    entries.set_object(obj)
+    layout.addWidget(entries)
+    layout.addWidget(buttons(dialog, entries.candidate))
+    return dialog.result_value if dialog.exec() else None

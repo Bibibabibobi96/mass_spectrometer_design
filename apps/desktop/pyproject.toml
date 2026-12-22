@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "msdesign-desktop"
+dynamic = ["version"]
+requires-python = ">=3.11"
+dependencies = ["msdesign[cad,plot,scene]>=0.2", "PySide6-Essentials>=6.8", "pyvistaqt>=0.11"]
+
+[project.optional-dependencies]
+build = ["pyinstaller>=6.12"]
+test = ["pytest>=8"]
+
+[project.gui-scripts]
+MSDesign = "msdesign_gui.application:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "msdesign_gui.__version__"}
