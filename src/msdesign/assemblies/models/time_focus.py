@@ -9,6 +9,9 @@ from ...analysis.sensitivity import central_slopes
 from ...physics.quantities import array64
 
 
+REFLECTION_METRICS = ("time_compensation", "energy_response", "effective_focus")
+
+
 def arrival_branch(trace, arrivals):
     accepted = dict(zip(arrivals.particle_id.tolist(), arrivals.time_s.tolist(), strict=True))
     if len(accepted) != len(arrivals.particle_id):

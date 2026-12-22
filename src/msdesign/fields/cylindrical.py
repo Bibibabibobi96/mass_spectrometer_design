@@ -67,4 +67,5 @@ class SteppedTube:
         p = xyz(position_m)
         if np.hypot(*p[:2]) >= self.radius_m:
             return FieldSample(FieldStatus.OUTSIDE)
-        return FieldSample(FieldStatus.VALID, self.reference(p)[1])
+        potential, electric = self.reference(p)
+        return FieldSample(FieldStatus.VALID, electric, potential_v=float(potential))

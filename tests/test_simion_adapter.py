@@ -47,6 +47,15 @@ def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     plane = ObservationPlane("cross", (.001, 0, 0), normal=(1, 0, 0))
     mother = source()
     tracks = simion.read_trajectories(tmp_path, mother)
+    with pytest.raises(ValueError, match="Accepted fields"):
+        tracks.readings(17, condition="crossing")
+    values = tuple(np.full_like(t.position_m, i) for i, t in enumerate(tracks.tracks))
+    native = replace(tracks, accepted_fields_v_m=values)
+    row = native.readings(83, condition="crossing")
+    assert row.source == "integration" and np.all(row.values == 1.)
+    np.testing.assert_array_equal(row.time_s, tracks.tracks[1].time_s)
+    with pytest.raises(ValueError):
+        native.readings(2, condition="crossing")
     from research.rf_drive_scan.run import _clock_error
 
     def recorded(drive):

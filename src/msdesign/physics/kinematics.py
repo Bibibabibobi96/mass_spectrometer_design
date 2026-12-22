@@ -45,6 +45,11 @@ def momentum_kg_m_s(species: Species, velocity_m_s):
     return species.mass_kg * v
 
 
+def lorentz_per_charge(electric_v_m, velocity_m_s, magnetic_t):
+    """SI kernel for already aligned vectors. Pass zero for an absent electric interaction."""
+    return electric_v_m if magnetic_t is None else electric_v_m + np.cross(velocity_m_s, magnetic_t)
+
+
 def electrostatic_work_j(species: Species, initial_v, final_v):
     """Work of a static potential difference, including the sign of the charge."""
     return species.charge_c * (array64(initial_v) - array64(final_v))

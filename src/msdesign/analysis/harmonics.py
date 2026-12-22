@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from ..physics.quantities import array64, immutable, integer, real64, vector
+from .sensitivity import fit_response
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,12 @@ class Ring:
         if (self.radius_m <= 0 or self.count < 3 or
                 not np.allclose(axes @ axes.T, np.eye(2), rtol=0., atol=1e-12)):
             raise ValueError("Require positive radius, orthonormal axes and a complete ring")
+
+    @classmethod
+    def at(cls, section, *, count, radius_m=None, start_rad=0.):
+        radius = section.radius_m if radius_m is None else radius_m
+        pose = section.frame
+        return cls(pose.translation_m, radius, count, start_rad, *pose.rotation.T[:2])
 
     @property
     def angles_rad(self):
@@ -83,10 +90,48 @@ def interleaved_spectra(ring, potential_v, *, count, max_order, condition, time_
                  for i, angle in enumerate(ring.angles_rad[:stride]))
 
 
-def field_errors(actual, reference):
-    """Absolute RMS and maximum on the same ordered points, scalars or vectors."""
-    a, b = array64(actual), array64(reference)
-    if a.shape != b.shape or not a.size or a.ndim not in (1, 2):
-        raise ValueError("Require aligned nonempty scalar or vector rows")
-    errors = abs(a-b) if a.ndim == 1 else np.linalg.norm(a-b, axis=1)
-    return float(np.sqrt(np.mean(errors**2))), float(errors.max())
+def ring_spectra(rings, potential, *, max_order):
+    """One row per ring. No assumption of equal radii, parallel axes or a radial law."""
+    rings = tuple(rings)
+    if (potential.quantity != "potential_v" or np.ndim(potential.time_s) or not rings
+            or not np.array_equal(potential.positions_m, [r.positions_m for r in rings])):
+        raise ValueError("Require the same ordered rings at one instant")
+    return tuple(angular_harmonics(r, v, max_order=max_order, condition=potential.condition,
+                                  time_s=potential.time_s)
+                 for r, v in zip(rings, potential.values, strict=True))
+
+
+@dataclass(frozen=True, eq=False)
+class TemporalSpectrum:
+    orders: tuple[int, ...]
+    dc: np.ndarray
+    cosine: np.ndarray
+    sine: np.ndarray
+    residual: np.ndarray
+    scaled_condition: float
+
+    @property
+    def rms_ac(self):
+        return np.sqrt(np.sum(self.cosine**2+self.sine**2, axis=0)/2)
+
+
+def temporal_harmonics(time_s, phase_rad, values, *, orders, weights=None):
+    """A single uninterrupted window. Columns are arbitrary aligned channels, SI or derived."""
+    t, phase, y = map(array64, (time_s, phase_rad, values))
+    k = tuple(map(integer, orders))
+    if (not k or min(k) < 1 or len(k) != len(set(k)) or t.ndim != 1
+            or t.shape != phase.shape or t.shape != y.shape[:1] or len(t) <= 2*len(k)+1
+            or np.any(np.diff(t) <= 0) or np.any(np.diff(phase) <= 0)
+            or max(k)*np.max(np.diff(phase)) >= np.pi or phase[-1]-phase[0] < 2*np.pi):
+        raise ValueError("Require resolved positive orders and at least one full, unwrapped cycle")
+    theta = np.outer(phase, k)
+    terms = np.column_stack((np.ones_like(t), np.cos(theta), np.sin(theta)))
+    w = np.ones_like(t) if weights is None else array64(weights)
+    if np.any(w <= 0):
+        raise ValueError("Only positive sample weights in the resolved window")
+    fit = fit_response(terms, y.reshape(len(t), -1), weights=w)
+    if fit.scaled_condition >= 1/np.sqrt(np.finfo(float).eps):
+        raise ValueError("Unresolved temporal modes")
+    c = fit.coefficients.reshape((-1, *y.shape[1:]))
+    return TemporalSpectrum(k, c[0], c[1:1+len(k)], c[1+len(k):], fit.residuals.reshape(y.shape),
+                            fit.scaled_condition)

@@ -10,6 +10,7 @@ from ...fields.timing import Trigger
 from ...fields.wiring import Wiring
 from ...fields.accuracy import Refinement, Resolution
 from ...geometry.extent import transition
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...tracing.snapshots import SampleStatus
 from ...fields.drive import PulseDrive, StaticDrive
@@ -28,6 +29,15 @@ def _groups(count):
 
 @dataclass(frozen=True)
 class Accelerator:
+    suggested_metrics = (
+        ("acceleration", ("stage_drop", "gradient_uniformity", "time_focus")),
+    )
+
+    @property
+    def measurement_sites(self):
+        return {("stage", a.name, b.name): Section(Placement(translation_m=(0., 0., (a.z_m+b.z_m)/2)))
+                for a, b in zip(self.planes, self.planes[1:])}
+
     bodies: tuple[Body, ...]
     planes: tuple[ObservationPlane, ...]
     required_bores: tuple[str, ...] = ()

@@ -38,6 +38,90 @@ from msdesign.model_io import (
 from msdesign.store.codecs.parameters import read_parameters, write_parameters
 
 
+def test_follow_or_freeze_selected_physical_features_and_gaps(tmp_path):
+    from msdesign.assemblies.measurements import Leg, Location, locations, site_changes, sites
+    from msdesign.geometry.measurement import Section
+
+    spans = tuple(Segment(f"s{i+1}", .0016*i, .0016*i+.0012) for i in range(4))
+    pole = Multipole(4, .001, Round(.00035), spans)
+    part = sites(pole)
+    assert part["center"].frame.translation_m[2] == pytest.approx(.003)
+    assert part["gap", "s2", "s3"].frame.translation_m[2] == pytest.approx(.003)
+    assert len(locations(pole, group="segment")) == 4
+    lens = RoundLens((Ring.tube("A", "A", bore_m=.001, outer_m=.003, start_m=0., stop_m=.002),))
+    unit = Assembly((Mount("rod", pole), Mount("lens", lens, Alignment("rod", "exit", "entrance", .001))))
+    pair = Assembly((Mount("a", unit), Mount("b", unit, Placement(translation_m=(0., .01, 0.)))))
+    end = locations(pair, "a/rod")["exit"]
+    gap = Leg(end, Location("a/lens", RoundLens, "entrance"))
+    frozen = gap.sections([.5], design=pair)[0]
+    assert frozen.frame.translation_m[2] == pytest.approx(.0065)
+    pick = Location("b/rod", Multipole, ("segment", "s4"), radius_fraction=.75)
+    record = Contents({"design": pair, "locations": (pick, frozen), "gap": gap,
+                       "metrics": (*dict(pole.suggested_metrics)["guiding"], "custom_loss")})
+    path = tmp_path / "probes.zip"
+    save_package(path, record)
+    opened, missing = open_package(path)
+    assert not missing and opened.items["gap"] == gap
+    save_model(tmp_path / "selection.json", opened.select("locations", "metrics"))
+    dynamic, absolute = open_model(tmp_path / "selection.json").items["locations"]
+    assert absolute == frozen and type(absolute) is Section and dynamic.resolve(pair).radius_m == .00075
+    renamed = pair.renamed("b", "right")
+    with pytest.raises(KeyError):
+        dynamic.resolve(renamed)
+    assert dynamic.renamed("b", "right").resolve(renamed) == dynamic.resolve(pair)
+    shortened = replace(pole, segments=spans[:3])
+    with pytest.raises(KeyError):
+        replace(pick, instance="part").resolve(shortened)
+    with pytest.raises(ValueError):
+        replace(end, instance="part").resolve(lens)
+    added, removed, changed = site_changes(part, sites(shortened))
+    assert not added and ("segment", "s4") in removed and "exit" in changed
+    staggered = replace(pole, segments=(replace(spans[0], sites=(0, 2)), spans[1]))
+    assert not locations(staggered, group="gap")
+
+
+def test_design_path_keeps_bend_basis_and_does_not_infer_flight(tmp_path):
+    from msdesign.assemblies.measurements import Leg, Location, locations
+    from msdesign.analysis.field_quality import directional_field_v_m
+    from msdesign.analysis.harmonics import Ring as ProbeRing, ring_spectra
+    from msdesign.fields.multipole import MultipoleField
+    from msdesign.fields.query import measure
+
+    guide = Multipole(2, .001, Round(.0005), (Segment("a", 0., .006),))
+    axis = Leg(Location("part", Multipole, 0.), Location("part", Multipole, 1.), follow=True)
+    for angle in (pi/2, pi):
+        bend = guide.with_bend(.006, angle)
+        a, b, c = axis.sections([0., .5, 1.], design=bend)
+        assert a.frame.rotation[0, 0] == pytest.approx(1.)
+        assert b.frame.rotation[1, 0] > .7
+        assert c.frame.rotation[0, 0] == pytest.approx(-1. if angle == pi else 0.)
+    arc = next(iter(locations(bend, group="span").values()))
+    with pytest.raises(KeyError):
+        arc.resolve(guide.with_bend(.006, pi, inlet_m=.003))
+    local = Leg(axis.start, curve=bend.route.line, initial_x=(1., 0., 0.))
+    save_model(tmp_path/"local.json", Contents({"route": (local, axis, local)}))
+    reopened = open_model(tmp_path/"local.json").items["route"]
+    assert reopened == (local, axis, local)
+    assert reopened[0].sections([.5], design=guide)[0].frame == b.frame
+    taper = replace(guide, route=Taper(.0008))
+    sections = axis.sections([.25, .75], design=taper)
+    assert sections[0].radius_m > sections[1].radius_m
+    rings = [ProbeRing.at(x, count=32, radius_m=r) for x in sections for r in (.0004, .75*x.radius_m)]
+    model = MultipoleField(2, .001, 0., .006, StaticDrive(10.), exit_radius_m=.0008)
+    data = measure(model, [r.positions_m for r in rings], 0., quantity="potential_v", condition="taper")
+    rows = ring_spectra(rings, data, max_order=10)
+    assert rows[0].cosine_v[1] < rows[2].cosine_v[1]
+    assert rows[1].cosine_v[1] == pytest.approx(rows[3].cosine_v[1])
+    def at(i):
+        return measure(model, rings[i].positions_m, 0., quantity="potential_v", condition="taper")
+    slope = directional_field_v_m(at(0), at(2), [0, 0, 1])
+    assert slope[0] == pytest.approx((rows[0].cosine_v[1]-rows[2].cosine_v[1])/.003)
+    with pytest.raises(ValueError, match="fixed transverse"):
+        directional_field_v_m(at(1), at(3), [0, 0, 1])
+    with pytest.raises(ValueError):
+        ring_spectra(rings[::-1], data, max_order=10)
+
+
 def test_independent_inputs_fixed_stack_and_normalized_curve(tmp_path):
     p = Plate(.06, .2, .002, (AffineLength(), .18))
     stack = PlanarGridlessMirror((("entrance", p), ("exit", p)), (None,), length_m=.01,

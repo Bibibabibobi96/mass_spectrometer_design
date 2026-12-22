@@ -12,6 +12,7 @@ from ...fields.query import FieldSample, FieldStatus, RestrictedField
 from ...fields.wiring import Wiring
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.extent import Extent
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane, box_faces
 from ...geometry.solids import Box
@@ -63,6 +64,14 @@ def gap_for_angle_m(species, *, axial_energy_j, difference_v, length_m, angle_ra
 
 @dataclass(frozen=True)
 class ParallelPlates:
+    suggested_metrics = (
+        ("steering", ("transverse_impulse", "uniformity", "fringe")),
+    )
+
+    @property
+    def measurement_sites(self):
+        return {"center": Section(Placement(translation_m=(0., 0., self.length_m/2)))}
+
     gap_m: float
     width_m: float
     length_m: float

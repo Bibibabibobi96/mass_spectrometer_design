@@ -68,6 +68,25 @@ def reference_mesh(xyz_m):
     return mesh
 
 
+def probe_mesh(positions_m, *, readings=None):
+    """Preview sites or one aligned result. VTK owns a copy, row indexes the original C order."""
+    import pyvista as pv
+
+    points = xyz(positions_m)
+    mesh = pv.PolyData(points.reshape(-1, 3), deep=True)
+    mesh.point_data["row"] = np.arange(mesh.n_points)
+    if readings is not None:
+        if not np.array_equal(readings.positions_m, points):
+            raise ValueError("The measurement points or order changed")
+        values = readings.values
+        mesh.point_data[readings.quantity] = values.reshape((mesh.n_points, *values.shape[points.ndim-1:])).copy()
+        mesh.point_data["time_s"] = np.broadcast_to(readings.time_s, readings.status.shape).flatten()
+        mesh.point_data["status"] = readings.status.flatten()
+        mesh.user_dict.update(condition=readings.condition, source=readings.source, side=readings.side)
+    mesh.set_active_scalars(None)
+    return mesh
+
+
 def trajectory_mesh(rows):
     """One vertex per original sample and one polyline per uninterrupted path."""
     import pyvista as pv

@@ -44,6 +44,32 @@ table = pair.wiring().bind({("first", "rf"): RFDrive(100., 1e6),
 
 [Mount 和 Assembly](assembly.py) 中省略位姿表示局部系和父系重合。局部名字不得含斜线。父级再次安装时按 `left/first` 等完整实例名使用 `instances`、`frame(instance, name)`、`refinements(instance, ...)`。对齐以目标参考系的横向偏移、轴向间隔和绕前向轴的转角确定。`layout(name, electrodes=False, planes=True)` 只取观测。`births(instance, local)` 仅将原始局部源转到实验系，粒子 ID、母群和时钟由实际出生给定。向整个装配取某项能力时每件都要有明确结果，已知没有相应实体可返回空元组。仅需个别实例时直接取其设计和位姿。固定连接用从输入、主输入的有序对，主输入在父级仍可见。独立相锁用 `locks`。重复使用时保留原约束，禁止父级穿过子装配改写内部连接。固定接线的作用范围与场解是否适用分别核对。
 
+## 测量位置和参考路径
+
+部件按实际尺寸提供已有 `frames`、`planes` 和补充的 `measurement_sites`。用 [sites](measurements.py) 读局部基准，含圆孔时可带参考半径。截面只给原点、方向和可选尺度，完整孔形及通过条件仍查原几何和观测面。
+
+| 要保持的关系 | 保存或调用 |
+|---|---|
+| 实验室固定位置 | 直接给 `Section` 或保存 `binding.resolve(design)` 的结果 |
+| 随整个安装实例移动 | `Location(instance, family, offset=...)`。偏移在局部系给定 |
+| 随电极、分段或孔口联动 | `locations(design, instance)[key]`，按需要用 `replace` 改局部偏移和 `radius_fraction` |
+| 随设计轴线或弯道移动 | `Location(instance, family, fraction)`，比例为沿程弧长分数。方向沿设计标架，反向访问另记 |
+
+独立部件的默认实例名为 `part`。只选原成员就保留各自的绑定。需随结构重选时重新调用 `locations(..., group="segment")` 等并用 `site_changes` 比较两次已解析的同实例集合。实例改名显式调用 `renamed`。部件族改变、基准消失或分段关系改变时停止使用原引用，禁止最近邻替代。无名曲线的编号只表示有序结构中的站位，若重排了同型段且要跟踪原实体，需另给物理基准或冻结坐标。
+
+```python
+from msdesign.assemblies.measurements import Leg, locations
+
+exit_site = locations(design, "guide")["exit"]
+entry_site = locations(design, "lens")["entrance"]
+gap = Leg(exit_site, entry_site)
+midplane, = gap.sections([0.5], design=design)
+```
+
+上例指定直线间隙。`follow=True` 沿同一实例的两个弧长站之间取位。另给局部 `Centerline` 和起始横轴时以起点标架安装该曲线。设计可没有路径，也可提供多条有物理依据的局部路径，例如电子枪两孔间的 `optical_axis`。明确选择的有序段可重复，可不相接。未知过渡留空，禁止根据安装顺序、邻近位置或两个端点推断转弯。路径不改变物理场、释放或控制。预飞导出的路径保留原工况和轨迹依据，冻结或显式重新生成。同一截面的往返由真实方向、参考事件、访问次序、粒子和时钟区分。
+
+部件的 `dict(part.suggested_metrics)[purpose]` 及组合模型的局部建议只给研究候选。研究选择或增减指标、指定目标与限值，报告结论仍须有相应证据。专业公式归原科学模块。用已有模型 `Contents` 按需保存绑定、冻结截面、路径和所选指标键及参数。选择性传递不携带可执行函数，未附设计时须先提供相符实例才能解析绑定。打开、预览、切换图层均不发起求解。
+
 ## 组合光学
 
 先按光学问题给出作用区边界、参考粒子、基底与能量。已知中间为无场漂移且各段互不干扰时，单平面近似可以按 `first.then(drift(gap_m)).then(second)` 传播。两个部件绕轴相对转动、偏心或存在耦合时，先把位置和矢量各自换到共同截面，不能按同名横轴直接相乘。偏转的安装中点与设计轨道半径分开给定。电扇形的总能量变量与磁扇形的动量变量需先基于实际静电势、物种和参考动能换算。

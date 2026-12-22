@@ -5,6 +5,7 @@ from math import pi, sin, sqrt
 
 from ...geometry.curves import Line, Path
 from ...geometry.electrodes import Body, Electrode
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.solids import Boolean, Box, Cylinder, Extrude, Moved, bored
 from ...physics.quantities import integer, paired_direction, real64, vector
@@ -16,6 +17,17 @@ _EXTRACTION = ((1, 0, 0), (0, 0, 1), (0, -1, 0))
 
 @dataclass(frozen=True, kw_only=True)
 class Rectilinear:
+    suggested_metrics = (
+        ("capture", ("rf_center", "trapping_depth", "cooling")),
+        ("extraction", ("residual_rf", "extraction_impulse", "transmission")),
+    )
+
+    @property
+    def measurement_sites(self):
+        return {name: Section(Placement(_INJECTION, (x, 0., 0.)), self.aperture_m)
+                for name, x in (("guide_end", self.guide_m), ("pressure_split", self.split_m),
+                                ("trap_axis", self.extraction_x_m))}
+
     guide_m: float
     high_m: float
     low_m: float

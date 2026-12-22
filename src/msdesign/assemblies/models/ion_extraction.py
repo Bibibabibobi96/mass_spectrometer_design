@@ -10,6 +10,9 @@ from ...physics.quantities import immutable
 from ...physics.species import electron
 
 
+IONIZATION_METRICS = ("electron_coverage", "ionization_volume", "extraction_yield")
+
+
 @dataclass(frozen=True)
 class IonYield:
     formed: EventTotals

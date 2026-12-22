@@ -15,6 +15,13 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class MagneticSector:
+    suggested_metrics = (
+        ("bending", ("normal_flux", "orbit_error", "dispersion")),
+    )
+
+    def path_section(self, fraction):
+        return self.window.path_section(fraction)
+
     window: SectorWindow
     electrodes = ()
 

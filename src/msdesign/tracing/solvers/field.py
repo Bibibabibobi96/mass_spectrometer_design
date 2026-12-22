@@ -11,6 +11,7 @@ from ...fields.query import Field, FieldStatus, GasSample, local_branch, regions
 from ...geometry.material import entering, occupies
 from ...geometry.shapes import ObservationPlane, boundary_distance_m, normal_at, normal_component
 from ...physics.interfaces import potential_step, specular
+from ...physics.kinematics import lorentz_per_charge
 from ...physics.quantities import array64, boolean, real64
 from ..boundaries import Limit, PotentialStep, Wall
 from ..collisions import CollisionHistory, Collisions
@@ -128,8 +129,7 @@ def _force(electric, magnetic, p, v, t):
     b = e if magnetic is electric else magnetic(p, t)
     if b.magnetic_t is None:
         raise _TrialFailed(FieldStatus.MISSING if b.status is FieldStatus.VALID else b.status, "magnetic field")
-    vxB = np.cross(v, b.magnetic_t)
-    return vxB if e is None else e.electric_v_m + vxB
+    return lorentz_per_charge(0. if e is None else e.electric_v_m, v, b.magnetic_t)
 
 
 def _gas(sample, p, time_s):

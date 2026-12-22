@@ -12,7 +12,7 @@ from msdesign.components.multipole.layout import Segment, rod_body, transverse_g
 from msdesign.components.multipole.profiles import Ellipse, Equipotential, Round, equipotential_width
 from msdesign.fields.drive import StaticDrive
 from msdesign.fields.multipole import Harmonic, MultipoleField
-from msdesign.analysis.harmonics import Ring, angular_harmonics, field_errors, interleaved_spectra
+from msdesign.analysis.harmonics import Ring, angular_harmonics, interleaved_spectra
 from msdesign.components.multipole import Multipole, RodChange, round_rods
 from msdesign.components.multipole.quality import mode_ratios, planar_ratios
 from msdesign.fields.planar import CircularSection
@@ -181,7 +181,7 @@ def test_planar_coax_and_round_rod_convergence():
         problem.sample(probes, nodes=8, source_fraction=.5, residual_limit_v=1e-6)
     coarse, fine = [problem.sample(probes, nodes=k, source_fraction=f, residual_limit_v=.001)
                     for k, f in ((32, .52), (48, .54))]
-    assert fine[2] < coarse[2] and field_errors(coarse[1], fine[1])[1] < .01
+    assert fine[2] < coarse[2] and np.linalg.norm(coarse[1]-fine[1], axis=1).max() < .01
     assert fine[0][0] == pytest.approx(-fine[0][8])
     with pytest.raises(ValueError, match="vacuum"):
         problem.sample([[.005, 0.]], nodes=8, source_fraction=.5, residual_limit_v=.001)

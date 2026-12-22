@@ -19,6 +19,53 @@ class Assessment(NamedTuple):
     reason: str
 
 
+def _require_pairs(transform, shift, t, u, p, q):
+    if (p.shape != q.shape or not np.array_equal(t+shift, u) or shift and np.any(t == u)
+            or not (np.array_equal(transform.position(p), q) or transform.matches(p, q))):
+        raise ValueError("Mismatched symmetry points or times")
+
+
+def mapped_residual(original, mapped, transform, *, sign=1, shift_s=0., offset=None):
+    """Signed discrepancies at mapped sites. B is axial, E polar. No boundary proof."""
+    t, u = (np.broadcast_to(x.time_s, x.status.shape) for x in (original, mapped))
+    p, q = original.positions_m, mapped.positions_m
+    sign, shift = integer(sign), real64(shift_s)
+    if (sign not in (-1, 1) or original.quantity != mapped.quantity
+            or original.condition != mapped.condition or original.source != mapped.source
+            or original.side != mapped.side):
+        raise ValueError("Check sign, condition, quantity, stage and side")
+    _require_pairs(transform, shift, t, u, p, q)
+    if original.quantity == "potential_v":
+        expected = sign*original.values + (offset.voltage_v(t) if offset is not None else 0.)
+    else:
+        if offset is not None:
+            raise ValueError("A voltage offset applies only to scalar potential")
+        r = transform.matrix
+        if original.quantity == "magnetic_t" and np.linalg.det(r) < 0:
+            sign *= -1
+        expected = sign*(original.values @ r.T)
+    return mapped.values-expected
+
+
+def symmetry_parts(original, mapped, transform, *, sign=1, offset=None):
+    """Matching and breaking components in original axes, for a same-time involution."""
+    r, d = transform.matrix, transform.translation_m
+    # Rotating an off-origin axis twice incurs roundoff in both products.
+    # Scale the closure check with the translation, never a fixed length tolerance.
+    if (not np.allclose(r@r, np.eye(3), atol=2e-14, rtol=0.)
+            or np.linalg.norm(r@d+d) > 2e-14*np.linalg.norm(d)):
+        raise ValueError("A two-part decomposition requires an involution")
+    if offset is not None and sign != -1 and np.any(offset.voltage_v(original.time_s) != 0.):
+        raise ValueError("Only a potential reversal admits a common offset under an involution")
+    residual = mapped_residual(original, mapped, transform, sign=sign, offset=offset)
+    if original.quantity != "potential_v":
+        residual = residual @ r
+        if original.quantity == "magnetic_t" and np.linalg.det(r) < 0:
+            sign *= -1
+    breaking = -sign*residual/2
+    return original.values-breaking, breaking
+
+
 @dataclass(frozen=True)
 class PotentialSymmetry:
     """V(Tx,t+shift) = offset(t) + sign*V(x,t). Only applies to potential-derived E."""
@@ -47,10 +94,7 @@ class PotentialSymmetry:
                 or e.shape != f.shape or e.shape != v.shape+(3,)
                 or t.shape+p.shape[:-1] != v.shape):
             raise ValueError("Align time, probe and vector dimensions")
-        if (not np.array_equal(t+self.shift_s, other)
-                or self.shift_s and np.any(t == other)
-                or not (np.array_equal(self.transform.position(p), q) or self.transform.matches(p, q))):
-            raise ValueError("Mismatched symmetry points or times")
+        _require_pairs(self.transform, self.shift_s, t, other, p, q)
         offset = np.asarray(self.offset.voltage_v(t)).reshape(t.shape+(1,)*(p.ndim-1))
         return u-(offset+self.sign*v), f-self.sign*(e @ self.transform.matrix.T)
 

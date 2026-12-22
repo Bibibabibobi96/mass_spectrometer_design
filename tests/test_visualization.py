@@ -9,7 +9,7 @@ from msdesign.analysis.acceptance import Outcomes, acceptance_map
 from msdesign.analysis.peaks import histogram
 from msdesign.fields.drive import StaticDrive
 from msdesign.fields.multipole import MultipoleField
-from msdesign.fields.query import sample_vectors
+from msdesign.fields.query import measure
 from msdesign.geometry.extent import Extent
 from msdesign.geometry.material import section_points
 from msdesign.geometry.placement import Placement
@@ -39,12 +39,12 @@ def test_rotated_sampling_keeps_zero_outside_and_missing_distinct():
     frame = Placement([[0,-1,0],[1,0,0],[0,0,1]], [3., 2., 0.])
     p = section_points(frame, [0., 1., 3.], [0., .5])
     model = MultipoleField(2, 2., -1., 1., StaticDrive(4.), placement=frame)
-    result = sample_vectors(model, p, 0., quantity="electric_v_m")
+    result = measure(model, p, 0., quantity="electric_v_m", condition="rotated")
     assert result.status.tolist() == [["valid","valid","outside"]]*2
     assert np.isnan(result.values[:,2]).all() and not result.values.flags.writeable
     np.testing.assert_array_equal(result.values[0,0], [0.,0.,0.])
     np.testing.assert_array_equal(result.values[1,1], [-1.,-2.,0.])
-    assert sample_vectors(model, p[0,0], 0., quantity="magnetic_t").status == "missing"
+    assert measure(model, p[0,0], 0., quantity="magnetic_t", condition="rotated").status == "missing"
     box = Extent((-1.,)*3, (1.,)*3)
     assert box.section_m(Placement(translation_m=[0.,0.,1.])).shape == (4,2)
     assert not box.section_m(Placement(translation_m=[0.,0.,1.01])).size
@@ -94,6 +94,17 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     values = np.arange(24.).reshape(3,2,4)
     mesh = scene.grid(axes, values, quantity="V", association="point")
     idx = mesh.find_closest_point([2.,3.,4.])
+    model = MultipoleField(2, 1., -1., 1., StaticDrive(4.))
+    points = np.array([[[0., 0., 0.], [1., 0., 0.]]])
+    assert scene.probe_mesh(points).n_points == 2
+    result = measure(model, points, 0., quantity="potential_v", condition="snapshot")
+    layer = scene.probe_mesh(points, readings=result)
+    assert layer["status"].tolist() == ["valid", "outside"]
+    assert layer.user_dict["condition"] == "snapshot"
+    layer["potential_v"][0] = 17.
+    assert result.values[0, 0] == 0.
+    with pytest.raises(ValueError):
+        scene.probe_mesh(points[:, ::-1], readings=result)
     assert mesh["V"][idx] == values[1,1,2]
     assert scene.isosurface(mesh, quantity="V", levels=[10.]).n_cells > 0
     missing = scene.grid(axes, np.ma.masked_array(values, mask=True), quantity="V", association="point")

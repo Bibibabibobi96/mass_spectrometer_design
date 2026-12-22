@@ -880,6 +880,17 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     with pytest.raises(ValueError, match="(?i)transient field"):
         read(7)
     projected = read(10)
+    def frame(solution, stage):
+        return solution.readings(0, quantity="electric_v_m", condition="pair", source=stage)
+    with pytest.raises(ValueError):
+        frame(result, "recovered")
+    with pytest.raises(ValueError):
+        frame(projected, "integration")
+    for stage, field in zip(("raw", "recovered", "force_expression"),
+                            (projected.field_v_m, projected.recovered_field_v_m, projected.force_field_v_m)):
+        samples = frame(projected, stage)
+        assert samples.time_s == projected.time_s[0] and samples.source == stage
+        np.testing.assert_array_equal(samples.values, field[0])
     for values, expected in ((projected.field_v_m, [50., 0., -1882.]),
                              (projected.recovered_field_v_m, [-23., 0., -1791.]),
                              (projected.force_field_v_m, [0., 0., -1791.])):

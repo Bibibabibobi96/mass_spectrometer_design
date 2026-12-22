@@ -6,6 +6,7 @@ from ...fields.gas import GasField
 from ...fields.wiring import Wiring
 from ...geometry.shapes import ObservationPlane, cylinder_faces
 from ...geometry.electrodes import Body, Electrode
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder, bored
 from ...physics.quantities import real64
@@ -13,6 +14,14 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class AperturedTube:
+    suggested_metrics = (
+        ("ionization", ("electron_energy", "overlap", "extraction")),
+    )
+
+    @property
+    def measurement_sites(self):
+        return {"interaction": Section(Placement(translation_m=(0., 0., self.length_m/2)), self.bore_radius_m)}
+
     length_m: float = 0.1
     bore_radius_m: float = 0.005
     thickness_m: float = 0.001

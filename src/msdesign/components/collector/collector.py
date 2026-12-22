@@ -11,6 +11,10 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class PlanarCollector:
+    suggested_metrics = (
+        ("collection", ("incidence_angle", "footprint", "acceptance")),
+    )
+
     plate: Box | Cylinder
     offset_m: float = 0.
     grounded: bool | None = True

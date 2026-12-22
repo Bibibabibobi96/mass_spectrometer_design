@@ -9,6 +9,7 @@ from ....fields.electric import AxialVoltages
 from ....fields.drive import StaticDrive
 from ....fields.wiring import Connection, Wiring
 from ....geometry.electrodes import Body, Electrode, IdealGrid
+from ....geometry.measurement import Section
 from ....geometry.placement import Placement
 from ....geometry.solids import Cylinder, bored
 from ....geometry.extent import Extent
@@ -20,6 +21,14 @@ from ....physics.quantities import integer, real64
 @dataclass(frozen=True, kw_only=True)
 class GriddedMirror:
     """Fixed dimensions and passive divider geometry, independent of endpoint voltages."""
+    suggested_metrics = (
+        ("reflection", ("potential_drop", "turning_margin", "flight_time")),
+    )
+
+    @property
+    def measurement_sites(self):
+        return {"backplate": Section(Placement(translation_m=self.backplate.center_m), self.backplate.radius_m)}
+
 
     stages_m: tuple[float, ...]
     bore_radius_m: float | None = None

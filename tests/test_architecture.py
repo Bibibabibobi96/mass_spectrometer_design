@@ -96,6 +96,10 @@ def _check(source, target, families, where):
             assert group == "models", where
         if other == "assemblies" and group == "designs":
             assert first == group and local.split(".")[1:2] == item.split(".")[1:2], where
+    if source == "assemblies.measurements":
+        assert other in {"physics", "geometry"} or name == "assemblies.assembly", where
+    if source in {"analysis.field_quality", "analysis.harmonics"}:
+        assert other in {"physics", "analysis"}, where
     if other == "particles" and group in {"sampling", "distributions"}:
         # Storage, backends, analysis and solvers receive realized births.
         assert owner in DESIGN | {"particles", "compute"}, where

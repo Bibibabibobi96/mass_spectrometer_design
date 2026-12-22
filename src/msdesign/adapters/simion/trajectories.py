@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ...fields.query import Readings
 from ...particles.release import ParticleRelease
 from ...tracing.crossings import observe_tracks
 from ...tracing.motion import MotionOrigin, SampledTrack, checked_tracks
@@ -33,6 +34,15 @@ class FlightTracks:
             if (not np.allclose(track.position_m[0], self.source.position_m[i], atol=1e-12, rtol=0.)
                     or not np.allclose(track.velocity_m_s[0], self.source.velocity_m_s[i], atol=1e-8, rtol=0.)):
                 raise ValueError("Native birth position or velocity differs from population")
+
+    def readings(self, particle_id, *, condition):
+        """Only native field evaluations matched to accepted states of this birth."""
+        if self.accepted_fields_v_m is None:
+            raise ValueError("Accepted fields were not read")
+        i, = self.source.rows_for([particle_id], coverage="subset")
+        track = self.tracks[i]
+        return Readings("electric_v_m", condition, track.position_m, track.time_s,
+                        self.accepted_fields_v_m[i], source="integration")
 
 
 def _evidence(work, source):

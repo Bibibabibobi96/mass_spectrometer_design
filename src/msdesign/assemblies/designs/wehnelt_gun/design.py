@@ -10,6 +10,7 @@ from ....geometry.placement import Placement
 from ....physics.quantities import real64
 from ....physics.species import electron
 from ...assembly import Assembly, Mount
+from ...measurements import Leg, Location
 
 
 def transverse(emitter, center_z_m=.0009):
@@ -39,6 +40,13 @@ class TransverseGun:
 
     def assembly(self):
         return wehnelt_gun(self.emitter, self.optics, placement=transverse(self.emitter, self.center_z_m))
+
+    def optical_axis(self, prefix=""):
+        """Only the known channel between apertures. The helical surface has many normals."""
+        key = prefix+"/optics" if prefix else "optics"
+        if self.optics.anode is None:
+            raise ValueError("An external anode needs its own installed reference")
+        return Leg(Location(key, type(self.optics), "cup_exit"), Location(key, type(self.optics), "anode_exit"))
 
 
 @dataclass(frozen=True)

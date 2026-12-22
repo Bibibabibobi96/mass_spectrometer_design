@@ -17,6 +17,13 @@ from ...physics.quantities import integer, real64
 
 @dataclass(frozen=True)
 class ElectricSector:
+    suggested_metrics = (
+        ("bending", ("radial_field", "orbit_error", "dispersion")),
+    )
+
+    def path_section(self, fraction):
+        return self.window.path_section(fraction)
+
     window: SectorWindow
     thickness_m: float
     shape: str

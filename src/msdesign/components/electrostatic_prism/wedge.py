@@ -6,6 +6,8 @@ import numpy as np
 
 from ...fields.wiring import Wiring
 from ...geometry.curves import Path
+from ...geometry.measurement import Section
+from ...geometry.placement import Placement
 from ...geometry.electrodes import facing_plates
 from ...geometry.shapes import ObservationPlane
 from ...physics.interfaces import potential_step
@@ -23,6 +25,14 @@ class PrismTransit:
 
 @dataclass(frozen=True)
 class RightAnglePrism:
+    suggested_metrics = (
+        ("injection", ("incidence_angle", "potential_step", "exit_direction")),
+    )
+
+    @property
+    def measurement_sites(self):
+        return {"mid_gap": Section(Placement(translation_m=(0., -self.height_m/2, 0.)))}
+
     height_m: float
     gap_m: float
     plate_thickness_m: float

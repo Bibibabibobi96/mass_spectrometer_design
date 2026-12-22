@@ -9,6 +9,9 @@ from ...physics.quantities import array64, real64
 from ...physics.turning import TurningLeg, turning_leg
 
 
+STRIPE_METRICS = ("fast_period", "slow_gradient", "transverse_field", "supply_response")
+
+
 @dataclass(frozen=True)
 class SampledMirrorPeriod:
     axial_energy_v: float

@@ -4,14 +4,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import cached_property
-from typing import NamedTuple, Protocol
+from typing import Protocol
 
 import numpy as np
 
 from ..geometry.electrodes import Body
 from ..geometry.placement import xyz
 from ..geometry.shapes import Surface, inside_faces
-from ..physics.quantities import immutable, real64, vector
+from ..physics.quantities import array64, immutable, integer, real64, vector
 from ..physics.gas import Gas
 
 
@@ -29,9 +29,12 @@ class FieldSample:
     status: FieldStatus
     electric_v_m: np.ndarray | None = None
     magnetic_t: np.ndarray | None = None
+    potential_v: float | None = None
 
     def __post_init__(self):
-        known = self.electric_v_m is not None or self.magnetic_t is not None
+        if self.potential_v is not None:
+            object.__setattr__(self, "potential_v", real64(self.potential_v))
+        known = self.electric_v_m is not None or self.magnetic_t is not None or self.potential_v is not None
         if type(self.status) is not FieldStatus or known != (self.status is FieldStatus.VALID):
             raise ValueError("Only valid fields can carry measured or computed components")
         for name in ("electric_v_m", "magnetic_t"):
@@ -71,30 +74,87 @@ class Field(Protocol):
     def sample(self, position_m, time_s) -> FieldSample: ...
 
 
-class VectorSamples(NamedTuple):
-    """Values and status in the input order, including all invalid locations."""
+@dataclass(frozen=True, eq=False)
+class Readings:
+    """One SI quantity in experiment axes. A scalar clock denotes a snapshot."""
     quantity: str
-    time_s: float
+    condition: str
+    positions_m: np.ndarray
+    time_s: float | np.ndarray
     values: np.ndarray
-    status: np.ndarray
+    status: np.ndarray | str = "valid"
+    source: str = "query"
+    side: str | None = None
+
+    def __post_init__(self):
+        if self.quantity not in ("potential_v", "electric_v_m", "magnetic_t"):
+            raise ValueError("Choose potential, electric field or magnetic field")
+        if (self.source not in ("query", "raw", "recovered", "projected", "force_expression",
+                                "integration", "measured")
+                or type(self.condition) is not str or not self.condition.strip()
+                or self.side is not None and (type(self.side) is not str or not self.side.strip())):
+            raise ValueError("Identify the condition and extraction stage")
+        p, t = xyz(self.positions_m), array64(self.time_s)
+        shape = p.shape[:-1]
+        status = np.asarray(self.status, dtype=str)
+        if (not p.size or t.shape not in ((), shape) or status.shape not in ((), shape)
+                or not np.isin(status, tuple(s.value for s in FieldStatus)).all()):
+            raise ValueError("Align locations, field status and clock")
+        status = np.broadcast_to(status, shape)
+        scalar = self.quantity == "potential_v"
+        v = array64(self.values, allow_missing=True) if scalar else xyz(self.values, allow_absent=True)
+        if v.shape != (shape if scalar else p.shape) or not np.array_equal(
+                np.isfinite(v if scalar else v[..., 0]), status == "valid"):
+            raise ValueError("Each valid location needs one finite value, all others require NaN")
+        object.__setattr__(self, "positions_m", immutable(p))
+        object.__setattr__(self, "values", immutable(v))
+        object.__setattr__(self, "time_s", immutable(t) if t.ndim else float(t))
+        object.__setattr__(self, "status", np.frombuffer(status.tobytes(), dtype=status.dtype).reshape(shape))
+
+    @property
+    def valid(self):
+        return self.status == "valid"
 
 
-def sample_vectors(field: Field, positions_m, time_s, *, quantity):
-    """Query an existing field at an arbitrary point, line, section or volume."""
-    if quantity not in ("electric_v_m", "magnetic_t"):
-        raise ValueError("Specify electric or magnetic components")
-    p, t = xyz(positions_m), real64(time_s)
-    values = np.full(p.shape, np.nan)
-    status = np.empty(p.shape[:-1], dtype=f"U{max(map(len, FieldStatus))}")
-    for i in np.ndindex(status.shape):
-        sample = field.sample(p[i], t)
-        value = getattr(sample, quantity)
-        if value is not None:
-            values[i] = value
-        status[i] = ("missing" if value is None and sample.status == FieldStatus.VALID
-                     else sample.status.value)
-    return VectorSamples(quantity, t, immutable(values), np.frombuffer(
-        status.tobytes(), dtype=status.dtype).reshape(status.shape))
+def measure(field: Field, positions_m, time_s, *, quantity, condition):
+    """Query one requested quantity on one block. Never infer potential from a vector map."""
+    if quantity not in ("potential_v", "electric_v_m", "magnetic_t"):
+        raise ValueError("Unknown field quantity")
+    p, clock = xyz(positions_m), array64(time_s)
+    if clock.shape not in ((), p.shape[:-1]):
+        raise ValueError("Specify a snapshot or one time per position")
+    times = np.broadcast_to(clock, p.shape[:-1])
+    scalar = quantity == "potential_v"
+    values = np.full(times.shape if scalar else p.shape, np.nan)
+    status = np.empty(times.shape, dtype=f"U{max(map(len, FieldStatus))}")
+    # Restrictions clip the domain but leave the selected field's reference unchanged.
+    base = field
+    while isinstance(base, RestrictedField):
+        base = base.field
+    potential = getattr(base, "potential_v", None)
+    for i in np.ndindex(times.shape):
+        sample = field.sample(p[i], times[i])
+        status[i] = sample.status.value
+        if sample.status == FieldStatus.VALID:
+            value = getattr(sample, quantity)
+            if scalar and value is None and potential is not None:
+                value = potential(p[i], times[i])
+            if value is None:
+                status[i] = "missing"
+            else:
+                values[i] = value
+    return Readings(quantity, condition, p, clock, values, status)
+
+
+def measure_blocks(field, positions_m, time_s, *, quantity, condition, block_size):
+    """Read the leading axis by slice, including when backed by a mapped dataset."""
+    n = integer(block_size)
+    if n < 1 or not len(positions_m) or np.ndim(time_s) and len(time_s) != len(positions_m):
+        raise ValueError("Require aligned nonempty blocks and a positive block size")
+    for start in range(0, len(positions_m), n):
+        block = slice(start, start+n)
+        yield measure(field, positions_m[block], time_s[block] if np.ndim(time_s) else time_s,
+                      quantity=quantity, condition=condition)
 
 
 class GasProvider(Protocol):

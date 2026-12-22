@@ -9,6 +9,7 @@ import numpy as np
 
 from ...fields.electric import UniformField
 from ...fields.accuracy import FieldAccuracy
+from ...fields.query import Readings
 from ...geometry.extent import Extent
 from ...geometry.electrodes import definition_signature, members, physical_name, potential_groups, require_axial_half_turn
 from ...particles.release import ParticleRelease
@@ -55,6 +56,22 @@ class ElectrodeResult:
     collisions: tuple[CollisionSamples, ...] | None = None
     mesh_edges_m: tuple[tuple[int, float], ...] = ()
     origin: MotionOrigin | None = None
+
+    def readings(self, frame, *, quantity, condition, source):
+        """One stored field frame, never a particle frame or an integration callback."""
+        i = integer(frame)
+        if not 0 <= i < len(self.time_s):
+            raise ValueError("Select an existing field frame")
+        if quantity == "potential_v" and source == "raw":
+            values = self.potential_v
+        elif quantity == "electric_v_m":
+            values = {"raw": self.field_v_m, "recovered": self.recovered_field_v_m,
+                      "force_expression": self.force_field_v_m}.get(source)
+        else:
+            values = None
+        if values is None:
+            raise ValueError("No recorded field at this processing stage")
+        return Readings(quantity, condition, self.probes_m, self.time_s[i], values[i], source=source)
 
     def snapshots_at(self, time_s, *, velocity_side=None, max_gap_s=None):
         if self.tracks is not None and velocity_side != "recorded":

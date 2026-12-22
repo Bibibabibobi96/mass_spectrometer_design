@@ -8,6 +8,7 @@ import numpy as np
 from .centerline import Centerline
 from .curves import Arc, Line, Path
 from .placement import Placement
+from .measurement import Section
 from .shapes import ObservationPlane, RadialSurface
 from .solids import Boolean, Extrude, Moved, Revolve
 from ..physics.quantities import real64
@@ -32,11 +33,13 @@ class SectorWindow:
             raise ValueError("Reference radius must lie inside the gap")
         return Centerline(Path((Arc((0, 0), r, 0., self.sweep_rad),)))
 
+    def path_section(self, fraction):
+        arc = self.orbit((self.inner_m+self.outer_m)/2)
+        return Section(arc.frame(real64(fraction)*arc.length_m, initial_x=(1., 0., 0.)))
+
     @property
     def frames(self):
-        arc = self.orbit((self.inner_m+self.outer_m)/2)
-        return {key: arc.frame(s, initial_x=(1., 0., 0.))
-                for key, s in (("entrance", 0.), ("exit", arc.length_m))}
+        return {"entrance": self.path_section(0.).frame, "exit": self.path_section(1.).frame}
 
     @property
     def planes(self):

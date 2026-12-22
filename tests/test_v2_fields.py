@@ -66,7 +66,7 @@ def test_installed_boundaries_and_stencils_survive_round_trip():
     from scipy.spatial.transform import Rotation
 
     from msdesign.fields.multipole import MultipoleField
-    from msdesign.fields.query import sample_vectors
+    from msdesign.fields.query import measure
     from msdesign.geometry.electrodes import Body
     from msdesign.geometry.solids import Cylinder
     from msdesign.geometry.shapes import boundary_distance_m, normal_component
@@ -77,7 +77,7 @@ def test_installed_boundaries_and_stencils_survive_round_trip():
         c, s = np.cos(angle), np.sin(angle)
         pose = Placement([[c, -s, 0], [s, c, 0], [0, 0, 1]], [.1, .05, .01])
         domain = GridDomain("grid", axes, grid, placement=pose)
-        samples = sample_vectors(domain, pose.position(grid), 0., quantity="electric_v_m")
+        samples = measure(domain, pose.position(grid), 0., quantity="electric_v_m", condition="grid")
         np.testing.assert_allclose(samples.values, pose.vector(grid), atol=1e-18, rtol=0.)
         edge = pose.position([[x, y, .0005] for x, y in
                               ((.001, 0), (-.001, 0), (0, .001), (0, -.001), (.001-1e-9, 0), (.001+1e-9, 0))])

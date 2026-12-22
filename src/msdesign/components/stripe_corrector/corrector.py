@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from ...fields.wiring import Wiring
 from ...geometry.curves import Path
 from ...geometry.electrodes import Body, Electrode, facing_plates
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.solids import Boolean, Box, Extrude, Moved
 from ...physics.quantities import real64, vector
@@ -12,6 +13,17 @@ from .profile import NormalizedProfile, StripeProfile
 
 @dataclass(frozen=True)
 class StripeCorrector:
+    suggested_metrics = (
+        ("correction", ("slow_gradient", "transverse_field", "supply_response")),
+    )
+
+    @property
+    def measurement_sites(self):
+        spans = self.outline.segments
+        layout = "/".join(type(s).__name__ for s in spans)
+        return {("edge", str(i), layout): Section(Placement(translation_m=(0., *s.position_m(s.parameter_range[0]))))
+                for i, s in enumerate(spans)}
+
     outline_yz: Path | StripeProfile | NormalizedProfile
     gap_m: float
     plate_thickness_m: float

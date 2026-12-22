@@ -9,7 +9,7 @@ from typing import get_args, get_origin, get_type_hints, Literal
 import numpy as np
 
 from ..store.codecs.parameters import read_parameters, write_parameters
-from .definitions import Alignment, Assembly, Contents, NAMES, TYPES
+from .definitions import Alignment, Assembly, Contents, Location, NAMES, TYPES
 
 
 _FORMAT = "msdesign/1"
@@ -61,7 +61,8 @@ def document(model):
                 return first.copy()
             node = {"type": NAMES[type(v)], "version": 2 if type(v) in _V2_FIELD else 1}
             seen[id(v)] = node
-            node["data"] = {k: encode(getattr(v, k)) for k in _inputs(type(v))}
+            node["data"] = {k: NAMES[v.expected] if type(v) is Location and k == "expected"
+                            else encode(getattr(v, k)) for k in _inputs(type(v))}
             return node
         if isinstance(v, Mapping):
             return {"pairs": [[encode(k), encode(x)] for k, x in v.items()]}
@@ -146,6 +147,8 @@ def restore(record, *, only=None):
         if type(v["data"]) is not dict or v["data"].keys() != hints.keys():
             raise ValueError(f"Unexpected or missing inputs for {v['type']}")
         args = {k: decode(x) for k, x in v["data"].items()}
+        if cls is Location:
+            args["expected"] = TYPES.get(args["expected"])
         for k, x in args.items():
             if not _matches(x, hints[k]):
                 raise ValueError(f"Invalid input for {v['type']}.{k}")

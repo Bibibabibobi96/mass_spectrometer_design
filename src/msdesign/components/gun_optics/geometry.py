@@ -26,6 +26,10 @@ class Anode:
 
 @dataclass(frozen=True)
 class WehneltOptics:
+    suggested_metrics = (
+        ("electron_optics", ("axis_potential", "convergence", "aperture")),
+    )
+
     skirt_m: float = 0.0005
     cavity_reference_m: float = 0.001
     cavity_gap_m: float = 0.0005

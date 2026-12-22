@@ -7,12 +7,29 @@ import numpy as np
 from ...fields.wiring import Wiring
 from ...geometry.curves import Helix, Path
 from ...geometry.electrodes import Body, Electrode
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.solids import Cylinder, Sweep
 from ...physics.quantities import integer, real64
 
 
 class _Cathode:
+    suggested_metrics = (
+        ("emission", ("normal_field", "potential_barrier", "emission_current")),
+    )
+
+    def surface_section(self, u, phi):
+        """Surface coordinates are the same as for physical emission. Local +Z points into vacuum."""
+        if not 0 <= real64(u) <= 1:
+            raise ValueError("Surface fraction outside the emitter")
+        p, n, tangent = self.surface(np.array([u]), np.array([real64(phi)]))
+        x = tangent[0]/np.linalg.norm(tangent[0])
+        return Section(Placement(np.column_stack((x, np.cross(n[0], x), n[0])), p[0]))
+
+    @property
+    def measurement_sites(self):
+        return {"emission": self.surface_section(.5, 0.)}
+
     planes = ()
 
     @property

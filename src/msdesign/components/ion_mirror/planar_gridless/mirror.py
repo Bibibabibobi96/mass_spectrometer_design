@@ -4,6 +4,7 @@ from functools import cached_property
 
 from ....fields.wiring import Connection, Wiring
 from ....geometry.electrodes import Body, Electrode
+from ....geometry.measurement import Section
 from ....geometry.placement import Placement, scale_factor
 from ....geometry.shapes import ObservationPlane
 from ....geometry.solids import Boolean, Box, Moved
@@ -69,6 +70,15 @@ class Plate:
 
 @dataclass(frozen=True)
 class PlanarGridlessMirror:
+    suggested_metrics = (
+        ("reflection", ("axial_profile", "mirror_symmetry", "transverse_focusing")),
+    )
+
+    @property
+    def measurement_sites(self):
+        return {("plate", name): Section(Placement(translation_m=(*p.offset_m, z+p.thickness_m/2)))
+                for (name, p), z in zip(self.plates, self.positions[0], strict=True)}
+
     plates: tuple[tuple[str, Plate], ...]
     gaps_m: tuple[float | None, ...]
     groups: tuple[tuple[str, str], ...] | None = None

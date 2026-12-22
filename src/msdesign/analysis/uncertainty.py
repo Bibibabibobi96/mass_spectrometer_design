@@ -127,6 +127,14 @@ def cluster_mean_interval(values, *, weights, independent_ids, confidence, resam
     return tuple(offset+np.quantile(estimates, [tail, 1-tail]))
 
 
+def resolved_sign(value, *, error):
+    """None when the stated absolute error includes zero, except an exact zero."""
+    x, e = real64(value), real64(error)
+    if e < 0:
+        raise ValueError("Expected a nonnegative bound")
+    return int(np.sign(x)) if not e or abs(x) > e else None
+
+
 class Refinement(NamedTuple):
     changes: np.ndarray
     observed_order: float | None

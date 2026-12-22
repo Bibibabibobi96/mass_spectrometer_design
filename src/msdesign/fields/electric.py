@@ -55,6 +55,7 @@ def _sample(field, position_m, time_s):
 class AxialField:
     edges_m: np.ndarray
     ez_v_m: np.ndarray
+    start_v: float | None = None
     breaks_s = ()
     sample = _sample
     regions = cached_property(_regions)
@@ -66,20 +67,40 @@ class AxialField:
             raise ValueError("Specify one finite field per segment")
         object.__setattr__(self, "edges_m", edges)
         object.__setattr__(self, "ez_v_m", immutable(ez))
+        if self.start_v is not None:
+            object.__setattr__(self, "start_v", real64(self.start_v))
 
     @classmethod
     def from_potentials(cls, edges_m, potentials_v):
         edges = _edges(edges_m)
         volts = vector(potentials_v, len(edges))
-        return cls(edges, -np.diff(volts) / np.diff(edges))
+        return cls(edges, -np.diff(volts) / np.diff(edges), volts[0])
+
+    @cached_property
+    def _volts(self):
+        return self.start_v-np.r_[0., np.cumsum(self.ez_v_m*np.diff(self.edges_m))]
+
+    def potential_v(self, position_m, time_s):
+        real64(time_s)
+        if self.start_v is None:
+            return None
+        return _interpolate(self.edges_m, self._volts, position_m)
 
     def ez_at(self, zone, time_s):
         real64(time_s)
         return self.ez_v_m[zone]
 
     def __eq__(self, other):
-        return (type(other) is AxialField and np.array_equal(self.edges_m, other.edges_m)
+        return (type(other) is AxialField and self.start_v == other.start_v
+                and np.array_equal(self.edges_m, other.edges_m)
                 and np.array_equal(self.ez_v_m, other.ez_v_m))
+
+
+def _interpolate(edges, volts, position_m):
+    z = vector(position_m, 3)[2]
+    if not edges[0] <= z <= edges[-1]:
+        raise ValueError("Outside axial field")
+    return np.interp(z, edges, volts)
 
 
 @dataclass(frozen=True, eq=False)
@@ -107,6 +128,10 @@ class AxialVoltages:
         left = self.drives[zone].voltage_v(time_s)
         right = self.drives[zone+1].voltage_v(time_s)
         return (left-right) / (self.edges_m[zone+1]-self.edges_m[zone])
+
+    def potential_v(self, position_m, time_s):
+        t = real64(time_s)
+        return _interpolate(self.edges_m, [d.voltage_v(t) for d in self.drives], position_m)
 
     def __eq__(self, other):
         return (type(other) is AxialVoltages and np.array_equal(self.edges_m, other.edges_m)

@@ -9,6 +9,7 @@ from ...fields.wiring import Wiring
 from ...geometry.curves import Path
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.extent import Extent
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane
 from ...geometry.solids import Cylinder, Revolve, bored
@@ -56,6 +57,10 @@ class Ring:
 
 @dataclass(frozen=True)
 class RoundLens:
+    suggested_metrics = (
+        ("lens", ("axis_potential", "axial_gradient", "focal_shift", "aperture")),
+    )
+
     rings: tuple[Ring, ...]
 
     def __post_init__(self):
@@ -87,6 +92,18 @@ class RoundLens:
     @property
     def frames(self):
         return {p.name: Placement(translation_m=p.center_m) for p in self.planes}
+
+    @property
+    def measurement_sites(self):
+        result = {}
+        for ring in self.rings:
+            z, bore, _ = np.array(ring.sections_m).T
+            mid = (z[0]+z[-1])/2
+            result["ring", ring.name] = Section(Placement(translation_m=(0., 0., mid)), np.interp(mid, z, bore))
+        for a, b in zip(self.rings, self.rings[1:]):
+            mid = (a.sections_m[-1][0]+b.sections_m[0][0])/2
+            result["gap", a.name, b.name] = Section(Placement(translation_m=(0., 0., mid)))
+        return result
 
     def refinements(self, *, divisions, fringe_m):
         n, fringe = integer(divisions), real64(fringe_m)

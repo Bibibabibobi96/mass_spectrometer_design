@@ -34,7 +34,7 @@ def test_two_installed_quadrupoles_have_distinct_spatial_and_electrical_symmetri
     def check(relation, table, geometry=geo, outer="zero_charge"):
         return relation.check_vacuum_box(geometry, table, domain=domain, outer_boundary=outer).status
 
-    half = PotentialSymmetry(Isometry(np.diag([-1, -1, 1]), (.016, .016, 0.)), 1)
+    half = q.half_turn(pair.instances["A"][1])
     quarter = PotentialSymmetry(Isometry(turn, (.016, 0., 0.)), -1)
     mirror = PotentialSymmetry(Isometry(np.diag([1, 1, -1]), (0., 0., .014)), -1, StaticDrive(10.))
     assert check(half, wire) == "confirmed"
@@ -376,6 +376,17 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
         direct = 7 + sum(weights[k]*v for k, v in values.items())
         actual = basis.driven_by(trial, projection=project).sample([.5]*3, t)
         assert actual.electric_v_m == pytest.approx([direct]*3)
+    # Null the measured residual with one independent supply. Preserve the shared RF.
+    from msdesign.fields.query import measure
+    def observed(trial):
+        return measure(basis.driven_by(trial, projection=project), [.5]*3, t,
+                       quantity="electric_v_m", condition="trim").values
+    before = observed(table)
+    response = observed(table.updated({db: StaticDrive(-2.)}))-before
+    corrected = table.updated({db: StaticDrive(-3.-before[0]/response[0])})
+    assert corrected.channels[rf] is signals[rf]
+    np.testing.assert_allclose(observed(corrected), 0., atol=1e-12)
+    np.testing.assert_array_equal(observed(table), before)
     # A local platform shifts both B rods without moving the A reference.
     platform = ("b", "platform")
     wired = Wiring.join(q.wiring("a"), q.wiring("b").referenced_to(platform), shared=shared)

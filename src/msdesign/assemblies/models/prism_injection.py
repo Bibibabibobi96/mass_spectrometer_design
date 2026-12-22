@@ -11,6 +11,10 @@ from ...geometry.placement import unit_vector
 from ...physics.quantities import integer, real64, vector
 from ...tracing.crossings import linear_transitions, sampled_crossings
 
+
+INJECTION_METRICS = ("incidence_angles", "energy_spread", "time_width", "acceptance")
+DRIFT_METRICS = ("fast_velocity", "slow_velocity", "entry_angle", "drift")
+
 HANDOFF_METHOD = "first-bounded-reversals-v2"
 
 

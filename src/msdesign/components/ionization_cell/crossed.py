@@ -4,6 +4,7 @@ from dataclasses import dataclass, fields
 from ...fields.gas import GasField
 from ...fields.wiring import Wiring
 from ...geometry.electrodes import Body, Electrode
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane, box_faces
 from ...geometry.solids import Box, Cylinder, bored
@@ -12,6 +13,14 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class CrossedCell:
+    suggested_metrics = (
+        ("ionization", ("electron_energy", "overlap", "extraction")),
+    )
+
+    @property
+    def measurement_sites(self):
+        return {"interaction": Section(), "ion_exit": Section(self.frames["extraction"], self.ion_radius_m)}
+
     half_gap_m: float
     length_m: float
     thickness_m: float

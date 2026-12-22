@@ -48,8 +48,8 @@ class ParallelSteps:
         real64(time_s)
         if abs(x) >= self.half_gap_m:
             return FieldSample(FieldStatus.OUTSIDE)
-        _, ex, ez = self.evaluate(x, z)
-        return FieldSample(FieldStatus.VALID, (ex, 0., ez))
+        potential, ex, ez = self.evaluate(x, z)
+        return FieldSample(FieldStatus.VALID, (ex, 0., ez), potential_v=potential)
 
 
 @dataclass(frozen=True)

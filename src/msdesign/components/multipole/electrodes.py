@@ -9,12 +9,15 @@ import numpy as np
 
 from ...fields.drive import Ramp, RFDrive, StaticDrive
 from ...fields.accuracy import Refinement, Resolution
+from ...fields.symmetry import PotentialSymmetry
 from ...fields.wiring import Connection, Wiring
 from ...geometry.curves import Path
 from ...geometry.electrodes import Electrode
 from ...geometry.extent import Extent
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.stack import AffineLength
+from ...geometry.symmetry import Isometry
 from ...geometry.shapes import ObservationPlane
 from ...geometry.solids import Cylinder
 from ...physics.quantities import integer, paired_direction, real64
@@ -35,6 +38,17 @@ class RodChange:
 
 @dataclass(frozen=True)
 class Multipole:
+    suggested_metrics = (
+        ("field_quality", ("angular_modes", "axial_gradient", "transverse_center", "radial_dependence")),
+        ("guiding", ("lower_modes", "rf_minimum", "effective_depth", "transmission", "losses")),
+        ("filtering", ("quadrupole", "order_6", "order_10", "dipole", "stability", "mass_window")),
+        ("taper", ("local_aperture", "main_mode", "axial_force", "radial_confinement")),
+        ("bend", ("inner_outer_difference", "transverse_center", "mode_coupling")),
+        ("cooling", ("energy_spread", "emittance", "extraction")),
+        ("fringe", ("axial_gradient", "transverse_impulse")),
+        ("alignment", ("dipole", "transverse_center", "symmetry_residual")),
+    )
+
     order: int
     aperture_m: float
     sizing: Profile | AffineLength
@@ -219,6 +233,34 @@ class Multipole:
             r = self.layout.section(s).aperture_m
         return Placement(translation_m=(0., 0., s)), r
 
+    def path_section(self, fraction):
+        f = real64(fraction)
+        return Section(*self.section((1-f)*self.start_m+f*self.stop_m))
+
+    @property
+    def measurement_sites(self):
+        stations = {"center": (self.start_m+self.stop_m)/2}
+        segments = sorted(self.segments, key=lambda s: s.start_m)
+        for s in segments:
+            if s.name:
+                stations.update({("start", s.name): s.start_m, ("stop", s.name): s.stop_m,
+                                 ("segment", s.name): (s.start_m+s.stop_m)/2})
+        # A staggered break at one pole is not a full bank gap.
+        if not self.changes and not any(s.sites for s in segments):
+            for a, b in zip(segments, segments[1:]):
+                if b.start_m > a.stop_m:
+                    stations["gap", a.name, b.name] = (a.stop_m+b.start_m)/2
+        if isinstance(self.route, AlongPath):
+            edges = self.route.line.span_edges_m
+            # A station index only has meaning within the same ordered span layout.
+            layout = "/".join(type(s).__name__ for s in self.route.line.path.segments)
+            layout = f"{layout}/{len(edges)-1}"
+            for i, (a, b) in enumerate(zip(edges, edges[1:])):
+                if i:
+                    stations["junction", str(i), layout] = a
+                stations["span", str(i), layout] = (a+b)/2
+        return {key: Section(*self.section(z)) for key, z in stations.items()}
+
     @cached_property
     def _ends(self):
         return (("entrance", *self.section(self.start_m)), ("exit", *self.section(self.stop_m)))
@@ -261,6 +303,15 @@ class Multipole:
         pad = np.array([0., 0., fringe])
         region = Extent(low.min(axis=0)-pad, high.max(axis=0)+pad)
         return (Refinement(("local", "rods"), region, Resolution.isotropic(h)),)
+
+    def half_turn(self, placement=Placement(), *, common_v=0.):
+        """A candidate about the guide axis. Verify the whole problem before any projection."""
+        if isinstance(self.route, AlongPath):
+            raise ValueError("Local sections along a bend do not define a global half turn")
+        r = placement.rotation @ np.diag([-1., -1., 1.]) @ placement.rotation.T
+        t = placement.translation_m
+        sign = (-1)**self.order
+        return PotentialSymmetry(Isometry(r, t-r@t), sign, StaticDrive((1-sign)*real64(common_v)))
 
     def balanced_mode(self, instance):
         if self.connections != ():

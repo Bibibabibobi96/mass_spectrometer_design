@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from ..assemblies.assembly import Alignment, Assembly, Mount
+from ..assemblies.measurements import Leg, Location
 from ..assemblies.designs.coaxial_oa_tof.housing import FlightTube
 from ..assemblies.designs.coaxial_oa_tof.instrument import Instrument, OperatingPoint
 from ..assemblies.designs.dual_stripe_mr_tof.geometry import DualStripeAnalyzer, AnalyzerDesign, StripeCut
@@ -43,6 +44,7 @@ from ..geometry.curves import BSplineCurve, Line, Arc, Helix, Polynomial, Path
 from ..geometry.electrodes import Body, Electrode, IdealGrid
 from ..geometry.extent import Extent
 from ..geometry.placement import Placement
+from ..geometry.measurement import Section
 from ..geometry.sector import SectorWindow
 from ..geometry.shapes import ObservationPlane, RoundSide, RadialSurface, EllipticSide, TorusSide
 from ..geometry.solids import Box, Cylinder, EllipticCylinder, Frustum, ConvexPolyhedron, Extrude, Revolve, Sweep, ExactSolid, Moved, Boolean
@@ -110,6 +112,7 @@ class Contents:
 
 # Keys are public scientific identifiers, independent of Python names and file locations.
 TYPES = {
+    "measurement_section": Section, "measurement_location": Location, "reference_leg": Leg,
     "part": Part,
     "alignment": Alignment,
     "assembly": Assembly, "mount": Mount, "flight_tube": FlightTube, "coaxial_oa_tof": Instrument,

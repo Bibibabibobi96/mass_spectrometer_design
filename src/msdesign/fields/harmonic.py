@@ -11,8 +11,8 @@ from .query import FieldSample, FieldStatus
 
 def _sample(field, position_m, time_s):
     real64(time_s)
-    _, electric = field.reference(position_m)
-    return FieldSample(FieldStatus.VALID, electric)
+    potential, electric = field.reference(position_m)
+    return FieldSample(FieldStatus.VALID, electric, potential_v=potential)
 
 
 @dataclass(frozen=True)
