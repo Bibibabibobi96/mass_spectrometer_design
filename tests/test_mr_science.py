@@ -14,7 +14,7 @@ from msdesign.geometry.solids import Box
 from msdesign.physics import ion
 from msdesign.assemblies.models import isochronous_drift as drift, mirror_period, return_phase
 from msdesign.assemblies.models.prism_injection import measure_prism_handoff
-from msdesign.components.detector.collector import PlanarDetector
+from msdesign.components.collector.collector import PlanarCollector
 from msdesign.components.ion_mirror import reflection
 from msdesign.compute.dual_stripe_mr_tof import tuning as proposals
 from msdesign.components.ion_mirror.planar_gridless import PlanarGridlessMirror, Plate
@@ -372,12 +372,12 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
         measure_prism_handoff(track, **(options | {"second_entry_y_m": (-.004, 0.)}))
 
 def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity():
-    from msdesign.components.detector.response import incident_crossing
+    from msdesign.components.collector.response import incident_crossing
 
     time = np.arange(6.)
     pos = np.column_stack((np.zeros(6), [7, 7, 7, 0, 0, 0], [1, -1, 0, 1, -1, -2]))
     velocity = np.column_stack((np.zeros(6), np.zeros(6), [-1, -1, 1, -1, -1, -1]))
-    detector = PlanarDetector(Box(2., 2., .01))
+    detector = PlanarCollector(Box(2., 2., .01))
     plane, = detector.planes
     assert replace(detector, offset_m=.001).planes[0].center_m == (0., 0., .001)
     assert detector.electrodes[0].body.bounds_m[1][2] == 0.
@@ -475,7 +475,7 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     assert detector_outcomes(obs, crossing=2, **opts).passed_ids.tolist() == [4]
     assert not detector_outcomes(obs, crossing=1, **dict(opts, gate_s=(0., 3.))).passed_ids.size
     # The return gate uses physical contact time. Electronics use delayed timestamps.
-    from msdesign.components.detector.response import contact_response
+    from msdesign.components.collector.response import contact_response
     from msdesign.analysis.peaks import pulse_train
 
     settings = dict(target=target, hits=detected, efficiency={1: .6}, delay_s=1., jitter_s={1: -.25},

@@ -162,10 +162,10 @@ def test_two_stages_and_backplate(energy, turn_zone):
 
 @pytest.mark.parametrize(("x", "count"), [(.01, 1), (.01001, 0)])
 def test_effective_radius(x, count):
-    from msdesign.components.detector.collector import PlanarDetector
+    from msdesign.components.collector.collector import PlanarCollector
     from msdesign.geometry.solids import Cylinder
     mirror = GriddedMirror(stages_m=(.08,))
-    face = PlanarDetector(Cylinder(.01, .001)).planes[0]
+    face = PlanarCollector(Cylinder(.01, .001)).planes[0]
     face = replace(face, center_m=(0., 0., -.1))
     result = mirror.trace(release(-.1, 13891.388135, x=x), drives=mirror.static_drives((0.,160.)),
                           tracer=trace_axial, stop_s=40e-6, upstream_m=.1,

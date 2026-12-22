@@ -17,11 +17,11 @@ from ...physics.gas import first_event_probability
 from ...physics.kinematics import kinetic_energy_j, velocity_m_s
 from ...physics.quantities import boolean, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
-from .geometry import AperturedTubeSource
+from .geometry import AperturedTube
 
 
 @dataclass(frozen=True)
-class IonizationEvent:
+class PrimaryLoss:
     parent_id: int
     time_s: float
     position_m: tuple[float, float, float]
@@ -85,27 +85,27 @@ class ConstantLoss:
 @dataclass(frozen=True)
 class PrimaryStudy:
     """Prescribed primary-loss experiment. No local source is required for supplied electrons."""
-    geometry: AperturedTubeSource
+    geometry: AperturedTube
     model: ConstantLoss
     neutral_density_m3: float
     cathode_v: float
     anode_v: float
-    collector_backoff_m: float
+    monitor_backoff_m: float
     source: VolumeSource | None = None
 
     def __post_init__(self):
-        for key in ("neutral_density_m3", "cathode_v", "anode_v", "collector_backoff_m"):
+        for key in ("neutral_density_m3", "cathode_v", "anode_v", "monitor_backoff_m"):
             object.__setattr__(self, key, real64(getattr(self, key)))
-        if self.neutral_density_m3 < 0 or not 0 < self.collector_backoff_m < self.geometry.length_m:
-            raise ValueError("Invalid gas density or collector position")
+        if self.neutral_density_m3 < 0 or not 0 < self.monitor_backoff_m < self.geometry.length_m:
+            raise ValueError("Invalid gas density or monitor position")
         src = self.source
         if src is not None and (src.release_radius_m >= self.geometry.aperture_radius_m
-                                or src.release_start_m + src.release_length_m >= self.collector.z_m):
-            raise ValueError("Test source must lie inside the bore before the collector")
+                                or src.release_start_m + src.release_length_m >= self.monitor.z_m):
+            raise ValueError("Test source must lie inside the bore before the monitor")
 
     @property
-    def collector(self):
-        return ObservationPlane.axial("collector", self.geometry.length_m - self.collector_backoff_m,
+    def monitor(self):
+        return ObservationPlane.axial("monitor", self.geometry.length_m - self.monitor_backoff_m,
                                       radius_m=self.geometry.bore_radius_m)
 
     def channels(self, instance):
@@ -125,7 +125,7 @@ class PrimaryStudy:
             "release_velocity_m_s": [0.0, 0.0, self.source.release_speed_m_s],
             "initial_energy_j": self.source.initial_energy_j,
             "selections": {"electrodes": [e.body.name for e in self.geometry.electrodes], "release": "axial_cylinder",
-                           "collision_region": "bore", "collector": "axial_capture_plane"},
+                           "collision_region": "bore", "monitor": "axial_observation_plane"},
             "process": {"primary": True, "secondary_electron": False, "ionized_particle": False,
                         "count_collisions": True, "count_ionizations": True},
         }
@@ -133,7 +133,7 @@ class PrimaryStudy:
     @classmethod
     def from_snapshot(cls, data):
         params = dict(data["parameters"])
-        study = cls(geometry=AperturedTubeSource(**params.pop("geometry")), model=ConstantLoss(**params.pop("model")),
+        study = cls(geometry=AperturedTube(**params.pop("geometry")), model=ConstantLoss(**params.pop("model")),
                     source=VolumeSource(**params.pop("source")), **params)
         if data != study.snapshot():
             raise ValueError("Stored tube settings contradict the primary-electron experiment")
@@ -146,8 +146,8 @@ class PrimaryStudy:
         last_time = {}
         ionizing_rows = []
         all_events = tuple(events)
-        if any(not isinstance(event, IonizationEvent) for event in all_events):
-            raise TypeError("Expected an IonizationEvent.")
+        if any(not isinstance(event, PrimaryLoss) for event in all_events):
+            raise TypeError("Expected a PrimaryLoss.")
         rows = release.rows_for((event.parent_id for event in all_events), coverage="events")
         for event, row in zip(all_events, rows, strict=True):
             before, after = event.energy_before_j, event.energy_after_j
@@ -203,7 +203,7 @@ class PrimaryStudy:
         """Count primary energy losses. Ion transport still requires actual products and a trace."""
         all_events, ionizing_rows = self._checked_events(release, events, placement)
         release.rows_for(terminal, coverage="complete")
-        if any(outcome not in {"collected", "wall", "backscatter", "timeout", "unknown"}
+        if any(outcome not in {"collected", "other_wall", "back_bombardment", "flying", "escaped", "unreleased", "unknown"}
                for outcome in terminal.values()):
             raise ValueError("Invalid terminal outcome.")
         totals = event_totals(release, parent_rows=ionizing_rows)
@@ -221,6 +221,6 @@ class PrimaryStudy:
 
 
 def example_tube():
-    return PrimaryStudy(AperturedTubeSource(), ConstantLoss(2e-20, 15*ELEMENTARY_CHARGE_C),
-                        neutral_density_m3=1e19, cathode_v=0., anode_v=70., collector_backoff_m=.001,
+    return PrimaryStudy(AperturedTube(), ConstantLoss(2e-20, 15*ELEMENTARY_CHARGE_C),
+                        neutral_density_m3=1e19, cathode_v=0., anode_v=70., monitor_backoff_m=.001,
                         source=VolumeSource(.001, .001, .0005, 10000.))

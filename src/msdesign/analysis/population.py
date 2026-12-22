@@ -74,8 +74,8 @@ def event_totals(source, *, parent_rows):
     return EventTotals(tally(source.weight), parents, events)
 
 
-def product_totals(source, descendants, events, *, selected):
-    """Target products per original birth, for cascades with inherited weights."""
+def product_rows(source, descendants, events, *, selected):
+    """Align selected inherited-weight product keys to rows of the complete original population."""
     from ..particles.provenance import primary_keys
 
     if source.state_kind == "secondary":
@@ -97,6 +97,12 @@ def product_totals(source, descendants, events, *, selected):
     rows = source.rows_for((pid for _, pid in roots), coverage="events")
     if not np.array_equal(weights, source.weight[rows]):
         raise ValueError("Products lack inherited weights, specify measurement basis")
+    return tuple(keys), rows
+
+
+def product_totals(source, descendants, events, *, selected):
+    """Target products per original birth, for cascades with inherited weights."""
+    _, rows = product_rows(source, descendants, events, selected=selected)
     return event_totals(source, parent_rows=rows)
 
 

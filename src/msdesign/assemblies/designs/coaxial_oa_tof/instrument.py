@@ -11,7 +11,7 @@ from ....components.ion_mirror.gridded import GriddedMirror
 from ....components.ion_mirror.reflection import reflect
 from ....components.orthogonal_accelerator.focusing import static_exit
 from ....fields.drive import PulseDrive, breaks_s
-from ....components.detector.collector import PlanarDetector
+from ....components.collector.collector import PlanarCollector
 from ....fields.wiring import DriveTable
 from ....fields.accuracy import FieldAccuracy, Refinement
 from ....geometry.extent import transition
@@ -39,7 +39,7 @@ def pulse_intervals(observation, *, pulse_start_s):
 class Instrument:
     accelerator: Accelerator
     mirror: GriddedMirror
-    detector: PlanarDetector
+    detector: PlanarCollector
     tube: FlightTube
     name: str
     mirror_placement: Placement
@@ -49,7 +49,7 @@ class Instrument:
 
     def __post_init__(self):
         if not (type(self.accelerator) is Accelerator and type(self.mirror) is GriddedMirror
-                and type(self.detector) is PlanarDetector and type(self.tube) is FlightTube):
+                and type(self.detector) is PlanarCollector and type(self.tube) is FlightTube):
             raise TypeError("The coaxial design requires an OA, gridded mirror, collector and flight tube")
 
     @cached_property

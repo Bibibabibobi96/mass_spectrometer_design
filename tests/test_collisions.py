@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from msdesign.analysis.transport import collision_work_j, cooling, drift, energy_balance, thermal_spread
-from msdesign.components.electron_ionization_source import AperturedTubeSource, VolumeSource
+from msdesign.components.ionization_cell import AperturedTube, VolumeSource
 from msdesign.components.ion_processor import dual_pressure
 from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.drive import RFDrive
@@ -338,7 +338,7 @@ def test_exchange_retires_parent_and_ei_cascade_keeps_direct_links():
     assert first.observation.ends[0].reason == "reaction"
     assert second.observation.ends[0].last.velocity_m_s == ZERO
     assert second.observation.source.cohort != source.cohort
-    tube = AperturedTubeSource()
+    tube = AperturedTube()
     beam = VolumeSource(.001, .001, .0005, sqrt(2*38*e/electron().mass_kg))
     src = beam.release([2**53+1, 3], seed=2, sample_group="EI", cohort="primary")
     positive = Species("N2+", N2.mass_kg-electron().mass_kg, e)

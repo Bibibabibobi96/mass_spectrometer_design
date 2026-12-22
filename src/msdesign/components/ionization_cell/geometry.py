@@ -12,7 +12,7 @@ from ...physics.quantities import real64
 
 
 @dataclass(frozen=True)
-class AperturedTubeSource:
+class AperturedTube:
     length_m: float = 0.1
     bore_radius_m: float = 0.005
     thickness_m: float = 0.001
@@ -34,6 +34,19 @@ class AperturedTubeSource:
     @property
     def frames(self):
         return {"entrance": Placement(), "exit": Placement(translation_m=(0., 0., self.length_m))}
+
+    @property
+    def entrance_face(self):
+        return Placement(translation_m=(0., 0., -self.thickness_m))
+
+    @property
+    def exit_face(self):
+        return Placement(translation_m=(0., 0., self.length_m+self.thickness_m))
+
+    @property
+    def planes(self):
+        return tuple(ObservationPlane.axial(k, p.translation_m[2], radius_m=self.aperture_radius_m)
+                     for k, p in self.frames.items())
 
     def wiring(self, instance):
         return Wiring.direct(instance, ("cathode", "anode"))

@@ -1,5 +1,4 @@
 from dataclasses import replace
-from functools import partial
 import json
 import subprocess
 import sys
@@ -7,12 +6,12 @@ import sys
 import numpy as np
 import pytest
 
-from msdesign.components.electron_ionization_source import (
-    IonizationEvent, PrimaryStudy, example_tube,
+from msdesign.components.ionization_cell import (
+    PrimaryLoss, PrimaryStudy, example_tube,
 )
-from msdesign.components.electron_gun import (
-    GunBias, WehneltGun, GunSetup, example_gun, thermal_emission, utilization,
-)
+from msdesign.assemblies.designs.wehnelt_gun.design import GunBias, GunSetup, example_gun, transverse, wehnelt_gun
+from msdesign.assemblies.models.electron_optics import utilization
+from msdesign.components.electron_emitter import HelicalFilament, thermal_emission
 from msdesign.physics import ELEMENTARY_CHARGE_C, electron
 from msdesign.store.codecs.parameters import read_parameters, write_parameters
 
@@ -30,14 +29,14 @@ def test_cold_reopen_stages_and_tube(tmp_path):
     program = """
 import sys
 from pathlib import Path
-from msdesign.components.electron_ionization_source import PrimaryStudy
-from msdesign.components.electron_gun import GunSetup
+from msdesign.components.ionization_cell import PrimaryStudy
+from msdesign.assemblies.designs.wehnelt_gun.design import GunSetup
 from msdesign.store.codecs.parameters import read_parameters
 models = Path(sys.argv[1])
 for stage in ('geometry', 'electrostatics', 'emission'):
     name, model = GunSetup.from_snapshot(read_parameters(models / (stage + '.json')))
-    assert name == stage and model.geometry.turns == 5
-    assert model.geometry.anode_gap_m == 0.012
+    assert name == stage and model.emitter.turns == 5
+    assert model.optics.anode.gap_m == 0.012
     assert (None if model.bias is None else model.bias.anode) == (None if stage == 'geometry' else 83.)
     assert model.temperature_k == (2400. if stage == 'emission' else None)
 tube = PrimaryStudy.from_snapshot(read_parameters(models / 'tube.json'))
@@ -53,7 +52,7 @@ assert tube.source.release_radius_m < tube.geometry.aperture_radius_m < tube.geo
         replace(bare, bias={"anode": 83.})
     for incomplete in (bare, biased):
         with pytest.raises(ValueError, match="(?i)temperature"):
-            thermal_emission(incomplete.geometry, [5], temperature_k=incomplete.temperature_k, seed=2, sample_group="cold")
+            thermal_emission(incomplete.emitter, [5], temperature_k=incomplete.temperature_k, seed=2, sample_group="cold")
     assert replace(biased, temperature_k=2400.) == complete
     file = models / "emission.json"
     data = read_parameters(file)
@@ -77,15 +76,16 @@ def test_measured_sweep_bounds_in_native_domains():
     from msdesign.geometry.electrodes import ElectrodeSet, members
 
     gun = example_gun()
-    geo = ElectrodeSet.local("beam", gun.geometry.electrodes)
-    keys = [("beam", e.group) for _, e in members(geo)]
+    geo = gun.assembly().layout("beam").electrode_geometry
+    keys = [(k, e.group) for k, e in members(geo)]
     drive = DriveTable({key: StaticDrive(0.) for key in keys})
     box = np.array([[-.55,-.35,.55],[.55,.35,1.25]]) * 1e-3
     shape, _ = projection(geo, measurements={keys[0]: (box, 7.443774456667404e-11)})
-    src = thermal_emission(gun.geometry, [7], temperature_k=gun.temperature_k, seed=524, sample_group="mesh")
+    src = gun.assembly().births("emitter", thermal_emission(
+        gun.emitter, [7], temperature_k=gun.temperature_k, seed=524, sample_group="mesh").physical)
     lo = np.array([-.009, -.009, -.001])
     args = (geo, drive, src, (lo, [.009,.009,.017]), 4, [[0,0,.005]], [0,1e-9], 1e-10)
-    assert _inputs(*args, shape=shape)["wall0"] == "beam/filament"
+    assert _inputs(*args, shape=shape)["wall0"] == "emitter/filament"
     with pytest.raises(ValueError, match="(?i)domain"):
         _inputs(*args, shape=dict(shape, **{"b0.bounds": "-.01 .01 -.01 .01 0 .002"}))
 
@@ -99,21 +99,21 @@ def test_wire_pitch_and_installed_pa_bounds(tmp_path):
     from msdesign.store.assets import fingerprint
 
     gun = example_gun()
-    gun = replace(gun, geometry=replace(gun.geometry, wehnelt_radius_m=.0018, anode_radius_m=.0018,
-                                        anode_gap_m=.0009))
-    geo = ElectrodeSet.local("beam", gun.geometry.electrodes)
+    gun = replace(gun, optics=replace(gun.optics, wehnelt_radius_m=.0018,
+                                      anode=replace(gun.optics.anode, radius_m=.0018, gap_m=.0009)))
+    geo = gun.assembly().layout("beam").electrode_geometry
     precision = dict(deflection_m=1e-6, angle_rad=.12)
     folder = export_stl(geo, tmp_path/"gun", **precision)
     lo = np.array([-.009, -.009, -.001])
     options = dict(identify=fingerprint, origin_m=lo, extent_m=(.018,)*3, surface="fractional",
                    ideal_grids=(), **precision)
-    coarse = stl_gem(geo, folder, pitch_m=2*gun.geometry.wire_radius_m, **options)
+    coarse = stl_gem(geo, folder, pitch_m=2*gun.emitter.wire_radius_m, **options)
     with pytest.raises(ValueError, match="sweep diameter"):
         preparation_key(None, coarse, {}, 1e-7, identify=fingerprint)
     fine = stl_gem(geo, folder, pitch_m=25e-6, **options)
     rows = json.loads((folder/"geometry.json").read_text())["members"]
     # The mesher caches a larger box. It must not change the measured solid.
-    np.testing.assert_allclose(rows[1]["bounds_m"], gun.geometry.electrodes[1].body.bounds_m, atol=1e-9, rtol=0)
+    np.testing.assert_allclose(rows[1]["bounds_m"], gun.optics.electrodes[0].body.bounds_m, atol=1e-9, rtol=0)
     owners = json.loads(fine.gem.split("; msdesign owners ")[1])
     assert owners[0][4:] == (np.array(rows[0]["bounds_m"])-lo).tolist()
     assert fine.gem.startswith("pa_define")
@@ -121,28 +121,29 @@ def test_wire_pitch_and_installed_pa_bounds(tmp_path):
 
 def test_gun_release_and_ei_probability_and_counting():
     gun = example_gun()
-    assert replace(gun.geometry, turns=np.int32(5)) == gun.geometry
+    assert replace(gun.emitter, turns=np.int32(5)) == gun.emitter
     for turns in (True, 5.):
         with pytest.raises(ValueError):
-            replace(gun.geometry, turns=turns)
+            replace(gun.emitter, turns=turns)
     with pytest.raises(ValueError):
         replace(gun, temperature_k=True)
-    release = thermal_emission(gun.geometry, range(50000), temperature_k=gun.temperature_k, seed=998, sample_group="thermal", time_s=3e-7)
+    release = thermal_emission(gun.emitter, range(50000), temperature_k=gun.temperature_k, seed=998, sample_group="thermal", time_s=3e-7).physical
     assert release.species == electron()
     assert np.all(release.time_s == 3e-7)
     energy_j = 0.5 * electron().mass_kg * np.sum(release.velocity_m_s ** 2, axis=1)
     assert energy_j.mean() == pytest.approx(2 * 1.380649e-23 * gun.temperature_k, rel=0.02)
     # Reconstruct the nearest point of the helix from positions alone.
-    g = gun.geometry
-    x, y, z = release.position_m.T
-    z = z - g.center_z_m
+    g = gun.emitter
+    pose = transverse(g)
+    x, y, z = pose.position(release.position_m).T
+    z = z - pose.translation_m[2]
     slope = g.pitch_m/(2*np.pi)
     theta = np.arctan2(z, y)
     theta += 2*np.pi*np.rint((x/slope-theta)/(2*np.pi))
     for _ in range(4):
         residual = slope*(x-slope*theta)+g.coil_radius_m*(z*np.cos(theta)-y*np.sin(theta))
         theta += residual/(slope**2+g.coil_radius_m*(y*np.cos(theta)+z*np.sin(theta)))
-    axis = g.filament_center_m(theta/(2*np.pi)+g.turns/2)
+    axis = g.path.position_m(theta/(2*np.pi)+g.turns/2)
     normal = (release.position_m-axis)/g.wire_radius_m
     np.testing.assert_allclose(np.linalg.norm(normal, axis=1), 1., atol=1e-10)
     v = release.velocity_m_s/np.sqrt(1.380649e-23*gun.temperature_k/electron().mass_kg)
@@ -150,18 +151,18 @@ def test_gun_release_and_ei_probability_and_counting():
     assert np.all(vn > 0) and np.mean(vn**2) == pytest.approx(2., rel=.02)
     assert np.mean(vn < 1.) == pytest.approx(1.-np.exp(-.5), abs=.009)
     assert np.mean(np.sum(v**2, axis=1)-vn**2) == pytest.approx(2., rel=.02)
-    sample = thermal_emission(gun.geometry, range(3), temperature_k=gun.temperature_k, seed=998, sample_group="thermal")
-    lifted = thermal_emission(gun.geometry, range(3), temperature_k=gun.temperature_k, seed=998, sample_group="thermal", offset_m=2e-6)
+    sample = thermal_emission(gun.emitter, range(3), temperature_k=gun.temperature_k, seed=998, sample_group="thermal").physical
+    lifted = thermal_emission(gun.emitter, range(3), temperature_k=gun.temperature_k, seed=998, sample_group="thermal").launch(2e-6)
     np.testing.assert_allclose(lifted.position_m-sample.position_m, 2e-6*normal[:3], atol=1e-16)
     np.testing.assert_array_equal(lifted.velocity_m_s, sample.velocity_m_s)
     for offset in (-1e-6, g.pitch_m/2-g.wire_radius_m):
         with pytest.raises(ValueError):
-            thermal_emission(gun.geometry, [0], temperature_k=gun.temperature_k, seed=998, sample_group="thermal", offset_m=offset)
-    close = replace(gun, geometry=replace(g, center_z_m=.001149))
+            thermal_emission(gun.emitter, [0], temperature_k=gun.temperature_k, seed=998, sample_group="thermal").launch(offset)
+    close = transverse(g, center_z_m=.001149)
     with pytest.raises(ValueError, match="(?i)cup"):
-        thermal_emission(close.geometry, [0], temperature_k=close.temperature_k, seed=998, sample_group="thermal", offset_m=2e-6)
+        wehnelt_gun(g, gun.optics, placement=close, clearance_m=2e-6)
     sample = replace(sample, weight=np.array([2., 4., 1.]))
-    collected = utilization(sample, {0: "collected", 1: "timeout", 2: "collected"},
+    collected = utilization(sample, {0: "collected", 1: "flying", 2: "collected"},
                                 {0: 70 * ELEMENTARY_CHARGE_C, 2: 80 * ELEMENTARY_CHARGE_C})
     assert collected["collection_fraction"] == pytest.approx(3 / 7)
     assert collected["population"] == (3, 7.)
@@ -174,7 +175,7 @@ def test_gun_release_and_ei_probability_and_counting():
         utilization(sample, {0: "collected"}, {0: 70 * ELEMENTARY_CHARGE_C})
     with pytest.raises(ValueError):
         utilization(sample, collected["terminal"], {0: True, 2: 0.})
-    assert utilization(sample, {0: "lost", 1: "timeout", 2: "lost"}, {})["usable_fraction"] == 0.
+    assert utilization(sample, {0: "escaped", 1: "flying", 2: "escaped"}, {})["usable_fraction"] == 0.
 
     tube = example_tube()
     assert replace(tube.source, release_speed_m_s=np.float32(10000)).initial_energy_j == tube.source.initial_energy_j
@@ -188,13 +189,13 @@ def test_gun_release_and_ei_probability_and_counting():
     assert np.all(np.hypot(*incoming.position_m[:, :2].T) < tube.source.release_radius_m)
     assert np.array_equal(incoming.velocity_m_s[:, 2], [10000., 10000.])
     incoming = replace(incoming, weight=np.array([3., 1.]))
-    event = IonizationEvent(0, 1e-7, (0, 0, 0.05), 40 * ELEMENTARY_CHARGE_C,
+    event = PrimaryLoss(0, 1e-7, (0, 0, 0.05), 40 * ELEMENTARY_CHARGE_C,
                             25 * ELEMENTARY_CHARGE_C, True)
     with pytest.raises(ValueError):
         replace(event, ionized=1)
     second = replace(event, time_s=2e-7, energy_before_j=25 * ELEMENTARY_CHARGE_C,
                      energy_after_j=10 * ELEMENTARY_CHARGE_C)
-    terminal = {0: "collected", 1: "timeout"}
+    terminal = {0: "collected", 1: "flying"}
     report = tube.summarize(incoming, [event, second], terminal)
     assert (report["collisions"], report["ionizations"], report["ionizing_parents"]) == (2, 2, 1)
     assert report["weighted_yield"] == 1.5
@@ -210,10 +211,10 @@ def test_gun_release_and_ei_probability_and_counting():
         replace(tube, neutral_density_m3=0).summarize(incoming, [event], terminal)
     with pytest.raises(ValueError, match="(?i)population"):
         tube.summarize(incoming, [], {})
-    assert tube.summarize(thermal_emission(gun.geometry, [], temperature_k=gun.temperature_k, seed=0, sample_group="empty"), [], {})["weighted_yield"] is None
+    assert tube.summarize(thermal_emission(gun.emitter, [], temperature_k=gun.temperature_k, seed=0, sample_group="empty").physical, [], {})["weighted_yield"] is None
 
 
-@pytest.mark.parametrize("emit", [partial(thermal_emission, WehneltGun(), temperature_k=2700.),
+@pytest.mark.parametrize("emit", [lambda *a, **k: thermal_emission(HelicalFilament(), *a, temperature_k=2700., **k).physical,
                                   example_tube().source.release])
 def test_source_draws_are_independent_of_splitting_and_order(emit):
     with pytest.raises(ValueError, match="(?i)sample group"):
@@ -232,7 +233,7 @@ def test_electron_source_step_cold_read(tmp_path):
     from msdesign.adapters.cadquery import cold_read, export_step
     from msdesign.geometry.electrodes import ElectrodeSet
 
-    gun = ElectrodeSet.local("gun", WehneltGun().electrodes)
+    gun = example_gun().assembly().layout("gun").electrode_geometry
     from msdesign.adapters.comsol.geometry import projection
     features, box = projection(gun)
     assert features["b0.shape"] == "Helix" and features["b1.shape"] == "Revolve"
@@ -251,20 +252,22 @@ def test_electron_source_step_cold_read(tmp_path):
     program = """
 import sys
 from msdesign.adapters.cadquery import cold_read, geometry_relations
-from msdesign.components.electron_gun import WehneltGun
-from msdesign.components.electron_ionization_source import AperturedTubeSource
+from msdesign.assemblies.designs.wehnelt_gun.design import example_gun, transverse
+from dataclasses import replace
+from msdesign.components.ionization_cell import AperturedTube
 from msdesign.geometry.electrodes import ElectrodeSet
-g = WehneltGun()
-gun = cold_read(sys.argv[1], ElectrodeSet.local("gun", g.electrodes), atol_m3=1e-15)
-parts = cold_read(sys.argv[2], ElectrodeSet.local("ei", AperturedTubeSource().electrodes))
+setup = example_gun()
+g = setup.emitter
+gun = cold_read(sys.argv[1], setup.assembly().layout("gun").electrode_geometry, atol_m3=1e-15)
+parts = cold_read(sys.argv[2], ElectrodeSet.local("ei", AperturedTube().electrodes))
 assert len(gun) == 3 and not any(geometry_relations(gun, cross_instance_only=False)[:2])
-wire, cup, anode = (gun["gun", n] for n in ("filament", "wehnelt", "anode"))
+wire, cup, anode = (gun["emitter" if n == "filament" else "optics", n] for n in ("filament", "wehnelt", "anode"))
 assert 0.62 < wire.distance(cup) < 0.63
 assert abs(cup.distance(anode) - 12) < 1e-6
 for turn in range(5):
     for f in (.25, .75):
-        assert wire.isInside(tuple(1000*g.filament_center_m(turn+f)))
-        assert not wire.isInside(tuple(1000*g.filament_center_m(turn+f, handedness=-1)))
+        assert wire.isInside(tuple(1000*transverse(g).position(g.path.position_m(turn+f))))
+        assert not wire.isInside(tuple(1000*transverse(g).position(replace(g, handedness=-1).path.position_m(turn+f))))
 for part, radius, z in ((cup, 1., 1.75), (anode, 1.5, 14.5)):
     assert not part.isInside((radius-.001, 0., z)) and part.isInside((radius+.001, 0., z))
 assert set(parts) == {("ei", "cathode"), ("ei", "anode")}
@@ -293,7 +296,7 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
     ev, tube, pid = ELEMENTARY_CHARGE_C, example_tube(), 2**53+1
     source = tube.source.release([pid, 9], seed=2, sample_group="run", cohort="primary")
     source = replace(source, weight=[4., 1.])
-    event = IonizationEvent(pid, 1e-7, (0,0,.03), 40*ev, 25*ev, True, event_id=pid)
+    event = PrimaryLoss(pid, 1e-7, (0,0,.03), 40*ev, 25*ev, True, event_id=pid)
     later = replace(event, event_id=6, time_s=2e-7, position_m=(0,0,.06),
                     energy_before_j=25*ev, energy_after_j=10*ev)
     model = dict(scope="gas", ion_species=ion(28,1), threshold_j=13*ev,
@@ -319,6 +322,15 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
     args = dict(model=links[0].model, event_counts={("primary",pid):2, ("primary",9):0},
                 product_species=(ions.species,electrons.species), capacity=4)
     assert require_yield(groups, records, **args) == 4
+    from msdesign.assemblies.models.ion_extraction import ion_yield
+    counts = args["event_counts"] | {("gas/electron", pid): 0, ("gas/electron", 6): 0}
+    conditions = dict(model=args["model"], ion=ions.species, event_counts=counts, capacity=4,
+                      extracted=[("gas/ion", pid)], accepted=[("gas/ion", pid)])
+    report = ion_yield(source, (ions, electrons), links, **conditions)
+    assert report.contributions().tolist() == [1, 0]
+    assert report.accepted.event_yield == .8 and report.formed.event_yield == 1.6
+    with pytest.raises(ValueError, match="nested"):
+        ion_yield(source, (ions, electrons), links, **dict(conditions, accepted=[("gas/ion", 6)]))
     with pytest.raises(ValueError, match="(?i)Insufficient product capacity"):
         require_yield(groups, records, **dict(args, capacity=3))
     with pytest.raises(ValueError, match="(?i)per-parent"):
@@ -355,33 +367,139 @@ def test_joined_gun_and_tube_do_not_create_a_second_population():
     from msdesign.physics import Species
     from msdesign.physics.gas import Gas
 
-    gun = WehneltGun()
+    gun = example_gun().assembly()
     tube = replace(example_tube(), source=None)
-    pose = align(tube.geometry.frames["entrance"], gun.frames["anode_exit"], gap_m=.004)
+    pose = align(tube.geometry.frames["entrance"], gun.frame("optics", "anode_exit"), gap_m=.004)
     parent = Placement(((0, 0, 1), (1, 0, 0), (0, 1, 0)), (.01, .02, .03))
     device = Assembly((Mount("gun", gun, parent), Mount("ei", tube.geometry, parent.compose(pose))))
     assert len(device.layout("source").electrode_geometry.members) == 5
-    local = thermal_emission(gun, [9], temperature_k=2300., seed=91, sample_group="join", time_s=1e-6)
-    source = device.births("gun", local)
+    local = thermal_emission(gun.instances["emitter"][0], [9], temperature_k=2300., seed=91, sample_group="join", time_s=1e-6).physical
+    source = device.births("gun/emitter", local)
     np.testing.assert_array_equal(source.time_s, local.time_s)
-    np.testing.assert_allclose(source.velocity_m_s, parent.vector(local.velocity_m_s))
+    np.testing.assert_allclose(source.velocity_m_s, device.instances["gun/emitter"][1].vector(local.velocity_m_s))
     with pytest.raises(ValueError, match="crossing"):
-        device.births("gun", replace(local, state_kind="crossing"))
+        device.births("gun/emitter", replace(local, state_kind="crossing"))
     _, installed = device.instances["ei"]
     gas = Gas(Species("N2", 4.65e-26, 0.), tube.neutral_density_m3, 300.)
     field = tube.geometry.gas_field(gas, placement=installed, instance="ei")
     point = installed.position((0, 0, .001))
     assert field.sample(point, 1e-6).gases == (gas,)
-    event = IonizationEvent(9, 2e-6, point, 40*ELEMENTARY_CHARGE_C, 25*ELEMENTARY_CHARGE_C, True)
+    event = PrimaryLoss(9, 2e-6, point, 40*ELEMENTARY_CHARGE_C, 25*ELEMENTARY_CHARGE_C, True)
     assert tube.summarize(source, [event], {9: "unknown"}, placement=installed)["ionizations"] == 1
     with pytest.raises(ValueError, match="bore"):
         tube.summarize(source, [event], {9: "unknown"})
     bias = GunBias(0., -.25, 82.)
     table = device.wiring().bind(bias.channels("gun") | tube.channels("ei"))
-    assert table.voltages_v(0)["gun", "anode"] == 82.
+    assert table.voltages_v(0)["gun/optics", "anode"] == 82.
     assert table.voltages_v(0)["ei", "anode"] == 70.
     assert tube.summarize(source, [], {9: "unknown"})["population"] == (1, 1.)
     with pytest.raises(ValueError, match="test source"):
         tube.snapshot()
-    with pytest.raises(ValueError, match="collector"):
+    with pytest.raises(ValueError, match="monitor"):
         replace(tube, source=replace(example_tube().source, release_start_m=.099))
+
+
+def test_supply_spatial_temperature_and_space_charge_references():
+    from scipy.constants import epsilon_0, k
+    from scipy.integrate import solve_ivp
+    from scipy.special import erfcx
+    from msdesign.components.electron_emitter import PlanarCathode, StraightFilament
+    from msdesign.physics.emission import thermionic_current_density, langmuir_fry, child_langmuir
+
+    e = ELEMENTARY_CHARGE_C
+    j = thermionic_current_density(2500, 4.5*e, 1.1e6)
+    assert j == pytest.approx(5830.04583)
+    assert child_langmuir(.001, 100.) == pytest.approx(2333.95194)
+    assert langmuir_fry(.001, 100, 2500, j/1e4).minimum_m == 0.
+    solution = langmuir_fry(.001, 100, 2500, j)
+    vt = k*2500/e
+    assert solution.transmitted_a_m2 == pytest.approx(j*np.exp(solution.minimum_v/vt))
+    # Independent integration of the second-order Poisson equation from both sides of the barrier.
+    for sign, x, voltage in [(-1., 0., 0.), (1., .001, 100.)]:
+        def rhs(_, state):
+            u = np.sqrt(max(0., (state[0]-solution.minimum_v)/vt))
+            return state[1], solution.transmitted_a_m2/epsilon_0*np.sqrt(np.pi*electron().mass_kg/(2*k*2500))*erfcx(sign*u)
+        result = solve_ivp(rhs, (solution.minimum_m, x), [solution.minimum_v, 0.], atol=1e-11, rtol=1e-10)
+        assert result.success and result.y[0, -1] == pytest.approx(voltage, abs=1e-6)
+    disk = PlanarCathode(.002, .001, "W")
+    wire = StraightFilament(50e-6, .001, "W")
+    kw = dict(particle_ids=range(300), seed=12, sample_group="temp")
+    model = dict(work_function_j=4.5*e, richardson_a_m2_k2=1.1e6)
+    for cathode in (disk, wire, HelicalFilament()):
+        sample = thermal_emission(cathode, temperature_k=2500, **kw, **model)
+        assert sample.physical.weight.sum()*e == pytest.approx(j*cathode.area_m2)
+        assert np.all(np.sum(sample.physical.velocity_m_s*sample.normals, axis=1) > 0)
+        assert sample.physical.weight_kind == "rate"
+        with pytest.raises(ValueError, match="one intensity"):
+            thermal_emission(cathode, temperature_k=2500, calibrated_a=1., **model, **kw)
+        measured = thermal_emission(cathode, temperature_k=2500, calibrated_a=.2, **kw)
+        assert measured.physical.weight.sum()*e == pytest.approx(.2)
+    sample = thermal_emission(wire, temperature_k=lambda p: 2400+1.e5*p[:, 2], **kw, **model)
+    assert np.corrcoef(sample.temperature_k, sample.physical.weight)[0, 1] > .98
+    assert not sample.physical.position_m.flags.writeable and not sample.normals.flags.writeable
+
+
+def test_crossed_source_spare_and_shared_anode():
+    from msdesign.assemblies.assembly import Mount
+    from msdesign.assemblies.designs.electron_ionization_source.design import electron_ionization_source, upstream_gun
+    from msdesign.components.collector.collector import PlanarCollector
+    from msdesign.components.electron_emitter import StraightFilament
+    from msdesign.components.ionization_cell import CrossedCell
+    from msdesign.geometry.placement import Placement
+    from msdesign.geometry.solids import Cylinder
+    from msdesign.physics.gas import Gas
+    from msdesign.physics.species import Species
+
+    wire = StraightFilament(50e-6, .001, "W")
+    supplies = tuple(Mount(name, wire, Placement(translation_m=(x, 0., -.005)))
+                     for name, x in [("a", -.001), ("b", .001)])
+    cell = CrossedCell(.003, .006, .0005, .001)
+    plate = PlanarCollector(Cylinder(.002, .0005), grounded=False)
+    device = electron_ionization_source(cell, supplies=supplies, collector=plate, collector_gap_m=.001)
+    layout = device.layout("ei", planes=True)
+    assert len(layout.electrode_geometry.members) == 5 and len(layout.planes) == 3
+    assert device.instances["collector"][1].translation_m[2] == .004
+    assert len(device.wiring().inputs) == 5
+    source = thermal_emission(wire, [91], temperature_k=2500, seed=10, sample_group="dual").physical
+    assert device.births("a", source).position_m[0, 0] < 0 < device.births("b", source).position_m[0, 0]
+    assert len(device.layout("ei").electrode_geometry.members) == 5
+    gas = Gas(Species("Ar", 6.63e-26, 0.), 1.e19, 300)
+    assert cell.gas_field(gas).sample((0., 0., 0.), 0.).gases == (gas,)
+    tube = example_tube().geometry
+    ref = example_gun()
+    optics = replace(ref.optics, anode=None)
+    gun = wehnelt_gun(ref.emitter, optics, placement=transverse(ref.emitter))
+    mount = upstream_gun(gun, gun.frame("optics", "cup_exit"), tube, gap_m=.012)
+    shared = electron_ionization_source(tube, supplies=(mount,))
+    assert len(shared.layout("shared").electrode_geometry.members) == 4
+    assert shared.frame("gun/optics", "cup_exit").translation_m[2] == pytest.approx(-.013)
+    assert ("gun/optics", "anode") not in shared.wiring().inputs
+
+
+def test_partial_rates_competing_first_events_and_rare_weights():
+    from msdesign.physics.collisions.ionization import nitrogen_parent_ion, argon_effective_ionization
+    from msdesign.physics.gas import Gas
+    from msdesign.analysis.first_event import Exposure
+    e = ELEMENTARY_CHARGE_C
+    for factory in (nitrogen_parent_ion, argon_effective_ionization):
+        channel = factory(primary_fraction=.5)
+        assert channel.area(1e6) == 0
+        speed = np.sqrt(140*e/electron().mass_kg)
+        ref = 1.78 if factory is nitrogen_parent_ion else 970*54.2/140**2 + .06*54.2**2*np.exp(-70/9)
+        assert channel.area(speed)/1e-20 == pytest.approx(ref)
+        with pytest.raises(ValueError, match="extrapolation"):
+            channel.area(1e7)
+        gas = Gas(channel.target, 1e19, 0)
+        path = Exposure.from_path([0., .1/speed], [[0., 0., speed]], gas=gas, channels=[channel])
+        assert path.probabilities.sum() == pytest.approx(-np.expm1(-.01*ref))
+    data = Exposure([0., 1., 2., 4.], [[0., 0.], [.2, .4], [.3, .6]])
+    assert data.probabilities[:, 0].sum() == pytest.approx(-np.expm1(-2.4)/3)
+    t, w = data.conditional(0, [0., .5, .99], parent_weight=12.)
+    assert t[0] == 1 and t[-1] < 4 and np.all(np.diff(t) > 0)
+    assert w.sum() == pytest.approx(-4*np.expm1(-2.4))
+    rare = Exposure([0., 1.], [[1e-19]])
+    t, w = rare.conditional(0, [.25, .75], parent_weight=1e19)
+    np.testing.assert_allclose(t, [.25, .75])
+    assert w.sum() == pytest.approx(1.)
+    with pytest.raises(ValueError, match="No first-event"):
+        Exposure([0., 1.], [[0.]]).conditional(0, [.1], parent_weight=1.)

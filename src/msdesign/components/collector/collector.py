@@ -1,4 +1,4 @@
-"""Grounded flat collector. The sensitive face is at local z=0 with normal +z."""
+"""Flat collector. The sensitive face is at local z=0 with normal +z."""
 from dataclasses import dataclass
 
 from ...fields.wiring import Connection, Wiring
@@ -10,11 +10,14 @@ from ...physics.quantities import real64
 
 
 @dataclass(frozen=True)
-class PlanarDetector:
+class PlanarCollector:
     plate: Box | Cylinder
     offset_m: float = 0.
+    grounded: bool = True
 
     def __post_init__(self):
+        if type(self.grounded) is not bool:
+            raise ValueError("Specify a grounded or independently driven collector")
         if type(self.plate) not in (Box, Cylinder):
             raise TypeError("Expected a circular or rectangular collector")
         offset = real64(self.offset_m)
@@ -34,4 +37,6 @@ class PlanarDetector:
         return (Electrode(Body("plate", self.plate, pose), "collector"),)
 
     def wiring(self, instance):
+        if not self.grounded:
+            return Wiring.direct(instance, ("collector",))
         return Wiring({(instance, "collector"): Connection(0., {})})
