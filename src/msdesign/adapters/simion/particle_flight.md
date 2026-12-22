@@ -4,7 +4,8 @@
 
 用 `flight_request(run.inputs, source, ..., drives=table, drive_record=True)` 核对可调 PA0。共同覆盖时按[共同求场](potential_arrays.md)提供完整窗口。传入已解析的 `DriveTable`。按载体的组编号绑定，和 `voltages_v`、分区回调互斥。只需运动时省略 `drive_record`。全直流的 `DriveTable` 也可直接配 `probes_m`，用 Fast Adjust 与静态探针核实。含时变项时禁止用静态探针代替回调记录。不要给同一个工作台再追加一套调压或切步回调。
 
-- 所有运行可调量以下划线开头，确保在 Variables 关闭 Show All 时仍可见。核对 `config.lua` 的输入名和电极组、PA 实例、Fast Adjust 首次出生时的电压与 Variables 中的幅值、频率、相位、时钟、切换时刻和步长。静态组保留面板值。[动态程序](voltages.py)每次按实验时钟求各输入，再按接线写入电极。同一时刻联动的开关、斜坡、扫频与切步共用 `_ms_switchN_us`。`run.lua` 的 Fast Adjust 对应列出每个编号的完整实例路径和电势组名。原始采样表与接线同处可查。改变研究条件须重建请求。
+- 所有运行可调量以下划线开头，确保在 Variables 关闭 Show All 时仍可见。核对 `config.lua` 的输入名和电极组、PA 实例、Fast Adjust 首次出生时的电压与 Variables 中的幅值、频率、相位、时钟、切换时刻和步长。静态组保留面板值。[动态程序](voltages.py)每次按实验时钟求各输入，再按接线写入电极。同一时刻联动的开关、斜坡、扫频与切步共用 `_ms_switchN_us`。原始采样表与接线同处可查。改变研究条件须重建请求。
+- 重开 IOB 时，`run.lua` 在 Log 按 Fast Adjust 编号显示电势组全名、已给定的接线和所属实体。核对电压看 Fast Adjust 与 PA Info，接线说明不参与调压。动态变量 `_ms_u` 序号包含仅留在面板的通道位置。多 PA 在 PAs 查实际文件，按槽号对照 Log 中的场来源或仅判碰的用途，不能把槽号当电极号。
 - 采样保留原始非均匀节点，按绝对 µs 二分定位，不跨粒子缓存游标。按输入选择线性或保持前值。拒绝外推时，在准备前核对从最早出生到最迟停止的有效段。换回 SI 时以原边沿和对应的原生 µs 判定左右，直接乘回秒可能把开关瞬间读成前值。
 - [切步](https://simion.com/info/time_dependent_field.html)同时限制到最大步长、下一个边沿和时限，在边沿两侧加短步，减小跨跳变积分误差。另查每个实际步。8.2.0.11 中零速、初场为零的释放可能首步跳过短脉冲，此时中止，不能用人为初速度替代原条件。
 - `drive_samples(read_trajectories(work, source))` 按原生求值顺序读取。按粒子槽和时刻配对 [Fast Adjust 与场回调](https://simion.com/info/user_programming.html)，返回母群 ID、实验秒、各组 V、位置 m、局部电势 V 和电场 V/m。多 PA 还返回实际槽对应的 `field_source`，与记录位置选出的唯一窗口不符即拒读。梯度按网格节距与实例缩放换算并取负。保留积分试探和重复求值，排除截止后的停止步。漏配、无有效配对或母群不符则拒读。运动只看已接受的轨迹，多路电压不能从单频列推断。

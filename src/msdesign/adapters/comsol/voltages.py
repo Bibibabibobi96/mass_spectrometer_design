@@ -50,7 +50,8 @@ def voltage_settings(table, nodes, *, epoch_s, window_s=None):
 
         return part(0, len(x) if d.interpolation == "hold" else d.periods)
 
-    names, parameters, inputs, outputs = expressions(table, math_prefix="", choose=choose, sampled=sampled, window_s=window_s)
+    names, parameters, inputs, outputs = expressions(table, groups=nodes, math_prefix="", choose=choose,
+                                                   sampled=sampled, window_s=window_s)
     variables = {"ms_t": f"t/1[s]+({epoch})", **inputs}
     potentials = {nodes[k]: f"({value})*1[V]" for k, value in outputs.items()}
     events = tuple(real64(t-epoch) for t in table.breaks_s)

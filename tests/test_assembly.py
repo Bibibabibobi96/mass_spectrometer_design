@@ -379,10 +379,10 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
     corrected = Wiring(fixed.rows | {("a", "even"): extra}).bind(signals | {trim: StaticDrive(0)})
     with pytest.raises(ValueError, match="full wiring"):
         basis.driven_by(corrected, projection=project)
-    groups = {k: i for i, k in enumerate(sorted(expected), 1)}
+    groups = {k: i for i, k in enumerate(reversed(expected), 1)}
     workbench = pa(table, groups, display_s=t)
     model = fem(table, {k: f"pot{i}" for k, i in groups.items()}, epoch_s=0.)
-    assert workbench.inputs.keys() == model.inputs.keys() == signals.keys()
+    assert tuple(workbench.inputs) == tuple(model.inputs) == table.input_order(groups) == (rf, db, da)
     assert workbench.fast_adjust_v == pytest.approx({groups[k]: v for k, v in expected.items()})
     assert len(model.potentials) == 4
     for key in signals:
@@ -397,3 +397,9 @@ def test_dual_quadrupole_three_inputs_two_exact_modes_one_joint_field():
                      fem(table, {left: "pot1", right: "pot2"}, epoch_s=0.)):
         assert settings.inputs[left] != settings.inputs[right]
         assert all(name.endswith("a_b_dc") for name in settings.inputs.values())
+    # A DC-only group in Fast Adjust must not renumber the remaining dynamic channel.
+    table = table.updated({right: StaticDrive(2.)})
+    workbench = pa(table, {left: 2, right: 1}, display_s=0.)
+    model = fem(table, {right: "pot1", left: "pot2"}, epoch_s=0.)
+    assert dict(workbench.inputs) == {left: "_" + model.inputs[left]}
+    assert tuple(model.inputs) == (right, left)

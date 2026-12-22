@@ -10,7 +10,7 @@ import numpy as np
 from ...fields.electric import UniformField
 from ...fields.accuracy import FieldAccuracy
 from ...geometry.extent import Extent
-from ...geometry.electrodes import definition_signature, members, require_axial_half_turn
+from ...geometry.electrodes import definition_signature, members, physical_name, potential_groups, require_axial_half_turn
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, immutable, integer, real64
 from ...physics.species import AVOGADRO_MOL_INV, ELEMENTARY_CHARGE_C
@@ -168,8 +168,8 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
             raise ValueError("Specify uniform lab magnetic field separately")
         for axis, value in zip("xyz", magnetic_field.value.magnetic_t, strict=True):
             settings["par.ms_b"+axis+"_T"] = float(value)
-    settings.update({"label."+tag: json.dumps("/".join(key))[1:-1]
-                     for key, tag in nodes.items()})
+    settings.update({"label."+tag: key for key, tag in nodes.items()})
+    settings.update({"input."+name: key for key, name in plan.inputs.items()})
     settings.update({"var."+name: v for name, v in plan.variables.items()})
     settings.update({"par."+name: v for name, v in plan.parameters.items()})
     settings.update({"table."+name: ";".join(f"{t},{v}" for t, v in pairs)
@@ -207,8 +207,11 @@ def _read_arrays(data, cfg, npoints):
 
 def _run_drive(scope, bin_dir, version, settings, model, operation, check):
     settings = {**settings, "operation": operation}
+    # Bind the original keys. Reopening retains the actual saved descriptions.
+    native = {k: physical_name(v) if isinstance(v, tuple) and k.startswith(("label.", "input.")) else v
+              for k, v in settings.items()}
     return _run_model(scope, bin_dir, version, operation=operation, parameters=settings,
-                      build=partial(_batch, settings=settings), readback=check, input_model=model,
+                      build=partial(_batch, settings=native), readback=check, input_model=model,
                       space_bytes=256 << 20, source_name="DriveRun")
 
 
@@ -271,7 +274,7 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
             record_collision_times=False, max_particle_step_s=None, axial_half_turn=False,
             recover_field=False, magnetic_field=None, particle_times_s=()):
     bodies = members(geometry)
-    groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
+    groups = potential_groups(bodies)
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
     bounds = array64(bounds_m)
     if ((mesh_level is None) == (accuracy is None)

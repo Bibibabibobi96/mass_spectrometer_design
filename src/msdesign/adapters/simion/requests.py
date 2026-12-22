@@ -9,13 +9,16 @@ from hashlib import sha256
 from importlib.resources import files
 from math import ceil, prod
 from pathlib import Path
+from textwrap import fill
 from types import MappingProxyType
+from urllib.parse import quote
 
 import numpy as np
 
 from ...fields.electric import UniformField
 from ...fields.response import GridDomain
 from ...fields.wiring import channel_key
+from ...geometry.electrodes import physical_name
 from ...geometry.extent import Extent
 from ...invocations.operation import Files, InputFiles, Operation
 from ...particles.release import ParticleRelease
@@ -121,7 +124,13 @@ def _encode(value):
     if isinstance(value, np.generic):
         return value.item()
     if isinstance(value, VoltageSettings):
-        return (value.fast_adjust_v, sorted(value.inputs.items()), value.breaks_s, value.program)
+        key = (value.fast_adjust_v, sorted(value.inputs.items()), value.breaks_s, value.program)
+        wiring = value.drives.wiring
+        if wiring is None:
+            return key
+        # Equal panel values can hide different DC supplies and connections.
+        return (*key, [(g, r.offset_v, sorted(r.gains.items())) for g, r in sorted(wiring.rows.items())],
+                sorted((k, v) for k, v in value.drives.channels.items() if k not in value.inputs))
     if is_dataclass(value):
         return asdict(value)
     raise TypeError(type(value))
@@ -431,10 +440,21 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         inputs.stage_copy(seed, local_seed, expected=dependencies[str(seed)])
         seed = local_seed
     dynamic = program.program if program is not None else ""
-    program = files(__package__).joinpath("flight.lua").read_text(encoding="ascii")
     if adjustable:
-        labels = (f"-- Fast Adjust {index}: {json.dumps(key)}" for key, index in groups.items())
-        dynamic = "\n".join((*labels, dynamic))
+        describe = program.drives.describe if program else physical_name
+        bodies = {i: {} for i in groups.values()}
+        for region in [w["meta"] for w in windows] or [meta]:
+            for number, instance, local, *_ in region["owners"]:
+                bodies[number][physical_name((instance, local))] = None
+        labels = [f"PA {i}  field {quote(w['source'])}" for i, w in enumerate(windows, 1)]
+        labels.extend(f"PA {i}  contact only" for i, d in enumerate(cfg["domains"], 1) if d.get("occupancy"))
+        for key, i in groups.items():
+            members = "  ["+", ".join(bodies[i])+"]" if bodies[i] else ""
+            labels.append(f"Fast Adjust {i}  {describe(key)}{members}")
+        # Emit display text only during staging, outside the flight key.
+        text = "\n".join(fill(s, 64, subsequent_indent="    ", break_on_hyphens=False) for s in labels)
+        dynamic = f"print({_wire(text)})\n" + dynamic
+    program = files(__package__).joinpath("flight.lua").read_text(encoding="ascii")
     program = program.replace("-- voltage program", dynamic)
     if regional:
         program = program.replace("-- region settings", stage_regions(work, regions, values, evidence))

@@ -12,7 +12,8 @@ def _interval(d):
     return d.start_s, d.stop_s, d.stop_s-d.start_s
 
 
-def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, interval=_interval, prefix="ms_"):
+def expressions(table, *, choose, math_prefix, sampled, window_s, groups, active_groups=None,
+                interval=_interval, prefix="ms_"):
     """Emit dimensionless SI numbers. The target supplies clock ms_t, units and branch syntax."""
     if type(table) is not DriveTable:
         raise ValueError("Specify named voltage table")
@@ -102,17 +103,17 @@ def expressions(table, *, choose, math_prefix, sampled, window_s, groups=None, i
         v = f"(({d.polarity})*{amp}*{trig}({tau}*({cycles})+{phase}))"
         return v if d.stop_s is None else choose(d.stop_s, v, "0")
 
-    keys = table.groups if groups is None else groups
-    needed = keys if table.wiring is None else {k for g in keys for k in table.wiring.rows[g].gains}
+    keys = groups if active_groups is None else [k for k in groups if k in active_groups]
+    needed = table.channels if active_groups is None else set(table.input_order(keys))
     # The ordinal separates paths that collapse to the same legal native spelling.
     names = {key: f"{prefix}u{i}_" + re.sub(r"[^a-zA-Z0-9_]", "_", "_".join(key))
-             for i, key in enumerate(sorted(needed), 1)}
+             for i, key in enumerate(table.input_order(groups), 1) if key in needed}
     for key, name in names.items():
         inputs[name] = formula(table.channels[key], name)
     if table.wiring is None:
         outputs.update(names)
     else:
-        for key in sorted(keys):
+        for key in keys:
             row = table.wiring.rows[key]
             # An immutable wiring offset has no independent adjustment in either UI.
             terms = [str(row.offset_v)] if row.offset_v or not row.gains else []

@@ -6,6 +6,7 @@ from math import fsum
 from types import MappingProxyType
 from typing import get_args
 
+from ..geometry.electrodes import physical_name
 from ..physics.quantities import real64
 from .drive import Drive, PulseDrive, RFDrive, Ramp, SampledDrive, Segments, StaticDrive, breaks_s
 
@@ -163,6 +164,20 @@ class DriveTable:
     @property
     def groups(self):
         return (self.channels if self.wiring is None else self.wiring.rows).keys()
+
+    def input_order(self, groups):
+        """One entry per supply in first-use order, with stable ties inside a group."""
+        if self.wiring is None:
+            return tuple(groups)
+        return tuple(dict.fromkeys(k for g in groups for k in sorted(self.wiring.rows[g].gains)))
+
+    def describe(self, group):
+        name = physical_name(group)
+        if self.wiring is None:
+            return name
+        row = self.wiring.rows[group]
+        return name + f" <- {row.offset_v} V" + "".join(
+            f" {gain:+}*{physical_name(k)}" for k, gain in sorted(row.gains.items()))
 
     def selected(self, *channels):
         """Deliver just the named input waveforms, without their parent wiring."""

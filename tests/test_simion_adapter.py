@@ -416,10 +416,10 @@ def test_magnetic_map_has_independent_identity_and_no_filled_nodes(tmp_path):
     assert '["local_t"]' in (work/"config.lua").read_text()
 
 
-def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
+def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path, monkeypatch):
     from msdesign.adapters.simion.voltages import drive_samples
     from msdesign.fields.drive import SampledDrive, StaticDrive
-    from msdesign.fields.wiring import DriveTable
+    from msdesign.fields.wiring import Connection, DriveTable, Wiring
 
     import struct
 
@@ -437,8 +437,13 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     probe = dict(dynamic, probes_m=[(0., 0., 0.)], drive_record=False)
     with pytest.raises(ValueError, match="(?i)static probe"):
         simion.flight_request(inputs, **probe)
-    probe["drives"] = DriveTable({key: StaticDrive(0.) for key in drives.channels})
-    assert simion.flight_request(inputs, **probe).kind == "fly"
+    # Both panels read zero. Reversing the supply still changes the experiment.
+    dc = ("rack", "dc")
+    def wired(sign):
+        fixed = Wiring({g: Connection(0, {dc: sign}) for g in drives.groups})
+        return simion.flight_request(inputs, **dict(probe, drives=fixed.bind({dc: StaticDrive(0)})))
+    direct = wired(1)
+    assert direct.kind == "fly" and direct.key != wired(-1).key
     with pytest.raises(ValueError, match="(?i)workbench"):
         simion.flight_request(inputs, **dynamic, workbench_m=([.002]*3, [.004]*3))
     with pytest.raises(ValueError, match="(?i)budget"):
@@ -453,8 +458,10 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path):
     driven.mkdir()
     request.prepare(driven)
     program = (driven/"run.lua").read_text()
-    assert '-- Fast Adjust 1: ["A", "g"]' in program
     limits = (driven/"config.lua").read_text()
+    assert program.index("Fast Adjust 1  A/g") < program.index("Fast Adjust 2  B/g")
+    monkeypatch.setattr(DriveTable, "describe", lambda self, k: "Displayed differently")
+    assert simion.flight_request(inputs, **dynamic).key == request.key
     assert '["zl"]=-24' in limits and '["zr"]=24' in limits and '["xr"]=4.25' in limits
     assert '["xl"]=-0.75' in limits
     undersized = tmp_path/"undersized"
@@ -640,6 +647,9 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
     assert (work/"window2.pa0").read_bytes() == arrays["outer"].read_bytes()
     assert (work/"window2.pa-surf").read_bytes() == b"surf"
     header = (work/"config.lua").read_text().splitlines()[1]
+    controls = (work/"run.lua").read_text()
+    assert controls.index("field inner") < controls.index("field outer")
+    assert controls.count("Q/1") == controls.count("Q/2") == 1
     evidence = json.loads(header.removeprefix("-- msdesign terminal "))
     assert evidence["problem"] == problem and [w["source"] for w in evidence["windows"]] == ["inner","outer"]
     # Field selection starts with the inner window. Collision coverage still spans the full domain.
@@ -751,7 +761,7 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     assert launch.index(":fast_adjust(") < launch.index(":save(domain.pa)") < launch.index("wb:save(")
     program = (work/"run.lua").read_text()
     assert "fast_adjust" not in program
-    assert '-- Fast Adjust 1: ["A", "g"]' in program and '-- Fast Adjust 2: ["B", "g"]' in program
+    assert "Fast Adjust 1  A/g" in program and "Fast Adjust 2  B/g" in program
     (work/"run.iob").write_bytes(b"fixture")
     (work/"fly_completed").write_bytes(b"completed\n")
     target = tmp_path/"desktop"
@@ -1055,6 +1065,8 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
                                z: Connection(-5, {})}))
     plan = voltage_settings(table, groups, display_s=.25e-6)
     assert plan.fast_adjust_v == pytest.approx({1: -66., 2: -5., 3: 74.})
+    assert table.describe(y) == "A/y <- 4.0 V -1.0*A/mode"
+    assert plan.program.index("adj_elect01 =") < plan.program.index("adj_elect03 =")
     with pytest.raises(TypeError):
         plan.fast_adjust_v[1] = -70.
     assert plan.breaks_us == (1., 2.)

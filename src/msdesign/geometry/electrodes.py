@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
+from urllib.parse import quote
 
 import numpy as np
 
@@ -120,6 +121,18 @@ class ElectrodeSet:
     @property
     def groups(self):
         return {(name, e.body.name): e.group for name, e in self.members}
+
+
+def physical_name(key):
+    """Keep installed paths readable, escaping a slash inside a local name."""
+    instance, local = key
+    return quote(instance) + "/" + quote(local, safe="")
+
+
+def potential_groups(bodies, grids=()):
+    """First occurrence in the installed geometry, including grid-only groups."""
+    keys = [(instance, e.group) for instance, e, *_ in bodies]
+    return tuple(dict.fromkeys(keys + [(g.plane.instance, g.group) for g in grids]))
 
 
 def members(geometry):

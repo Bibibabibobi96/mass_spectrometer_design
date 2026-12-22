@@ -10,7 +10,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from ...geometry.curves import Arc, Helix, bezier_spans
-from ...geometry.electrodes import definition_signature, grid_members, members
+from ...geometry.electrodes import definition_signature, grid_members, members, physical_name
 from ...geometry.placement import Placement
 from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved,
@@ -120,7 +120,8 @@ def _names(instance, name, group):
         raise ValueError("Native geometry requires ASCII identifiers.")
     # Prefix lengths preserve segment boundaries even for a/b_c and a_b/c.
     stem = f"i{len(path)}_" + "".join(f"{len(v)}_{v}_" for v in path)
-    return dict(name=stem+name, group=stem+group)
+    return dict(name=stem+name, group=stem+group,
+                label=physical_name((instance, name)), group_label=physical_name((instance, group)))
 
 
 def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, measurements=None,
@@ -206,8 +207,9 @@ def run_geometry(scope, bin_dir, version, *, geometry, ideal_grids=(), sources=N
                            placed_steps=placed_steps, measurements=measurements, sample_atol_m=sample_atol_m)
     bound = BoundFiles(scope.inputs.identify)
     imports = _check_steps(projected[0], bound) if input_model is None else {}
+    inputs = {k: v for k, v in projected[0].items() if not k.endswith((".label", ".group_label"))}
     return _run_model(scope, bin_dir, version, operation=f"geometry-{action}", bound=bound,
-                      parameters=(projected[0], imports), build=partial(geometry_batch, projected=projected),
+                      parameters=(inputs, imports), build=partial(geometry_batch, projected=projected),
                       readback=lambda work: verify_geometry(work/"geometry.json", projected),
                       input_model=input_model, space_bytes=space_bytes, source_name="GeometryRun")
 

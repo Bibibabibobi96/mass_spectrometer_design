@@ -287,6 +287,7 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     other = replace(front, name="second", placement=Placement(translation_m=(.05, 0., .1)))
     pair, _ = projection(replace(instrument, instances=(front, other)).electrode_geometry)
     assert pair["b0.group"] != pair["b2.group"]
+    assert pair["b2.label"].startswith("second/") and pair["b2.group_label"].startswith("second/")
     assert pair["b2.x"] == .05 and pair["b2.z"] == pytest.approx(.099)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -632,6 +633,8 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
     assert settings.events_s == (0., 1., 2., 3., 4.)
     assert settings.variables["ms_t"] == "t/1[s]+(1.0)"
     mode = settings.inputs[b]
+    assert list(settings.inputs) == [b, a]
+    assert list(settings.parameters)[0].startswith(mode+"_")
     assert mode.endswith("_second_x") and settings.inputs[a].endswith("_first_x")
     assert settings.potentials["pot1"] == f"({mode})*1[V]"
     assert settings.parameters[mode+"_stop_hz"] == 5
@@ -647,6 +650,8 @@ def test_transient_voltage_settings_bind_epoch_and_unique_nodes_without_smoothin
     short = Segments((1.,), (sampled, StaticDrive(0)))
     settings = voltage_settings(table.updated({b: short}), {a: "pot1", b: "pot2"},
                                 epoch_s=0., window_s=(0., 4.))
+    mode = settings.inputs[b]
+    assert list(settings.inputs) == [a, b]
     assert settings.tables[mode+"_0_samples"] == ((0., 1.), (1., 0.))
     assert "if(t/1[s]<(1.0)" in settings.variables[mode]
     # A measured RF envelope is only required up to the quench, also inside a segment.
@@ -698,7 +703,7 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
         _solve_inputs((b,a), table, source, .004, .01, [0., .3, 1.], .1, max_particle_step_s=.2)
     with pytest.raises(ValueError, match="outer cell"):
         _solve_inputs((b,a), table, source, .004, .004, [0., .3, 1.], .1)
-    assert settings["label.plate0"] == "second/x" and settings["birth_digest"] == source.birth_digest
+    assert settings["label.plate0"] == b and settings["birth_digest"] == source.birth_digest
     grid = np.fromstring(settings["times"], sep=" ")
     assert np.diff(grid).max() <= .1+1e-14 and min(np.diff(grid)) > 8*np.spacing(5.)
     for edge in (5.3-5., 5.7-5.):
@@ -759,6 +764,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     args = dict(bounds_m=[[-1]*3, [1]*3], mesh_level=5, probes_m=[[0,0,0]], times_s=[0,1], max_step_s=.25)
     cfg = _inputs(geo, drives, src, **args)
     assert cfg["body0"] == cfg["body1"] and cfg["count"] == 1
+    assert cfg["label.group0"] == ("stage/pair", "u") and cfg["wall0"] != cfg["wall1"]
     # A full-depth section leaves two insulating ends. A one-sided contact is not a section.
     section = dict(args, bounds_m=[[-1, -.1, -1], [1, .1, 1]])
     assert _inputs(geo, drives, src, **section)["size"] == "2.0,0.2,2.0"

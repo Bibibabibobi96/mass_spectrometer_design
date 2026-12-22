@@ -10,7 +10,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ...fields.drive import StaticDrive
-from ...fields.wiring import Channel
+from ...fields.wiring import Channel, DriveTable
 from ...physics.quantities import immutable, real64
 from ..voltages import expressions
 from .geometry import numbered_voltages
@@ -23,6 +23,7 @@ class VoltageSettings:
     inputs: Mapping[Channel, str]
     breaks_s: tuple[float, ...]
     program: str
+    drives: DriveTable
 
     @property
     def breaks_us(self):
@@ -32,9 +33,11 @@ class VoltageSettings:
 def voltage_settings(table, groups, *, display_s, window_s=None, record=False, separate=False):
     """Static groups remain in Fast Adjust. Time is the absolute workbench clock."""
     panel = MappingProxyType(numbered_voltages(groups, table.voltages_v(display_s)))
+    keys = sorted(groups, key=groups.get)
+
     dynamic = {key for key, d in table.channels.items() if type(d) is not StaticDrive}
     if not dynamic:
-        return VoltageSettings(panel, MappingProxyType({}), (), "")
+        return VoltageSettings(panel, MappingProxyType({}), (), "", table)
     if table.wiring is not None:
         dynamic = {k for k, row in table.wiring.rows.items() if dynamic.intersection(row.gains)}
 
@@ -63,7 +66,7 @@ def voltage_settings(table, groups, *, display_s, window_s=None, record=False, s
 
     names, parameters, inputs, outputs = expressions(
         table, math_prefix="math.", choose=choose, interval=interval, sampled=sampled,
-        window_s=window_s, groups=dynamic, prefix="_ms_")
+        window_s=window_s, groups=keys, active_groups=dynamic, prefix="_ms_")
     edges = tuple(real64(x*1e6) for x in breaks)
     if len(set(edges)) != len(edges):
         raise ValueError("Microsecond clock cannot resolve switch edges")
@@ -74,16 +77,16 @@ def voltage_settings(table, groups, *, display_s, window_s=None, record=False, s
               "  local ms_t = ion_time_of_flight*1e-6"]
     lines.extend(f"  local {key} = {value}" for key, value in inputs.items())
     if separate:
-        lines.append("  return {"+",".join(f"[{groups[k]}]={outputs[k]}" for k in sorted(dynamic))+"}")
+        lines.append("  return {"+",".join(f"[{groups[k]}]={v}" for k,v in outputs.items())+"}")
     else:
-        lines.extend(f"  adj_elect{groups[k]:02d} = {outputs[k]}" for k in sorted(dynamic))
+        lines.extend(f"  adj_elect{groups[k]:02d} = {v}" for k,v in outputs.items())
     if record and not separate:
         values = ",".join(f"adj_elect[{i}]" for i in sorted(groups.values()))
         lines.append(f"  drive_row('v',{values})")
     lines.append("end")
     times = ",".join(switches.get(t, _number(t*1e6)) for t in breaks)
     lines.append("reset_edges = function() return {"+times+"} end")
-    return VoltageSettings(panel, MappingProxyType(names), breaks, "\n".join(lines))
+    return VoltageSettings(panel, MappingProxyType(names), breaks, "\n".join(lines), table)
 
 
 class DriveSample(NamedTuple):

@@ -26,6 +26,7 @@ public class DriveRun {
         tol *= 1e-5;
         for (int i=1; i<count; i++) {
             var b = g.create("gap"+i,"Block");
+            b.label("Gap from "+get("label.plate"+(i-1))+" to "+get("label.plate"+i));
             b.set("size", new double[]{width,width,edges[i]-edges[i-1]});
             b.set("pos", new double[]{0,0,edges[i-1]});
         }
@@ -33,6 +34,7 @@ public class DriveRun {
         for (int i=0; i<count; i++) {
             String tag = "plate"+i;
             var face = c.selection().create(tag,"Box");
+            face.label(get("label."+tag));
             face.geom("geom1",2);
             face.set("entitydim",2);
             face.set("condition","inside");
@@ -85,9 +87,11 @@ public class DriveRun {
         if (!get("definition").equals(g.comments()) || g.getNDomains()!=n || !"m".equals(g.lengthUnit()))
             throw new IllegalStateException("Prepared electrode geometry differs");
         var box = g.create("space","Block");
+        box.label("Field domain");
         box.set("pos",numbers(get("origin")));
         box.set("size",numbers(get("size")));
         var diff = g.create("vacuum","Difference");
+        diff.label("Vacuum around electrodes");
         diff.selection("input").set("space");
         String[] bodies = new String[n];
         for (int i=0; i<n; i++) bodies[i] = "body"+i;
@@ -129,6 +133,8 @@ public class DriveRun {
         if (build) {
             for (String name : records) {
                 var aux = pt.create(name,"AuxiliaryField",-1);
+                aux.label(name.equals("mswall") ? "Last wall number" :
+                        name.equals("msclock") ? "Last wall time (s)" : "Last collision time (s)");
                 aux.set("fieldVariableName",name);
                 aux.set("R","0");
                 aux.set("Integrate","WithRespectToTime");
@@ -250,6 +256,7 @@ public class DriveRun {
                 Path file = Path.of(tag+".txt");
                 Files.writeString(file,groups[i].replace(";","\n").replace(",","\t")+"\n");
                 var rel = pt.create(tag,"ReleaseFromDataFile",-1);
+                rel.label("Release at "+times[i]+" s (model time)");
                 rel.set("ReleasedParticleProperties","pp1");
                 rel.set("TimeDistributionFunction","ListOfValues");
                 rel.set("FileDiscard",false);
@@ -324,19 +331,31 @@ public class DriveRun {
         return "time".equals(step) ? p.getProperty("particle_times", get("times")) : get("times");
     }
 
-    private static void build(Model m, int count) throws Exception {
+    private static String driveName(String name) {
+        // Parameter suffixes (e.g. _peak_v) belong to their input variable.
+        while (name.startsWith("ms_u") && !p.containsKey("input."+name))
+            name = name.substring(0,name.lastIndexOf('_'));
+        return get("input."+name);
+    }
+
+    private static void build(Model m, int count, String input) throws Exception {
         int n = Integer.parseInt(p.getProperty("bodies","0"));
         if (n==0) gaps(m,count);
         ModelNode c = m.component("comp1");
         if (n>0) vacuum(c,n);
         int[][] faces = n>0 ? surfaces(c,n) : null;
         c.variable().create("drive");
-        for (String key : p.stringPropertyNames()) {
+        c.variable("drive").label("Drive channels");
+        // Properties enumeration loses the installed order emitted by the adapters.
+        for (String row : input.split("\\R")) {
+            String key = row.substring(0,row.indexOf('='));
             String name = key.substring(key.indexOf('.')+1);
-            if (key.startsWith("par.")) m.param().set(name,get(key));
-            if (key.startsWith("var.")) c.variable("drive").set(name,get(key));
+            String path = java.util.Objects.toString(driveName(name),"");
+            if (key.startsWith("par.")) m.param().set(name,get(key),path);
+            if (key.startsWith("var.")) c.variable("drive").set(name,get(key),path);
             if (key.startsWith("table.")) {
                 var f = m.func().create(name,"Interpolation");
+                f.label("Waveform "+path+" ("+name+")");
                 f.set("source","table");
                 f.set("funcname",name);
                 f.set("table",Arrays.stream(get(key).split(";")).map(s -> s.split(",")).toArray(String[][]::new));
@@ -613,8 +632,11 @@ public class DriveRun {
         ModelNode c = m.component("comp1");
         for (String key : p.stringPropertyNames()) {
             String name = key.substring(key.indexOf('.')+1);
-            if (key.startsWith("par.") && Double.parseDouble(m.param().get(name)) != number(key)
-                || key.startsWith("var.") && !get(key).equals(c.variable("drive").get(name)))
+            String path = driveName(name);
+            if (key.startsWith("par.") && (Double.parseDouble(m.param().get(name)) != number(key)
+                    || (path!=null && !path.equals(m.param().descr(name))))
+                || key.startsWith("var.") && (!get(key).equals(c.variable("drive").get(name))
+                    || (path!=null && !path.equals(c.variable("drive").descr(name)))))
                 throw new IllegalStateException("Drive setting differs: "+name);
             if (key.startsWith("table.")) {
                 var f = m.func(name);
@@ -739,17 +761,18 @@ public class DriveRun {
     }
 
     public static void main(String[] args) throws Exception {
-        try (var r = Files.newBufferedReader(Path.of("input.properties"))) { p.load(r); }
+        String input = Files.readString(Path.of("input.properties"));
+        p.load(new java.io.StringReader(input));
         int count = Integer.parseInt(get("count"));
         Model m;
         if ("drive-solve".equals(get("operation"))) {
             m = ModelUtil.create("Drive");
-            build(m,count);
+            build(m,count,input);
         } else {
             long start = System.nanoTime();
             m = ModelUtil.loadCopy("Drive",Path.of("input.mph").toString());
             System.out.println("MSDESIGN_COMSOL_LOAD_NS="+(System.nanoTime()-start));
-            if ("electrode-solve".equals(get("operation")) && get("mesh_solver")==null) build(m,count);
+            if ("electrode-solve".equals(get("operation")) && get("mesh_solver")==null) build(m,count,input);
         }
         if (get("operation").endsWith("-solve")) solve(m,get("mesh_solver")!=null);
         read(m,count);

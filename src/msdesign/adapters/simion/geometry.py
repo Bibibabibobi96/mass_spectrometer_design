@@ -11,7 +11,7 @@ import numpy as np
 
 from ...fields.wiring import Channel, channel_key
 from ...geometry.curves import Line, polyline_m
-from ...geometry.electrodes import definition_signature, grid_members, members
+from ...geometry.electrodes import definition_signature, grid_members, members, potential_groups
 from ...geometry.extent import Extent
 from ...geometry.placement import Placement
 from ...geometry.solids import (
@@ -24,8 +24,7 @@ from .inputs import _absolute, _GEOMETRY_ONLY_PREFIX
 
 
 def group_numbers(bodies, grids=()):
-    keys = dict.fromkeys((instance, e.group) for instance, e, *_ in bodies)
-    keys.update(dict.fromkeys((g.plane.instance, g.group) for g in grids))
+    keys = potential_groups(bodies, grids)
     if not 1 <= len(keys) <= 127:
         raise ValueError("SIMION requires 1 to 127 potential groups")
     return MappingProxyType({key: i for i, key in enumerate(keys, 1)})

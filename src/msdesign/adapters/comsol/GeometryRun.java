@@ -51,6 +51,7 @@ public final class GeometryRun {
             String group = "group_" + p.getProperty(prefix + "group");
             if (!Arrays.asList(geom.selection().tags()).contains(group)) {
                 geom.selection().create(group, "CumulativeSelection");
+                geom.selection(group).label("Potential "+p.getProperty(prefix+"group_label"));
             }
             selected(geom, "body" + i, p, prefix).set("contributeto", group);
         }
@@ -66,7 +67,8 @@ public final class GeometryRun {
     private static GeomFeature selected(GeomSequence g, String tag, Properties p, String k) {
         buildShape(g, tag, p, k);
         GeomFeature f = g.feature(tag);
-        f.label(p.getProperty(k+"name") + "," + p.getProperty(k+"group"));
+        f.comments(p.getProperty(k+"name") + "," + p.getProperty(k+"group"));
+        f.label((tag.startsWith("body") ? "Electrode " : "Grid ")+p.getProperty(k+"label"));
         f.set("selresult", "on");
         f.set("selresultshow", "all");
         return f;
@@ -259,11 +261,13 @@ public final class GeometryRun {
             var tags = Arrays.asList(geom.feature().tags());
             for (String tag : tags) {
                 if (!tag.matches("(body|grid)[0-9]+")) continue;
-                String label = geom.feature(tag).label();
-                if (!label.matches("[A-Za-z0-9_]+,[A-Za-z0-9_]+")) {
+                var feature = geom.feature(tag);
+                String binding = feature.comments();
+                if (binding == null || binding.isEmpty()) binding = feature.label();
+                if (!binding.matches("[A-Za-z0-9_]+,[A-Za-z0-9_]+")) {
                     throw new IllegalStateException("Invalid electrode or grid label.");
                 }
-                String[] pair = label.split(",");
+                String[] pair = binding.split(",");
                 int[] faces = comp.selection("geom1_" + tag + "_bnd").entities(2);
                 writer.write(separator + "\"" + tag + "\":{\"name\":\"" + pair[0] + "\",\"group\":\""
                         + pair[1] + "\",\"boundaries\":" + Arrays.toString(faces));
