@@ -85,7 +85,7 @@ def native_inputs(seed_iob, carrier_pa, *, regions=(), identify, watch=None):
 
 
 def programs(regional=False, *, watch=None):
-    names = ("flight.lua","launch.lua") + (("regional.lua",) if regional else ())
+    names = ("flight.lua","voltage_helpers.lua","launch.lua") + (("regional.lua",) if regional else ())
     if watch:
         for name in names:
             watch(files(__package__).joinpath(name))
@@ -455,6 +455,8 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
         text = "\n".join(fill(s, 64, subsequent_indent="    ", break_on_hyphens=False) for s in labels)
         dynamic = f"print({_wire(text)})\n" + dynamic
     program = files(__package__).joinpath("flight.lua").read_text(encoding="ascii")
+    helpers = files(__package__).joinpath("voltage_helpers.lua").read_text(encoding="ascii")
+    program = program.replace("-- voltage helpers", helpers.strip())
     program = program.replace("-- voltage program", dynamic)
     if regional:
         program = program.replace("-- region settings", stage_regions(work, regions, values, evidence))

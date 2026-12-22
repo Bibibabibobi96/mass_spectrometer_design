@@ -84,6 +84,7 @@ class Assembly:
     mounts: tuple[Mount, ...]
     shared: tuple[tuple[Channel, Channel], ...] | None = ()
     locks: tuple[PhaseLock, ...] = ()
+    platform: Channel | None = None
 
     def __post_init__(self):
         mounts = tuple(self.mounts)
@@ -96,8 +97,10 @@ class Assembly:
             self.installed
         if self.shared is not None:
             object.__setattr__(self, "shared", tuple((channel_key(k), channel_key(v)) for k, v in self.shared))
-        elif self.locks:
-            raise ValueError("Phase locks need a wiring design")
+        elif self.locks or self.platform is not None:
+            raise ValueError("Phase locks and a platform need a wiring design")
+        if self.platform is not None and channel_key(self.platform)[0] not in self.instances:
+            raise ValueError("Name the platform at an installed instance")
         object.__setattr__(self, "locks", tuple(self.locks))
         if any(type(t) is not PhaseLock for t in self.locks):
             raise ValueError("Expected oscillator locks")
@@ -186,15 +189,20 @@ class Assembly:
         part, pose = self.instances[instance]
         return tuple(r.placed(pose, instance=instance) for r in part.refinements(**settings))
 
-    def solids(self, name):
-        """Mechanical projection for editing, viewing and exchange."""
+    @cached_property
+    def body_members(self):
+        """Placed physical bodies, empty on a reference-only installation."""
         members = []
         for key, (part, pose) in self.instances.items():
             bodies = getattr(part, "bodies", None)
             if bodies is None:
                 bodies = (e.body for e in part.electrodes)
             members.extend((key, body.placed(pose)) for body in bodies)
-        return BodySet(name, tuple(members))
+        return tuple(members)
+
+    def solids(self, name):
+        """Mechanical projection for editing, viewing and exchange."""
+        return BodySet(name, self.body_members)
 
     @cached_property
     def ideal_grids(self):
@@ -247,8 +255,9 @@ class Assembly:
                     k[0] != name for k in part.rows.keys() | part.inputs):
                 raise ValueError(f"Wiring must be local to installed instance {name}")
             parts.append(part)
-        if not parts and not (self.shared or self.locks):
+        if not parts and not (self.shared or self.locks or self.platform):
             return ()
-        return Wiring.join(*parts, shared=((scoped(k), scoped(v)) for k, v in self.shared),
-                           locks=(PhaseLock(scoped(t.reference), scoped(t.follower), t.phase_rad)
-                                  for t in self.locks))
+        w = Wiring.join(*parts, shared=((scoped(k), scoped(v)) for k, v in self.shared),
+                        locks=(PhaseLock(scoped(t.reference), scoped(t.follower), t.phase_rad)
+                               for t in self.locks))
+        return w.referenced_to(scoped(self.platform)) if self.platform else w

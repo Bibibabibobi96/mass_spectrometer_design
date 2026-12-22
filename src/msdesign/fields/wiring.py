@@ -93,6 +93,20 @@ class Wiring:
     def bind(self, channels):
         return DriveTable(channels, self)
 
+    def preview(self, channels):
+        """Only fully determined rows of an unfinished circuit. Never supply missing voltages."""
+        keys = set(channels)
+        if not keys <= self.inputs:
+            raise ValueError("Unknown independent input")
+        if keys == self.inputs:
+            return self.bind(channels)
+        rows = {k: row for k, row in self.rows.items() if row.gains.keys() <= keys}
+        if not rows:
+            return None
+        used = {k for row in rows.values() for k in row.gains}
+        locks = tuple(t for t in self.locks if {t.reference, t.follower} <= used)
+        return Wiring(rows, locks).bind({k: channels[k] for k in used})
+
     def input_order(self, groups):
         """Supplies in installed first-use order, including before binding a waveform."""
         return tuple(dict.fromkeys(k for g in groups for k in sorted(self.rows[g].gains)))

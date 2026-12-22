@@ -58,7 +58,7 @@ def document(model):
                     first.clear()
                     first["ref"] = key
                 return first.copy()
-            node = {"type": NAMES[type(v)], "version": 1}
+            node = {"type": NAMES[type(v)], "version": 2 if type(v) is Assembly else 1}
             seen[id(v)] = node
             node["data"] = {k: encode(getattr(v, k)) for k in _inputs(type(v))}
             return node
@@ -135,10 +135,13 @@ def restore(record, *, only=None):
             data.flags.writeable = False
             return data
         if (v.keys() != {"type", "version", "data"} or v["type"] not in TYPES
-                or type(v["version"]) is not int or v["version"] != 1):
+                or type(v["version"]) is not int or
+                (v["version"] != 1 and (v["version"] != 2 or TYPES[v["type"]] is not Assembly))):
             raise ValueError("Unknown model type or version")
         cls = TYPES[v["type"]]
         hints = _inputs(cls)
+        if cls is Assembly and v["version"] == 1:
+            hints = {k: t for k, t in hints.items() if k != "platform"}
         if type(v["data"]) is not dict or v["data"].keys() != hints.keys():
             raise ValueError(f"Unexpected or missing inputs for {v['type']}")
         args = {k: decode(x) for k, x in v["data"].items()}

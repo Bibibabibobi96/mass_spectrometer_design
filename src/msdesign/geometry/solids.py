@@ -207,6 +207,17 @@ def require_solid(shape):
         raise TypeError("Expected common solid definition")
 
 
+def external_members(shape):
+    """Explicit source requirements, including nested tools in a Boolean shape."""
+    if isinstance(shape, ExactSolid):
+        yield shape
+    elif isinstance(shape, Moved):
+        yield from external_members(shape.shape)
+    elif isinstance(shape, Boolean):
+        for child in (shape.base, *shape.tools):
+            yield from external_members(child)
+
+
 def half_widths(shape):
     if isinstance(shape, Box):
         return shape.width_m / 2, shape.depth_m / 2

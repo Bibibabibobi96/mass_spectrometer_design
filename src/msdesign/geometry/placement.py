@@ -86,6 +86,14 @@ class Placement:
         """Apply the child's placement first, then this placement."""
         return Placement(self.rotation @ child.rotation, self.position(child.translation_m))
 
+    def separation(self, other):
+        """Origin distance, directed Z-axis angle and optional parallel XY-plane gap (SI)."""
+        delta = other.translation_m - self.translation_m
+        a, b = self.rotation[:, 2], other.rotation[:, 2]
+        sine = np.linalg.norm(np.cross(a, b))
+        return (float(np.linalg.norm(delta)), float(np.arctan2(sine, a @ b)),
+                float(abs(delta @ a)) if sine <= 32*np.finfo(float).eps else None)
+
     def require_translation(self):
         if not np.array_equal(self.rotation, np.eye(3)):
             raise ValueError("Translation only, instance rotation cannot be ignored")

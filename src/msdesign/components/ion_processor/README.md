@@ -2,6 +2,8 @@
 
 ## 两区矩形结构
 
+标准自由装配调用 `Rectilinear.wiring(instance)`，直接沿用 `extraction_wiring` 的同相基准、极性、独立振幅和门控。研究高压区相移时使用显式 `hp_phase_rad` 的接线，不能把其他相位的工作点套到标准设计。
+
 [Rectilinear](geometry.py) 的局部 +x 是导入方向，+y 是引出方向。直接取 `two_pressure_design().electrodes` 得到具名导体。导引、HP、LP 的分界由长度推导，`split_m` 是两压力区的分界位置，`extraction_x_m` 是 LP 中点。安装后统一变换几何、气体和观测条件，保持通道键的实例前缀。气体区域独立于金属，轴向压力近似须另行指定。`outer_span_m` 分别给出中心向入口和末端的覆盖，`outer_radii_m` 是中央和两端的内表面距离。主引出缝与屏蔽缝各给全长和全宽，不能联动。每个实例先检查净空与实际形体，再求同一装配的场。
 
 具名设计用 30/100/80 mm、2 mm 内切半径与 8×0.8 mm 狭缝。结构和时序依据[双压力区研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC10767742/)及[历史工况](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/ion_processor/config/baseline.json)。导入杆数、入口孔径解释、板厚、屏蔽和间隙均作为研究假设。HP 角片采用连续斜面，LP 外片连续折弯，辅助片厚度明确给定。该模型与旧阶梯离散及未公开机械图均须区分。

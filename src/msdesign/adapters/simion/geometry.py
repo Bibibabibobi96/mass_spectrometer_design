@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import json
 from itertools import chain, product
 from math import atan2, ceil, degrees, hypot, prod, ulp
+from pathlib import Path
 from types import MappingProxyType
 
 import numpy as np
@@ -295,11 +296,11 @@ def grid_problem(geometry, domain, *, ideal_grids):
 
 
 def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
-            deflection_m, angle_rad, ideal_grids, identify, mesh_keys=None, window=None):
+            deflection_m, angle_rad, ideal_grids, identify, mesh_keys=None, window=None, portable=False):
     """Use a verified placed STL package directly. No second placement or resampling."""
     if ideal_grids is None or grid_members(ideal_grids):
         raise ValueError("STL cannot replace ideal grids, specify ideal_grids=() if absent")
-    root = _absolute(directory)
+    root = Path(directory).resolve(strict=True) if portable else _absolute(directory)
     index = json.loads((root/"geometry.json").read_text(encoding="utf-8"))
     bodies = members(geometry)
     groups = group_numbers(bodies)
@@ -354,7 +355,8 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
         if (np.any(low >= high) or (window is None and
                 (np.any(low < -1e-14) or np.any(high > np.array(extent)+1e-14)))):
             raise ValueError(f"STL {instance}/{e.body.name} outside domain")
-        part = _placed(f'stl("{path.as_posix()}")', frame)
+        reference = path.name if portable else path.as_posix()
+        part = _placed(f'stl("{reference}")', frame)
         lines.append(f'e({groups[instance, e.group]}) {{ {part} }} ; {row["sha256"]}')
     owners = owner_map(bodies, groups, origin_m, pa_bounds=pa_bounds)
     return GemProjection("\n".join(lines)+"\n"+owners, groups, tuple(files),

@@ -8,6 +8,7 @@ from ...geometry.electrodes import Body, Electrode
 from ...geometry.placement import Placement
 from ...geometry.solids import Boolean, Box, Cylinder, Extrude, Moved, bored
 from ...physics.quantities import integer, paired_direction, real64, vector
+from .electrodes import extraction_wiring
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -77,6 +78,10 @@ class Rectilinear:
     @property
     def electrodes(self):
         return tuple(_electrodes(self))
+
+    def wiring(self, instance):
+        """Standard in-phase installation. Other RF phase settings require their own wiring."""
+        return extraction_wiring(instance)
 
 
 def two_pressure_design():

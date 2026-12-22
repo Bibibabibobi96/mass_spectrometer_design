@@ -63,6 +63,18 @@ def _wire(path, *, radial=False):
     return cq.Wire.assembleEdges(edges)
 
 
+def source_members(path):
+    """Preserve the exact identities and installed positions of a STEP assembly."""
+    import cadquery as cq
+
+    parts = {}
+    for shape, label, loc, _ in cq.Assembly.importStep(str(path)):
+        if label in parts:
+            raise ValueError(f"Duplicate exact member {label}")
+        parts[label] = shape.moved(loc)
+    return parts
+
+
 def build_bodies(bodies, *, sources=None):
     """External sources map (source ID, version) to verified STEP paths. Read only on use."""
     import cadquery as cq
@@ -72,13 +84,7 @@ def build_bodies(bodies, *, sources=None):
     def load(source_id, version):
         if not sources or (source_id, version) not in sources:
             raise ValueError(f"Missing exact source {source_id} {version}")
-        tree = cq.Assembly.importStep(str(sources[source_id, version]))
-        parts = {}
-        for shape, label, loc, _ in tree:
-            if label in parts:
-                raise ValueError(f"Duplicate exact member {label}")
-            parts[label] = shape.moved(loc)
-        return parts
+        return source_members(sources[source_id, version])
 
     def build(s):
         if isinstance(s, ConvexPolyhedron):

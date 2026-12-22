@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ...invocations.operation import Evidence, Files, Operation, Submission
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy
+from .properties import write_settings
 
 
 @dataclass(frozen=True)
@@ -217,10 +218,7 @@ def _batch(
         inputs.stage_copy(input_model, work/"input.mph", expected=input_identity)
         if input_identity is not None:
             settings = {**settings, "input_identity": input_identity}
-    (work / "input.properties").write_text(
-        "".join(f"{key}={value}\n" for key, value in settings.items()),
-        encoding="ascii",
-    )
+    write_settings(work, settings)
     # Only the trusted local model class needs file access. Leave application preferences intact.
     preferences = work / "preferences"
     preferences.mkdir()

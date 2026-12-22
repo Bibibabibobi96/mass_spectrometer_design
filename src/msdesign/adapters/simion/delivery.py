@@ -1,0 +1,38 @@
+"""Single-array GEM and given electrical inputs. No workbench or field preparation."""
+
+from importlib.resources import files
+
+from ...geometry.electrodes import physical_name
+from .voltages import voltage_settings
+
+
+def write_inputs(directory, projection, drives=None, *, display_s=0., window_s=None):
+    """Use a fresh staging directory. STL dependencies must already be local to the GEM."""
+    gem = projection.gem
+    for path, _ in getattr(projection, "files", ()):
+        if path.parent != directory or f'stl("{path.name}")' not in gem:
+            raise ValueError("Generate portable GEM alongside its verified STL files")
+    groups = projection.groups
+    rows = ["# SIMION input", "", "One array. Convert geometry.gem in this directory.",
+            "No conversion, Refine or Fly was run. Verify grid coverage and workbench settings.",
+            f"PA origin (m) {tuple(map(float, projection.origin_m))}", ""]
+    if drives is not None:
+        projection.require_field_support()
+        settings = voltage_settings(drives, groups, display_s=display_s, window_s=window_s)
+        rows += [f"Fast Adjust at {display_s:.16g} s (V). Enter static values in the panel.",
+                 "Dynamic entries are snapshots only. Check the program and event step controls.",
+                 f"Requested interval (s) {window_s}", ""]
+        if settings.program:
+            helpers = (files(__package__).joinpath("voltage_helpers.lua").read_text(encoding="ascii")
+                       if "sample_table(" in settings.program else "")
+            program = "simion.workbench_program()\nlocal reset_edges\n" + helpers + "\n" + settings.program
+            (directory/"drive.lua").write_text(program+"\n", encoding="ascii")
+            rows += ["Load drive.lua for this PA only. Use absolute experiment time in microseconds.",
+                     "Switch times (us) " + ", ".join(map(str, settings.breaks_us)), ""]
+            rows.extend(f"- {parameter} = {physical_name(key)}" for key, parameter in settings.inputs.items())
+    for key, i in groups.items():
+        name = physical_name(key) if drives is None else drives.describe(key)
+        value = "" if drives is None else f" = {settings.fast_adjust_v[i]:.17g} V"
+        rows.append(f"- {i}  {name}{value}")
+    (directory/"geometry.gem").write_text(gem, encoding="ascii")
+    (directory/"README.md").write_text("\n".join(rows)+"\n", encoding="utf-8")

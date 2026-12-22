@@ -13,10 +13,7 @@ from ...geometry.electrodes import grid_members, members
 from ...geometry.extent import Extent
 from ...geometry.placement import Placement
 from ...geometry.solids import Extrude, bore, inside, local_xyz
-from ...invocations.operation import Operation
 from ...physics.quantities import immutable, real64, vector
-from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
-from .evidence import observe, pa_files
 from .geometry import GemProjection, _ceil_grid, _grid, _native_member, grid_problem, group_numbers, owner_map
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
@@ -366,6 +363,9 @@ def geometry_request(inputs, projection, *, executable):
 
 def _convert(inputs, projection, executable, collision):
     from hashlib import sha256
+    from ...invocations.operation import Operation
+    from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
+    from .evidence import observe, pa_files
 
     binary = _absolute(executable)
     bound = BoundFiles(inputs.identify)

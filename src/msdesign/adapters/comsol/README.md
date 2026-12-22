@@ -1,5 +1,7 @@
 # COMSOL Java Batch
 
+离线交付用 [write_inputs](delivery.py) 向核实过的 STEP 包添加电势组、变量、参数与必要的插值表。透明栅另列位置和尺寸。仅在可直接投影时提供独立的 `java/` 目录，避免构造程序的输出覆盖 STEP 的 `geometry.json`。原生批处理和离线构造共用属性文件写法。导入后仍须确定选择、边界及时间设置，未经验证不能声称已有 MPH 或有效场解。
+
 按任务从 `batch`、`geometry`、`plate`、`drive`、`drive_cell`、`coupled`、`particle_tracing` 或 `terminal` 导入对应入口。只读已保存的几何 JSON 或历史表格无需商业程序。打开 MPH 即使没有求解也可能启动 COMSOL，先核对授权与动作。
 
 | 要做的事 | 进入 |

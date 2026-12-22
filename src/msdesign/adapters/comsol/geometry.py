@@ -18,7 +18,6 @@ from ...geometry.solids import (
 )
 from ...physics.quantities import real64
 from ..desktop import BoundFiles, file_stamp
-from .batch import _batch, _run_model
 
 _EDGE_INTERVALS = 128
 
@@ -201,6 +200,7 @@ def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, mea
 def run_geometry(scope, bin_dir, version, *, geometry, ideal_grids=(), sources=None,
                  placed_steps=None, measurements=None, sample_atol_m=None, input_model=None, space_bytes=None):
     from functools import partial
+    from .batch import _run_model
 
     action = "build" if input_model is None else "read"
     projected = projection(geometry, ideal_grids=ideal_grids, sources=sources,
@@ -228,6 +228,8 @@ def _check_steps(settings, bound=None):
 
 def geometry_batch(bin_dir, bytecode, work, projected, *, input_model=None, input_identity=None,
                  inputs=None):
+    from .batch import _batch
+
     if input_model is None:
         values, _ = projected
         _check_steps(values)

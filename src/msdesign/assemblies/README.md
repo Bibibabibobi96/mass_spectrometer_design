@@ -20,6 +20,10 @@
 
 ## 安装和取用
 
+`body_members` 按物理安装顺序列出已有实体，纯参考模型可以为空。几何交付用 `solids(name)`。两处基准的 `Placement.separation` 返回原点距离、两根正 Z 轴的夹角和平行 XY 面的距离，面不平行时末项为 `None`。它不判断机械干涉。
+
+`platform=(实例路径, 电源名)` 在本装配完成共用和相锁后，通过 `Wiring.referenced_to` 给所有电势组加同一平台电势，包含相对该平台接地的组。路径必须落在装配内，名字不能占用已有输入或电势组。只浮动一部分时设在对应子装配。未接完的电路用 `Wiring.preview` 查能由现有输入唯一确定的组，缺输入的组不返回。正式交付须对完整接线调用 `bind`，不得把局部预览冒充完整电路。
+
 ```python
 from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.components.multipole import round_rods
