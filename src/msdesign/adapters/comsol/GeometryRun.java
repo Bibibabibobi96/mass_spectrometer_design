@@ -248,9 +248,8 @@ public final class GeometryRun {
         var comp = model.component("comp1");
         GeomSequence geom = comp.geom("geom1");
         String definition = geom.comments();
-        if (definition == null || definition.isEmpty()) definition = geom.label();  // Earlier MPH files stored the digest in the label.
-        if (!"m".equals(geom.lengthUnit()) || !definition.matches("[0-9a-f]{64}")) {
-            throw new IllegalStateException("Missing SI geometry or definition binding.");
+        if (!"m".equals(geom.lengthUnit()) || definition == null || !definition.matches("[0-9a-f]{64}")) {
+            throw new IllegalStateException("Expected SI geometry with a definition digest in Comments.");
         }
         try (BufferedWriter writer = Files.newBufferedWriter(output)) {
             writer.write("{\"length_unit\":\"m\",\"domains\":" + geom.getNDomains()
@@ -261,11 +260,9 @@ public final class GeometryRun {
             var tags = Arrays.asList(geom.feature().tags());
             for (String tag : tags) {
                 if (!tag.matches("(body|grid)[0-9]+")) continue;
-                var feature = geom.feature(tag);
-                String binding = feature.comments();
-                if (binding == null || binding.isEmpty()) binding = feature.label();
-                if (!binding.matches("[A-Za-z0-9_]+,[A-Za-z0-9_]+")) {
-                    throw new IllegalStateException("Invalid electrode or grid label.");
+                String binding = geom.feature(tag).comments();
+                if (binding == null || !binding.matches("[A-Za-z0-9_]+,[A-Za-z0-9_]+")) {
+                    throw new IllegalStateException("Missing or invalid group binding in Comments for " + tag);
                 }
                 String[] pair = binding.split(",");
                 int[] faces = comp.selection("geom1_" + tag + "_bnd").entities(2);
