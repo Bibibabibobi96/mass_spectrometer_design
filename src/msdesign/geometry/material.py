@@ -8,7 +8,8 @@ from ..physics.quantities import array64
 from .electrodes import Body
 from .placement import Placement
 from .shapes import EllipticSide, ObservationPlane, TorusSide, inside_faces
-from .solids import Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Frustum, Moved, Revolve
+from .solids import (Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Frustum, Moved,
+                     Revolve, profile_distance, straight_meridian)
 
 
 def section_points(frame, u_m, v_m):
@@ -23,7 +24,7 @@ def section_points(frame, u_m, v_m):
 def section(body, frame, u_m, v_m):
     """Sample material on the local z=0 plane. No projected off-plane geometry."""
     points = section_points(frame, u_m, v_m)
-    if isinstance(body.shape, (Box, Cylinder, Frustum)):
+    if isinstance(body.shape, (Box, Cylinder, Frustum)) or straight_meridian(body.shape) is not None:
         return clearance_m(body, points)
     return np.where(body.contains(points), -1., 1.)  # signs only
 
@@ -32,6 +33,9 @@ def clearance_m(body, points_m):
     """Signed Euclidean distance to a finite solid. Negative inside, positive outside."""
     shape = body.shape
     p = body.placement.local_position(points_m)
+    profile = straight_meridian(shape)
+    if profile is not None:
+        return profile_distance(profile, np.hypot(p[..., 0], p[..., 1]), p[..., 2])
     if isinstance(shape, Box):
         half = np.array([shape.width_m, shape.depth_m, shape.length_m]) / 2
         d = np.abs(p - (0., 0., half[2])) - half

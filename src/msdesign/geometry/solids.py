@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..physics.quantities import boolean, real64, vector
-from .curves import Arc, BSplineCurve, Path, bezier_spans, polyline_m
+from .curves import Arc, BSplineCurve, Line, Path, bezier_spans, polyline_m
 from .placement import Placement
 
 
@@ -236,6 +236,31 @@ def bore(shape):
     return None
 
 
+def straight_meridian(shape):
+    """Closed straight-sided profile separated from the rotation axis."""
+    if isinstance(bore(shape), Cylinder) and len(shape.tools) == 1:
+        a, b, h = shape.tools[0].radius_m, shape.base.radius_m, shape.base.length_m
+        return ((a, 0.), (b, 0.), (b, h), (a, h))
+    if isinstance(shape, Revolve) and all(isinstance(s, Line) and s.start_m[0] > 0
+                                          for s in shape.profile.segments):
+        return tuple(s.start_m for s in shape.profile.segments)
+    return None
+
+
+def profile_distance(profile, r, z):
+    # Project onto each finite edge. A radial ray counts a shared vertex only once.
+    distance, inside = np.inf, False
+    a, b = profile[-1]
+    for c, d in profile:
+        dr, dz = c-a, d-b
+        u = np.clip(((r-a)*dr+(z-b)*dz)/(dr*dr+dz*dz), 0., 1.)
+        distance = np.minimum(distance, np.hypot(r-a-u*dr, z-b-u*dz))
+        if dz:
+            inside = inside ^ (((z > b) != (z > d)) & (r < a+(z-b)*dr/dz))
+        a, b = c, d
+    return np.where(inside, -distance, distance)
+
+
 def bounds_m(shape, pose):
     """World axis-aligned envelope. For booleans this is a conservative box."""
     if isinstance(shape, Moved):
@@ -320,9 +345,15 @@ def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
             result = result & ((depth < -err) if tolerance_m is None else (depth <= tolerance_m+err))
         return result
     tol = 0. if tolerance_m is None else tolerance_m
-    if isinstance(shape, Revolve) and shape.ring is not None:
-        major, level, a = shape.ring
-        offset = np.hypot(np.hypot(x, y)-major, z-level)-a
+    if isinstance(shape, Revolve):
+        profile = straight_meridian(shape)
+        if profile is not None:
+            offset = profile_distance(profile, np.hypot(x, y), z)
+        elif shape.ring is not None:
+            major, level, a = shape.ring
+            offset = np.hypot(np.hypot(x, y)-major, z-level)-a
+        else:
+            raise ValueError("Queries on Revolve require exact kernel")
         err = ex+ey+ez
         return offset < -err if tolerance_m is None else offset <= tol+err
     if isinstance(shape, Box):

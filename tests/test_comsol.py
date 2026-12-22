@@ -123,8 +123,18 @@ def _plate_file(path, left, right):
 
 def test_coupled_save_only_binds_the_requested_model_after_start(tmp_path):
     from msdesign.adapters.comsol.batch import _observe, export_model
+    from msdesign.adapters.comsol.coupled import read_emission, solve_emission
+    settings = dict(richardson_a_m2_k2=1.1e6, iterations=10, emission_sites=20, velocity_samples=30, max_step_s=1e-8)
+    for key in settings:
+        with pytest.raises(ValueError, match="positive"):
+            solve_emission(None, None, None, None, recover_field=True, **dict(settings, **{key: 0}))
+    with pytest.raises(ValueError, match="tighter"):
+        solve_emission(None, None, None, None, **settings, recover_field=True, initial_limit=(4e-10, 1e-8))
     work = tmp_path/"native"
     work.mkdir()
+    (work/"input.properties").write_text("operation=coupled-solve\niterations=10\nemission=1.1e6\n")
+    with pytest.raises(ValueError, match="sampling"):
+        read_emission(None, None, None, work)
     model = work/"coupled.mph"
     model.write_bytes(b"saved model")
     log = work/"process.log"

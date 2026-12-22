@@ -14,20 +14,25 @@ from ...physics.species import electron
 class IonYield:
     formed: EventTotals
     extracted: EventTotals
-    accepted: EventTotals
+    accepted: EventTotals | None
     ion_keys: tuple
     parent_rows: np.ndarray
     positions_m: np.ndarray
     extracted_mask: np.ndarray
-    accepted_mask: np.ndarray
+    accepted_mask: np.ndarray | None
 
-    def contributions(self):
+    def contributions(self, *, stage="accepted"):
         """One count per original electron including zeros, before weighting or error analysis."""
-        return np.bincount(self.parent_rows[self.accepted_mask], minlength=self.formed.population.count)
+        if stage not in ("extracted", "accepted"):
+            raise ValueError("Choose extracted or accepted ions")
+        mask = self.extracted_mask if stage == "extracted" else self.accepted_mask
+        if mask is None:
+            raise ValueError("Downstream acceptance was not observed")
+        return np.bincount(self.parent_rows[mask], minlength=self.formed.population.count)
 
 
-def ion_yield(source, descendants, events, *, model, ion, event_counts, capacity, extracted, accepted):
-    """Single positive ion and one electron per event. Full sets of extracted/accepted product keys."""
+def ion_yield(source, descendants, events, *, model, ion, event_counts, capacity, extracted, accepted=None):
+    """Full extracted product keys. Omit acceptance only if the downstream stage is unobserved."""
     descendants = tuple(descendants)
     groups = named_groups((source, *descendants))
     events = tuple(events)
@@ -40,10 +45,15 @@ def ion_yield(source, descendants, events, *, model, ion, event_counts, capacity
                   product_species=(ion, electron()), capacity=capacity)
     reactions = [e for e in events if e.model == model]
     keys = tuple(e.products[0] for e in reactions)
-    extracted, accepted = tuple(extracted), tuple(accepted)
-    if (len(set(extracted)) != len(extracted) or len(set(accepted)) != len(accepted)
-            or not set(accepted) <= set(extracted) <= set(keys)):
-        raise ValueError("Require unique nested ion selections")
+    masks = []
+    available = set(keys)
+    for selection in (extracted,) if accepted is None else (extracted, accepted):
+        selection = tuple(selection)
+        members = set(selection)
+        if len(members) != len(selection) or not members <= available:
+            raise ValueError("Require unique nested ion selections")
+        masks.append(immutable(np.fromiter((k in members for k in keys), dtype=np.uint8)).view(np.bool_))
+        available = members
     selected = {}
     for e in reactions:
         for name, pid in e.products:
@@ -51,8 +61,9 @@ def ion_yield(source, descendants, events, *, model, ion, event_counts, capacity
     products, parent_rows = product_rows(source, descendants, events, selected=selected)
     by_key = dict(zip(products, parent_rows, strict=True))
     rows = immutable(np.fromiter((by_key[key] for key in keys), dtype=np.int64))
-    masks = [immutable(np.fromiter((k in selected for k in keys), dtype=np.uint8)).view(np.bool_)
-             for selected in (set(extracted), set(accepted))]
     totals = [event_totals(source, parent_rows=rows[m]) for m in masks]
+    if accepted is None:
+        masks.append(None)
+        totals.append(None)
     points = immutable(np.asarray([e.position_m for e in reactions], dtype=float).reshape(-1, 3))
     return IonYield(event_totals(source, parent_rows=rows), *totals, keys, rows, points, *masks)

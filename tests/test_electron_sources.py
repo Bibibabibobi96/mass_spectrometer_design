@@ -348,6 +348,13 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
     np.testing.assert_array_equal(report.positions_m[report.accepted_mask], [[0., 0., .03]])
     assert not report.extracted_mask.flags.writeable
     assert report.accepted.event_yield == .8 and report.formed.event_yield == 1.6
+    extraction = ion_yield(source, (ions, electrons), links, **dict(conditions, accepted=None))
+    assert extraction.accepted is extraction.accepted_mask is None
+    assert extraction.contributions(stage="extracted").tolist() == [1, 0]
+    with pytest.raises(ValueError, match="not observed"):
+        extraction.contributions()
+    empty = ion_yield(source, (ions, electrons), links, **dict(conditions, accepted=()))
+    assert empty.accepted.event_yield == 0 and empty.contributions().tolist() == [0, 0]
     from msdesign.tracing.motion import MotionOrigin
     from msdesign.visualization.selection import events
     points = events(MotionOrigin(source, "trial"), event=("gas", "ionization"),
@@ -430,7 +437,8 @@ def test_supply_spatial_temperature_and_space_charge_references():
     from scipy.integrate import solve_ivp
     from scipy.special import erfcx
     from msdesign.components.electron_emitter import PlanarCathode, StraightFilament
-    from msdesign.physics.emission import thermionic_current_density, langmuir_fry, child_langmuir
+    from msdesign.physics.emission import (thermionic_current_density, langmuir_fry, child_langmuir,
+                                          planar_transmission, sampled_barrier)
 
     e = ELEMENTARY_CHARGE_C
     j = thermionic_current_density(2500, 4.5*e, 1.1e6)
@@ -439,6 +447,21 @@ def test_supply_spatial_temperature_and_space_charge_references():
     assert langmuir_fry(.001, 100, 2500, j/1e4).minimum_m == 0.
     solution = langmuir_fry(.001, 100, 2500, j)
     vt = k*2500/e
+    assert planar_transmission(2500, 0.) == 1.
+    assert planar_transmission(2500, -vt*np.log(2.)) == pytest.approx(.5)
+    with pytest.raises(ValueError, match="nonpositive"):
+        planar_transmission(2500, vt)
+    y = np.array([0., 7., 13., 21.])
+    assert sampled_barrier(y*1e-6, -70.+.002*(y-11.)**2) == pytest.approx((11e-6, -.242))
+    field = -.004*(y-11.)*1e6
+    assert sampled_barrier(y*1e-6, normal_field_v_m=field) == pytest.approx((11e-6, -.242))
+    with pytest.raises(ValueError, match="Choose"):
+        sampled_barrier(y, y, normal_field_v_m=field)
+    with pytest.raises(ValueError, match="transition"):
+        sampled_barrier(y, normal_field_v_m=[1., -1., 1., -1.])
+    for v in ([0., 1., 2., 3.], [1., 0., 0., 1.], [1., 0., 2., 1.]):
+        with pytest.raises(ValueError, match="interior"):
+            sampled_barrier(y, v)
     assert solution.transmitted_a_m2 == pytest.approx(j*np.exp(solution.minimum_v/vt))
     # Independent integration of the second-order Poisson equation from both sides of the barrier.
     for sign, x, voltage in [(-1., 0., 0.), (1., .001, 100.)]:
@@ -480,6 +503,26 @@ def test_crossed_source_spare_and_shared_anode():
     supplies = tuple(Mount(name, wire, Placement(translation_m=(x, 0., -.005)))
                      for name, x in [("a", -.001), ("b", .001)])
     cell = CrossedCell(.003, .006, .0005, .001)
+    from msdesign.geometry.material import clearance_m
+    from msdesign.tracing.crossings import sampled_crossings
+    from msdesign.tracing.motion import SampledTrack
+    from msdesign.tracing.solvers.intersections import first_chord_entry
+    from msdesign.tracing.terminal import TrackEnd
+    extractor = cell.electrodes[1].body
+    # A track can leave the domain on the far side after crossing the rim.
+    points = np.array([[3.2, .99, 0.], [3.497, 1.0028, 0.],
+                       [3.504, .997, 0.], [3.5, 1., 0.], [3.25, 3.01, 0.]])*1e-3
+    np.testing.assert_allclose(clearance_m(extractor, points)*1e6, [10., -2.8, 5., 0., 10.], atol=1e-10)
+    for radius, through, strike in [(.928, True, False), (1.003, False, True), (3.434, False, False)]:
+        path = np.array([[2.99, radius, 0.], [3.51, radius, 0.]])*1e-3
+        v = np.tile((path[1]-path[0])/1e-7, (2, 1))
+        track = SampledTrack([0., 1e-7], path, v, TrackEnd(63, "duration", complete=True))
+        assert bool(list(sampled_crossings(track, cell.planes[0]))) == through
+        assert (first_chord_entry(track, extractor, max_gap_s=1e-7) is not None) == strike
+    cup = example_gun().optics.electrodes[0].body
+    along_lip = np.array([[.97, 0., 1.75], [1.065, 0., 1.75], [1., 0., 1.95]])*1e-3
+    np.testing.assert_array_equal(cup.contains(along_lip), [False, True, False])
+    np.testing.assert_allclose(clearance_m(cup, along_lip)*1e6, [30., -65., 50/np.sqrt(2)])
     plate = PlanarCollector(Cylinder(.002, .0005), grounded=False)
     device = electron_ionization_source(cell, supplies=supplies, collector=plate, collector_gap_m=.001)
     layout = device.layout("ei", planes=True)
