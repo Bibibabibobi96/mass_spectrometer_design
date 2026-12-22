@@ -92,6 +92,9 @@ for slot, domain in ipairs(cfg.domains) do
   instance.az, instance.el, instance.rt, instance.scale = 0,0,0,domain.scale
   instance.x, instance.y, instance.z = unpack(domain.origin)
   local p = instance.pa
+  if domain.mirror_x then
+    assert(p.mirror_x and not p.mirror_y and not p.mirror_z, 'PA reflection differs')
+  end
   local pitch = {p.dx_mm,p.dy_mm,p.dz_mm}
   for axis = 1,3 do
     local basis = {0,0,0}

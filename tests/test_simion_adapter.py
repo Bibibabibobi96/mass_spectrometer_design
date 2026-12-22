@@ -547,6 +547,10 @@ def test_angular_sector_and_contact_grid_keep_shared_rod_identity():
                             origin_m=args["domain"].low_m, ideal_grids=(), surface="fractional",
                             deflection_m=1e-6)
     assert len(front.groups) == 8 and tuple(front.groups) == tuple(reversed(back.groups))
+    reflected, _ = body_gems(geometry, pitch_m=.00025, extent_m=(.02, .013, .008),
+                             origin_m=args["domain"].low_m, ideal_grids=(), surface="fractional",
+                             deflection_m=1e-6, mirror_x=True)
+    assert reflected.problem != front.problem and ",planar,x," in reflected.gem
     a, _, b, *_ = front.groups
     same = {a: 1, b: 1}
     assert _unanimous({0: 1}, {0: a}, {0: a}, same) == a
@@ -886,6 +890,26 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path, mode):
 
     obs = read()
     assert obs.end_for(17).boundary.target == ("A","rod")
+    data["mirror"] = [True, False, False]
+    with pytest.raises(ValueError, match="mirror"):
+        read()
+    from msdesign.adapters.simion.terminal import _ContactGrid
+    half = _ContactGrid(dict(config, mirror_x=True), data)
+    with pytest.raises(ValueError, match="Numbered"):
+        half.touching(np.array([-.004, 0., 0.]))
+    mirrored = tmp_path / "half.pa#"
+    mirrored.write_bytes(struct.pack("<iidiiii", mode, 1, 100., 10, 3, 3, 1) + labels.read_bytes()[32:])
+    from msdesign.adapters.simion.requests import _fit_pa
+    domain = dict(pa=mirrored, origin=[-1.]*3, scale=1., mirror_x=True)
+    box = dict(xl=np.nextafter(-10., 0.), xr=8., yl=-1., yr=1., zl=-1., zr=1.)
+    _fit_pa(box, domain)
+    assert box["xl"] == -10.
+    with pytest.raises(ValueError, match="Workbench x"):
+        _fit_pa(dict(box, xl=-9.9), domain)
+    half = _ContactGrid(dict(config, labels=str(mirrored), stamp=file_stamp(mirrored), mirror_x=True), data)
+    assert half.contact(1., np.array([-.004, 0., 0.])).target == ("A","rod")
+    del data["mirror"]
+    obs = read()
     role, layer = simion.occupied_nodes(tmp_path, source(), slot=1, axis=2, index=1)
     assert role == "both" and not layer.flags.writeable
     np.testing.assert_array_equal(layer, [[.002, 0., 0.]])

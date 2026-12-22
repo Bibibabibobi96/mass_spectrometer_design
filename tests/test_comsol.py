@@ -145,6 +145,9 @@ def test_coupled_save_only_binds_the_requested_model_after_start(tmp_path):
     done = log.read_bytes() + b"MSDESIGN_COMSOL_COMPLETE\n"
     log.write_bytes(done)
     assert _observe(work, 0, operation="coupled-solve").complete
+    log.write_bytes(done.replace(b"MSDESIGN_COMSOL_SAVED", b" Internal error 3 in DMUMPS_ANA_DRIVER\nMSDESIGN_COMSOL_SAVED"))
+    fault = _observe(work, 0, operation="coupled-solve")
+    assert fault.starts == 1 and not fault.complete and not fault.saved
     for invalid in (done.replace(b"MSDESIGN_COMSOL_SAVED=coupled.mph\n", b""),
                     done + b"MSDESIGN_COMSOL_SAVED=coupled.mph\n", done.split(b"\n", 1)[1]):
         log.write_bytes(invalid)
@@ -756,6 +759,14 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     args = dict(bounds_m=[[-1]*3, [1]*3], mesh_level=5, probes_m=[[0,0,0]], times_s=[0,1], max_step_s=.25)
     cfg = _inputs(geo, drives, src, **args)
     assert cfg["body0"] == cfg["body1"] and cfg["count"] == 1
+    # A full-depth section leaves two insulating ends. A one-sided contact is not a section.
+    section = dict(args, bounds_m=[[-1, -.1, -1], [1, .1, 1]])
+    assert _inputs(geo, drives, src, **section)["size"] == "2.0,0.2,2.0"
+    with pytest.raises(ValueError, match="domain"):
+        _inputs(geo, drives, src, **dict(section, bounds_m=[[-1, -.1, -1], [1, .2, 1]]))
+    for frames in ([-.01], [1.01], [.6,.5], [.2,.2], [np.nextafter(.25, 1.)]):
+        with pytest.raises(ValueError, match="observations|precision"):
+            _inputs(geo, drives, src, **args, particle_times_s=frames)
     from msdesign.fields.accuracy import FieldAccuracy, Refinement, Resolution
     from msdesign.geometry.extent import Extent
     center = Extent((-.2,)*3, (.2,)*3)
@@ -805,7 +816,11 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     from msdesign.adapters.comsol import drive
     settings.write_text("operation=electrode-solve\n"+"".join(f"{k}={v}\n" for k,v in cfg.items()))
     monkeypatch.setattr(drive, "_run_drive", lambda scope, exe, version, data, model, action, check:
-                        (data["probes"], action))
+                        (data.get("mesh_solver", data["probes"]), action))
+    with pytest.raises(ValueError, match="solver"):
+        drive.solve_saved_mesh(None, None, None, tmp_path, src, linear_solver="auto")
+    assert drive.solve_saved_mesh(None, None, None, tmp_path, src, linear_solver="pardiso") == (
+        "pardiso", "electrode-solve")
     for probes in ([], [[0, 0]], [[0, 1, 0]]):
         with pytest.raises(ValueError, match="probes"):
             drive.read_electrodes(None, None, None, tmp_path, src, probes_m=probes)
@@ -815,6 +830,8 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
 
     cfg.update(operation="electrode-read")
     settings.write_text("".join(f"{key}={value}\n" for key, value in cfg.items()))
+    with pytest.raises(ValueError, match="operation"):
+        drive.solve_saved_mesh(None, None, None, tmp_path, src, linear_solver="mumps")
     t = np.fromstring(cfg["times"], sep=" ")
     rows = np.zeros((14, 2, len(t)))
     rows[0], rows[3], rows[4,0] = [[1],[2]], .2, 1.
@@ -896,6 +913,22 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     late, early = read().tracks
     assert (late.particle_id, early.particle_id) == (2**53+1, 2**53)
     assert (late.time_s[0], early.time_s[0], late.time_s[-1]) == (5.5, 5., 6.)
+    # Extra trajectory frames must not duplicate fields or change the experiment epoch.
+    fine = _inputs(geo, drives, src, **args, particle_times_s=[.125, .5])
+    assert fine["times"] == cfg["times"]
+    ft = np.fromstring(fine["particle_times"], sep=" ")
+    assert np.array_equal(ft, np.union1d(t, [.125]))
+    settings.write_text("operation=electrode-read\n"+"".join(f"{k}={v}\n" for k,v in fine.items()))
+    with pytest.raises(ValueError, match="Particle clock"):
+        read()
+    data = json.loads((tmp_path/"drive.json").read_text())
+    data.update(time_s=ft.tolist(), track=rows[:, :, np.searchsorted(t, ft)].tolist())
+    (tmp_path/"drive.json").write_text(json.dumps(data))
+    fine_result = electrode_result(tmp_path, src)
+    assert np.array_equal(fine_result.time_s, 5+t)
+    assert np.array_equal(fine_result.tracks[1].time_s, 5+ft)
+    assert fine_result.recorded_snapshots([5.125]).time_s[0] == 5.125
+    settings.write_text("operation=electrode-read\n"+"".join(f"{k}={v}\n" for k,v in cfg.items()))
     with pytest.raises(ValueError, match="precision"):
         _inputs(geo, drives, replace(src, time_s=[1.e-19, -0.1]), **args)
     # Even though (.41 - .1) + .1 differs by one ulp, every record must share one birth frame.

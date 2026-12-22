@@ -47,8 +47,10 @@ def contact_targets(flight, geometry, arrays, **options):
         if (folder/"geometry.gem").read_text(encoding="ascii") != witness.gem:
             raise ValueError("Body labels require both native projections in order")
         pa = folder/"geometry.pa#"
-        grid = _ContactGrid(dict(labels=pa, stamp=file_stamp(pa), origin_m=original.origin, owners=[]),
-                            dict(shape=original.shape, pitch_mm=original.pitch*1e3))
+        grid = _ContactGrid(dict(labels=pa, stamp=file_stamp(pa), origin_m=original.origin, owners=[],
+                                 mirror_x=original.mirror_x),
+                            dict(shape=original.shape, pitch_mm=original.pitch*1e3,
+                                 mirror=[original.mirror_x, False, False]))
         witnesses.append((grid, {number: key for key, number in witness.groups.items()}))
     result = {}
     for track in flight.tracks:

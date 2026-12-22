@@ -105,6 +105,28 @@ class FastPass:
         slow = tuple((int(np.searchsorted(times, s.time_s)), sign) for sign, s in self.slow_turns)
         return (int(np.sign(self.turns[0].position_m[2])), len(self.centers), slow)
 
+    def mirror_peaks(self) -> tuple[State, State]:
+        """Observed y maxima at adjacent fast turns, one per mirror, in time order.
+
+        Compare like phases only. This diagnostic never replaces a velocity zero
+        or qualifies a path for a single-turn fit.
+        """
+        indices = []
+        for side in (0, 1):
+            y = np.array([s.position_m[1] for s in self.turns[side::2]])
+            if len(y) < 3:
+                raise ValueError("Need three visits per mirror to bracket a sampled maximum")
+            peak = int(np.argmax(y))
+            steps = np.diff(y)
+            if (peak in (0, len(y)-1) or not np.all(steps[:peak] > 0)
+                    or not np.all(steps[peak:] < 0)):
+                raise ValueError("Require one strict interior maximum on each mirror")
+            indices.append(2*peak+side)
+        i, j = sorted(indices)
+        if j != i+1:
+            raise ValueError("Mirror maxima do not occupy adjacent half cycles")
+        return self.turns[i], self.turns[j]
+
 
 def fast_pass(track, *, after_time_s, target_k, first_side, mirror_regions_m, max_bracket_s=None):
     """From the first axial reversal after an identified entry. No skipping to a better pass."""

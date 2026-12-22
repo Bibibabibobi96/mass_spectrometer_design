@@ -41,8 +41,10 @@ class CollisionSamples:
 
 @dataclass(frozen=True)
 class ElectrodeResult:
+    """Fields use time_s. Particle frames include any extra observations on the same clock."""
     source: ParticleRelease
     time_s: np.ndarray
+    particle_time_s: np.ndarray
     probes_m: np.ndarray
     potential_v: np.ndarray
     field_v_m: np.ndarray
@@ -65,7 +67,7 @@ class ElectrodeResult:
     def recorded_snapshots(self, time_s, *, velocity=False):
         """Use only saved frames. Neither cross a hidden collision nor extend a frozen tail."""
         times = array64(time_s)
-        if times.ndim != 1 or not np.isin(times, self.time_s).all():
+        if times.ndim != 1 or not np.isin(times, self.particle_time_s).all():
             raise ValueError("Specify recorded experiment time without interpolation")
         samples = self.collisions if self.tracks is None else self.tracks
         position = np.full((len(times), len(samples), 3), np.nan)
@@ -188,13 +190,14 @@ def _read_arrays(data, cfg, npoints):
             raise ValueError("Invalid field recovery")
         columns = 7
     # Both solvers store requested instants. Even one ulp can cross a switch.
-    for label, clock in (("Field", np.asarray(data["field_time_s"])), ("Particle", t)):
-        if clock.shape != times.shape:
-            raise ValueError(f"{label} clock shape {clock.shape} differs from {times.shape}")
-        changed = np.flatnonzero(clock != times)
+    particle = np.fromstring(cfg.get("particle_times", cfg["times"]), sep=" ")
+    for label, clock, expected in (("Field", np.asarray(data["field_time_s"]), times), ("Particle", t, particle)):
+        if clock.shape != expected.shape:
+            raise ValueError(f"{label} clock shape {clock.shape} differs from {expected.shape}")
+        changed = np.flatnonzero(clock != expected)
         if changed.size:
             i = changed[0]
-            raise ValueError(f"{label} clock first differs at index {i} ({clock[i]} s vs {times[i]} s) "
+            raise ValueError(f"{label} clock first differs at index {i} ({clock[i]} s vs {expected[i]} s) "
                              f"({len(changed)} differing frames)")
     if (field.shape != (columns, len(times), npoints)
             or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())):
@@ -266,7 +269,7 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
             accuracy=None,
             shape=None, elastic: ElasticBath | None = None, collision_argument=None,
             record_collision_times=False, max_particle_step_s=None, axial_half_turn=False,
-            recover_field=False, magnetic_field=None):
+            recover_field=False, magnetic_field=None, particle_times_s=()):
     bodies = members(geometry)
     groups = tuple(dict.fromkeys((inst, e.group) for inst, e in bodies))
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
@@ -280,6 +283,17 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     lo, hi = bounds
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field,
                              max_particle_step_s=max_particle_step_s)
+    # Keep every release, switch and field frame. Extra trajectory frames never resample the drive.
+    frames = array64(particle_times_s)
+    grid = np.fromstring(settings["times"], sep=" ")
+    if frames.ndim != 1 or np.any(np.diff(frames) <= 0) or np.any((frames < 0) | (frames > grid[-1])):
+        raise ValueError("Particle observations must increase within the study interval")
+    if frames.size:
+        merged = np.union1d(grid, frames)
+        epoch = float(source.time_s.min())
+        if np.any(np.diff(merged) <= 4*np.spacing(max(abs(epoch), abs(epoch+grid[-1]), grid[-1]))):
+            raise ValueError("Clock precision cannot resolve particle and field frames")
+        settings["particle_times"] = " ".join(map(str, merged.tolist()))
     recover = boolean(recover_field)
     if boolean(axial_half_turn):
         require_axial_half_turn(geometry, center_xy_m=lo[:2]+(hi[:2]-lo[:2])/2)
@@ -322,9 +336,14 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
         if np.any(box[0] >= box[1]):
             raise ValueError("Invalid solid bounds")
         boxes.append(box)
-    for points in (source.position_m, *boxes):
-        if not (np.all(lo < points) and np.all(points < hi)):
-            raise ValueError("Electrodes and births must lie inside domain")
+    # A translationally invariant section can span two opposite insulating faces.
+    # Never clip metal or accept a lone contact with an outer wall.
+    low, high = np.moveaxis(np.asarray(boxes), 1, 0)
+    span = (low == lo) & (high == hi)
+    if (not np.all((lo < source.position_m) & (source.position_m < hi))
+            or not np.all(((lo < low) & (high < hi)) | span)
+            or np.any(span != span[0]) or span[0].sum() > 1):
+        raise ValueError("Electrodes and births must lie inside domain or share one full electrode span")
     settings.update(_mesh_inputs(Extent(lo, hi), accuracy) if level is None else {"mesh": level})
     settings.update(definition=definition, bodies=len(bodies),
                     probes=_probe_list(probes_m, lo, hi),
@@ -338,15 +357,27 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
                      bounds_m, mesh_level=None, accuracy=None, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None,
                      collision_argument: int | None = None, record_collision_times=False,
-                     max_particle_step_s=None, axial_half_turn=False, recover_field=False, magnetic_field=None, trial=None):
-    """Apply raw gradients or explicit PPR. Half-turn projection always includes PPR."""
+                     max_particle_step_s=None, particle_times_s=(), axial_half_turn=False, recover_field=False,
+                     magnetic_field=None, trial=None):
+    """Extra particle output times are relative to first birth. Half-turn projection includes PPR."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
                   shape=_settings(work, "geometry-build"), accuracy=accuracy, elastic=elastic, collision_argument=collision_argument,
                   record_collision_times=record_collision_times,
                   max_particle_step_s=max_particle_step_s, axial_half_turn=axial_half_turn,
-                  recover_field=recover_field, magnetic_field=magnetic_field)
+                  recover_field=recover_field, magnetic_field=magnetic_field, particle_times_s=particle_times_s)
     return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "electrode-solve",
+                      lambda w: _result(w, cfg, source, trial=trial))
+
+
+def solve_saved_mesh(scope, bin_dir, version, work, source, *, linear_solver, trial=None):
+    """Recompute fields and particles on a copy of the exact tetrahedral mesh."""
+    if linear_solver not in ("pardiso", "mumps"):
+        raise ValueError("Select the direct field solver explicitly")
+    work = Path(work)
+    cfg = _bound(work, source)
+    cfg["mesh_solver"] = linear_solver
+    return _run_drive(scope, bin_dir, version, cfg, work/"drive.mph", "electrode-solve",
                       lambda w: _result(w, cfg, source, trial=trial))
 
 
@@ -462,5 +493,9 @@ def _result(work, cfg, source, *, trial=None):
     if "mesh_expr" in cfg and (len(mesh) != 1+len(list(filter(None, cfg["mesh_regions"].split(";"))))
                                or any(n <= 0 or h <= 0 for n, h in mesh)):
         raise ValueError("Missing global or local mesh evidence")
-    return ElectrodeResult(source, immutable(absolute), immutable(probes), field[0], raw, force, recovered, walls,
+    field_times = np.asarray(data["field_time_s"])
+    if not np.isin(field_times, t).all():
+        raise ValueError("Particle clock must include every field frame")
+    return ElectrodeResult(source, immutable(absolute[np.searchsorted(t, field_times)]), immutable(absolute),
+                           immutable(probes), field[0], raw, force, recovered, walls,
                            None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh, origin)

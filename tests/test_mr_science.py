@@ -24,6 +24,26 @@ from msdesign.physics.interfaces import potential_step
 from research.compact_mr import geometry
 
 
+def test_same_mirror_drift_peaks_preserve_all_instantaneous_reversals():
+    t = np.linspace(-.1, 9.1, 921)
+    z = np.cos(np.pi*t)
+    # A reversible ripple changes the sign of vy several times near the summit.
+    y = -(t-4.3)**2 + .75*z
+    vz = -np.pi*np.sin(np.pi*t)
+    cols = lambda y, z: np.column_stack((0*t, y, z))
+    track = SampledTrack(t, cols(y, z), cols(-2*(t-4.3)+.75*vz, vz),
+                         TrackEnd(1, StopReason.DURATION, complete=True))
+    gate = dict(target_k=4.5, after_time_s=t[0], mirror_regions_m=((-1.1, -.9), (.9, 1.1)))
+    path = return_phase.fast_pass(track, **gate, first_side=1)
+    assert len(path.slow_turns) > 1
+    assert [s.time_s for s in path.mirror_peaks()] == pytest.approx([4., 5.])
+    with pytest.raises(ValueError, match="turn"):
+        return_phase.phase_from_track(track, **gate)
+    for changed in (path.turns[:5], path.turns[:6], (*path.turns[:6], path.turns[4], *path.turns[7:])):
+        with pytest.raises(ValueError):
+            replace(path, turns=changed).mirror_peaks()
+
+
 def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
     species = ion(mass_u=100, charge_state=1)
     speed = 18000.

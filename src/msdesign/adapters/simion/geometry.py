@@ -48,7 +48,7 @@ def _ceil_grid(value):
     return ceil(value - 4 * ulp(value))
 
 
-def _grid(extent_m, pitch_m, surface="none", *, shape=None):
+def _grid(extent_m, pitch_m, surface="none", *, shape=None, mirror_x=False):
     if surface not in ("none", "fractional"):
         raise ValueError("Choose none or fractional for the entire PA")
     steps = vector(pitch_m, 3) if np.ndim(pitch_m) else (real64(pitch_m),)*3
@@ -57,7 +57,10 @@ def _grid(extent_m, pitch_m, surface="none", *, shape=None):
     if shape is None:
         shape = (_ceil_grid(size/step)+1 for size, step in zip(extent_m, steps, strict=True))
     shape = ",".join(map(str, shape))
-    return f"pa_define({shape},planar,none,electrostatic,,{_mm(steps)},surface={surface})"
+    if type(mirror_x) is not bool:
+        raise TypeError("Specify the PA reflection explicitly")
+    mirror = "x" if mirror_x else "none"
+    return f"pa_define({shape},planar,{mirror},electrostatic,,{_mm(steps)},surface={surface})"
 
 
 def _placed(text, pose):
@@ -236,11 +239,15 @@ def owner_map(bodies, groups, origin, grids=(), *, pa_bounds=None, occupied=None
     return "; msdesign owners " + json.dumps(rows, allow_nan=False, separators=(",", ":")) + "\n"
 
 
-def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, deflection_m=None, ideal_grids=None):
-    """Translate solids, independently of any instrument or voltage waveform."""
+def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, deflection_m=None,
+               ideal_grids=None, mirror_x=False):
+    """Translate solids independently of instrument and voltage waveform.
+
+    With X mirroring supply only the positive half. Each ID includes its reflected image.
+    """
     extent = vector(extent_m, 3)
     origin = np.asarray(vector(origin_m, 3))
-    lines = [_grid(extent, pitch_m, surface)]
+    lines = [_grid(extent, pitch_m, surface, mirror_x=mirror_x)]
     if ideal_grids is None:
         lines.insert(0, _GEOMETRY_ONLY_PREFIX+"undeclared grid boundaries")
     elif grid_members(ideal_grids):
@@ -254,7 +261,9 @@ def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, d
     gem = "\n".join(lines)+"\n"+owner_map(bodies, groups, origin)
     domain = Extent(origin, origin+extent)
     problem = None if ideal_grids is None else grid_problem(geometry, domain, ideal_grids=())
-    return GemProjection(gem, groups, (), problem, tuple(origin), surface)
+    if mirror_x and problem is not None:
+        problem = definition_signature((problem, "mirror_x"))
+    return GemProjection(gem, groups, (), problem, tuple(origin), surface, mirror_x=mirror_x)
 
 
 @dataclass(frozen=True)
@@ -267,6 +276,7 @@ class GemProjection:
     origin_m: tuple | None = None
     surface: str | None = None
     local: bool = False
+    mirror_x: bool = False
 
     def require_field_support(self, *, watch=file_stamp):
         if self.local:

@@ -41,7 +41,15 @@ COMSOL 6.4.0.293 已重开核对 OA 共轴示例、MR 正侧轮廓、EI、单组
 
 ## 网格与场
 
+**求解器内部错误。** 即使退出码为零且已保存 MPH，进程输出出现 `Internal error` 也要保留启动计数和原始证据，停止正常发布或复用。仅重读同一解不能排除求解器错误。先区分建网、线性求解与场插值，核对实际日志和出错节点。不得自动重试。
+
+**在原网格上做独立对照。** 已有实体电极解时，明确提交 `solve_saved_mesh(run.scope("solve", compile_first=True), bin_dir, version, work, source, linear_solver="pardiso")`，或显式选 `"mumps"`。这是一次新求解。先在副本上核对原建网设置并[锁定网格](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_mesh.49.014.html)，再清空两份解。锁定后只保留输出网格，建网设置在原模型查。保留原物理设置与时间表，在锁定后和求解后各核对一次四面体顶点及连接关系。实测仅重开同一模型重新计算也会由 831,269 变成 831,274 个单元，拒绝这样的对照。桌面在场步骤的 Fully Coupled 与 [Direct](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_solver.36.173.html) 节点查实际选择。比较同点电势、原场、施力场、全帧轨迹与事件。两种算法吻合仅支持此次离散问题，空间网格、步长和条件有效性仍需独立检验。
+
+常规实体与出生点均在求解盒内部。验证沿一个方向不变的截面时，所有金属可沿同一轴恰好贯穿两相对外壁，另两轴严格在盒内，出生点仍严格在盒内。禁止单侧碰壁、截去伸出的部分或把跨越多轴的几何按单轴截面处理。仍须有单一连通真空、各金属独占的边界及六个外表面。跨满包络本身不能证明平移对称，须从几何、偏压和绝缘端面确认。用这种截面测得的场不包括有限长度端效应。
+
 [实体电极求解](drive.py)在 `mesh_level` 与 `accuracy=FieldAccuracy(...)` 中明确选一项。后者对整域和全部局部体要求取严，用一个 [Size Expression](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_mesh.49.101.html) 控制同一个自由四面体网格。表达式按米求值，采样间隔取最小目标的一半，窗口向外补一格供采样。这个间隔只控制尺寸函数的采样，细长域先估算采样网格开销。
+
+**估算采样开销。** 按整域各轴长度除以采样间隔后向上取整，三者相乘估算格数。C1-j 的 132 × 615 × 660 mm 计算域仅在入口通道要求加密，采样间隔从 2.5 mm 减至 1.25 mm 时，估算量仍从 344 万增到 2,754 万。这个量只用于运行前评估，既非软件报告的四面体数，也不能用来证明实际边长减半。
 
 **防止全局下限截断局部目标。** [Size Expression](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_mesh.24.86.html) 受 [Size 的最小单元尺寸](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_mesh.49.100.html) 约束。按实际模型读全局 `hmin`。大于最细体目标时，切换根 Size 为 Custom，只将该下限降到最细目标。已有下限更小则保留。建网前、求解后和冷重开均查下限。仅用 `mesh_level` 时保留软件的等级设置。既有解若未记录 `mesh_min_cap`，不得据目标值声称已按新规则加密。
 

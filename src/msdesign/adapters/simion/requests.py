@@ -240,11 +240,13 @@ def _fit_pa(bounds, domain):
     """Snap inward round-off only, in the native mm frame of a 3-D planar PA."""
     with Path(domain["pa"]).open("rb") as stream:
         sym, _, nx, ny, nz, flags, pitch = pa_header(stream)
-    if sym != 1 or flags & 7 or min(nx, ny, nz) < 2:
-        return  # SIMION checks the extents of mirrored and lower-dimensional arrays.
+    if sym != 1 or flags & 7 != domain.get("mirror_x", False) or min(nx, ny, nz) < 2:
+        return  # SIMION checks other array symmetries and lower dimensions.
     for axis, lo, count, step in zip("xyz", domain["origin"], (nx, ny, nz), pitch):
         span = (count - 1)*step*domain["scale"]
         hi = lo + span
+        if axis == "x" and domain.get("mirror_x"):
+            lo -= span
         tolerance = 8*np.spacing(max(abs(lo), abs(hi), span))
         left, right = axis+"l", axis+"r"
         if bounds[left]-lo > tolerance or hi-bounds[right] > tolerance:
@@ -274,6 +276,8 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
         _, _, shape, pitch = array_spec(grid)
         metadata.update(problem=grid.problem, origin_m=grid.origin_m, pitch_m=pitch,
                         shape=shape, surface=grid.surface)
+        if isinstance(grid, GemProjection) and grid.mirror_x:
+            metadata["mirror_x"] = True
         if grid.local != (parent is not None):
             raise ValueError("Local solve requires corresponding parent response")
         if parent:
@@ -347,6 +351,8 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     family = _family(carrier)
     if adjustable:
         meta, groups = _mapping or _electrodes(carrier, family)
+        if meta.get("mirror_x"):
+            domain["mirror_x"] = evidence["mirror_x"] = True
         if "parent" in meta and not windows:
             raise ValueError("Local PA requires verified joint coverage")
         if voltages_v is not None:
@@ -644,6 +650,8 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     if carrier.suffix == ".pa0":
         mapping = _electrodes(carrier, family, windows[0]["meta"] if windows else None)
     collision_pas = tuple(collision_pas)
+    if mapping and mapping[0].get("mirror_x") and (collision_pas or regional or windows):
+        raise ValueError("X reflection requires a single field and contact PA")
     if collision_pas:
         if not mapping or regional or options.get("scale", 1.) != 1.:
             raise ValueError("Separate contact requires original-scale physical PA0 and joint geometry")
@@ -691,7 +699,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
             raise ValueError("Ballistic geometry or coordinates differ from field problem")
         options["_entries"] = ballistic_entries(source, ballistic_geometry, options["duration_s"])
     if mapping and not windows and not collision_pas and (
-            ballistic_geometry is not None or mapping[0].get("surface") == "fractional"):
+            ballistic_geometry is not None or mapping[0].get("surface") == "fractional" or mapping[0].get("mirror_x")):
         grid_header(carrier, mapping[0], bound.watch)
     key = flight_key(executable, source=source, regions=regions, dependencies=current,
                      identify=bound.identify, executable_identity=binary, program_ids=scripts, _module=module, **options)

@@ -80,6 +80,9 @@ def _observe(work, code, *, operation):
     load, save = b"MSDESIGN_COMSOL_LOAD_NS=", b"MSDESIGN_COMSOL_SAVED="
     events = [line for line in lines if line in (start, end) or line.startswith((load, save))]
     count = events.count(start)
+    # A native solver can emit an internal error and still save, print COMPLETE and exit zero.
+    if any(line.lstrip().lower().startswith(b"internal error") for line in lines):
+        return Evidence(False, "solve", count) if count else Evidence(False)
     if operation == "compile" and not count:
         return Evidence(code == 0 and not events)
     loaded = _loads_model(operation)
@@ -186,6 +189,8 @@ def _run_model(scope: Submission, bin_dir, version, *, operation, parameters, bu
                         parameters=parameters, build=build, readback=validate, input_model=input_model,
                         bound=bound, space_bytes=space_bytes, output_bytes=output_bytes)
     work = scope.send(op)
+    if checked is None and kind == "solve" and not op.observe(work, 0).complete:
+        raise ValueError("Stored COMSOL solver log does not confirm a clean solve")
     return work, checked if checked is not None else readback(work)
 
 

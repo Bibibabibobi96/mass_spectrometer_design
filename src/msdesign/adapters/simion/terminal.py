@@ -15,7 +15,7 @@ from .inputs import pa_header, selected_window
 
 def voltage_nodes(path, meta):
     """One witnessed PA# electrode node per adjustable number, in PA coordinates."""
-    data = dict(meta, pitch_mm=np.multiply(meta["pitch_m"], 1e3))
+    data = dict(meta, pitch_mm=np.multiply(meta["pitch_m"], 1e3), mirror=[meta.get("mirror_x", False), False, False])
     grid = _ContactGrid(dict(data, labels=path, stamp=file_stamp(path)), data)
     grid._labels()
     result = {}
@@ -46,6 +46,9 @@ class _ContactGrid:
         self.pitch = np.array(data["pitch_mm"])*1e-3
         self.step = self.pitch*config.get("scale", 1.)
         self.origin = np.array(self.config["origin_m"])
+        self.mirror_x = config.get("mirror_x", False)
+        if "owners" in config and data.get("mirror", [False]*3) != [self.mirror_x, False, False]:
+            raise ValueError("Workbench mirror flags differ from contact geometry")
         if any(x.shape != (3,) for x in (self.shape, self.pitch, self.origin)) or (
                 np.any(self.shape < 2) or not np.all(np.isfinite(self.origin+self.step) & (self.step > 0))):
             raise ValueError("SIMION requires 3D Cartesian array")
@@ -58,7 +61,7 @@ class _ContactGrid:
         with path.open("rb") as stream:
             sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
             offset = stream.tell()
-        if ((sym,nx,ny,nz) != (1,*self.shape) or flags & 7 or not 0 < maximum < np.inf
+        if ((sym,nx,ny,nz) != (1,*self.shape) or flags & 7 != self.mirror_x or not 0 < maximum < np.inf
                 or not np.allclose(pitch, self.pitch*1000, rtol=0, atol=1e-12)):
             raise ValueError("Numbered array differs from workbench")
         self.maximum = maximum
@@ -78,6 +81,8 @@ class _ContactGrid:
             self._labels()
         # Query only the touching cells. Never rank candidates by distance.
         q = (point-self.origin)/self.step
+        if self.mirror_x:
+            q[0] = abs(q[0])
         low = np.maximum(0, np.floor(q-1e-8).astype(int))
         high = np.minimum(self.shape, np.ceil(q+1e-8).astype(int)+1)
         if np.any(high <= low):

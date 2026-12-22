@@ -303,8 +303,9 @@ def verify_geometry(path, projection):
     counts = np.zeros(len(groups)+1, dtype=np.int64)
     with path.open("rb") as stream:
         sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
-        if (sym,nx,ny,nz)!=(1,*shape) or flags & 7 or not 0 < maximum < np.inf:
-            raise ValueError("Grid differs from full 3D assembly")
+        if ((sym,nx,ny,nz)!=(1,*shape) or flags & 7 != getattr(projection, "mirror_x", False)
+                or not 0 < maximum < np.inf):
+            raise ValueError("Grid dimensions or mirror flags differ from requested assembly")
         np.testing.assert_allclose(pitch,np.multiply(pitch_m, 1000),rtol=0,atol=1e-12)
         for z in range(nz):
             data = np.frombuffer(stream.read(nx*ny*8),dtype="<f8").reshape(ny,nx)

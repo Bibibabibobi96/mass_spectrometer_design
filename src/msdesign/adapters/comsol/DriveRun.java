@@ -320,6 +320,10 @@ public class DriveRun {
             throw new IllegalStateException("Particle solver differs");
     }
 
+    private static String outputTimes(String step) {
+        return "time".equals(step) ? p.getProperty("particle_times", get("times")) : get("times");
+    }
+
     private static void build(Model m, int count) throws Exception {
         int n = Integer.parseInt(p.getProperty("bodies","0"));
         if (n==0) gaps(m,count);
@@ -405,7 +409,7 @@ public class DriveRun {
             var feature = study.feature(step);
             feature.setSolveFor("/physics/es",step.equals("field"));
             feature.setSolveFor("/physics/cpt",step.equals("time"));
-            feature.set("tlist",get("times"));
+            feature.set("tlist",outputTimes(step));
             feature.set("rtolactive",true);
             feature.set("rtol",RTOL);
         }
@@ -441,11 +445,34 @@ public class DriveRun {
         m.result().dataset().create("pdata","Particle");
         m.result().dataset("pdata").label("Particle motion");
         m.result().dataset("pdata").set("solution","sol1");
+    }
+
+    private static void solve(Model m, boolean savedMesh) throws Exception {
+        var mesh = m.component("comp1").mesh("mesh1");
+        double[][] vertices = savedMesh ? mesh.getVertex() : null;
+        int[][] cells = savedMesh ? mesh.getElem("tet") : null;
+        if (savedMesh) {
+            if (!mesh.isLocked()) {
+                meshSettings(m.component("comp1"));
+                mesh.lockMesh();
+            }
+            if (!mesh.isLocked() || !Arrays.deepEquals(vertices,mesh.getVertex())
+                    || !Arrays.deepEquals(cells,mesh.getElem("tet")))
+                throw new IllegalStateException("Locking changed the source mesh");
+            var direct = m.sol("sol1").feature("t1").feature("dDef");
+            System.out.println("MSDESIGN_COMSOL_PREVIOUS_DIRECT="+direct.getString("linsolver"));
+            direct.set("linsolver",get("mesh_solver"));
+            m.sol("sol1").clearSolutionData();
+            m.sol("sol2").clearSolutionData();
+        }
         System.out.println("MSDESIGN_COMSOL_SOLVE_START");
         System.out.flush();
         // Automatic electrostatic plots follow the final particle step, not the stored field.
         m.sol("sol1").runAll(false);
-        plots(m,true);
+        if (savedMesh) {
+            if (!Arrays.deepEquals(vertices,mesh.getVertex()) || !Arrays.deepEquals(cells,mesh.getElem("tet")))
+                throw new IllegalStateException("Solver comparison changed the mesh");
+        } else plots(m,true);
         m.save("drive.mph");
         System.out.println("MSDESIGN_COMSOL_SAVED=drive.mph");
         System.out.flush();
@@ -532,15 +559,21 @@ public class DriveRun {
             throw new IllegalStateException("Spatial resolution differs");
     }
 
-    // Measure actual tetrahedra, grouping by centroid. Do not equate Size with a hard error bound.
-    private static String meshEvidence(ModelNode c) {
+    private static void meshSettings(ModelNode c) {
         var mesh = c.mesh("mesh1");
         if (get("mesh_expr")==null) {
             if (mesh.autoMeshSize()!=Double.parseDouble(p.getProperty("mesh","8")))
                 throw new IllegalStateException("Mesh level differs");
-            return "[]";
-        }
-        checkMesh(c);
+        } else checkMesh(c);
+    }
+
+    // Measure actual tetrahedra, grouping by centroid. Do not equate Size with a hard error bound.
+    private static String meshEvidence(ModelNode c) {
+        var mesh = c.mesh("mesh1");
+        if (mesh.isLocked() != (get("mesh_solver")!=null))
+            throw new IllegalStateException("Unexpected mesh lock state");
+        if (!mesh.isLocked()) meshSettings(c);
+        if (get("mesh_expr")==null) return "[]";
         double[][] boxes=Arrays.stream(get("mesh_regions").split(";")).filter(x->!x.isEmpty())
                 .map(DriveRun::numbers).toArray(double[][]::new);
         int[] counts = new int[1+boxes.length];
@@ -625,11 +658,14 @@ public class DriveRun {
             if (feature.solveFor("/physics/es") != step.equals("field")
                     || feature.solveFor("/physics/cpt") != step.equals("time")
                     || !feature.getBoolean("rtolactive") || feature.getDouble("rtol") != RTOL
-                    || !get("times").equals(feature.getString("tlist")))
+                    || !outputTimes(step).equals(feature.getString("tlist")))
                 throw new IllegalStateException("Study physics, output times or tolerance differ: "+step);
         }
         plots(m,false);
         var field = m.sol("sol1").feature("t1");
+        if (get("mesh_solver")!=null && (!"dDef".equals(field.feature("msfc").getString("linsolver"))
+                || !get("mesh_solver").equals(field.feature("dDef").getString("linsolver"))))
+            throw new IllegalStateException("Direct field solver differs");
         if (field.getDouble("rtol") != RTOL || !"implicit".equals(field.getString("odesolvertype")) || !"bdf".equals(field.getString("timemethod"))
                 || !"manual".equals(field.getString("tstepsbdf"))
                 || !get("times").equals(field.getString("timestepbdf"))
@@ -713,8 +749,9 @@ public class DriveRun {
             long start = System.nanoTime();
             m = ModelUtil.loadCopy("Drive",Path.of("input.mph").toString());
             System.out.println("MSDESIGN_COMSOL_LOAD_NS="+(System.nanoTime()-start));
-            if ("electrode-solve".equals(get("operation"))) build(m,count);
+            if ("electrode-solve".equals(get("operation")) && get("mesh_solver")==null) build(m,count);
         }
+        if (get("operation").endsWith("-solve")) solve(m,get("mesh_solver")!=null);
         read(m,count);
         // This one-shot process owns the model. Explicit removal can crash 6.4 during cleanup.
         System.out.println("MSDESIGN_COMSOL_COMPLETE");

@@ -133,7 +133,7 @@ def grid_header(path, meta, watch):
         raise ValueError("Fractional surface differs from solve companion")
     with path.open("rb") as stream:
         sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
-    if (path.suffix != ".pa0" or sym != 1 or flags & 7 or not 0 < maximum < np.inf
+    if (path.suffix != ".pa0" or sym != 1 or flags & 7 != meta.get("mirror_x", False) or not 0 < maximum < np.inf
             or min(nx, ny, nz) < 3 or [nx, ny, nz] != meta["shape"]
             or not np.allclose(np.multiply(pitch, .001), meta["pitch_m"], atol=0., rtol=2e-15)):
         raise ValueError("Actual PA grid differs from declaration")
@@ -156,6 +156,8 @@ def native_windows(coverage, arrays, accuracy, *, watch=None):
             watch(path)
             watch(path.with_suffix(".json"))
         meta = json.loads(path.with_suffix(".json").read_text(encoding="ascii"))
+        if meta.get("mirror_x"):
+            raise ValueError("Explicit X reflection requires a single field PA")
         surface, _, pitch = grid_header(path, meta, watch)
         nx, ny, nz = meta["shape"]
         step = np.multiply(pitch, .001)
