@@ -2,12 +2,15 @@
 
 import numpy as np
 
-from msdesign.assemblies.designs.dual_stripe_mr_tof import DualStripeAnalyzer
+from msdesign.assemblies.assembly import Assembly, Mount
+from msdesign.assemblies.designs.dual_stripe_mr_tof import AnalyzerDesign, DualStripeAnalyzer, StripeCut
+from msdesign.components.electrostatic_prism.wedge import RightAnglePrism
 from msdesign.components.ion_mirror.planar_gridless import PlanarGridlessMirror, Plate
 from msdesign.components.stripe_corrector import StripeProfile
 from msdesign.geometry.curves import BSplineCurve
 from msdesign.geometry.placement import Placement, scale_factor
 from msdesign.geometry.shapes import ObservationPlane
+from msdesign.geometry.stack import AffineLength
 from msdesign.physics.quantities import integer, real64, vector
 
 
@@ -111,16 +114,40 @@ def from_physical_model(model) -> DualStripeAnalyzer:
         raise ValueError("Shield centre and inner face disagree")
     width, length = metres(mirror["outer_width_x_mm"]), metres(mirror["length_y_mm"])
     slot = (metres(mirror["beam_slot_width_mm"]), metres(mirror["beam_slot"]["length_y_mm"]))
-    front = Plate(width, length, shield_m, "A",
+    front = Plate(width, length, shield_m,
                   (metres(shield["slot_width_x_mm"]), metres(shield["slot_length_y_mm"])))
-    active = tuple(Plate(width, length, metres(t), key, slot)
+    active = tuple((key.lower(), Plate(width, length, metres(t), slot))
                    for t, key in zip(mirror["electrode_thicknesses_mm"], "ABCDE", strict=True))
     # The archived outer E cover is narrower than the active plate. Its width
     # is recorded in the CAD evidence, not in the active slot table.
-    end = Plate(.120, length, metres(cap["thickness_z_mm"]), "E")
+    end = Plate(.120, length, metres(cap["thickness_z_mm"]))
     gaps = tuple(map(metres, mirror["inter_electrode_gaps_mm"]))
-    stack = PlanarGridlessMirror((front, *active, end), (0., *gaps, 0.), grounded=("A",))
+    groups = (("shield", "A"), *((n, n.upper()) for n, _ in active), ("cap", "E"))
+    stack = PlanarGridlessMirror((("shield", front), *active, ("cap", end)), (0., *gaps, 0.), groups, ("A",))
     return DualStripeAnalyzer(stack, entrance, metres(mirror["centre_y_mm"]),
                               StripeProfile.flat_top(curve(first["lower_edge"]), metres(first["upper_edge"]["z_mm"])),
                               StripeProfile(curve(second["lower_edge"]), curve(second["upper_edge"])),
                               metres(model["dual_stripe_l0"]["manufactured_design_abs_drift_length_L_mm"]))
+
+
+def editable_analyzer(model, *, slot_y_m, share_mirror_supplies):
+    """Reconstruct two prism pairs and a proposed straight-ended build from audited dimensions."""
+    spec = model["dual_stripe"]
+    start = real64(spec["y_span_mm"][0]) * .001
+    active = real64(spec["theory_profile"]["active_y_span_mm"][0]) * .001
+    cut = StripeCut(AffineLength(), spec["thickness_x_mm"]*.001, slot_y_m, extend_start_m=active-start)
+    analyzer = AnalyzerDesign(from_physical_model(model), cut, cut, share_mirror_supplies,
+                              common_opening_m=spec["beam_slot_width_mm"]*.001)
+    mounts = [Mount("analyzer", analyzer)]
+    for prism in model["prisms"]["electrodes"]:
+        a, b = prism["polygons_yz_mm"]
+        (left, lo), (hi, right) = prism["x_bands_mm"]
+        y, z, y0, z0, y1, z1 = a
+        h = y-y0
+        if (a != b or left != -right or lo != -hi or y0 != y1
+                or not np.allclose([z-z0, z1-z], h, rtol=0., atol=1e-12)):
+            raise ValueError("Prism is not a symmetric right-angle pair")
+        shape = RightAnglePrism(.001*h, .002*hi, .001*(right-hi))
+        pose = Placement(translation_m=(0., .001*y, .001*z))
+        mounts.append(Mount(prism["station"], shape, pose))
+    return Assembly(tuple(mounts))

@@ -164,6 +164,24 @@ class DriveTable:
     def groups(self):
         return (self.channels if self.wiring is None else self.wiring.rows).keys()
 
+    def selected(self, *channels):
+        """Deliver just the named input waveforms, without their parent wiring."""
+        if not channels or len(set(channels)) != len(channels):
+            raise ValueError("Select distinct input channels")
+        return DriveTable({k: self.channels[k] for k in channels})
+
+    def for_instance(self, instance):
+        """Keep installed scope, resolving external supplies and retaining only internal locks."""
+        if self.wiring is None or not instance:
+            raise ValueError("Installed settings need a wiring design and instance")
+        rows = {k: v for k, v in self.wiring.rows.items()
+                if k[0] == instance or k[0].startswith(instance + "/")}
+        if not rows:
+            raise KeyError(instance)
+        used = {channel for row in rows.values() for channel in row.gains}
+        locks = tuple(t for t in self.wiring.locks if {t.reference, t.follower} <= used)
+        return Wiring(rows, locks).bind({k: self.channels[k] for k in sorted(used)})
+
     def require_channels(self, keys):
         difference = self.groups ^ set(keys)
         if difference:

@@ -1,6 +1,6 @@
 """SI design and primary-electron collision accounting for the apertured tube."""
 
-from dataclasses import asdict, dataclass, fields
+from dataclasses import dataclass, fields
 
 import numpy as np
 
@@ -116,28 +116,10 @@ class PrimaryStudy:
         length = self.geometry.length_m if length_m is None else real64(length_m)
         return first_event_probability(self.neutral_density_m3, self.model.cross_section_m2, length)
 
-    def snapshot(self):
+    def independent_source(self):
         if self.source is None:
-            raise ValueError("Standalone snapshot requires an explicit test source")
-        return {
-            "parameters": asdict(self),
-            "species": asdict(electron()),
-            "release_velocity_m_s": [0.0, 0.0, self.source.release_speed_m_s],
-            "initial_energy_j": self.source.initial_energy_j,
-            "selections": {"electrodes": [e.body.name for e in self.geometry.electrodes], "release": "axial_cylinder",
-                           "collision_region": "bore", "monitor": "axial_observation_plane"},
-            "process": {"primary": True, "secondary_electron": False, "ionized_particle": False,
-                        "count_collisions": True, "count_ionizations": True},
-        }
-
-    @classmethod
-    def from_snapshot(cls, data):
-        params = dict(data["parameters"])
-        study = cls(geometry=AperturedTube(**params.pop("geometry")), model=ConstantLoss(**params.pop("model")),
-                    source=VolumeSource(**params.pop("source")), **params)
-        if data != study.snapshot():
-            raise ValueError("Stored tube settings contradict the primary-electron experiment")
-        return study
+            raise ValueError("Standalone study requires an explicit test source")
+        return self.source
 
     def _checked_events(self, release, events, placement):
         release.require_population()

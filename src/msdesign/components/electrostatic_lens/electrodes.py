@@ -19,7 +19,7 @@ from ...physics.quantities import integer, real64, vector
 class Ring:
     """Axial stations (z, inner radius, outer radius) joined by straight generators."""
     name: str
-    group: str
+    group: str | None
     sections_m: tuple[tuple[float, float, float], ...]
 
     @classmethod
@@ -31,12 +31,13 @@ class Ring:
         if (len(sections) < 2 or any(not 0 < r < outer for _, r, outer in sections)
                 or any(a[0] >= b[0] for a, b in zip(sections, sections[1:]))):
             raise ValueError("Specify ordered axial sections with a positive bore and wall")
-        if not all(isinstance(s, str) and s.strip() == s and s for s in (self.name, self.group)):
+        if not all(isinstance(s, str) and s.strip() == s and s for s in
+                   ((self.name,) if self.group is None else (self.name, self.group))):
             raise ValueError("Specify electrode name and potential group")
         object.__setattr__(self, "sections_m", sections)
 
     @property
-    def electrode(self):
+    def body(self):
         sections = self.sections_m
         z, r, outer = sections[0]
         if all(s[1:] == (r, outer) for s in sections):
@@ -46,7 +47,11 @@ class Ring:
         else:
             profile = [(a, z) for z, a, _ in sections] + [(b, z) for z, _, b in reversed(sections)]
             body = Body(self.name, Revolve(Path.polygon(*profile)))
-        return Electrode(body, self.group)
+        return body
+
+    @property
+    def electrode(self):
+        return Electrode(self.body, self.group)
 
 
 @dataclass(frozen=True)
@@ -62,10 +67,16 @@ class RoundLens:
         object.__setattr__(self, "rings", rings)
 
     @property
+    def bodies(self):
+        return tuple(r.body for r in self.rings)
+
+    @property
     def electrodes(self):
         return tuple(r.electrode for r in self.rings)
 
     def wiring(self, instance):
+        if any(r.group is None for r in self.rings):
+            raise ValueError("Missing lens connections")
         return Wiring.direct(instance, dict.fromkeys(r.group for r in self.rings))
 
     @property

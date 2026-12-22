@@ -44,7 +44,7 @@ def test_inclined_rods_and_actual_end_cuts():
     assert tilted_rod_limit_m(4, aperture_m=.002, tilt_rad=line.tilt_rad,
                               gap_m=line.min_gap_m(4)) == pytest.approx(.001)
     with pytest.raises(ValueError, match="intersect"):
-        replace(guide, profile=Round(.00144))
+        replace(guide, sizing=Round(.00144))
     for end in (Taper(.002), Taper(.002, .0005), Taper(.006, .0014), Taper(.004)):
         g = replace(guide, route=end)
         b = g.electrodes[0].body

@@ -14,7 +14,7 @@ from ...geometry.placement import Placement
 from ...tracing.snapshots import SampleStatus
 from ...fields.drive import PulseDrive, StaticDrive
 from ...fields.electric import AxialVoltages
-from ...geometry.electrodes import Electrode, IdealGrid
+from ...geometry.electrodes import Body, Electrode, IdealGrid
 from ...geometry.solids import bore
 from ...geometry.shapes import ObservationPlane
 from ...physics.quantities import integer, real64, vector
@@ -28,26 +28,39 @@ def _groups(count):
 
 @dataclass(frozen=True)
 class Accelerator:
-    electrodes: tuple[Electrode, ...]
+    bodies: tuple[Body, ...]
     planes: tuple[ObservationPlane, ...]
     required_bores: tuple[str, ...] = ()
+    assignments: tuple[tuple[str, str], ...] | None = None
 
     def __post_init__(self):
         planes = tuple(self.planes)
-        electrodes = tuple(self.electrodes)
+        bodies = tuple(self.bodies)
         if (tuple(p.name for p in planes) != _groups(len(planes))
                 or any(p.normal != (0., 0., 1.) for p in planes)
                 or any(a.z_m >= b.z_m for a, b in zip(planes, planes[1:]))):
             raise ValueError("Specify ordered axial OA boundaries with increasing coordinates")
-        if any(type(e) is not Electrode for e in electrodes):
-            raise ValueError("Specify solid OA electrodes")
-        object.__setattr__(self, "electrodes", electrodes)
+        if any(type(b) is not Body for b in bodies) or len({b.name for b in bodies}) != len(bodies):
+            raise ValueError("Specify distinct solid OA bodies")
+        object.__setattr__(self, "bodies", bodies)
+        if self.assignments is not None:
+            groups = dict(self.assignments)
+            if len(groups) != len(self.assignments) or groups.keys() != {b.name for b in bodies}:
+                raise ValueError("Assign each OA body once")
+            object.__setattr__(self, "assignments", tuple((b.name, groups[b.name]) for b in bodies))
         object.__setattr__(self, "planes", planes)
         names = tuple(self.required_bores)
-        holes = {e.body.name for e in electrodes if bore(e.body.shape) is not None}
+        holes = {b.name for b in self.bodies if bore(b.shape) is not None}
         if not set(names) <= holes:
             raise ValueError("Declared beam bore does not match actual hole")
         object.__setattr__(self, "required_bores", names)
+
+    @cached_property
+    def electrodes(self):
+        if self.assignments is None:
+            raise ValueError("Missing accelerator assignments")
+        groups = dict(self.assignments)
+        return tuple(Electrode(b, groups[b.name]) for b in self.bodies)
 
     def refinements(self, *, divisions, fringe_m):
         n = integer(divisions)
@@ -134,4 +147,6 @@ def axial_accelerator(*, edges_m, electrodes=(), required_bores=(), center_m=(0.
     widths = None if half_width_m is None else (half_width_m, half_width_m)
     planes = tuple(ObservationPlane.axial(name, z, center_xy_m=center_m, half_widths_m=widths)
                    for name, z in zip(_groups(len(edges)), edges, strict=True))
-    return Accelerator(electrodes, planes, required_bores)
+    electrodes = tuple(electrodes)
+    return Accelerator(tuple(e.body for e in electrodes), planes, required_bores,
+                       tuple((e.body.name, e.group) for e in electrodes))

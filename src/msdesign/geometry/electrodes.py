@@ -76,6 +76,24 @@ def facing_plates(outline_yz, *, gap_m, thickness_m, group):
 
 
 @dataclass(frozen=True)
+class BodySet:
+    """Installed solids without any claim about terminals or grounding."""
+    name: str
+    members: tuple[tuple[str, Body], ...]
+
+    def __post_init__(self):
+        members = tuple(self.members)
+        if (not self.name.strip() or not members or any(not k.strip() or type(b) is not Body for k,b in members)
+                or len({(k,b.name) for k,b in members}) != len(members)):
+            raise ValueError("Specify distinct installed bodies")
+        object.__setattr__(self, "members", members)
+
+    @property
+    def groups(self):
+        return {(name, b.name): None for name, b in self.members}
+
+
+@dataclass(frozen=True)
 class ElectrodeSet:
     """Installed bodies with instance-local groups, detached from their owners."""
     name: str

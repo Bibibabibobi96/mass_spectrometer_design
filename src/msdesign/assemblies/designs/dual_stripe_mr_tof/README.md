@@ -2,6 +2,32 @@
 
 目标是在 z 向快速往返、y 向慢漂移后返回探测区，同时限制 x 向发散与时间展宽。本文采用研究模型，未复原商业仪器的完整工程尺寸。中心轨迹只用于选工作点。
 
+## 修改并交付分析器
+
+`AnalyzerDesign` 保留双镜和两组理论轮廓、工程选择及供电关系。未给 `negative` 时负侧跟随正侧。单侧改片用 `edit_plate` 显式解除两侧共同设计，保留对侧原定义。镜组接线是否共用单独确定，不能随几何解除对称而擅改。`StripeCut.thickness_m` 是包含开口的总厚度。开口由共同尺寸和 `AffineLength` 联动或直接指定，单侧剩余厚度为总厚度与开口之差的一半。独立工程轮廓与理论边沿直线延长互斥。
+
+下面以保留调节和历史的私有记录为输入。正侧第三片按稳定键 `b` 选取，首片是屏蔽片。若上游几何有其他联动，先决定是否解除，再改独立输入。
+
+```python
+from dataclasses import replace
+from msdesign.model_io import open_model, geometry_only, save_model, save_package
+
+local = open_model("MR-original.msd.json")
+device = local.items["design"]
+pair = device.extract("analyzer")
+width, length = dict(pair.optics.mirror.plates)["b"].slot_m
+pair = pair.edit_plate("positive", "b", slot_m=(width + .001, length))
+pair = replace(pair, common_opening_m=pair.common_opening_m + .001)
+new = device.with_part("analyzer", pair)
+save_package("MR-mechanical.msd.zip", geometry_only(new))
+save_package("MR-wired.msd.zip", new)
+save_model("revision.msd.json", local.updated(design=new, revision="widened-1"))
+```
+
+[工程重建](../../../../../research/compact_mr/geometry.py)按原尺寸恢复两副七片镜、四条带和两对棱镜。独立重开验证正侧 B 槽由 30 改为 31 mm，负侧仍为 30 mm。四条带净开口从 4 改为 5 mm，总厚度保持 24 mm。原始样条结点和控制点未变，机械投影的 22 个 STEP 实体与接线版独立重建吻合。工作条件保留为原设计的历史依据，不代表改后性能。
+
+该例采用直线接端，起点向前延长 2 mm，槽口取 y 为 0 至 385 mm。原记录的桥长文字说明和有向尺寸表先后相反，本例采用尺寸表和工程拓扑记录。未复原端部修剪、支架、接地框、源与探测器，不能作完整制造图。几何着色偏压不能充当工作电压。
+
 ## 从哪个物理量开始
 
 工作点依次使用 OA 焦点、镜面、漂移周期、P1、P2、条带和探测器。只改下游时优先保留已证实独立的前段。读出某级结果与能够继续下一级分别判断。多候选中断恢复有替身验证，变压后的新条带场待验。

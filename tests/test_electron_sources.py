@@ -13,59 +13,54 @@ from msdesign.assemblies.designs.wehnelt_gun.design import GunBias, GunSetup, ex
 from msdesign.assemblies.models.electron_optics import utilization
 from msdesign.components.electron_emitter import HelicalFilament, thermal_emission
 from msdesign.physics import ELEMENTARY_CHARGE_C, electron
-from msdesign.store.codecs.parameters import read_parameters, write_parameters
 
 
 def test_cold_reopen_stages_and_tube(tmp_path):
-    models = tmp_path / "models"
-    models.mkdir()
+    from pathlib import Path
+    from msdesign.model_io import Contents, open_model, save_model
+    from msdesign.model_io.model import document, restore
+
     gun = replace(example_gun(), temperature_k=2400., bias=GunBias(0., -.5, 83.))
-    for stage in ("geometry", "electrostatics", "emission"):
-        write_parameters(models / f"{stage}.json", gun.snapshot(stage))
     tube = example_tube()
-    write_parameters(models / "tube.json", tube.snapshot())
+    emitted = thermal_emission(gun.emitter, [5, 8], temperature_k=2400., seed=2, sample_group="cold")
+    models = tmp_path / "source.msd.json"
+    save_model(models, Contents(dict(gun=gun, tube=tube, physical=emitted, births=emitted.launch(1e-6))))
     cold_dir = tmp_path / "independent"
     cold_dir.mkdir()
     program = """
 import sys
-from pathlib import Path
-from msdesign.components.ionization_cell import PrimaryStudy
-from msdesign.assemblies.designs.wehnelt_gun.design import GunSetup
-from msdesign.store.codecs.parameters import read_parameters
-models = Path(sys.argv[1])
-for stage in ('geometry', 'electrostatics', 'emission'):
-    name, model = GunSetup.from_snapshot(read_parameters(models / (stage + '.json')))
-    assert name == stage and model.emitter.turns == 5
-    assert model.optics.anode.gap_m == 0.012
-    assert (None if model.bias is None else model.bias.anode) == (None if stage == 'geometry' else 83.)
-    assert model.temperature_k == (2400. if stage == 'emission' else None)
-tube = PrimaryStudy.from_snapshot(read_parameters(models / 'tube.json'))
-assert tube.source.release_radius_m < tube.geometry.aperture_radius_m < tube.geometry.bore_radius_m
+sys.path.insert(0, sys.argv[1])
+from msdesign.model_io import open_model
+import numpy as np
+items = open_model(sys.argv[2]).items
+model = items["gun"]
+assert model.emitter.turns == 5 and model.optics.anode.gap_m == 0.012
+assert model.emitter.material == "tungsten" and model.bias.anode == 83.
+assert model.emission_conditions()[1] == 2400.
+tube = items["tube"]
+assert tube.independent_source().release_radius_m < tube.geometry.aperture_radius_m < tube.geometry.bore_radius_m
+physical, births = items["physical"], items["births"]
+assert np.array_equal(physical.launch(1e-6).position_m, births.position_m)
+assert not np.array_equal(physical.physical.position_m, births.position_m)
+assert births.particle_id.tolist() == [5, 8]
 """
-    subprocess.run([sys.executable, "-I", "-c", program, str(models)], cwd=cold_dir, check=True)
-    _, bare = GunSetup.from_snapshot(read_parameters(models / "geometry.json"))
-    _, biased = GunSetup.from_snapshot(read_parameters(models / "electrostatics.json"))
-    _, complete = GunSetup.from_snapshot(read_parameters(models / "emission.json"))
+    src = Path(__file__).resolve().parents[1] / "src"
+    subprocess.run([sys.executable, "-I", "-c", program, str(src), str(models)], cwd=cold_dir, check=True)
+    complete = open_model(models).items["gun"]
+    biased = replace(complete, temperature_k=None)
+    bare = replace(biased, bias=None)
     with pytest.raises(ValueError, match="(?i)potential"):
-        bare.snapshot("electrostatics")
+        bare.emission_conditions()
     with pytest.raises(ValueError, match="(?i)potential"):
         replace(bare, bias={"anode": 83.})
-    for incomplete in (bare, biased):
-        with pytest.raises(ValueError, match="(?i)temperature"):
-            thermal_emission(incomplete.emitter, [5], temperature_k=incomplete.temperature_k, seed=2, sample_group="cold")
-    assert replace(biased, temperature_k=2400.) == complete
-    file = models / "emission.json"
-    data = read_parameters(file)
-    assert data["materials"] == {"filament": "tungsten"}
-    assert (data["emission"]["body"], data["emission"]["region"]) == ("filament", "lateral")
-    data["emission"]["species"]["charge_c"] *= -1
-    write_parameters(file, data)
-    with pytest.raises(ValueError, match="contradicts"):
-        GunSetup.from_snapshot(read_parameters(file))
-    altered = tube.snapshot()
-    altered["process"]["secondary_electron"] = True
-    with pytest.raises(ValueError, match="contradict"):
-        PrimaryStudy.from_snapshot(altered)
+    with pytest.raises(ValueError, match="(?i)temperature"):
+        biased.emission_conditions()
+    assert replace(biased, temperature_k=2400.) == complete == gun
+    for model, extra in ((gun, "species"), (tube, "secondary_electron")):
+        altered = document(model)
+        altered["definitions"]["model"]["data"][extra] = True
+        with pytest.raises(ValueError, match="Unexpected"):
+            restore(altered)
 
 
 def test_measured_sweep_bounds_in_native_domains():
@@ -427,7 +422,7 @@ def test_joined_gun_and_tube_do_not_create_a_second_population():
     assert table.voltages_v(0)["ei", "anode"] == 70.
     assert tube.summarize(source, [], {9: "unknown"})["population"] == (1, 1.)
     with pytest.raises(ValueError, match="test source"):
-        tube.snapshot()
+        tube.independent_source()
     with pytest.raises(ValueError, match="monitor"):
         replace(tube, source=replace(example_tube().source, release_start_m=.099))
 

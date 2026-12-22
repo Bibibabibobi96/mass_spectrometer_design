@@ -34,7 +34,7 @@ def test_scan_positions_and_independent_geometry():
         return tuple(tuple(e.body.placement.translation_m[:2]) for e in case.electrodes)
 
     def build(request):
-        return rods.with_aperture(request[0], keep=request[1])
+        return rods.with_aperture(request[0], keep=request[1]).fixed_section()
 
     requests = (*paired, (.005, rules[0]), (.004, rules[1]), *paired)
     rows = list(scan(requests, measure, resolve=build, fresh_at=[4]))

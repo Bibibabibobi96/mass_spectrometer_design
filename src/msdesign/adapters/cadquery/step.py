@@ -1,13 +1,14 @@
 """Build placed conductors for STEP exchange or an explicitly requested mesh."""
 
-from ...geometry.electrodes import members
+from ...geometry.electrodes import BodySet, members
 from ...physics.quantities import real64
 from .solids import build_bodies
 from .exchange import read_step, write_step, write_meshes
 
 
 def placed_solids(geometry, *, sources=None):
-    bodies = {(name, e.body.name): e.body for name, e in members(geometry)}
+    bodies = ({(name, b.name): b for name, b in geometry.members} if type(geometry) is BodySet else
+              {(name, e.body.name): e.body for name, e in members(geometry)})
     solids = build_bodies(bodies, sources=sources)
     for key, shape in solids.items():
         if not shape.isValid() or len(shape.Solids()) != 1:

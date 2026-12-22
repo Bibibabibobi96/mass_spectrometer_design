@@ -1,5 +1,5 @@
 """One interval in local (y,z). No installed copies or automatic path multiplicity."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.optimize import brentq
@@ -69,7 +69,40 @@ class StripeProfile:
         _, inverse = barrier_factors(energy_v, barrier)
         return float(self.width_m(y_m) * inverse / np.sqrt(2*abs(species.charge_to_mass_c_kg)))
 
-    def outline(self):
+    def outline(self, *, extend_start_m=0.):
         """Explicit straight end joins for a proposed plate, never a recovered CAD topology."""
         lo, hi = self.lower.control_points_m, self.upper.control_points_m
-        return Path((self.lower, Line(lo[-1], hi[-1]), self.upper.reversed(), Line(hi[0], lo[0])))
+        length = real64(extend_start_m)
+        if length < 0:
+            raise ValueError("An extension cannot trim the active profile")
+        tail = (Line(hi[0], lo[0]),)
+        if length:
+            y = lo[0][0]-length
+            a, b = (y, hi[0][1]), (y, lo[0][1])
+            tail = (Line(hi[0], a), Line(a, b), Line(b, lo[0]))
+        return Path((self.lower, Line(lo[-1], hi[-1]), self.upper.reversed(), *tail))
+
+
+@dataclass(frozen=True)
+class NormalizedProfile:
+    """Dimensionless local shape with independently adjustable axial and drift scales."""
+    shape: StripeProfile = field(metadata={"unit": "1", "label": "Dimensionless profile"})
+    length_m: float
+    height_m: float
+    start_m: float = 0.
+    base_m: float = 0.
+
+    def __post_init__(self):
+        points = self.shape.lower.control_points_m
+        if points[0][0] != 0 or points[-1][0] != 1 or min(real64(self.length_m), real64(self.height_m)) <= 0:
+            raise ValueError("Normalized profile requires 0..1 and positive dimensions")
+        real64(self.start_m)
+        real64(self.base_m)
+
+    def resolve(self):
+        def edge(curve):
+            return BSplineCurve(degree=curve.degree, knots=curve.knots,
+                                control_points_m=tuple((self.start_m + self.length_m*y,
+                                                        self.base_m + self.height_m*z)
+                                                       for y, z in curve.control_points_m))
+        return StripeProfile(edge(self.shape.lower), edge(self.shape.upper))

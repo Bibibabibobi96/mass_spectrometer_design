@@ -13,10 +13,10 @@ from ...physics.quantities import real64
 class PlanarCollector:
     plate: Box | Cylinder
     offset_m: float = 0.
-    grounded: bool = True
+    grounded: bool | None = True
 
     def __post_init__(self):
-        if type(self.grounded) is not bool:
+        if self.grounded is not None and type(self.grounded) is not bool:
             raise ValueError("Specify a grounded or independently driven collector")
         if type(self.plate) not in (Box, Cylinder):
             raise TypeError("Expected a circular or rectangular collector")
@@ -24,6 +24,10 @@ class PlanarCollector:
         if offset < 0:
             raise ValueError("Incident plane must be on or in front of the active face")
         object.__setattr__(self, "offset_m", offset)
+
+    @property
+    def frames(self):
+        return {"active": Placement()}
 
     @property
     def planes(self):
@@ -37,6 +41,8 @@ class PlanarCollector:
         return (Electrode(Body("plate", self.plate, pose), "collector"),)
 
     def wiring(self, instance):
+        if self.grounded is None:
+            raise ValueError("Missing collector wiring")
         if not self.grounded:
             return Wiring.direct(instance, ("collector",))
         return Wiring({(instance, "collector"): Connection(0., {})})

@@ -11,3 +11,5 @@
 ## 实体
 
 [StripeCorrector](corrector.py) 接收真实闭合外轮廓、x 向净空和每侧厚度。`slot_y_m=None` 构造两片分开的同组电极，给出明确槽口两端则加工一体件并保留两端连接桥。只有确认直线封端时才用 `profile.outline()`。不得拿理论有效区推定端部修剪、支撑桥或加工图。曲线离散和格式转换由适配器负责。
+
+直接保存 `StripeProfile` 表示明确采用直线接端，`NormalizedProfile` 给出无量纲轮廓、长度、高度及偏移，`Path` 表示独立工程轮廓。三者只选其一。`outline(extend_start_m=…)` 沿起点反向等宽延长，不裁剪或重拟合样条。实际槽口 `slot_y_m` 须在工程外形内留出两端连接桥。

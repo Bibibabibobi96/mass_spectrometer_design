@@ -6,19 +6,56 @@ from types import MappingProxyType
 
 from ..fields.wiring import Channel, PhaseLock, Wiring, channel_key
 from ..geometry.layout import Instance, Layout
-from ..geometry.placement import Placement
+from ..geometry.electrodes import BodySet
+from ..geometry.placement import Placement, align
+from ..physics.quantities import real64, vector
+
+
+def installed_design(design):
+    """Expand a named installation only for operations on its physical children."""
+    child = getattr(design, "assembly", design)
+    if child is design:
+        return design
+    result = child() if callable(child) else child
+    if not isinstance(result, Assembly):
+        raise TypeError("Expected a physical assembly")
+    return result
+
+
+@dataclass(frozen=True)
+class Alignment:
+    """Keep one local frame relative to the frame of an earlier sibling."""
+    relative_to: str
+    reference: str
+    local: str
+    gap_m: float = 0.
+    lateral_m: tuple[float, float] = (0., 0.)
+    roll_rad: float = 0.
+
+    def __post_init__(self):
+        if not all(name.strip() for name in (self.relative_to, self.reference, self.local)):
+            raise ValueError("An alignment needs a sibling and two frame names")
+        object.__setattr__(self, "lateral_m", vector(self.lateral_m, 2))
+        real64(self.gap_m)
+        real64(self.roll_rad)
+
+    def resolve(self, mounted, part):
+        anchor = mounted[self.relative_to]
+        target = anchor.placement.compose(anchor.part.frames[self.reference])
+        return align(part.frames[self.local], target, gap_m=self.gap_m,
+                     lateral_m=self.lateral_m, roll_rad=self.roll_rad)
 
 
 @dataclass(frozen=True)
 class Mount:
     name: str
     part: object
-    placement: Placement = field(default_factory=Placement)
+    placement: Placement | Alignment = field(default_factory=Placement)
 
     def __post_init__(self):
         if (type(self.name) is not str or self.name.strip() != self.name or not self.name
-                or "/" in self.name or self.name in {".", ".."} or type(self.placement) is not Placement):
-            raise ValueError("Mount requires one local name and a rigid placement")
+                or "/" in self.name or self.name in {".", ".."} or type(self.placement) not in (Placement, Alignment)):
+            raise ValueError("Mount requires one local name and placement or alignment")
         params = getattr(type(self.part), "__dataclass_params__", None)
         if params is None or not params.frozen:
             raise ValueError("Mount requires an immutable design")
@@ -27,7 +64,7 @@ class Mount:
 @dataclass(frozen=True)
 class Assembly:
     mounts: tuple[Mount, ...]
-    shared: tuple[tuple[Channel, Channel], ...] = ()
+    shared: tuple[tuple[Channel, Channel], ...] | None = ()
     locks: tuple[PhaseLock, ...] = ()
 
     def __post_init__(self):
@@ -37,17 +74,35 @@ class Assembly:
         if len({m.name for m in mounts}) != len(mounts):
             raise ValueError("Duplicate local mount name")
         object.__setattr__(self, "mounts", mounts)
-        object.__setattr__(self, "shared", tuple((channel_key(k), channel_key(v)) for k, v in self.shared))
+        if any(isinstance(m.placement, Alignment) for m in mounts):
+            self.installed
+        if self.shared is not None:
+            object.__setattr__(self, "shared", tuple((channel_key(k), channel_key(v)) for k, v in self.shared))
+        elif self.locks:
+            raise ValueError("Phase locks need a wiring design")
         object.__setattr__(self, "locks", tuple(self.locks))
         if any(type(t) is not PhaseLock for t in self.locks):
             raise ValueError("Expected oscillator locks")
 
-    def _leaves(self, prefix, pose):
+    @cached_property
+    def installed(self):
+        placed = {}
         for m in self.mounts:
+            if isinstance(m.placement, Alignment):
+                try:
+                    m = replace(m, placement=m.placement.resolve(placed, m.part))
+                except (KeyError, AttributeError) as error:
+                    raise ValueError("Alignment requires named frames on an earlier sibling and this part") from error
+            placed[m.name] = m
+        return MappingProxyType(placed)
+
+    def _leaves(self, prefix, pose):
+        for m in self.installed.values():
             name = prefix + m.name
             installed = pose.compose(m.placement)
-            if isinstance(m.part, Assembly):
-                yield from m.part._leaves(name + "/", installed)
+            part = installed_design(m.part)
+            if isinstance(part, Assembly):
+                yield from part._leaves(name + "/", installed)
             else:
                 yield name, (m.part, installed)
 
@@ -58,6 +113,48 @@ class Assembly:
     def frame(self, instance, name):
         part, pose = self.instances[instance]
         return pose.compose(part.frames[name])
+
+    def extract(self, instance, *, installed=False):
+        """Follow one explicit installation, preserving the composed pose only on request."""
+        pose, part = Placement(), self
+        for key in instance.split("/"):
+            part = installed_design(part)
+            if not isinstance(part, Assembly):
+                raise KeyError(instance)
+            mount = part.installed[key]
+            pose, part = pose.compose(mount.placement), mount.part
+        return Mount(key, part, pose) if installed else part
+
+    def uses(self, design, prefix=""):
+        """Preview the exact free installations affected by a shared edit."""
+        for m in self.mounts:
+            path = prefix + m.name
+            if m.part is design:
+                yield path
+            elif isinstance(m.part, Assembly):
+                yield from m.part.uses(design, path + "/")
+
+    def with_part(self, instance, part, *, shared=False):
+        """Replace one occurrence, or all explicit uses of one shared design."""
+        name, sep, rest = instance.partition("/")
+        current = self.extract(name)
+        if shared:
+            original = self.extract(instance)
+            if instance not in self.uses(original):
+                raise ValueError("Edit named designs by their independent inputs")
+            memo = {id(original): part}
+
+            def changed(p):
+                if isinstance(p, Assembly) and id(p) not in memo:
+                    memo[id(p)] = replace(p, mounts=tuple(replace(m, part=changed(m.part)) for m in p.mounts))
+                return memo.get(id(p), p)
+
+            return changed(self)
+        if sep:
+            if not isinstance(current, Assembly):
+                raise KeyError(instance)
+            part = current.with_part(rest, part)
+        return replace(self, mounts=tuple(replace(m, part=part) if m.name == name else m for m in self.mounts))
 
     def births(self, instance, local):
         """Install original birth states once, preserving IDs, times, weights and cohort."""
@@ -71,6 +168,16 @@ class Assembly:
         part, pose = self.instances[instance]
         return tuple(r.placed(pose, instance=instance) for r in part.refinements(**settings))
 
+    def solids(self, name):
+        """Mechanical projection for editing, viewing and exchange."""
+        members = []
+        for key, (part, pose) in self.instances.items():
+            bodies = getattr(part, "bodies", None)
+            if bodies is None:
+                bodies = (e.body for e in part.electrodes)
+            members.extend((key, body.placed(pose)) for body in bodies)
+        return BodySet(name, tuple(members))
+
     def layout(self, name, *, electrodes=True, planes=False):
         """Project only requested facts. Missing capabilities must never drop an instance."""
         if not (electrodes or planes):
@@ -82,6 +189,8 @@ class Assembly:
 
     def wiring(self, instance=None):
         """Only exposed inputs of each child may be connected at the parent."""
+        if self.shared is None:
+            raise ValueError("Missing assembly wiring")
         prefix = "" if instance is None else instance + "/"
 
         def scoped(key):
@@ -90,12 +199,13 @@ class Assembly:
         parts = []
         for mount in self.mounts:
             name = prefix + mount.name
-            part = mount.part.wiring(name)
+            child = installed_design(mount.part)
+            part = child.wiring(name)
             if part == ():
-                if not isinstance(mount.part, Assembly) and mount.part.electrodes != ():
+                if not isinstance(child, Assembly) and child.electrodes != ():
                     raise ValueError(f"Unwired electrodes on {name}")
                 continue
-            if not isinstance(mount.part, Assembly) and any(
+            if not isinstance(child, Assembly) and any(
                     k[0] != name for k in part.rows.keys() | part.inputs):
                 raise ValueError(f"Wiring must be local to installed instance {name}")
             parts.append(part)

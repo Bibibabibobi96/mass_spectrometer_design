@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 
 from ....components.electron_emitter.geometry import HelicalFilament
-from ....components.gun_optics.geometry import Anode, WehneltOptics
+from ....components.gun_optics.geometry import WehneltOptics
 from ....fields.drive import StaticDrive
 from ....geometry.placement import Placement
 from ....physics.quantities import real64
@@ -29,6 +29,16 @@ def wehnelt_gun(emitter, optics, *, placement, clearance_m=0.):
     if min(optics.ceiling_m-hi[2], lo[2]+optics.skirt_m, optics.cavity_radius_m-radial) <= margin:
         raise ValueError("Emitter envelope or offset fails cup clearance")
     return Assembly((Mount("emitter", emitter, placement), Mount("optics", optics)))
+
+
+@dataclass(frozen=True)
+class TransverseGun:
+    emitter: HelicalFilament
+    optics: WehneltOptics
+    center_z_m: float = .0009
+
+    def assembly(self):
+        return wehnelt_gun(self.emitter, self.optics, placement=transverse(self.emitter, self.center_z_m))
 
 
 @dataclass(frozen=True)
@@ -83,38 +93,19 @@ class GunSetup:
             if self.temperature_k <= 0:
                 raise ValueError("Expected positive temperature")
 
+    @property
+    def design(self):
+        return TransverseGun(self.emitter, self.optics)
+
     def assembly(self):
-        return wehnelt_gun(self.emitter, self.optics, placement=transverse(self.emitter))
+        return self.design.assembly()
 
-    def snapshot(self, stage):
-        model = {"stage": stage, "emitter": asdict(self.emitter), "optics": asdict(self.optics), "domain": asdict(self.domain), "materials": {"filament": self.emitter.material},
-                 "helix_axis": "+x", "beam_axis": "+z"}
-        if stage in ("electrostatics", "emission"):
-            if self.bias is None:
-                raise ValueError("Missing electrode potentials")
-            model["potentials_v"] = asdict(self.bias)
-            model["vacuum_permittivity_relative"] = 1.0
-        if stage == "emission":
-            if self.temperature_k is None:
-                raise ValueError("Missing emission temperature")
-            model["emission"] = {"body": "filament", "region": "lateral", "direction": "outward",
-                                 "temperature_k": self.temperature_k, "species": asdict(electron()),
-                                 "weighting": "unweighted_test_particles",
-                                 "collection": "independent_contact_required"}
-        elif stage not in ("geometry", "electrostatics"):
-            raise ValueError("Unknown gun construction stage.")
-        return model
-
-    @classmethod
-    def from_snapshot(cls, data):
-        bias = GunBias(**data["potentials_v"]) if "potentials_v" in data else None
-        optics = dict(data["optics"])
-        model = cls(HelicalFilament(**data["emitter"]), WehneltOptics(anode=Anode(**optics.pop("anode")), **optics),
-                    GunDomain(**data["domain"]), bias,
-                    data.get("emission", {}).get("temperature_k"))
-        if data != model.snapshot(data["stage"]):
-            raise ValueError("Stored gun stage contradicts its construction parameters.")
-        return data["stage"], model
+    def emission_conditions(self):
+        if self.bias is None:
+            raise ValueError("Missing electrode potentials")
+        if self.temperature_k is None:
+            raise ValueError("Missing emission temperature")
+        return electron(), self.temperature_k, self.bias
 
 
 def example_gun():

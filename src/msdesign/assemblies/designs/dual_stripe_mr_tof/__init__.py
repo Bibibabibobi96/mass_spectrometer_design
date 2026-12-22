@@ -1,3 +1,3 @@
-from .geometry import DualStripeAnalyzer
+from .geometry import AnalyzerDesign, DualStripeAnalyzer, StripeCut
 
-__all__ = ["DualStripeAnalyzer"]
+__all__ = ["AnalyzerDesign", "DualStripeAnalyzer", "StripeCut"]

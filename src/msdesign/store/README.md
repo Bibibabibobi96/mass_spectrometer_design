@@ -48,7 +48,7 @@
 
 冻结记录保存确定的独立参数，能辨认对象、版本、单位和来源。记录当时实际值的快照只作为复现证据。保留历史资料原格式及转换依据。公式和联动交给科学代码，参数文件不执行脚本、解释自定义表达式、逐层继承或按名称自动寻找和覆盖其他配置。缺少必要条件时不得推断补值。
 
-**独立的小型参数记录。** 用 [write_parameters(path, values) 和 read_parameters(path)](codecs/parameters.py) 读写单个 JSON 对象，无需创建批次。部件只在内存中提供和核对有科学含义的参数。例如保存电子枪发射条件用 `write_parameters(path, gun.snapshot("emission"))`，重开用 `stage, gun = GunSetup.from_snapshot(read_parameters(path))`。读取文件本身不证明参数彼此一致。
+**独立的小型参数记录。** [参数编解码](codecs/parameters.py) 读写单个 JSON 对象，拒绝重名字段，写入时先在同一目录形成完整副本。可编辑科学模型通过[模型读写](../model_io/README.md)组织。交付包只纳入明确选择的文件，[交付编解码](codecs/delivery.py)核对文件名、大小和内容，解包到新目录。读取文档无需批次或访问外部附件。
 
 ### 何时转换格式
 

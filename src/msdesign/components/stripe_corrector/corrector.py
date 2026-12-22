@@ -7,18 +7,20 @@ from ...geometry.electrodes import Body, Electrode, facing_plates
 from ...geometry.placement import Placement
 from ...geometry.solids import Boolean, Box, Extrude, Moved
 from ...physics.quantities import real64, vector
+from .profile import NormalizedProfile, StripeProfile
 
 
 @dataclass(frozen=True)
 class StripeCorrector:
-    outline_yz: Path
+    outline_yz: Path | StripeProfile | NormalizedProfile
     gap_m: float
     plate_thickness_m: float
     slot_y_m: tuple[float, float] | None = None
+
     planes = ()
 
     def __post_init__(self):
-        self.outline_yz.require_loop()
+        self.outline.require_loop()
         for name in ("gap_m", "plate_thickness_m"):
             value = real64(getattr(self, name))
             if value <= 0:
@@ -31,13 +33,25 @@ class StripeCorrector:
             object.__setattr__(self, "slot_y_m", (start, end))
 
     @property
+    def frames(self):
+        return {"profile_origin": Placement()}
+
+    @property
+    def outline(self):
+        """An explicit profile source selects straight end joins. A CAD path stands alone."""
+        source = self.outline_yz
+        if isinstance(source, NormalizedProfile):
+            source = source.resolve()
+        return source if type(source) is Path else source.outline()
+
+    @property
     def electrodes(self):
         if self.slot_y_m is None:
-            return facing_plates(self.outline_yz, gap_m=self.gap_m,
+            return facing_plates(self.outline, gap_m=self.gap_m,
                                  thickness_m=self.plate_thickness_m, group="bias")
         span = self.gap_m + 2*self.plate_thickness_m
         pose = Placement(((0, 0, 1), (1, 0, 0), (0, 1, 0)), (-span/2, 0., 0.))
-        stock = Body("strip", Extrude(self.outline_yz, span), pose)
+        stock = Body("strip", Extrude(self.outline, span), pose)
         lo, hi = stock.bounds_m
         start, end = self.slot_y_m
         if not lo[1] < start < end < hi[1]:

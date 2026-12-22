@@ -1,12 +1,13 @@
 """Parallel electrode stack. Local z increases into the mirror from the first face."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 from ....fields.wiring import Connection, Wiring
 from ....geometry.electrodes import Body, Electrode
 from ....geometry.placement import Placement, scale_factor
 from ....geometry.shapes import ObservationPlane
-from ....geometry.solids import Box, bored
+from ....geometry.solids import Boolean, Box, Moved
+from ....geometry.stack import AffineLength, stack_positions
 from ....physics.quantities import real64, vector
 
 
@@ -15,76 +16,147 @@ class Plate:
     width_m: float
     length_m: float
     thickness_m: float
-    group: str
-    slot_m: tuple[float, float] | None = None
+    slot_m: tuple[float | AffineLength, float] | None = field(
+        default=None, metadata={"axes": ("Width X", "Length Y"), "optional": "Solid cover"})
+    offset_m: tuple[float, float] = (0., 0.)
 
     def __post_init__(self):
-        for name in ("width_m", "length_m", "thickness_m"):
-            size = real64(getattr(self, name))
+        for key in ("width_m", "length_m", "thickness_m"):
+            size = real64(getattr(self, key))
             if size <= 0:
                 raise ValueError("Positive plate dimensions required")
-            object.__setattr__(self, name, size)
-        if type(self.group) is not str or not self.group.strip():
-            raise ValueError("A plate must belong to a named potential group")
-        if self.slot_m is not None:
-            x, y = vector(self.slot_m, 2)
-            if not (0 < x < self.width_m and 0 < y < self.length_m):
+            object.__setattr__(self, key, size)
+        object.__setattr__(self, "offset_m", tuple(vector(self.offset_m, 2)))
+        if self.slot_m is None:
+            if any(self.offset_m):
+                raise ValueError("Solid cover has no aperture offset")
+        else:
+            width, length = self.slot_m
+            if real64(length) <= 0 or length+2*abs(self.offset_m[1]) >= self.length_m:
                 raise ValueError("Slot requires positive clearance on all four sides")
-            object.__setattr__(self, "slot_m", (x, y))
+            object.__setattr__(self, "slot_m", (width, real64(length)))
+            if not isinstance(width, AffineLength):
+                self.opening()
+
+    def opening(self, common_m=None):
+        if self.slot_m is None:
+            return None
+        width, length = self.slot_m
+        x = width.at(common_m) if isinstance(width, AffineLength) else real64(width)
+        if x <= 0 or x+2*abs(self.offset_m[0]) >= self.width_m:
+            raise ValueError("Slot requires positive clearance on all four sides")
+        return x, length
 
     def scaled(self, factor):
-        slot = None if self.slot_m is None else tuple(factor*s for s in self.slot_m)
-        return Plate(self.width_m*factor, self.length_m*factor, self.thickness_m*factor, self.group, slot)
+        f = scale_factor(factor)
+        slot = None
+        if self.slot_m is not None:
+            width, length = self.slot_m
+            scaled = replace(width, offset_m=f*width.offset_m) if isinstance(width, AffineLength) else f*width
+            slot = (scaled, f*length)
+        return Plate(self.width_m*f, self.length_m*f, self.thickness_m*f, slot, tuple(f*x for x in self.offset_m))
+
+    def solid(self, common_m=None):
+        shape = Box(self.width_m, self.length_m, self.thickness_m)
+        slot = self.opening(common_m)
+        if slot is None:
+            return shape
+        cut = Box(*slot, self.thickness_m)
+        if any(self.offset_m):
+            cut = Moved(cut, Placement(translation_m=(*self.offset_m, 0.)))
+        return Boolean("difference", shape, (cut,))
 
 
 @dataclass(frozen=True)
 class PlanarGridlessMirror:
-    plates: tuple[Plate, ...]
-    gaps_m: tuple[float, ...]
+    plates: tuple[tuple[str, Plate], ...]
+    gaps_m: tuple[float | None, ...]
+    groups: tuple[tuple[str, str], ...] | None = None
     grounded: tuple[str, ...] = ()
+    anchor: str | None = None
+    face: str = field(default="front", metadata={"choices": ("front", "center", "back")})
+    length_m: float | None = None
+    common_width_m: float | None = None
 
     def __post_init__(self):
-        plates, gaps = tuple(self.plates), tuple(map(real64, self.gaps_m))
-        if (not plates or len(plates) != len(gaps)+1 or any(type(p) is not Plate for p in plates)
-                or any(p.slot_m is None for p in plates[:-1]) or plates[0].slot_m is None):
-            raise ValueError("Give each gap and every aperture. Only the last plate can be solid")
-        for a, gap, b in zip(plates[:-1], gaps, plates[1:], strict=True):
-            if gap < 0 or gap == 0 and a.group != b.group:
-                raise ValueError("Touching plates must share a potential group")
-        grounded = tuple(self.grounded)
-        if not set(grounded) <= {p.group for p in plates} or len(set(grounded)) != len(grounded):
-            raise ValueError("Unknown or duplicate grounded group")
+        plates = tuple((name, p) for name, p in self.plates)
+        names = [name for name, _ in plates]
+        if (not plates or len(set(names)) != len(plates) or
+                any(type(n) is not str or not n.strip() or "/" in n or type(p) is not Plate for n, p in plates)
+                or plates[0][1].slot_m is None or any(p.slot_m is None for _, p in plates[:-1])):
+            raise ValueError("Supply unique plate keys and apertures except for an optional solid cover")
         object.__setattr__(self, "plates", plates)
-        object.__setattr__(self, "gaps_m", gaps)
-        object.__setattr__(self, "grounded", grounded)
+        object.__setattr__(self, "gaps_m", tuple(self.gaps_m))
+        object.__setattr__(self, "grounded", tuple(self.grounded))
+        if self.anchor is None:
+            object.__setattr__(self, "anchor", names[0])
+        linked = any(p.slot_m and isinstance(p.slot_m[0], AffineLength) for _, p in plates)
+        if linked != (self.common_width_m is not None) or linked and real64(self.common_width_m) <= 0:
+            raise ValueError("A linked aperture needs one positive common width")
+        for _, p in plates:
+            p.opening(self.common_width_m)
+        _, gaps = self.positions
+        if self.groups is None:
+            if self.grounded:
+                raise ValueError("Missing groups for ground assignment")
+            return
+        groups = dict(self.groups)
+        if (set(groups) != set(names) or len(groups) != len(self.groups)
+                or any(type(g) is not str or not g.strip() for g in groups.values())
+                or not set(self.grounded) <= set(groups.values()) or len(set(self.grounded)) != len(self.grounded)):
+            raise ValueError("Each plate needs one named group and known grounds")
+        object.__setattr__(self, "groups", tuple((n, groups[n]) for n in names))
+        for a, b, gap in zip(names[:-1], names[1:], gaps, strict=True):
+            if gap == 0 and groups[a] != groups[b]:
+                raise ValueError("Touching plates must share a potential group")
+
+    @cached_property
+    def positions(self):
+        names = [n for n, _ in self.plates]
+        return stack_positions((p.thickness_m for _, p in self.plates), self.gaps_m,
+                               anchor=names.index(self.anchor), face=self.face, length_m=self.length_m)
+
+    def with_plate(self, name, **changes):
+        if name not in dict(self.plates):
+            raise KeyError(name)
+        return replace(self, plates=tuple((n, replace(p, **changes) if n == name else p) for n, p in self.plates))
 
     def scaled(self, factor):
         f = scale_factor(factor)
-        return PlanarGridlessMirror(tuple(p.scaled(f) for p in self.plates),
-                                    tuple(f*g for g in self.gaps_m), self.grounded)
+        return replace(self, plates=tuple((n, p.scaled(f)) for n, p in self.plates),
+                       gaps_m=tuple(f*g if g is not None else None for g in self.gaps_m),
+                       length_m=None if self.length_m is None else self.length_m*f,
+                       common_width_m=None if self.common_width_m is None else self.common_width_m*f)
 
     @property
     def frames(self):
-        return {"entrance": Placement()}
+        starts = self.positions[0]
+        front, back = starts[0], starts[-1]+self.plates[-1][1].thickness_m
+        return {key: Placement(translation_m=(0., 0., z)) for key, z in
+                (("entrance", front), ("rear", back), ("center", (front+back)/2))}
 
     @property
     def planes(self):
-        widths = tuple(s/2 for s in self.plates[0].slot_m)
-        return (ObservationPlane.axial("entrance", 0., half_widths_m=widths),)
+        plate = self.plates[0][1]
+        widths = tuple(s/2 for s in plate.opening(self.common_width_m))
+        return (ObservationPlane.axial("entrance", self.positions[0][0], half_widths_m=widths,
+                                       center_xy_m=plate.offset_m),)
 
     @cached_property
+    def bodies(self):
+        return tuple(Body(n, p.solid(self.common_width_m), Placement(translation_m=(0., 0., z)))
+                     for (n, p), z in zip(self.plates, self.positions[0], strict=True))
+
+    def _groups(self):
+        if self.groups is None:
+            raise ValueError("Missing mirror electrical assignments")
+        return dict(self.groups)
+
+    @property
     def electrodes(self):
-        result, z = [], 0.
-        for i, (p, gap) in enumerate(zip(self.plates, (*self.gaps_m, 0.), strict=True), 1):
-            shape = Box(p.width_m, p.length_m, p.thickness_m)
-            if p.slot_m is not None:
-                shape = bored(shape, Box(*p.slot_m, p.thickness_m))
-            body = Body(f"plate_{i}", shape, Placement(translation_m=(0., 0., z)))
-            result.append(Electrode(body, p.group))
-            z += p.thickness_m + gap
-        return tuple(result)
+        groups = self._groups()
+        return tuple(Electrode(b, groups[b.name]) for b in self.bodies)
 
     def wiring(self, instance):
-        return Wiring({(instance, p.group): Connection(0., {} if p.group in self.grounded
-                                                       else {(instance, p.group): 1.})
-                       for p in self.plates})
+        return Wiring({(instance, g): Connection(0., {} if g in self.grounded else {(instance, g): 1.})
+                       for g in self._groups().values()})

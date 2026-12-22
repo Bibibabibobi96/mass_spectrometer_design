@@ -1,9 +1,11 @@
 """Parallel, opposed mirror installation and two symmetric stripe profiles."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from ....components.ion_mirror.planar_gridless import PlanarGridlessMirror
 from ....components.stripe_corrector import StripeCorrector, StripeProfile
 from ....geometry.placement import Placement, scale_factor
+from ....geometry.curves import Path
+from ....geometry.stack import AffineLength
 from ....physics.quantities import real64
 from ...assembly import Assembly, Mount
 
@@ -46,17 +48,82 @@ class DualStripeAnalyzer:
         return DualStripeAnalyzer(self.mirror.scaled(f), f*self.entrance_z_m, f*self.center_y_m,
                                   self.outer.scaled(f), self.inner.scaled(f), f*self.drift_length_m)
 
-    def assembly(self, *, outer: StripeCorrector, inner: StripeCorrector, share_mirror_supplies: bool):
+    def assembly(self, *, outer: StripeCorrector, inner: StripeCorrector, share_mirror_supplies: bool | None,
+                 negative: PlanarGridlessMirror | None = None):
         """Require physical stripe designs in the positive-z frame, never infer metal from widths."""
-        if type(share_mirror_supplies) is not bool or any(type(p) is not StripeCorrector for p in (outer, inner)):
+        if (share_mirror_supplies is not None and type(share_mirror_supplies) is not bool
+                or any(type(p) is not StripeCorrector for p in (outer, inner))):
             raise TypeError("Specify both fabricated stripes and the mirror supply arrangement")
-        pose = Placement(translation_m=(0., self.center_y_m, self.entrance_z_m))
-        mounts = [Mount("positive", self.mirror, pose), Mount("negative", self.mirror, _OPPOSITE.compose(pose))]
+        def pose(mirror):
+            return Placement(translation_m=(0., self.center_y_m, self.entrance_z_m - mirror.positions[0][0]))
+
+        negative = self.mirror if negative is None else negative
+        mounts = [Mount("positive", self.mirror, pose(self.mirror)),
+                  Mount("negative", negative, _OPPOSITE.compose(pose(negative)))]
         shared = []
         if share_mirror_supplies:
+            if {k for _, k in negative.wiring("negative").inputs} != {k for _, k in self.mirror.wiring("positive").inputs}:
+                raise ValueError("Shared mirror supplies require matching exposed terminals")
             shared.extend((("negative", k), ("positive", k))
                           for _, k in sorted(self.mirror.wiring("positive").inputs))
         for key, part in (("outer", outer), ("inner", inner)):
             mounts.extend((Mount(key, part), Mount(key+"_opposite", part, _OPPOSITE)))
-            shared.append(((key+"_opposite", "bias"), (key, "bias")))
-        return Assembly(tuple(mounts), shared=tuple(shared))
+            if share_mirror_supplies is not None:
+                shared.append(((key+"_opposite", "bias"), (key, "bias")))
+        return Assembly(tuple(mounts), shared=None if share_mirror_supplies is None else tuple(shared))
+
+
+@dataclass(frozen=True)
+class StripeCut:
+    """Straight closure of the paired profile, or an independent engineering path."""
+    opening_m: float | AffineLength
+    thickness_m: float = field(metadata={"label": "Overall stock thickness", "axis": "x"})
+    slot_y_m: tuple[float, float] | None
+    contour: Path | None = None
+    extend_start_m: float = 0.
+
+    def build(self, profile, common_m):
+        gap = self.opening_m
+        if isinstance(gap, AffineLength):
+            gap = gap.at(common_m)
+        outline = self.contour if self.contour is not None else profile
+        if real64(self.extend_start_m):
+            if self.contour is not None:
+                raise ValueError("An independent contour already defines its ends")
+            outline = profile.outline(extend_start_m=self.extend_start_m)
+        wall = (real64(self.thickness_m) - real64(gap))/2
+        return StripeCorrector(outline, gap, wall, self.slot_y_m)
+
+
+@dataclass(frozen=True)
+class AnalyzerDesign:
+    """Physical build. An omitted negative stack follows the positive design."""
+    optics: DualStripeAnalyzer
+    outer: StripeCut
+    inner: StripeCut
+    share_mirror_supplies: bool | None
+    common_opening_m: float | None = None
+    negative: PlanarGridlessMirror | None = None
+
+    def __post_init__(self):
+        linked = any(isinstance(c.opening_m, AffineLength) for c in (self.outer, self.inner))
+        if linked != (self.common_opening_m is not None) or linked and real64(self.common_opening_m) <= 0:
+            raise ValueError("A linked stripe requires one positive common opening")
+        self.assembly()
+
+    def assembly(self):
+        return self.optics.assembly(outer=self.outer.build(self.optics.outer, self.common_opening_m),
+                                    inner=self.inner.build(self.optics.inner, self.common_opening_m),
+                                    share_mirror_supplies=self.share_mirror_supplies, negative=self.negative)
+
+    def edit_plate(self, side, key, **changes):
+        """A single-side edit explicitly detaches that side. Keep the opposite design intact."""
+        positive = self.optics.mirror
+        negative = self.negative if self.negative is not None else positive
+        if side == "positive":
+            positive = positive.with_plate(key, **changes)
+        elif side == "negative":
+            negative = negative.with_plate(key, **changes)
+        else:
+            raise ValueError("Choose positive or negative")
+        return replace(self, optics=replace(self.optics, mirror=positive), negative=negative)

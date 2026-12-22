@@ -16,7 +16,9 @@
 
 ## 平面无栅镜
 
-[PlanarGridlessMirror](planar_gridless/mirror.py) 从首片前表面向内排列。每块 `Plate` 给出外形、厚度、有限矩形槽尺寸和电势组，最后一块可为实心封盖。相触片必须同组，固定接地组明确列出，其余组独立暴露。安装时按首面中心和局部 +z 定位，不能把前盖中心当入口。投影中开槽的端部实体必须保留。
+`[key, Plate]` 按物理次序组成 [PlanarGridlessMirror](planar_gridless/mirror.py)，局部稳定键与电势组分别给定。`Plate` 输入外形、厚度、矩形槽宽长及中心偏移，只有末片可以实心。`groups=None` 只给实体，接线需覆盖全部键。零间隙相邻片必须同组。`grounded` 明确列出接地组，其余组独立暴露。安装入口是首片前表面，局部 +z 指向镜内，另提供 `center` 和 `rear` 参考系。
+
+厚度和相邻间隙通过 [stack_positions](../../geometry/stack.py) 决定位置。`anchor` 指定定位片，`face` 取 `front`、`center` 或 `back`，默认首片前表面。固定 `length_m` 时恰有一个 `None` 间隙承担尺寸变化。间隙变负或槽口侵入外边界时拒绝修改。`with_plate(key, …)` 仅改选中片，槽宽用实数或用 `AffineLength` 关联镜内的 `common_width_m`。
 
 ## 已知轴向势时的单镜参考
 

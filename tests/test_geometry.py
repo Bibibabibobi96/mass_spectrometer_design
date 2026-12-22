@@ -168,7 +168,7 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     single = export_step(one.electrode_geometry, tmp_path/"one.step")
     assert len(cold_read(single, one.electrode_geometry)) == 4
     from msdesign.adapters.simion.geometry import native_gem, stl_gem
-    thinner = replace(two, electrodes=replace(rods, profile=replace(rods.profile, radius_m=.003)).electrodes).electrode_geometry
+    thinner = replace(two, electrodes=replace(rods, sizing=replace(rods.profile, radius_m=.003)).electrodes).electrode_geometry
     params, _ = projection(thinner)
     assert params["b0.rx"] == .003 and params["b0.x"] == pytest.approx(.057)
     gem = native_gem(thinner, surface="none", pitch_m=.00025, extent_m=(.07, .04, .011)).gem

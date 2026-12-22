@@ -14,6 +14,7 @@ from ...geometry.curves import Path
 from ...geometry.electrodes import Electrode
 from ...geometry.extent import Extent
 from ...geometry.placement import Placement
+from ...geometry.stack import AffineLength
 from ...geometry.shapes import ObservationPlane
 from ...geometry.solids import Cylinder
 from ...physics.quantities import integer, paired_direction, real64
@@ -36,12 +37,18 @@ class RodChange:
 class Multipole:
     order: int
     aperture_m: float
-    profile: Profile
+    sizing: Profile | AffineLength
     segments: tuple[Segment, ...]
     angle_rad: float = 0.
     changes: tuple[RodChange, ...] = ()
-    connections: tuple[tuple[str, str], ...] = ()
+    connections: tuple[tuple[str, str], ...] | None = ()
     route: Taper | AlongPath | None = None
+
+    @cached_property
+    def profile(self):
+        if isinstance(self.sizing, AffineLength):
+            return Round(self.sizing.at(self.aperture_m))
+        return self.sizing
 
     @classmethod
     def equipotential(cls, profile: Equipotential, segments, **options):
@@ -54,7 +61,8 @@ class Multipole:
         object.__setattr__(self, "angle_rad", real64(self.angle_rad))
         object.__setattr__(self, "segments", tuple(self.segments))
         object.__setattr__(self, "changes", tuple(self.changes))
-        object.__setattr__(self, "connections", tuple((k, v) for k, v in self.connections))
+        if self.connections is not None:
+            object.__setattr__(self, "connections", tuple((k, v) for k, v in self.connections))
         names = {s.name for s in self.segments}
         if (n < 2 or r <= 0 or not names or len(names) != len(self.segments)
                 or len(names) > 1 and "" in names):
@@ -109,10 +117,9 @@ class Multipole:
         return replace(body, placement=Placement(delta.rotation @ pose.rotation, pose.translation_m+shift))
 
     @cached_property
-    def electrodes(self):
+    def bodies(self):
         changes = {c.name: c for c in self.changes}
-        groups = dict(self.connections)
-        if len(changes) != len(self.changes) or len(groups) != len(self.connections):
+        if len(changes) != len(self.changes):
             raise ValueError("Duplicate change or connection")
         result = []
         for segment in self.segments:
@@ -124,11 +131,24 @@ class Multipole:
                         rod_body(self.order, i, self.angle_rad, segment, self.aperture_m, profile))
                 if edit:
                     body = self._adjust(body, segment, i, edit.adjustment)
-                group = groups.pop(key, None) if self.connections else segment.polarity(i)[0]
-                result.append(Electrode(body, group))
-        if changes or groups:
+                result.append(body)
+        if changes:
             raise ValueError("Unknown rod in change or connection")
         return tuple(result)
+
+    @cached_property
+    def electrodes(self):
+        if self.connections is None:
+            raise ValueError("Missing rod connections")
+        groups = dict(self.connections)
+        if len(groups) != len(self.connections):
+            raise ValueError("Duplicate connection")
+        if not groups:
+            groups = {s.label(f"rod_{i}"): s.polarity(i)[0] for s in self.segments
+                      for i in s.sites or range(2*self.order)}
+        if groups.keys() != {b.name for b in self.bodies}:
+            raise ValueError("Unknown rod in change or connection")
+        return tuple(Electrode(b, groups[b.name]) for b in self.bodies)
 
     @cached_property
     def circular_gap_m(self):
@@ -139,7 +159,7 @@ class Multipole:
             intervals = sorted(self.segments, key=lambda s: s.start_m)
             return min([transverse_gap_m(self.order, self.aperture_m, self.profile),
                         *(b.start_m-a.stop_m for a, b in zip(intervals, intervals[1:]))])
-        bodies = [e.body for e in self.electrodes]
+        bodies = self.bodies
         if any(type(b.shape) is not Cylinder or b.placement.rotation[2,2] != 1
                or np.any(b.placement.rotation[2,:2]) for b in bodies):
             return None
@@ -190,10 +210,12 @@ class Multipole:
         r = real64(radius_m)
         if self.route or type(self.profile) is not Round or keep not in ("rod_radius", "ratio"):
             raise ValueError("Choose fixed rod radius or ratio for round rods")
-        a = self.profile.radius_m
-        if keep == "ratio":
-            a *= r/self.aperture_m
-        return replace(self, aperture_m=r, profile=Round(a))
+        sizing = AffineLength(self.profile.radius_m/self.aperture_m) if keep == "ratio" else self.profile
+        return replace(self, aperture_m=r, sizing=sizing)
+
+    def fixed_section(self):
+        """Freeze only the aperture-to-section relation for one geometry evaluation."""
+        return replace(self, sizing=self.profile) if isinstance(self.sizing, AffineLength) else self
 
     def refinements(self, *, divisions, fringe_m):
         n, fringe = integer(divisions), real64(fringe_m)
@@ -201,7 +223,7 @@ class Multipole:
             raise ValueError("Specify positive divisions and nonnegative fringe")
         gap = self.circular_gap_m
         if gap is not None:
-            feature = min(e.body.shape.radius_m for e in self.electrodes)
+            feature = min(b.shape.radius_m for b in self.bodies)
         elif not self.changes and len(self.segments) == 1 and type(self.profile) in (Ellipse, Equipotential):
             gap = transverse_gap_m(self.order, self.aperture_m, self.profile)
             feature = (min(self.profile.radial_m, self.profile.tangential_m)
@@ -209,19 +231,21 @@ class Multipole:
         else:
             raise ValueError("Specify measured clearance and refinement for this layout")
         h = min(self.aperture_m, feature, gap)/n
-        low, high = np.stack([e.body.bounds_m for e in self.electrodes], axis=1)
+        low, high = np.stack([b.bounds_m for b in self.bodies], axis=1)
         pad = np.array([0., 0., fringe])
         region = Extent(low.min(axis=0)-pad, high.max(axis=0)+pad)
         return (Refinement(("local", "rods"), region, Resolution.isotropic(h)),)
 
     def balanced_mode(self, instance):
-        if self.connections:
+        if self.connections != ():
             raise ValueError("Explicit connections need their own wiring")
         return {(instance, group): sign for segment in self.segments
                 for group, sign in segment.pairs(self.order)}
 
     def wiring(self, instance):
         """Default controls. Explicit groups are individually addressable."""
+        if self.connections is None:
+            raise ValueError("Missing rod connections")
         if self.connections:
             return Wiring.direct(instance, dict.fromkeys(e.group for e in self.electrodes))
         if len(self.segments) == 1:

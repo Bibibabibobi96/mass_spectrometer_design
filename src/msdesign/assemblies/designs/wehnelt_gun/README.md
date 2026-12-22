@@ -4,9 +4,9 @@
 
 `example_gun()` 提供横置参考工况，`assembly()` 构造安装，`bias.channels()` 给出三路电势。子装配带外层名字时传入完整实例路径。使用 `transverse` 保持螺旋中点沿 +y，轴向安装按局部 +z 和轴向起点另给位姿。杯极与阳极固定结构见[枪极设计](../../../components/gun_optics/geometry.py)。外部共用阳极选 `anode=None`，真实板只由另一件提供。
 
-[GunSetup](design.py) 将设计、给定的计算范围 `GunDomain`、可选的三极电势 `GunBias` 和温度配成阶段快照。`example_gun()` 提供独立示例。`snapshot(stage)` 给出对应阶段的条件，`GunSetup.from_snapshot(values)` 核对后返回阶段与设计。[跨进程读写](../../../store/README.md#仓外目录和文件选择)由存储层负责。检查轴线、匝数、手性、线径、绕线半径、端点和电极间隙。静电设置快照本身没有求出场。
+[TransverseGun](design.py) 保留发射器、枪极和中点位置，按圈数和螺距重建横置关系。`GunSetup.design` 取出固定设计。`GunSetup` 另含计算域、可选的三极电势及发射温度。用[模型读写](../../../model_io/README.md)独立交付相应内容。
 
-**重开时按返回的阶段使用。** `geometry` 只恢复几何，`electrostatics` 另有三组电势，`emission` 还保存发射温度。未保存的量为 `None`。缺少温度时不能发射，缺少电势时不能生成静电或发射快照。可从原始证据恢复缺项，或用 `dataclasses.replace` 明确给出新条件。电势须三组一起给出，单独抽样热发射只需几何与温度。
+`emission_conditions()` 检查完整参考工况的三极电势与温度。独立抽样热发射只需几何与温度。实际抽样表面、数值发射偏移和实际出生分别保留，重开时不能重新抽样替代原母群。
 
 [去向](../../models/electron_optics.py)由有身份的实际终态和有效区域选择判定。过孔与最终收集分开，`destinations` 保留未知。只有独立证据确认没释放且没有运动记录时才给 `unreleased_ids`。既有真实收集板接触、又位于有效区内的 ID 才能放入 `active_ids`。能量窗只筛已收集电子。若记录不全，已知贡献只作下界。
 

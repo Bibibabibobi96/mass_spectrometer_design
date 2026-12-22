@@ -45,8 +45,9 @@ def _index(name, groups, split):
         members.append(row)
     if split and len({row["file"].casefold() for row in members}) != len(members):
         raise ValueError("Case-insensitive part filename collision")
+    scope = "solid_electrodes_only" if all(groups.values()) else "mechanical_bodies"
     return dict(model=name, unit="mm", coordinates="as_placed", assembly="assembly.step",
-                scope="solid_electrodes_only", members=members)
+                scope=scope, members=members)
 
 
 def write_step(path, name, solids, groups, *, mode):
@@ -58,8 +59,9 @@ def write_step(path, name, solids, groups, *, mode):
         raise ValueError("Select assembly, package or parts for STEP")
     if mode == "assembly" and path.suffix.lower() not in (".step", ".stp"):
         raise ValueError("Expected .step or .stp assembly")
-    if not solids or solids.keys() != groups.keys() or not all(groups.values()):
-        raise ValueError("Each STEP electrode needs a unique owner and potential group")
+    if not solids or solids.keys() != groups.keys() or (not all(groups.values()) and
+                                                        not all(v is None for v in groups.values())):
+        raise ValueError("Each STEP body needs an owner and consistent electrical scope")
     with TemporaryDirectory(dir=path.parent) as tmp:
         target = Path(tmp) / "exchange"
         target.mkdir()

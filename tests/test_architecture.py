@@ -21,6 +21,7 @@ ALLOWED = {
     "assemblies": SCIENCE | {"components"},
     "invocations": set(),
     "store": SCIENCE - {"analysis"},
+    "model_io": {"physics", "geometry", "particles", "fields", "store"} | DESIGN,
     "execution": {"invocations", "store"},
     "adapters": (SCIENCE - {"analysis"}) | {"invocations"},
     "compute": SCIENCE | DESIGN | {"invocations", "execution", "store"},
@@ -107,8 +108,10 @@ def _check(source, target, families, where):
     if source in {"compute.refinement", "compute.replay"}:
         assert other in SCIENCE or name == "compute.replay", where
     if other == "fields" and group == "timing":
-        # Only scientific owners and orchestration see unresolved controls.
-        assert owner in DESIGN | {"fields", "compute"}, where
+        # A document can carry a control without deciding when to apply it.
+        assert owner in DESIGN | {"fields", "compute", "model_io"}, where
+    if owner == "model_io" and other == "store":
+        assert item in {"codecs.parameters", "codecs.delivery"}, where
     if owner == "compute":
         if other == "assemblies":
             assert group in {"assembly", "models"} or (

@@ -26,7 +26,7 @@ class _Cathode:
         return Wiring.direct(instance, (self.body.name,))
 
     def _dimensions(self, *names):
-        if not isinstance(self.material, str) or not self.material.strip():
+        if self.material is not None and (not isinstance(self.material, str) or not self.material.strip()):
             raise ValueError("Specify emitter material")
         for name in names:
             value = real64(getattr(self, name))
@@ -42,7 +42,7 @@ class HelicalFilament(_Cathode):
     turns: int = 5
     pitch_m: float = .0002
     handedness: int = 1
-    material: str = "tungsten"
+    material: str | None = "tungsten"
 
     def __post_init__(self):
         self._dimensions("coil_radius_m", "wire_radius_m", "pitch_m")
@@ -84,7 +84,7 @@ class HelicalFilament(_Cathode):
 class StraightFilament(_Cathode):
     wire_radius_m: float
     length_m: float
-    material: str
+    material: str | None
 
     def __post_init__(self):
         self._dimensions("wire_radius_m", "length_m")
@@ -107,7 +107,7 @@ class StraightFilament(_Cathode):
 class PlanarCathode(_Cathode):
     radius_m: float
     thickness_m: float
-    material: str
+    material: str | None
 
     def __post_init__(self):
         self._dimensions("radius_m", "thickness_m")

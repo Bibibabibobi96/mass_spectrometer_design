@@ -75,7 +75,7 @@ def test_similarity_scales_the_mirror_turn_clock_and_stripe_shape():
         np.array([[1., 1.6, 4.]]))
 
 
-def test_stripe_uses_named_edges_and_changes_only_the_requested_branch():
+def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path):
     def curve(height):
         return dict(basis="cubic_bspline", order=4, knots=[2]*4 + [5]*4,
                     control_points_yz_mm=[(y, height) for y in (0, 10, 20, 30)])
@@ -102,6 +102,34 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch():
     assert variant.scaled(.6).widths_m(.009) == pytest.approx((.0126, .0072))
     assert mr.widths_m(.015) == pytest.approx((.024, .012))
     assert mr.outer.width_m(.015) == pytest.approx(.012)
+    from msdesign.model_io import geometry_only, open_model, save_model
+
+    record["dual_stripe"].update(y_span_mm=(-2., 30.), thickness_x_mm=24., beam_slot_width_mm=4.)
+    record["dual_stripe"]["theory_profile"]["active_y_span_mm"] = (0., 30.)
+    record["prisms"] = dict(electrodes=[dict(x_bands_mm=((-12, -2), (2, 12)), station="entry",
+                                             polygons_yz_mm=[(-4, 0, -24, -20, -24, 20)]*2)])
+    pair = geometry.editable_analyzer(record, slot_y_m=(0., .025), share_mirror_supplies=True)
+    file = tmp_path / "paired.msd.json"
+    save_model(file, pair)
+    original = open_model(file)
+    design = original.extract("analyzer")
+    changed_side = design.edit_plate("positive", "b", slot_m=(.031, .58))
+    revised = original.with_part("analyzer", replace(changed_side, common_opening_m=.005))
+    assert revised.extract("analyzer/positive").plates[2][1].slot_m == (.031, .58)
+    assert revised.extract("analyzer/negative") == original.extract("analyzer/positive")
+    assert revised.extract("analyzer").optics.inner == mr.inner
+    for key in ("outer", "inner", "outer_opposite", "inner_opposite"):
+        plate = revised.extract("analyzer/" + key)
+        assert plate.gap_m == .005 and plate.plate_thickness_m == .0095
+        assert plate.slot_y_m == (0., .025)
+    save_model(file, geometry_only(revised))
+    mechanical = open_model(file)
+    assert mechanical.solids("mr") == revised.solids("mr")
+    assert mechanical.extract("analyzer/negative").groups is None
+    with pytest.raises(ValueError, match="Missing"):
+        mechanical.wiring()
+    assert revised.wiring().inputs == original.wiring().inputs
+    assert original.extract("analyzer/positive") is original.extract("analyzer/negative")
     for sign in (-1, 1):
         particle = ion(100., sign)
         delay = mr.outer.transit_delay_s(.015, species=particle, energy_v=100., delta_v=-21.*sign)
@@ -135,7 +163,8 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch():
     assert wiring.rows["outer_opposite", "bias"].gains == {("outer", "bias"): 1.}
     assert len(mr.assembly(outer=outer, inner=inner, share_mirror_supplies=False).wiring().inputs) == 10
     with pytest.raises(ValueError, match="share"):
-        PlanarGridlessMirror((Plate(.1, .2, .01, "A", (.01, .1)), Plate(.1, .2, .01, "B")), (0.,))
+        PlanarGridlessMirror((("a", Plate(.1, .2, .01, (.01, .1))), ("b", Plate(.1, .2, .01))),
+                             (0.,), (("a", "A"), ("b", "B")))
 
 
 def test_prism_bias_agrees_with_two_physical_steps_and_both_charge_signs():
