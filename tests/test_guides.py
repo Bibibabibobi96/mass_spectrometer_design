@@ -104,6 +104,16 @@ def test_matching_and_bend_residual():
 
 
 def test_bend_frames_and_composite_smooth_transition():
+    base = Multipole(4, .003, Round(.001), (Segment("", 0., .02),))
+    bent = base.with_bend(.024, pi, inlet_m=.012, outlet_m=.014, gap_m=.001)
+    assert len(bent.bodies) == 24
+    assert bent.frames["exit"].translation_m == pytest.approx((-.024, -.014, 0.))
+    assert bent.frames["exit"].rotation[:, 2] == pytest.approx(-bent.frames["entrance"].rotation[:, 2])
+    assert bent.wiring("u").inputs == {("u", k) for k in ("rf", "inlet_common", "bend_common", "outlet_common")}
+    with pytest.raises(ValueError):
+        bent.with_bend(.024, pi)
+    with pytest.raises(ValueError):
+        base.with_bend(.024, pi, inlet_m=.001, gap_m=.003)
     for arc, normal in ((pi/2, (-1, 0, 0)), (pi, (0, -1, 0))):
         route = AlongPath.circular(.01, arc)
         guide = Multipole(3, .001, Round(.0005), (Segment("", 0., route.line.length_m),), route=route)

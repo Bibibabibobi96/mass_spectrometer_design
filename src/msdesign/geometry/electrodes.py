@@ -188,13 +188,7 @@ class IdealGrid:
 
     @property
     def placement(self):
-        p = self.plane
-        n = np.asarray(p.normal)
-        u = p.width_axis
-        if u is None:
-            u = np.cross(np.eye(3)[np.argmin(abs(n))], n)
-            u /= np.linalg.norm(u)
-        return Placement(np.column_stack((u, np.cross(n, u), n)), p.center_m)
+        return self.plane.placement
 
     @property
     def bounds_m(self):

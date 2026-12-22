@@ -30,6 +30,13 @@ def as_assembly(design, *, instance="part"):
     return Assembly((Mount(instance, design),))
 
 
+def renamed_path(path, instance, name):
+    """Only the exact occurrence and its descendants change names."""
+    if path == instance or path.startswith(instance + "/"):
+        return instance[:instance.rfind("/") + 1] + name + path[len(instance):]
+    return path
+
+
 def datums(part):
     """Local reference frames, qualified through nested installations."""
     child = installed_design(part)
@@ -49,9 +56,10 @@ class Alignment:
     gap_m: float = 0.
     lateral_m: tuple[float, float] = (0., 0.)
     roll_rad: float = 0.
+    opposed: bool = False
 
     def __post_init__(self):
-        if not all(name.strip() for name in (self.relative_to, self.reference, self.local)):
+        if type(self.opposed) is not bool or not all(name.strip() for name in (self.relative_to, self.reference, self.local)):
             raise ValueError("An alignment needs a sibling and two frame names")
         object.__setattr__(self, "lateral_m", vector(self.lateral_m, 2))
         real64(self.gap_m)
@@ -61,7 +69,7 @@ class Alignment:
         anchor = mounted[self.relative_to]
         target = anchor.placement.compose(datums(anchor.part)[self.reference])
         return align(datums(part)[self.local], target, gap_m=self.gap_m,
-                     lateral_m=self.lateral_m, roll_rad=self.roll_rad)
+                     lateral_m=self.lateral_m, roll_rad=self.roll_rad, opposed=self.opposed)
 
 
 @dataclass(frozen=True)
@@ -132,6 +140,10 @@ class Assembly:
         return MappingProxyType(dict(self._leaves("", Placement())))
 
     def frame(self, instance, name):
+        """Resolve the same local datum accepted by Alignment, including nested mounts."""
+        if "/" in name:
+            path, name = name.rsplit("/", 1)
+            instance += "/" + path
         part, pose = self.instances[instance]
         return pose.compose(part.frames[name])
 
@@ -154,6 +166,33 @@ class Assembly:
                 yield path
             elif isinstance(m.part, Assembly):
                 yield from m.part.uses(design, path + "/")
+
+    def renamed(self, instance, name):
+        """Rename one free occurrence, including exact frame and terminal references at every ancestor."""
+        key, _, rest = instance.partition("/")
+        child = self.extract(key)
+        if rest:
+            if not isinstance(child, Assembly):
+                raise ValueError("Rename only free installations")
+            child = child.renamed(rest, name)
+        def path(s):
+            return renamed_path(s, instance, name)
+
+        def channel(k):
+            return path(k[0]), k[1]
+
+        mounts = []
+        for m in self.mounts:
+            pose = m.placement
+            if isinstance(pose, Alignment):
+                anchor, ref = path(pose.relative_to + "/" + pose.reference).split("/", 1)
+                local = path(m.name + "/" + pose.local).split("/", 1)[1]
+                pose = replace(pose, relative_to=anchor, reference=ref, local=local)
+            mounts.append(Mount(path(m.name), child if m.name == key else m.part, pose))
+        return Assembly(tuple(mounts),
+                        None if self.shared is None else tuple((channel(a), channel(b)) for a, b in self.shared),
+                        tuple(PhaseLock(channel(t.reference), channel(t.follower), t.phase_rad) for t in self.locks),
+                        channel(self.platform) if self.platform else None)
 
     def with_part(self, instance, part, *, shared=False):
         """Replace one occurrence, or all explicit uses of one shared design."""

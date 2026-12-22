@@ -41,9 +41,19 @@ def test_free_installation_and_naming():
     view = nested.extract("b/second", installed=True)
     assert view.placement.translation_m == pytest.approx([.05, .02, .02])
     assert nested.with_part("b/first", lens()).extract("a") is d.design
+    pair = tandem().renamed("front", "first")
+    assert pair.table().voltages_v(.25e-6)["first", "even"] == pytest.approx(105.)
+    assert pair.assembly.frame("rear", "entrance") == tandem().assembly.frame("rear", "entrance")
+    record = document(pair.design)
+    mount = record["definitions"]["model"]["data"]["mounts"][1]["data"]["placement"]
+    del mount["data"]["opposed"]
+    with pytest.raises(ValueError):
+        restore(record)
+    mount["version"] = 1
+    assert restore(record).frame("rear", "entrance") == pair.assembly.frame("rear", "entrance")
 
 
-def test_linked_openings_and_fixed_divider():
+def test_linked_openings_and_fixed_divider(tmp_path):
     d = analyzer()
     changed = d.edit_plate("positive", "b", slot_m=(.031, .09))
     assert changed.negative is d.optics.mirror
@@ -55,6 +65,12 @@ def test_linked_openings_and_fixed_divider():
     d = Document(mirror, {("part", k): StaticDrive(100*i) for i, k in enumerate(mirror.endpoints)})
     assert len(d.assembly.ideal_grids) == 3
     assert d.table().voltages_v(0.)["part", "stage3_ring_1"] == 225.
+    options = dict(extent_m=(.044, .044, .065), pitch_m=(.0005, .0005, .00025),
+                   deflection_m=1e-5, window_s=(0., 4e-6))
+    out = deliver(d, tmp_path/"mirror", "SIMION", origin_m=(-.022, -.022, -.002), **options)
+    assert "225 V" in (out/"README.md").read_text()
+    with pytest.raises(ValueError):
+        deliver(d, tmp_path/"off_grid", "SIMION", origin_m=(-.022, -.022, -.00205), **options)
 
 
 def test_opposed_guns_and_off_axis_extraction():
@@ -123,6 +139,12 @@ def test_movable_step_and_software_inputs(tmp_path):
         cold_read(moved, geo)
         assert len(source_members(moved if moved.is_file() else moved/"assembly.step")) == 3
     step = tmp_path/"new instrument.step"
+    for physical in (True, False):
+        item = deliver(doc, tmp_path/f"front-{physical}.step", "STEP",
+                       selected={("stage/front", "plate")}, physical=physical)
+        assert len(source_members(item)) == 1
+    with pytest.raises(ValueError):
+        deliver(doc, tmp_path/"empty.step", "STEP", selected=set())
     bindings = {}
     version = bind_step(bindings, "source", step)
     blank = shape_example("Box")

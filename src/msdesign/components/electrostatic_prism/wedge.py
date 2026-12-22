@@ -50,6 +50,10 @@ class RightAnglePrism:
     def wiring(self, instance):
         return Wiring.direct(instance, ("bias",))
 
+    @property
+    def frames(self):
+        return {p.name: p.placement for p in self.planes}
+
     def transit(self, position_m, velocity_m_s, *, species, bias_v):
         """Static hard boundaries, starting upstream in the prism's local frame."""
         p, v = np.array(vector(position_m, 3)), np.array(vector(velocity_m_s, 3))

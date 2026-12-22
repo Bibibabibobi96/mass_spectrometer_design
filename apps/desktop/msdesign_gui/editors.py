@@ -172,6 +172,8 @@ class Inputs(W.QTreeWidget):
             options = ("true", "false") if isinstance(value, bool) else meta.get("choices")
             if not options and name == "waveform":
                 options = ("sine", "cosine")
+            if not options and name == "shape" and isinstance(value, str) and value in ("linear", "cubic"):
+                options = ("linear", "cubic")
             if not options and name == "interpolation":
                 options = ("linear", "hold")
             if not options and name == "outside":

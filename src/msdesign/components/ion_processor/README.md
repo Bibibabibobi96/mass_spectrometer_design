@@ -2,6 +2,8 @@
 
 ## 两区矩形结构
 
+安装基准 `entrance` 在导入杆起点，前向为局部 +x。`trap` 在 LP 中心，`extraction` 在引出缝对应的屏蔽层外表面，两者前向均为局部 +y。它们只定义安装位置和方向，不证明已穿缝、引出或收集。
+
 标准自由装配调用 `Rectilinear.wiring(instance)`，直接沿用 `extraction_wiring` 的同相基准、极性、独立振幅和门控。研究高压区相移时使用显式 `hp_phase_rad` 的接线，不能把其他相位的工作点套到标准设计。
 
 [Rectilinear](geometry.py) 的局部 +x 是导入方向，+y 是引出方向。直接取 `two_pressure_design().electrodes` 得到具名导体。导引、HP、LP 的分界由长度推导，`split_m` 是两压力区的分界位置，`extraction_x_m` 是 LP 中点。安装后统一变换几何、气体和观测条件，保持通道键的实例前缀。气体区域独立于金属，轴向压力近似须另行指定。`outer_span_m` 分别给出中心向入口和末端的覆盖，`outer_radii_m` 是中央和两端的内表面距离。主引出缝与屏蔽缝各给全长和全宽，不能联动。每个实例先检查净空与实际形体，再求同一装配的场。

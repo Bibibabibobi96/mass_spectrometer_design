@@ -52,7 +52,7 @@ def _check(source, target, families, where):
             assert name.split(".")[0] in DESIGN | {"fields", "geometry", "visualization", "model_io"} or name in {
                 "adapters.cadquery.exchange", "adapters.cadquery.queries", "adapters.cadquery.solids",
                 "adapters.cadquery.step", "adapters.desktop.file_stamp", "adapters.comsol.delivery", "adapters.simion.delivery",
-                "adapters.simion.geometry", "adapters.simion.grid"}, where
+                "adapters.simion.geometry"}, where
         return
     assert external not in {"msdesign_gui", "apps"}, where
     if owner == external == "research":

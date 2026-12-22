@@ -188,6 +188,13 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
 
 
 def test_prism_bias_agrees_with_two_physical_steps_and_both_charge_signs():
+    from msdesign.components.electrostatic_prism.wedge import RightAnglePrism
+    prism = RightAnglePrism(.01, .002, .003)
+    for face in prism.planes:
+        frame = prism.frames[face.name]
+        assert frame.translation_m == pytest.approx(face.center_m)
+        assert frame.rotation[:, 2] == pytest.approx(face.normal)
+        assert frame.rotation[:, 0] == pytest.approx(face.width_axis)
     a, b = np.radians([4., 1.8])
     energy = 4000.
     barrier = required_barrier_v(energy, a, b)

@@ -73,12 +73,13 @@ def save_document(parent, doc, scope):
         return p
 
 
-def export_options(parent, kind, solids, start, end):
+def export_options(parent, kind, solids, start, end, selected, grids):
     rows = []
     step = kind == "STEP"
     if step:
         rows = [("Output", choice(["assembly", "package", "parts"])),
-                ("Scope", choice(["All physical solids", "Electrode bodies"]))]
+                ("Scope", choice(["All physical solids", "Electrode bodies"])),
+                ("Instances", choice(["Entire design", f"Selection only ({len(selected)})"]))]
     else:
         rows = [("Content", choice(["Geometry and drives", "Geometry only"])),
                 ("Start / end (us)", f"{start} {end}")]
@@ -87,23 +88,32 @@ def export_options(parent, kind, solids, start, end):
         else:
             if not solids:
                 raise ValueError("Wait for the CAD preview first")
-            low, high = np.stack([bounds_m(s) for s in solids.values()]).transpose(1, 0, 2)*1000
+            bounds = [bounds_m(s) for s in solids.values()] + [g.bounds_m for g in grids]
+            low, high = np.stack(bounds).transpose(1, 0, 2)*1000
             origin, stop = np.floor(low.min(axis=0))-2, np.ceil(high.max(axis=0))+2
             rows += [("Origin XYZ (mm)", " ".join(map(str, origin))),
                      ("Extent XYZ (mm)", " ".join(map(str, stop-origin))),
-                     ("Pitch (mm)", .25), ("Surface", choice(["none", "fractional"])),
+                     ("Pitch, one or XYZ (mm)", "0.5 0.5 0.25" if grids else "0.25"),
+                     ("Surface", choice(["none"] if grids else ["none", "fractional"])),
                      ("Curve tolerance (mm)", .01)]
+            if grids:
+                rows.append(("Grid check budget (MiB)", 512))
 
     def options(mode, scope, *rest):
         if step:
-            return dict(mode=mode, physical=scope == "All physical solids")
+            return dict(mode=mode, physical=scope == "All physical solids",
+                        selected=None if rest[0] == "Entire design" else frozenset(selected))
         result = dict(include_drives=mode == "Geometry and drives", window_s=numbers(scope, 2, 1e-6))
         if kind == "COMSOL":
             result.update(java=rest[0], mode="parts" if rest[1] else "package")
         else:
-            origin, extent, pitch, surface, distance = rest
+            origin, extent, pitch, surface, distance, *memory = rest
+            if memory:
+                result["max_memory_bytes"] = int(memory[0])*1024**2
+            steps = (numbers(pitch, 3, .001) if len(pitch.replace(",", " ").split()) != 1
+                     else scaled(pitch, .001))
             result.update(origin_m=numbers(origin, 3, .001), extent_m=numbers(extent, 3, .001),
-                          pitch_m=scaled(pitch, .001), surface=surface, deflection_m=scaled(distance, .001))
+                          pitch_m=steps, surface=surface, deflection_m=scaled(distance, .001))
         return result
 
     opts = form(parent, f"{kind}   /   offline inputs only", rows, options)

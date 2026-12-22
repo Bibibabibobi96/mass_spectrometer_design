@@ -30,6 +30,10 @@ def release():
 
 
 def test_ip_independent_physical_slits_clearance_and_connection_groups():
+    frames = two_pressure_design().frames
+    assert frames["entrance"].rotation[:, 2] == pytest.approx((1., 0., 0.))
+    assert frames["extraction"].rotation[:, 2] == pytest.approx((0., 1., 0.))
+    assert frames["extraction"].translation_m == pytest.approx((.17, .0035, 0.))
     d = two_pressure_design()
     parts = {e.body.name: e for e in d.electrodes}
     assert len(parts) == len(d.electrodes) == 30

@@ -10,6 +10,9 @@ from ...geometry.solids import Boolean, Box, Cylinder, Extrude, Moved, bored
 from ...physics.quantities import integer, paired_direction, real64, vector
 from .electrodes import extraction_wiring
 
+_INJECTION = ((0, 0, 1), (1, 0, 0), (0, 1, 0))
+_EXTRACTION = ((1, 0, 0), (0, 0, 1), (0, -1, 0))
+
 
 @dataclass(frozen=True, kw_only=True)
 class Rectilinear:
@@ -76,6 +79,12 @@ class Rectilinear:
         return self.split_m+self.low_m/2
 
     @property
+    def frames(self):
+        return {"entrance": Placement(_INJECTION),
+                "trap": Placement(_EXTRACTION, (self.extraction_x_m, 0., 0.)),
+                "extraction": Placement(_EXTRACTION, (self.extraction_x_m, self.shield_radius_m+self.wall_m, 0.))}
+
+    @property
     def electrodes(self):
         return tuple(_electrodes(self))
 
@@ -103,8 +112,7 @@ def _electrodes(d):
     t, r, w, g = d.wall_m, d.aperture_m, d.blade_half_width_m, d.gap_m
     start, split, end, center = d.guide_m, d.split_m, d.split_m+d.low_m, d.extraction_x_m
     xl, xh = split+g, end-g
-    along_x = ((0, 0, 1), (1, 0, 0), (0, 1, 0))
-    along_y = ((1, 0, 0), (0, 0, 1), (0, -1, 0))
+    along_x, along_y = _INJECTION, _EXTRACTION
 
     def part(group, name, solid, pose):
         return Electrode(Body(name, solid, pose), f"E{group:02d}")

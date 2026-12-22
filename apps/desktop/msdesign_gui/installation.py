@@ -5,7 +5,9 @@ from math import degrees, radians
 from PySide6 import QtWidgets as W
 from msdesign.assemblies.assembly import Alignment, Assembly, Mount, datums
 from msdesign.components.part.part import Part
-from msdesign.geometry.electrodes import Body
+from msdesign.components.multipole import AlongPath, Multipole
+from msdesign.geometry.curves import Arc, Line
+from msdesign.geometry.electrodes import Body, physical_name
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.solids import Boolean, ExactSolid, Moved
 from msdesign.model_io.model import document, restore
@@ -33,6 +35,55 @@ def new_mount(parent, doc, part, title="Add instance"):
                 lambda k, xyz: doc.insert(Mount(k, part, Placement(translation_m=numbers(xyz, 3, .001)))))
 
 
+def affected(doc, path):
+    """Report concrete references, including those declared outside the edited subassembly."""
+    def touches(k):
+        return k == path or k.startswith(path + "/")
+
+    for k in doc.channels:
+        if touches(k[0]):
+            yield "Supply   " + physical_name(k)
+    prefix, parent = "", doc.design
+    for key in path.split("/"):
+        for mount in parent.mounts:
+            p = mount.placement
+            if isinstance(p, Alignment):
+                ref = prefix + p.relative_to + "/" + p.reference
+                local = prefix + mount.name + "/" + p.local
+                if touches(ref) or touches(local):
+                    yield f"Alignment   {local} to {ref}"
+        for label, pairs in (("Shared", parent.shared or ()),
+                             ("Phase lock", [(t.reference, t.follower) for t in parent.locks])):
+            for x, y in pairs:
+                if any(touches(prefix + k[0]) for k in (x, y)):
+                    yield f"{label}   {prefix}{physical_name(x)} / {prefix}{physical_name(y)}"
+        if parent.platform and touches(prefix + parent.platform[0]):
+            yield "Platform   " + prefix + physical_name(parent.platform)
+        prefix += key + "/"
+        parent = parent.extract(key)
+
+
+def edit_bend(parent, part):
+    if not isinstance(part, Multipole):
+        raise ValueError("Select a multipole")
+    radius, sweep, inlet, outlet, gap = 24., 180., 12., 12., .5
+    if isinstance(part.route, AlongPath):
+        spans = part.route.line.path.segments
+        arcs = [s for s in spans if isinstance(s, Arc)]
+        if len(arcs) != 1 or arcs[0].center_m != (0., 0.) or arcs[0].start_rad != 0.:
+            raise ValueError("Edit custom paths in Properties")
+        radius, sweep = scaled(arcs[0].radius_m, 1000), degrees(arcs[0].sweep_rad)
+        edges = part.route.line.span_edges_m
+        inlet = scaled(edges[1], 1000) if isinstance(spans[0], Line) else 0.
+        outlet = scaled(edges[-1]-edges[-2], 1000) if isinstance(spans[-1], Line) else 0.
+        gap = (part.segments[1].start_m-part.segments[0].stop_m)*1000 if len(part.segments)>1 else 0.
+    return form(parent, "Circular bend   /   replace path and segment limits",
+                [("Radius (mm)", radius), ("Turn (deg)", sweep), ("Inlet (mm)", inlet),
+                 ("Outlet (mm)", outlet), ("Bank gap (mm, 0 for continuous)", gap)],
+                lambda r, a, i, o, g: part.with_bend(scaled(r, .001), radians(float(a)),
+                    inlet_m=scaled(i, .001), outlet_m=scaled(o, .001), gap_m=scaled(g, .001)))
+
+
 def change_mount(parent, doc, path, operation):
     if not path:
         raise ValueError("Select an installed instance in a free assembly")
@@ -44,6 +95,28 @@ def change_mount(parent, doc, path, operation):
     if operation in ("Linked copy", "Independent copy"):
         part = m.part if operation == "Linked copy" else restore(document(m.part))
         return new_mount(parent, doc, part, operation + " at instrument root")
+    if operation in ("Remove", "Rename"):
+        info = list(affected(doc, path))
+        value = ""
+        if operation == "Rename":
+            value, ok = W.QInputDialog.getText(parent, operation, "Local identity", text=m.name)
+            if not ok or value == key:
+                return
+            if not value.strip():
+                raise ValueError("An instance name cannot be empty")
+        prompt = W.QMessageBox(parent)
+        prompt.setWindowTitle(operation + " instance")
+        prompt.setText(f"Rename {path} to {value} and update references?" if value else
+                       f"Remove {path}? Existing connections must be released first.")
+        prompt.setInformativeText("\n".join(info[:5]) or "No external connections")
+        if len(info) > 5:
+            prompt.setDetailedText("\n".join(info))
+        prompt.setStandardButtons(W.QMessageBox.Ok | W.QMessageBox.Cancel)
+        prompt.setDefaultButton(W.QMessageBox.Cancel)
+        if prompt.exec() != W.QMessageBox.Ok:
+            return
+        if operation == "Rename":
+            return doc.renamed(path, value)
     if operation == "Remove":
         mounts.pop(i)
         if not mounts and not prefix and not doc.channels:
@@ -63,15 +136,10 @@ def change_mount(parent, doc, path, operation):
                         [("Earlier instance / datum", target), ("Moving datum", source),
                          ("Axial gap (mm)", old.gap_m*1000 if old else 0),
                          ("Local U V (mm)", " ".join(str(x*1000) for x in old.lateral_m) if old else "0 0"),
-                         ("Roll (deg)", degrees(old.roll_rad) if old else 0)],
-                        lambda ref, own, gap, uv, roll: Alignment(*targets[ref], own, scaled(gap, .001),
-                                                                  numbers(uv, 2, .001), radians(float(roll))))
-        elif operation == "Rename":
-            value, ok = W.QInputDialog.getText(parent, operation, "Local identity", text=m.name)
-            if not ok:
-                return
-            m = replace(m, name=value)
-            pose = m.placement
+                         ("Roll (deg)", degrees(old.roll_rad) if old else 0),
+                         ("Local +Z", choice(["Opposed", "Parallel"] if old and old.opposed else ["Parallel", "Opposed"]))],
+                        lambda ref, own, gap, uv, roll, z: Alignment(*targets[ref], own, scaled(gap, .001),
+                            numbers(uv, 2, .001), radians(float(roll)), opposed=z == "Opposed"))
         else:
             pose = a.installed[key].placement
             if operation == "Move":

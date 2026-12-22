@@ -3,7 +3,25 @@
 from importlib.resources import files
 
 from ...geometry.electrodes import physical_name
+from ...geometry.extent import Extent
+from ...geometry.solids import Extrude
+from .geometry import native_gem
+from .grid import project_grid
 from .voltages import voltage_settings
+
+
+def project_inputs(geometry, *, drives, required_bores, origin_m, extent_m, pitch_m, ideal_grids,
+                   surface, deflection_m, max_memory_bytes):
+    """Use a node check for transparent grids, and chords only when the shape requires them."""
+    if not ideal_grids:
+        return native_gem(geometry, origin_m=origin_m, extent_m=extent_m, pitch_m=pitch_m, surface=surface,
+                          ideal_grids=(), deflection_m=deflection_m)
+    domain = Extent(origin_m, tuple(a+b for a, b in zip(origin_m, extent_m, strict=True)))
+    curved = any(isinstance(e.body.shape, Extrude) for _, e in geometry.members)
+    return project_grid(geometry, domain=domain, drives=drives, required_bores=required_bores,
+                        max_memory_bytes=max_memory_bytes, padding_m=max(pitch_m) if isinstance(pitch_m, tuple) else pitch_m,
+                        pitch_m=pitch_m, surface=surface, ideal_grids=ideal_grids,
+                        deflection_m=deflection_m if curved else None)
 
 
 def write_inputs(directory, projection, drives=None, *, display_s=0., window_s=None):

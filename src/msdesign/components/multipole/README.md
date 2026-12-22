@@ -4,6 +4,8 @@
 
 直杆、锥形杆、路径截面与其他器件的对置阵列共用 [paired_direction](../../physics/quantities.py)。对置位置使用同一方向取反，避免重复计算三角函数引入微小失配。截面对置不代表整机对称。判断能否使用对称场时，另按世界坐标核实完整形体、逐实例接线、边界和激励，禁止把偏差自动抹平。研究气浴前读[碰撞、锥度和弯道](theory/transport.md#气浴与压缩)。
 
+圆杆的 `with_bend(radius_m, sweep_rad, inlet_m=..., outlet_m=..., gap_m=...)` 从同一圆弧和直段求中心线与分段。零间隔为连续杆，正间隔以各接点为中心沿程留空，各段共用射频并有独立偏置。内外杆实际最小距离须检查实体。用 `section(s_m)` 取局部截面，用出口基准安装后件。
+
 ```python
 from msdesign.components.multipole import Multipole, Round, Segment, round_rods
 

@@ -7,19 +7,20 @@ import pytest
 
 pytest.importorskip("msdesign_gui")
 pytest.importorskip("PySide6")
-from PySide6 import QtWidgets as W
+from PySide6 import QtCore as C, QtWidgets as W
 from PySide6.QtTest import QTest
 
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign_gui.application import Window
 from msdesign_gui.editors import ControlPoints, Inputs, numbers
-from msdesign_gui.examples import analyzer, split, tandem
+from msdesign_gui.examples import analyzer, return_guide, split, tandem
 from msdesign_gui.document import Document
+from msdesign_gui.inspection import input_changes
 
 
-def test_editor():
+def test_editor(tmp_path):
     app = W.QApplication.instance() or W.QApplication([])
-    win = Window()
+    win = Window(settings=C.QSettings(str(tmp_path/"view.ini"), C.QSettings.IniFormat))
     win.resize(1250, 780)
     win.show()
 
@@ -34,6 +35,11 @@ def test_editor():
     try:
         ready()
         assert len(win.scene.solids) == 8
+        win.scene.view.camera.parallel_scale = .032
+        win.remember_camera()
+        win.scene.fit()
+        win.restore_camera()
+        assert win.scene.view.camera.parallel_scale == .032
         original = win.doc
         entry = win.editor.entries[("aperture_m",)][0]
         entry.setText(1, "-4")
@@ -47,6 +53,7 @@ def test_editor():
         assert win.stack.count() == 1
         assert win.doc.design.extract("front") is win.doc.design.extract("rear")
         assert win.doc.design.extract("rear").aperture_m == pytest.approx(.0035)
+        assert any("0.003 -> 0.0035" in line for line in input_changes(original, win.doc))
         win.stack.undo()
         ready()
         assert win.doc is original
@@ -86,6 +93,13 @@ def test_editor():
         win.load(Document(analyzer()), None)
         ready()
         assert win.edit_path == ""
+        win.focus({k for k in win.body_nodes if k[0] == "outer"})
+        win.editor.entries[("common_opening_m",)][0].setText(1, "5")
+        win.preview_inputs()
+        assert "9.5 mm" in win.preview.text()
+        win.apply()
+        ready()
+        assert win.doc.assembly.extract("outer_opposite").gap_m == .005
         curve = win.doc.design.optics.outer.lower
         dialog = ControlPoints(win, curve)
         dialog.table.item(1, 1).setText("32")
@@ -104,6 +118,22 @@ def test_editor():
         assert win.volts["stage/rear", "bias"] == 7.
         win.cursor.setValue(8.)
         assert win.volts["stage/rear", "bias"] == 0.
+        win.load(return_guide(), None)
+        ready()
+        win.layers["Design curves"].setChecked(True)
+        assert win.scene.curves["guide"].visibility
+        for i in (1, 2):
+            win.perspective.setCurrentIndex(i)
+            win.select_index(win.index.topLevelItem(0).child(0), 0)
+            assert win.selected
+        win.perspective.setCurrentIndex(0)
+        win.axis.setCurrentIndex(3)
+        win.offset.setValue(49.7)
+        win.views.setCurrentIndex(1)
+        win.clip.setChecked(True)
+        assert len(win.section.figure.axes[0].collections) == 8
+        win.views.setCurrentIndex(0)
+        win.clip.setChecked(False)
         win.load(tandem(), None)
         ready()
         win.cursor.setValue(.25)

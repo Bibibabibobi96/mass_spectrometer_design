@@ -258,6 +258,19 @@ def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
     pair = Assembly(mounts, shared=((b_rf, a_rf),))
     parent = Placement([[0, 0, 1], [1, 0, 0], [0, 1, 0]], (.005, 0., 0.))
     device = Assembly((Mount("left", pair, parent), Mount("right", pair)))
+    from msdesign.assemblies.assembly import Alignment
+    branch = Assembly((Mount("left", pair), Mount("right", pair, Alignment("left", "a/exit", "b/entrance"))),
+                      locks=(PhaseLock(("left/a", "rf"), ("right/a", "rf")),), platform=("left/a", "rack"))
+    changed = branch.renamed("left/a", "guide").renamed("right/b", "exit")
+    assert changed.frame("right/exit", "entrance") == branch.frame("right/b", "entrance")
+    target, actual = changed.frame("left", "guide/exit"), changed.frame("right", "exit/entrance")
+    assert actual == changed.frame("right/exit", "entrance")
+    assert np.array_equal(actual.rotation, target.rotation)
+    np.testing.assert_array_max_ulp(actual.translation_m, target.translation_m, maxulp=2)
+    assert changed.wiring().locks[0].reference == ("left/guide", "rf")
+    assert changed.wiring().rows["left/b", "odd"].gains["left/guide", "rf"] == -1
+    assert changed.platform == ("left/guide", "rack")
+    assert branch.extract("left") is branch.extract("right") is pair
     layout = device.layout("instrument", planes=True)
     assert len(layout.electrode_geometry.members) == 16 and len(layout.planes) == 8
     config, _ = projection(layout.electrode_geometry)
@@ -318,6 +331,7 @@ def test_local_wiring_and_platform_reference_preserve_distinct_equal_groups():
     changed = point.updated({("lens", "middle"): StaticDrive(3)})
     assert point.voltages_v(0) == dict.fromkeys(lens.inputs, 12.)
     assert changed.voltages_v(0) == point.voltages_v(0) | {("lens", "middle"): 15.}
+    assert changed.for_groups([("lens", "middle")]).voltages_v(0) == {("lens", "middle"): 15.}
     with pytest.raises(ValueError, match="distinct"):
         fixed.referenced_to(platform)
 

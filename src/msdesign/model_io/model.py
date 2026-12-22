@@ -9,10 +9,11 @@ from typing import get_args, get_origin, get_type_hints, Literal
 import numpy as np
 
 from ..store.codecs.parameters import read_parameters, write_parameters
-from .definitions import Assembly, Contents, NAMES, TYPES
+from .definitions import Alignment, Assembly, Contents, NAMES, TYPES
 
 
 _FORMAT = "msdesign/1"
+_V2_FIELD = {Assembly: "platform", Alignment: "opposed"}
 _DTYPES = {"float64", "int64", "bool"}
 
 
@@ -58,7 +59,7 @@ def document(model):
                     first.clear()
                     first["ref"] = key
                 return first.copy()
-            node = {"type": NAMES[type(v)], "version": 2 if type(v) is Assembly else 1}
+            node = {"type": NAMES[type(v)], "version": 2 if type(v) in _V2_FIELD else 1}
             seen[id(v)] = node
             node["data"] = {k: encode(getattr(v, k)) for k in _inputs(type(v))}
             return node
@@ -136,12 +137,12 @@ def restore(record, *, only=None):
             return data
         if (v.keys() != {"type", "version", "data"} or v["type"] not in TYPES
                 or type(v["version"]) is not int or
-                (v["version"] != 1 and (v["version"] != 2 or TYPES[v["type"]] is not Assembly))):
+                (v["version"] != 1 and (v["version"] != 2 or TYPES[v["type"]] not in _V2_FIELD))):
             raise ValueError("Unknown model type or version")
         cls = TYPES[v["type"]]
         hints = _inputs(cls)
-        if cls is Assembly and v["version"] == 1:
-            hints = {k: t for k, t in hints.items() if k != "platform"}
+        if cls in _V2_FIELD and v["version"] == 1:
+            hints = {k: t for k, t in hints.items() if k != _V2_FIELD[cls]}
         if type(v["data"]) is not dict or v["data"].keys() != hints.keys():
             raise ValueError(f"Unexpected or missing inputs for {v['type']}")
         args = {k: decode(x) for k, x in v["data"].items()}

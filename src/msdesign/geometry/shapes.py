@@ -13,6 +13,17 @@ from .placement import Placement, projection_roundoff, scale_points, unit_vector
 @dataclass(frozen=True)
 class ObservationPlane:
     """The normal sets the positive crossing direction. A rectangle has a first edge axis."""
+
+    @property
+    def placement(self):
+        """Use the declared width direction, with a deterministic roll for a circular aperture."""
+        n = np.asarray(self.normal)
+        u = self.width_axis
+        if u is None:
+            u = np.cross(np.eye(3)[np.argmin(abs(n))], n)
+            u /= np.linalg.norm(u)
+        return Placement(np.column_stack((u, np.cross(n, u), n)), self.center_m)
+
     name: str
     center_m: tuple[float, float, float]
     instance: str = "default"

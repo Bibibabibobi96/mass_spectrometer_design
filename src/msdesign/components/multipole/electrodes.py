@@ -54,6 +54,32 @@ class Multipole:
     def equipotential(cls, profile: Equipotential, segments, **options):
         return cls(profile.order, profile.aperture_m, profile, segments, **options)
 
+    def with_bend(self, radius_m, sweep_rad, *, inlet_m=0., outlet_m=0., gap_m=0.):
+        """One continuous conductor per pole, or one independently biased bank per span.
+
+        A positive break is centered at each line/arc junction. Reject a layout
+        that would silently discard a site, a custom segment or a connection.
+        """
+        route = AlongPath.circular(radius_m, sweep_rad, inlet_m=inlet_m, outlet_m=outlet_m)
+        gap = real64(gap_m)
+        if gap < 0 or self.changes or self.connections or any(s.sites for s in self.segments):
+            raise ValueError("Specify a nonnegative break on a regular guide without custom wiring")
+        if self.route is not None and (not isinstance(self.route, AlongPath) or self.route.spans is not None):
+            raise ValueError("Choose a planar guide for a circular bend")
+        names = (["inlet"] if inlet_m else []) + ["bend"] + (["outlet"] if outlet_m else [])
+        if gap:
+            if len(names) == 1:
+                raise ValueError("A segment break requires a straight lead")
+            edges = route.line.span_edges_m
+            segments = tuple(Segment(k, a + (gap/2 if i else 0.),
+                                     b - (gap/2 if i+1 < len(names) else 0.))
+                             for i, (k, a, b) in enumerate(zip(names, edges, edges[1:])))
+        else:
+            segments = (Segment(self.segments[0].name, 0., route.line.length_m),)
+        if len(self.segments) > 1 and tuple(s.name for s in self.segments) != tuple(s.name for s in segments):
+            raise ValueError("Preserve the existing supply segments or start with a single bank")
+        return replace(self, route=route, segments=segments)
+
     def __post_init__(self):
         n, r = integer(self.order), real64(self.aperture_m)
         object.__setattr__(self, "order", n)

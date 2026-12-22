@@ -9,7 +9,7 @@ from msdesign.fields.drive import RFDrive, PulseDrive, Ramp, SampledDrive, Segme
 from msdesign.fields.wiring import PhaseLock
 from msdesign.geometry.electrodes import physical_name as name
 
-from .editors import Inputs, button, buttons, choice, form
+from .editors import Inputs, button, buttons, choice, edit, form, scaled
 
 
 def edit_supplies(parent, doc, keys, selected):
@@ -53,16 +53,48 @@ def edit_supplies(parent, doc, keys, selected):
             kinds.setCurrentIndex(0)
         inputs.set_object(changes.get(active, doc.channels.get(active)))
 
-    def load():
+    def samples():
         path = W.QFileDialog.getOpenFileName(dialog, "Two columns, time (s) and voltage (V)")[0]
         if path:
-            try:
-                times, volts = np.loadtxt(path, unpack=True)
-                inputs.set_object(replace(templates["Sampled"], time_s=times, samples=volts))
-                with C.QSignalBlocker(kinds):
-                    kinds.setCurrentText("Sampled")
-            except Exception as exc:
-                W.QMessageBox.warning(dialog, "Check samples", str(exc))
+            times, volts = np.loadtxt(path, unpack=True)
+            return replace(templates["Sampled"], time_s=times, samples=volts)
+
+    def compose(action):
+        try:
+            if action == "Load samples":
+                result = samples()
+            else:
+                if inputs.original is None:
+                    raise ValueError("Choose an initial waveform before adding a term or segment")
+                wave = inputs.candidate()
+                switch = action == "Append segment"
+                choices = [k for k, d in templates.items() if d and not isinstance(d, (Segments, SumDrive))]
+                rows = [("Add waveform", choice(choices + ["From samples"]))]
+                if switch:
+                    rows.append(("Switch at (us)", "1"))
+                values = form(dialog, action, rows, lambda *args: args)
+                if not values:
+                    return
+                term = samples() if values[0] == "From samples" else templates[values[0]]
+                if term is None:
+                    return
+                term = edit(dialog, action + "   /   " + values[0], term)
+                if term is None:
+                    return
+                if switch:
+                    edges, pieces = (wave.switches_s, wave.pieces) if isinstance(wave, Segments) else ((), (wave,))
+                    result = Segments((*edges, scaled(values[1], 1e-6)), (*pieces, term))
+                else:
+                    current = wave.pieces[-1] if isinstance(wave, Segments) else wave
+                    terms = current.terms if isinstance(current, SumDrive) else (current,)
+                    result = SumDrive((*terms, term))
+                    if isinstance(wave, Segments):
+                        result = replace(wave, pieces=(*wave.pieces[:-1], result))
+            if result is not None:
+                inputs.set_object(result)
+                kinds.setCurrentText("Sampled" if action == "Load samples" else "Custom")
+        except (ValueError, TypeError, OSError) as exc:
+            W.QMessageBox.warning(dialog, "Check waveform", str(exc))
 
     def apply():
         remember()
@@ -73,10 +105,13 @@ def edit_supplies(parent, doc, keys, selected):
     names.currentRowChanged.connect(change)
     layout.addWidget(names, 0, 0, 3, 1)
     layout.addWidget(kinds, 0, 1)
-    layout.addWidget(button("Load samples...", load), 0, 2)
-    layout.addWidget(inputs, 1, 1, 1, 2)
-    layout.addWidget(W.QLabel("Choose a template to replace the current waveform. Edit locked pairs together."), 2, 1, 1, 2)
-    layout.addWidget(buttons(dialog, apply), 3, 0, 1, 3)
+    kinds.addItem("Custom")
+    kinds.model().item(kinds.count()-1).setEnabled(False)
+    for i, label in enumerate(("Load samples", "Add term to last", "Append segment"), 2):
+        layout.addWidget(button(label+"...", lambda _, a=label: compose(a)), 0, i)
+    layout.addWidget(inputs, 1, 1, 1, 4)
+    layout.addWidget(W.QLabel("RF uses single-pole peak volts. Edit phase-locked pairs together."), 2, 1, 1, 4)
+    layout.addWidget(buttons(dialog, apply), 3, 0, 1, 5)
     names.setCurrentRow(keys.index(selected) if selected in keys else 0)
     return dialog.result_value if dialog.exec() else None
 
@@ -91,21 +126,27 @@ def wiring_dialog(parent, doc):
     options = {name(k): k for k in raw.input_order(raw.rows)}
     actions = ["Share A from B", "Phase lock B to A", "Restore independent A", "Remove phase lock on B",
                "Float all on platform at A", "Remove platform"]
+    if a.shared is None:
+        actions.insert(0, "Use independent inputs")
 
     def connect(action, first, second, phase, label):
         x, y = options[first], options[second]
         links, locks = dict(a.shared or ()), a.locks
         platform = a.platform
-        if action == actions[0]:
+        if action == "Use independent inputs":
+            pass
+        elif action == "Share A from B":
             links[x] = y
-        elif action == actions[1]:
+        elif action == "Phase lock B to A":
             locks = (*locks, PhaseLock(x, y, np.deg2rad(float(phase))))
-        elif action == actions[2]:
+        elif action == "Restore independent A":
+            if x not in links:
+                raise ValueError("Select a shared input as A")
             links.pop(x)
-        elif action == actions[3]:
+        elif action == "Remove phase lock on B":
             locks = tuple(t for t in locks if t.follower != y)
         else:
-            platform = (x[0], label) if action == actions[4] else None
+            platform = (x[0], label) if action == "Float all on platform at A" else None
         result = replace(doc, design=replace(a, shared=tuple(links.items()), locks=locks, platform=platform))
         result.electrical()
         return result
@@ -181,7 +222,8 @@ class Circuit(W.QTabWidget):
             wave = type(doc.channels[k]).__name__ if k in doc.channels else "Unassigned"
             add(2, [name(k), "", wave, ", ".join(map(name, feeds))],
                 set().union(*(by_group[g] for g in feeds)), {k}, k, 1)
-        for g, row in wiring.rows.items():
+        for g in groups:
+            row = wiring.rows[g]
             add(3, ["Connection", name(g), wiring.describe(g)], by_group[g], set(row.gains))
         for lock in wiring.locks:
             add(3, ["Phase lock", name(lock.reference), name(lock.follower), f"{degrees(lock.phase_rad):g}"],
@@ -206,16 +248,19 @@ class Circuit(W.QTabWidget):
                     seen.add(tree)
 
     def update_time(self, doc, time_s):
-        volts, supplies, issue = {}, {}, ""
-        try:
-            if self.table:
-                volts = self.table.voltages_v(time_s)
-            for k, d in doc.channels.items():
+        volts, supplies, issues = {}, {}, []
+        for k, d in doc.channels.items():
+            try:
                 supplies[k] = d.voltage_v(time_s)
-        except ValueError as exc:
-            issue = str(exc)
+            except ValueError as exc:
+                issues.append(f"{name(k)}: {exc}")
+        table = self.table
+        if issues:
+            table = doc.wiring.preview({k: doc.channels[k] for k in supplies})
+        if table:
+            volts = table.voltages_v(time_s)
         for row, _, _, key, column in self.rows:
             if column is not None:
                 values = supplies if row.treeWidget() is self.tables[2] else volts
                 row.setText(column, f"{values[key]:.9g}" if key in values else "—")
-        return volts, issue
+        return volts, "   ".join(issues)

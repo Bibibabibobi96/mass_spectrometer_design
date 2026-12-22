@@ -1,7 +1,7 @@
 """Editable starting dimensions, never calibrated working points."""
 from math import pi
 
-from msdesign.assemblies.assembly import Assembly, Mount, Alignment, datums
+from msdesign.assemblies.assembly import Assembly, Mount, Alignment
 from msdesign.assemblies.designs.coaxial_oa_tof.coaxial import coaxial_design, coaxial_example
 from msdesign.assemblies.designs.dual_stripe_mr_tof.geometry import AnalyzerDesign, DualStripeAnalyzer, StripeCut
 from msdesign.assemblies.designs.wehnelt_gun.design import example_gun
@@ -15,13 +15,13 @@ from msdesign.components.ion_mirror.planar_gridless import PlanarGridlessMirror,
 from msdesign.components.ion_processor.geometry import two_pressure_design
 from msdesign.components.ionization_cell.crossed import CrossedCell
 from msdesign.components.magnetic_deflector.sector import MagneticSector
-from msdesign.components.multipole import Multipole, Round, Segment, Taper, AlongPath, round_rods
+from msdesign.components.multipole import Multipole, Round, Ellipse, Equipotential, Segment, Taper, AlongPath, round_rods
 from msdesign.components.part.part import Part
 from msdesign.components.stripe_corrector.profile import StripeProfile
 from msdesign.fields.drive import StaticDrive, RFDrive
-from msdesign.geometry.curves import Path, Line, Arc, BSplineCurve
+from msdesign.geometry.curves import Path, Line, Arc, BSplineCurve, Polynomial
 from msdesign.geometry.electrodes import Body
-from msdesign.geometry.placement import Placement, align
+from msdesign.geometry.placement import Placement
 from msdesign.geometry.sector import SectorWindow
 from msdesign.geometry.solids import (
     Box, Cylinder, EllipticCylinder, Frustum, Boolean, ConvexPolyhedron, Extrude, Revolve, Sweep,
@@ -50,6 +50,18 @@ def analyzer():
 def guide(angle):
     path = AlongPath.circular(.024, angle)
     return Multipole(3, .003, Round(.001), (Segment("", 0., path.line.length_m),), route=path)
+
+
+def return_guide():
+    guide = Multipole(4, .003, Round(.001), (Segment("", 0., .02),)).with_bend(
+        .024, pi, inlet_m=.012, outlet_m=.014, gap_m=.0005)
+    a = Assembly((Mount("guide", guide), Mount("lens", lens(), Alignment("guide", "exit", "entrance", .004)),
+                  Mount("collector", PlanarCollector(Cylinder(.005, .001)),
+                        Alignment("lens", "exit", "active", .005, opposed=True))))
+    drives = {("guide", "rf"): RFDrive(80., 1e6)}
+    for k, v in zip(("inlet", "bend", "outlet"), (5., 3., 1.)):
+        drives["guide", k+"_common"] = StaticDrive(v)
+    return Document(a, drives)
 
 
 def rods():
@@ -93,11 +105,9 @@ def crossed_source():
     setup = example_gun()
     gun = setup.design
     cell = CrossedCell(.005, .01, .001, .002)
-    opposite = Placement(((-1, 0, 0), (0, 1, 0), (0, 0, -1)), cell.frames["exit"].translation_m)
-    right = align(datums(gun)["optics/anode_exit"], opposite, gap_m=-.006)
     pair = Assembly((Mount("cell", cell),
                      Mount("left", gun, Alignment("cell", "entrance", "optics/anode_exit", -.006)),
-                     Mount("right", gun, right),
+                     Mount("right", gun, Alignment("cell", "exit", "optics/anode_exit", .006, opposed=True)),
                      Mount("lens", lens(), Alignment("cell", "extraction", "entrance", .006))),
                     platform=("cell", "platform"))
     channels = setup.bias.channels("left") | setup.bias.channels("right")
@@ -112,10 +122,14 @@ def shape_example(name):
     tri = ((0., 0.), (.01, 0.), (.005, .006))
     profile = Path(tuple(Line(a, b) for a, b in zip(tri, tri[1:]+tri[:1])))
     ring = Path(tuple(Arc((.006, .002), .0015, start, pi) for start in (0., pi)))
+    edge = Polynomial((.0005, 0., 125.), -.002, .002)
+    graph = Path((edge, Line((.002, .001), (.002, .003)), Line((.002, .003), (-.002, .003)),
+                  Line((-.002, .003), (-.002, .001))))
     shapes = {"Box": box, "Cylinder": hole, "Cone": Frustum(.003, .005, .01),
               "Ellipse": EllipticCylinder(.005, .003, .008),
               "Polyhedron": ConvexPolyhedron(((0.,0.,0.),(.01,0.,0.),(0.,.01,0.),(0.,0.,.01))),
               "Extrude": Extrude(profile, .005), "Revolve": Revolve(ring),
+              "Polynomial profile": Extrude(graph, .005),
               "Sweep": Sweep(Path((Line((0., 0., 0.), (.01, 0., .005)),)), .001),
               "Slotted plate": Boolean("difference", box, (Box(.003, .008, .002),)),
               "Bored plate": Boolean("difference", box, (hole,))}
@@ -123,9 +137,12 @@ def shape_example(name):
 
 
 SHAPES = ("Box", "Cylinder", "Cone", "Ellipse", "Polyhedron", "Extrude", "Revolve", "Sweep",
-          "Bored plate", "Slotted plate")
+          "Polynomial profile", "Bored plate", "Slotted plate")
 COMPONENTS = {
-    "Quadrupole": rods, "Tapered octupole": lambda: Multipole(
+    "Quadrupole": rods,
+    "Elliptic quadrupole": lambda: Multipole(2, .003, Ellipse(.0015, .001), rods().segments),
+    "Hyperbolic quadrupole": lambda: Multipole.equipotential(Equipotential(2, .003, .5, .006, 1e-7), rods().segments),
+    "Tapered octupole": lambda: Multipole(
         4, .004, Round(.001), (Segment("in", 0., .02), Segment("out", .022, .05)), route=Taper(.003)),
     "U-shaped guide": lambda: guide(pi), "Quarter bend": lambda: guide(pi/2),
     "Lens": lens, "Orthogonal accelerator": lambda: coaxial_design().accelerator,
@@ -140,4 +157,5 @@ COMPONENTS = {
     "OA reflectron": coaxial_design,
 }
 EXAMPLES = {"Tandem quadrupoles": tandem, "Three electrodes": split, "OA reflectron": reflectron,
+            "Segmented return guide": return_guide,
             "Dual stripe analyzer": lambda: Document(analyzer()), "Opposed electron guns": crossed_source}

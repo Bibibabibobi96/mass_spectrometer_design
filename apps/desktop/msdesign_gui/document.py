@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from types import MappingProxyType
 
-from msdesign.assemblies.assembly import Assembly, Mount, as_assembly, installed_design
+from msdesign.assemblies.assembly import Assembly, Mount, as_assembly, installed_design, renamed_path
 from msdesign.assemblies.designs.coaxial_oa_tof.instrument import OperatingPoint
 from msdesign.assemblies.designs.wehnelt_gun.design import GunSetup
 from msdesign.components.part.part import Part
@@ -34,14 +34,16 @@ class Document:
                 raise ValueError(f"{type(part).__name__} is not an editable physical design")
         if channels:
             w = self.wiring
+            if channels.keys() == w.inputs:
+                w.bind(channels)
+                return
+            DriveTable(channels)
             obsolete = channels.keys() - w.inputs
             if obsolete:
                 raise ValueError(f"Unbind affected supplies before changing topology: {sorted(obsolete)}")
             for lock in w.locks:
                 if {lock.reference, lock.follower} <= channels.keys():
                     lock.require(channels)
-            if channels.keys() == w.inputs:
-                w.bind(channels)
 
     @cached_property
     def assembly(self):
@@ -49,7 +51,7 @@ class Document:
             raise ValueError("Add or open a design first")
         return as_assembly(self.design)
 
-    @property
+    @cached_property
     def wiring(self):
         w = self.assembly.wiring()
         if not w:
@@ -85,6 +87,10 @@ class Document:
         if not isinstance(self.design, Assembly):
             raise ValueError("Edit the independent design inputs")
         return replace(self, design=self.design.with_part(path, part, shared=shared))
+
+    def renamed(self, path, name):
+        return Document(self.design.renamed(path, name),
+                        {(renamed_path(k, path, name), s): d for (k, s), d in self.channels.items()})
 
     def insert(self, m):
         if self.design is None:

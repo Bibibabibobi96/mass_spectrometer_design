@@ -101,10 +101,13 @@ class Placement:
 
 
 
-def align(local, target, *, gap_m=0., lateral_m=(0., 0.), roll_rad=0.):
-    """Place a local datum along the target axes, then roll about its forward axis."""
+def align(local, target, *, gap_m=0., lateral_m=(0., 0.), roll_rad=0., opposed=False):
+    """Offsets and roll use target axes. Opposed faces turn about the rolled Y axis."""
+    if type(opposed) is not bool:
+        raise ValueError("Choose parallel or opposed axes")
     gap, angle = real64(gap_m), real64(roll_rad)
     x, y = vector(lateral_m, 2)
     c, s = np.cos(angle), np.sin(angle)
-    basis = target.rotation @ [[c, -s, 0.], [s, c, 0.], [0., 0., 1.]] @ local.rotation.T
+    sign = -1. if opposed else 1.
+    basis = target.rotation @ [[sign*c, -s, 0.], [sign*s, c, 0.], [0., 0., sign]] @ local.rotation.T
     return Placement(basis, target.position((x, y, gap)) - basis @ local.translation_m)
