@@ -1,6 +1,6 @@
 """Place an OA and a single-reflection analyzer on the experiment clock."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import cached_property
 
 import numpy as np
@@ -67,18 +67,13 @@ class Instrument:
     def planes(self):
         return self.assembly.layout(self.name, electrodes=False, planes=True).planes
 
-    def _optics(self):
-        return ((k, self.assembly.instances[k]) for k in ("oa", "mirror"))
-
     @property
     def ideal_grids(self):
-        return tuple(replace(g, plane=g.plane.placed(pose, instance=name))
-                     for name, (part, pose) in self._optics() for g in part.ideal_grids)
+        return self.assembly.ideal_grids
 
     @property
     def required_bores(self):
-        return tuple((name, key) for name, (part, _) in self._optics()
-                     for key in part.required_bores)
+        return self.assembly.required_bores
 
     def bind(self, oa_drives, mirror_drives):
         channels = {("oa", k): drive for k, drive in oa_drives.items()}

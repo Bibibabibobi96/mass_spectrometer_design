@@ -169,6 +169,23 @@ def inspect_model(path):
     return record["root"], {k: (v["type"], v["version"]) for k, v in _definitions(record).items()}
 
 
+def item_types(record):
+    """Names and declared types, without constructing other items or resolving attachments."""
+    definitions = _definitions(record)
+    root = definitions[record["root"]]
+    if root["type"] != NAMES[Contents]:
+        return {None: root["type"]}
+    pairs = root["data"]["items"]["pairs"]
+    result = {}
+    for k, node in pairs:
+        if type(k) is not str or k in result:
+            raise ValueError("Invalid or repeated item")
+        if isinstance(node, dict) and "ref" in node:
+            node = definitions[node["ref"]]
+        result[k] = node.get("type") if isinstance(node, dict) else None
+    return result
+
+
 _UNITS = {"m_s": "m/s", "m2": "m²", "s": "s", "m": "m", "v": "V", "rad": "rad", "k": "K",
           "hz": "Hz", "j": "J", "kg": "kg", "c": "C"}
 

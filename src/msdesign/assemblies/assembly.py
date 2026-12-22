@@ -6,7 +6,7 @@ from types import MappingProxyType
 
 from ..fields.wiring import Channel, PhaseLock, Wiring, channel_key
 from ..geometry.layout import Instance, Layout
-from ..geometry.electrodes import BodySet
+from ..geometry.electrodes import BodySet, potential_groups
 from ..geometry.placement import Placement, align
 from ..physics.quantities import real64, vector
 
@@ -20,6 +20,24 @@ def installed_design(design):
     if not isinstance(result, Assembly):
         raise TypeError("Expected a physical assembly")
     return result
+
+
+def as_assembly(design, *, instance="part"):
+    """Offer the same installed operations for a component, free or named assembly."""
+    installed = installed_design(design)
+    if isinstance(installed, Assembly):
+        return installed
+    return Assembly((Mount(instance, design),))
+
+
+def datums(part):
+    """Local reference frames, qualified through nested installations."""
+    child = installed_design(part)
+    if not isinstance(child, Assembly):
+        return getattr(child, "frames", {})
+    return {f"{path}/{name}": pose.compose(frame)
+            for path, (leaf, pose) in child.instances.items()
+            for name, frame in datums(leaf).items()}
 
 
 @dataclass(frozen=True)
@@ -41,8 +59,8 @@ class Alignment:
 
     def resolve(self, mounted, part):
         anchor = mounted[self.relative_to]
-        target = anchor.placement.compose(anchor.part.frames[self.reference])
-        return align(part.frames[self.local], target, gap_m=self.gap_m,
+        target = anchor.placement.compose(datums(anchor.part)[self.reference])
+        return align(datums(part)[self.local], target, gap_m=self.gap_m,
                      lateral_m=self.lateral_m, roll_rad=self.roll_rad)
 
 
@@ -177,6 +195,26 @@ class Assembly:
                 bodies = (e.body for e in part.electrodes)
             members.extend((key, body.placed(pose)) for body in bodies)
         return BodySet(name, tuple(members))
+
+    @cached_property
+    def ideal_grids(self):
+        return tuple(replace(g, plane=g.plane.placed(pose, instance=key))
+                     for key, (part, pose) in self.instances.items()
+                     for g in getattr(part, "ideal_grids", ()))
+
+    @property
+    def required_bores(self):
+        return tuple((key, body) for key, (part, _) in self.instances.items()
+                     for body in getattr(part, "required_bores", ()))
+
+    def electrical(self, name):
+        """Check installed conductors, transparent surfaces and public connections together."""
+        electrodes = self.layout(name).electrode_geometry
+        wiring = self.wiring()
+        groups = potential_groups(electrodes.members, self.ideal_grids)
+        if not wiring or set(groups) != wiring.rows.keys():
+            raise ValueError("Installed electrical boundaries and potential groups differ")
+        return electrodes, wiring
 
     def layout(self, name, *, electrodes=True, planes=False):
         """Project only requested facts. Missing capabilities must never drop an instance."""

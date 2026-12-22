@@ -30,6 +30,7 @@ from ..components.multipole.path import AlongPath
 from ..components.multipole.profiles import Round, Ellipse, Equipotential
 from ..components.multipole.taper import Taper
 from ..components.orthogonal_accelerator.acceleration import Accelerator
+from ..components.part.part import Part
 from ..components.stripe_corrector.corrector import StripeCorrector
 from ..components.stripe_corrector.profile import StripeProfile, NormalizedProfile
 from ..fields.accuracy import Resolution, Refinement, FieldAccuracy
@@ -109,6 +110,7 @@ class Contents:
 
 # Keys are public scientific identifiers, independent of Python names and file locations.
 TYPES = {
+    "part": Part,
     "alignment": Alignment,
     "assembly": Assembly, "mount": Mount, "flight_tube": FlightTube, "coaxial_oa_tof": Instrument,
     "coaxial_operating_point": OperatingPoint, "dual_stripe_analyzer": DualStripeAnalyzer,
@@ -158,6 +160,8 @@ def geometry_only(design):
         return memo[id(p)]
 
     def mechanical(p):
+        if isinstance(p, Part):
+            return Part(p.bodies, mechanical=p.mechanical)
         if isinstance(p, Mount):
             return replace(p, part=project(p.part))
         if isinstance(p, Assembly):

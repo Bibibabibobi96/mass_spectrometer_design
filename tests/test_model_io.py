@@ -5,7 +5,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from msdesign.assemblies.assembly import Alignment, Assembly, Mount
+from msdesign.assemblies.assembly import Alignment, Assembly, Mount, as_assembly
 from msdesign.assemblies.designs.coaxial_oa_tof.coaxial import coaxial_example
 from msdesign.assemblies.designs.wehnelt_gun.design import TransverseGun, example_gun
 from msdesign.components.collector.collector import PlanarCollector
@@ -18,6 +18,7 @@ from msdesign.components.ion_processor.geometry import two_pressure_design
 from msdesign.components.ionization_cell.crossed import CrossedCell
 from msdesign.components.magnetic_deflector.sector import MagneticSector
 from msdesign.components.multipole import AlongPath, Multipole, Round, Segment, Taper
+from msdesign.components.part.part import Part
 from msdesign.components.stripe_corrector.corrector import StripeCorrector
 from msdesign.components.stripe_corrector.profile import NormalizedProfile, StripeProfile
 from msdesign.fields.accuracy import FieldAccuracy, Resolution
@@ -25,14 +26,14 @@ from msdesign.fields.drive import RFDrive, SampledDrive, StaticDrive
 from msdesign.fields.timing import Action, Control, Trigger
 from msdesign.fields.wiring import PhaseLock
 from msdesign.geometry.curves import BSplineCurve
-from msdesign.geometry.electrodes import definition_signature
+from msdesign.geometry.electrodes import Body, definition_signature
 from msdesign.geometry.placement import Placement, align
 from msdesign.geometry.sector import SectorWindow
 from msdesign.geometry.solids import Cylinder
 from msdesign.geometry.stack import AffineLength
 from msdesign.model_io import (
     Adjustment, Contents, differences, geometry_only, inspect_model, open_model, open_package,
-    open_reference, parameters, pin, save_model, save_package,
+    open_reference, parameters, pin, read_items, save_model, save_package,
 )
 from msdesign.store.codecs.parameters import read_parameters, write_parameters
 
@@ -97,6 +98,35 @@ def test_mixed_designs_and_pure_geometry(tmp_path):
     for name in ("m0/oa", "m0/detector", "m2", "m9", "m11"):
         with pytest.raises(ValueError, match="Missing"):
             geometry.extract(name).wiring(name)
+
+
+def test_nested_datums_boundaries_and_partial_delivery(tmp_path):
+    instrument = coaxial_example().design
+    pair = Assembly((Mount("one", instrument),
+                     Mount("two", instrument, Alignment("one", "mirror/entrance", "oa/repeller", .2))))
+    assert pair.frame("two/oa", "repeller").translation_m[2] == pytest.approx(.32)
+    assert len(pair.ideal_grids) == 2*len(instrument.ideal_grids)
+    assert len(pair.required_bores) == 2*len(instrument.required_bores)
+    assert len(pair.electrical("pair")[0].members) == 20
+    bracket = Part((Body("fixture", Cylinder(.001, .01)),), mechanical=True)
+    rear = Part((Body("left", Cylinder(.001, .001)),), group="bias")
+    front = replace(rear, group="front", gains=(("dc", 1.), ("aux", -1.)))
+    device = Assembly((Mount("rear", rear), Mount("front", front), Mount("support", bracket)),
+                      shared=((("front", "aux"), ("rear", "bias")),))
+    file = tmp_path / "source.msd.zip"
+    save_package(file, Contents(dict(design=device, other=instrument)))
+    names, read = read_items(file)
+    assert names == {"design": "assembly", "other": "coaxial_oa_tof"}
+    snapshot = read(("design",))
+    assert tuple(snapshot.items) == ("design",)
+    assembly = as_assembly(snapshot.items["design"])
+    assert len(assembly.solids("sample").members) == 3
+    bodies, wiring = assembly.electrical("sample")
+    assert len(bodies.members) == 2
+    table = wiring.bind({("rear","bias"): StaticDrive(12.), ("front","dc"): StaticDrive(3.)})
+    assert table.voltages_v(0.)["front","front"] == -9.
+    with pytest.raises(ValueError, match="Missing"):
+        as_assembly(geometry_only(rear)).electrical("sample")
 
 
 def test_repeat_shared_supply_and_controls(tmp_path):

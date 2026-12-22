@@ -93,6 +93,15 @@ class Wiring:
     def bind(self, channels):
         return DriveTable(channels, self)
 
+    def input_order(self, groups):
+        """Supplies in installed first-use order, including before binding a waveform."""
+        return tuple(dict.fromkeys(k for g in groups for k in sorted(self.rows[g].gains)))
+
+    def describe(self, group):
+        row = self.rows[group]
+        return physical_name(group) + f" <- {row.offset_v} V" + "".join(
+            f" {gain:+}*{physical_name(k)}" for k, gain in sorted(row.gains.items()))
+
     @classmethod
     def direct(cls, instance, groups):
         keys = tuple((instance, g) for g in groups)
@@ -166,18 +175,10 @@ class DriveTable:
         return (self.channels if self.wiring is None else self.wiring.rows).keys()
 
     def input_order(self, groups):
-        """One entry per supply in first-use order, with stable ties inside a group."""
-        if self.wiring is None:
-            return tuple(groups)
-        return tuple(dict.fromkeys(k for g in groups for k in sorted(self.wiring.rows[g].gains)))
+        return tuple(groups) if self.wiring is None else self.wiring.input_order(groups)
 
     def describe(self, group):
-        name = physical_name(group)
-        if self.wiring is None:
-            return name
-        row = self.wiring.rows[group]
-        return name + f" <- {row.offset_v} V" + "".join(
-            f" {gain:+}*{physical_name(k)}" for k, gain in sorted(row.gains.items()))
+        return physical_name(group) if self.wiring is None else self.wiring.describe(group)
 
     def selected(self, *channels):
         """Deliver just the named input waveforms, without their parent wiring."""
