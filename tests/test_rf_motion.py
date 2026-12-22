@@ -8,6 +8,7 @@ import pytest
 from scipy.optimize import brentq
 
 from msdesign.analysis.acceptance import Outcomes
+from msdesign.analysis.harmonics import Ring, angular_harmonics
 from msdesign.analysis.peaks import level_intervals
 from msdesign.analysis.periodic import carrier_fit, electric_work_j, stability
 from msdesign.components.multipole.filtering import (
@@ -56,6 +57,19 @@ def test_first_region_reference_and_inverse():
         assert all(v.status == "stable" for v in result)
     with pytest.raises(ValueError):
         stability_band(.168)
+
+
+def test_local_quadrupole_strength_can_cross_the_nominal_stability_edge():
+    # A pure quadrupole rotated relative to the sampling axes, plus common voltage.
+    for radius in (.0004, .0006):
+        ring = Ring((.01, 0., 0.), radius, 32, x_axis=(0., 1., 0.), y_axis=(0., 0., 1.))
+        _, y, z = ring.positions_m.T
+        for peak, mass, inside in ((500., 100, True), (530., 100, False), (530., 524, True)):
+            v = 4000 + peak*2*y*z/.002**2
+            response = angular_harmonics(ring, v, max_order=6, time_s=0., condition="peak")
+            point = mathieu_parameters(ion(mass, 1), aperture_m=radius, frequency_hz=3.7e6,
+                                       dc_v=0., rf_peak_v=response.amplitude_v[1])
+            assert (first_margin(0., point.q_x) > 0) == inside
 
 
 def test_digital_boundary_and_phase_with_tail():
