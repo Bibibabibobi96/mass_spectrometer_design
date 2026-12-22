@@ -4,6 +4,34 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..physics.quantities import array64, immutable, real64
+from ..physics.collisions.rates import collision_rate
+
+
+def conditional_contributions(source, samples, *, parent_by_id, selected_ids):
+    """Selected first-event weights in original birth order, including all zero contributions."""
+    source.require_population()
+    samples.require_population()
+    if source.state_kind == "secondary" or (samples.state_kind, samples.weight_kind) != ("secondary", "importance"):
+        raise ValueError("Require original parents and weighted conditional products")
+    order = samples.rows_for(parent_by_id, coverage="complete")
+    rows = np.empty(len(order), dtype=np.intp)
+    rows[order] = source.rows_for(parent_by_id.values(), coverage="events")
+    if np.any(samples.time_s < source.time_s[rows]):
+        raise ValueError("Conditional product precedes its parent")
+    n = len(source.weight)
+    total = np.bincount(rows, weights=samples.weight, minlength=n)
+    if np.any(~np.isfinite(total) | ((total > source.weight) &
+                                    ~np.isclose(total, source.weight, rtol=1e-12, atol=0))):
+        raise ValueError("First-event samples exceed parent weight")
+    keep = samples.rows_for(selected_ids, coverage="subset")
+    return immutable(np.bincount(rows[keep], weights=samples.weight[keep], minlength=n).astype(float, copy=False))
+
+
+def _rates(velocities, gas, channels):
+    if not channels or len({c.projectile for c in channels}) != 1 or len({
+            (c.process, c.threshold_j) for c in channels}) != len(channels):
+        raise ValueError("Require distinct competing channels of one projectile")
+    return [[collision_rate(c, gas, velocity) for c in channels] for velocity in velocities]
 
 
 @dataclass(frozen=True)
@@ -23,12 +51,27 @@ class Exposure:
     @classmethod
     def from_path(cls, edges_s, velocities_m_s, *, gas, channels):
         """Use representative velocities per interval and a common homogeneous constituent."""
-        from ..physics.collisions.rates import collision_rate
+        return cls(edges_s, _rates(velocities_m_s, gas, tuple(channels)))
+
+    @classmethod
+    def from_track(cls, track, *, windows_s, max_gap_s, gas, channels):
+        """One gas in declared visits, vacuum elsewhere. Keep survival across re-entry."""
+        t, _, _ = track.continuous_columns()
+        if track.breaks(max_gap_s).size:
+            raise ValueError("Sample gap exceeds the declared interpolation limit")
+        visits = array64(windows_s)
+        if (visits.ndim != 2 or visits.shape[1] != 2 or not len(visits)
+                or visits[0, 0] < t[0] or visits[-1, 1] > t[-1]
+                or np.any(visits[:, 1] <= visits[:, 0]) or np.any(np.diff(visits.ravel()) < 0)):
+            raise ValueError("Specify ordered, non-overlapping gas visits within sampled motion")
+        edges = np.union1d(t, visits)
+        inside = np.searchsorted(visits.ravel(), edges[:-1], side="right") % 2 == 1
+        times = edges[:-1][inside] + .5*np.diff(edges)[inside]
+        _, velocity = track.states_at(times, side="after", max_gap_s=max_gap_s)
         channels = tuple(channels)
-        if not channels or len({c.projectile for c in channels}) != 1 or len({
-                (c.process, c.threshold_j) for c in channels}) != len(channels):
-            raise ValueError("Require distinct competing channels of one projectile")
-        return cls(edges_s, [[collision_rate(c, gas, velocity) for c in channels] for velocity in velocities_m_s])
+        rates = np.zeros((len(edges)-1, len(channels)))
+        rates[inside] = _rates(velocity, gas, channels)
+        return cls(edges, rates)
 
     @property
     def depth(self):
@@ -58,4 +101,6 @@ class Exposure:
         u = (x-np.r_[0., ends[:-1]][rows])/masses[rows]
         fraction = np.minimum(u, np.nextafter(1., 0.))*(-np.expm1(-self.depth[rows]))
         dt = -np.log1p(-fraction)/self.rates_s_inv[rows].sum(axis=1)
-        return self.edges_s[rows] + dt, np.full(len(q), weight*ends[-1]/len(q))
+        # Rounding an interior draw onto the exit would place it in the next medium.
+        upper = np.nextafter(self.edges_s[rows+1], self.edges_s[rows])
+        return np.minimum(self.edges_s[rows] + dt, upper), np.full(len(q), weight*ends[-1]/len(q))

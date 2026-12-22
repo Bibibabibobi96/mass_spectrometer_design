@@ -12,6 +12,7 @@ import numpy as np
 from ...fields.wiring import Channel, channel_key
 from ...geometry.curves import Line, polyline_m
 from ...geometry.electrodes import definition_signature, grid_members, members
+from ...geometry.extent import Extent
 from ...geometry.placement import Placement
 from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Extrude,
@@ -258,8 +259,14 @@ class StlProjection:
     gem: str
     groups: Mapping[Channel, int]
     files: tuple
+    problem: str | None = None
+    origin_m: tuple | None = None
+    surface: str | None = None
+    local: bool = False
 
     def require_field_support(self, *, watch=file_stamp):
+        if self.local:
+            raise ValueError("A cropped mesh is for collision only")
         if self.gem.startswith(_GEOMETRY_ONLY_PREFIX):
             raise ValueError(self.gem.splitlines()[0])
         self.check_files(watch)
@@ -270,8 +277,12 @@ class StlProjection:
                 raise ValueError(f"STL changed after projection: {path}")
 
 
+def grid_problem(geometry, domain, *, ideal_grids):
+    return definition_signature((geometry, grid_members(ideal_grids), domain))
+
+
 def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
-            deflection_m, angle_rad, ideal_grids, identify, mesh_keys=None):
+            deflection_m, angle_rad, ideal_grids, identify, mesh_keys=None, window=None):
     """Use a verified placed STL package directly. No second placement or resampling."""
     if ideal_grids is None or grid_members(ideal_grids):
         raise ValueError("STL cannot replace ideal grids, specify ideal_grids=() if absent")
@@ -284,8 +295,17 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
             or not 0 < real64(index["deflection_m"]) <= real64(deflection_m)
             or not 0 < real64(index["angle_rad"]) <= real64(angle_rad) < np.pi):
         raise ValueError("STL coordinates or accuracy mismatch")
-    frame = Placement(translation_m=-np.array(vector(origin_m, 3)))
     extent = vector(extent_m, 3)
+    domain = Extent(origin_m, np.add(origin_m, extent))
+    if window is not None:
+        if not domain.encloses(window) or surface != "none":
+            raise ValueError("A mesh collision window must lie within the field domain and use nodal surfaces")
+        origin_m = window.low_m
+        extent = np.subtract(window.high_m, origin_m)
+        steps = extent/pitch_m
+        if np.any(steps < 2) or not np.allclose(steps, np.rint(steps), atol=1e-10, rtol=0.):
+            raise ValueError("Local PA boundary must align with grid")
+    frame = Placement(translation_m=-np.array(vector(origin_m, 3)))
     lines = [_grid(extent, pitch_m, surface)]
     files, pa_bounds = [], {}
     # An explicit subset allows a complex part to share a PA with analytical electrodes.
@@ -295,7 +315,8 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
     for instance, e in bodies:
         if (instance, e.body.name) not in keys:
             label = groups[instance, e.group]
-            lines.extend(_native_member(instance, e, label, frame, extent, deflection_m, surface))
+            lines.extend(_native_member(instance, e, label, frame, extent, deflection_m, surface,
+                                        crop=window is not None))
             continue
         i = len(files)+1
         row = index["members"][i-1]
@@ -317,12 +338,15 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
         box = frame.position(row["bounds_m"])
         pa_bounds[instance, e.body.name] = box
         low, high = box
-        if np.any(low < -1e-14) or np.any(high > np.array(extent)+1e-14) or np.any(low >= high):
+        if (np.any(low >= high) or (window is None and
+                (np.any(low < -1e-14) or np.any(high > np.array(extent)+1e-14)))):
             raise ValueError(f"STL {instance}/{e.body.name} outside domain")
         part = _placed(f'stl("{path.as_posix()}")', frame)
         lines.append(f'e({groups[instance, e.group]}) {{ {part} }} ; {row["sha256"]}')
     owners = owner_map(bodies, groups, origin_m, pa_bounds=pa_bounds)
-    return StlProjection("\n".join(lines)+"\n"+owners, groups, tuple(files))
+    return StlProjection("\n".join(lines)+"\n"+owners, groups, tuple(files),
+                         grid_problem(geometry, domain, ideal_grids=()), tuple(frame.translation_m * -1),
+                         surface, window is not None)
 
 
 def plate_gem(*, pitch_m, width_m, gap_m, backing_m, transparent_internal=False,

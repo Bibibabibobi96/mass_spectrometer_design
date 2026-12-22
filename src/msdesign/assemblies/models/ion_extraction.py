@@ -23,7 +23,7 @@ class IonYield:
 
     def contributions(self):
         """One count per original electron including zeros, before weighting or error analysis."""
-        return np.bincount(self.parent_rows[self.accepted_mask.astype(bool)], minlength=self.formed.population.count)
+        return np.bincount(self.parent_rows[self.accepted_mask], minlength=self.formed.population.count)
 
 
 def ion_yield(source, descendants, events, *, model, ion, event_counts, capacity, extracted, accepted):
@@ -51,8 +51,8 @@ def ion_yield(source, descendants, events, *, model, ion, event_counts, capacity
     products, parent_rows = product_rows(source, descendants, events, selected=selected)
     by_key = dict(zip(products, parent_rows, strict=True))
     rows = immutable(np.fromiter((by_key[key] for key in keys), dtype=np.int64))
-    masks = [immutable(np.fromiter((k in selected for k in keys), dtype=np.uint8))
+    masks = [immutable(np.fromiter((k in selected for k in keys), dtype=np.uint8)).view(np.bool_)
              for selected in (set(extracted), set(accepted))]
-    totals = [event_totals(source, parent_rows=rows[m.astype(bool)]) for m in masks]
+    totals = [event_totals(source, parent_rows=rows[m]) for m in masks]
     points = immutable(np.asarray([e.position_m for e in reactions], dtype=float).reshape(-1, 3))
     return IonYield(event_totals(source, parent_rows=rows), *totals, keys, rows, points, *masks)

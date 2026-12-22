@@ -7,7 +7,7 @@ from ...physics.species import ELEMENTARY_CHARGE_C, electron
 from ...tracing.terminal import boundary_key, checked_ends
 
 
-def destinations(release, ends, *, emitter, collector, active_ids):
+def destinations(release, ends, *, emitter, collector, active_ids, unreleased_ids=()):
     """Keep unknown evidence. Only terminal contact with the specified active area qualifies."""
     emitter, collector = boundary_key(emitter), boundary_key(collector)
     if emitter == collector:
@@ -15,10 +15,18 @@ def destinations(release, ends, *, emitter, collector, active_ids):
     active = tuple(active_ids)
     release.rows_for(active, coverage="subset")
     active = set(active)
+    missing = tuple(unreleased_ids)
+    release.rows_for(missing, coverage="subset")
+    missing = set(missing)
     result = {}
     for end in checked_ends(release, ends):
         label = "unknown"
-        if end.complete:
+        if end.particle_id in missing:
+            if (end.complete or end.reason != "unknown" or end.last is not None
+                    or end.stop_s is not None or end.status != "unknown"):
+                raise ValueError("Non-release conflicts with recorded motion")
+            label = "unreleased"
+        elif end.complete:
             if end.reason == "contact" and end.boundary and end.boundary.target:
                 target = end.boundary.target
                 label = "back_bombardment" if target == emitter else "other_wall"

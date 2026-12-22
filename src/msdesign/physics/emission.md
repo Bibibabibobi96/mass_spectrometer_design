@@ -16,3 +16,5 @@ $$\sqrt{\frac{V_T}{2C}}\int_0^{u_{\rm end}}
 端点分别取 $\sqrt b$ 和 $\sqrt{b+V/V_T}$。两段相加等于 d，求非负根。零势垒时计算长度已不小于 d 则为供给受限，最低点在阴极。该解不适用于有横向漏失、气体碰撞、时变注入或真实三维枪的绝对电流预测。
 
 [COMSOL 热二极管示例](https://doc.comsol.com/6.4/doc/com.comsol.help.models.particle.planar_diode/planar_diode.html)使用 1 mm、100 V、2500 K、4.5 eV 及 1.1×10⁶ A/(m² K²)。独立积分给出 2673.42 A/m²、10.8363 µm、−167.966 mV。以这三项从最低点分别积分二阶方程可恢复 0、100 V。将模板参考三项代回同一方程，阳极约 96.31 V。该差异不能单独归因于有限元误差，比较时须分别列出参考解、实际工作条件、发射离散与反馈迭代结果。
+
+实算须把发射能力和通过电流分开。上述热二极管的供给为 5830.05 A/m²。COMSOL 反馈 1 次尚无势垒，50 次为 2687.45 A/m²、12.782 µm、−178.31 mV。电流接近独立解不保证最低点的位置或深度也已收敛。冷极限另用 [Child 定律示例](https://doc.comsol.com/6.4/doc/com.comsol.help.models.particle.childs_law_benchmark/childs_law_benchmark.html) 比较，理论 14.7612 A，模拟电流大小 14.4413 A。SIMION 在 10 mm、1000 V 平板直接给定解析电荷的单元平均值，100 至 400 格的轴上最大电势误差从 0.735 降至 0.120 V。这仅检验 Poisson 求场，不能证明发射反馈。

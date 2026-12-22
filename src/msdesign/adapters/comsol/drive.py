@@ -121,7 +121,14 @@ def _release_order(source):
         raise ValueError("COMSOL requires a nonempty single-species population")
     epoch = float(source.time_s.min())
     order = np.argsort(source.time_s, kind="stable")
-    return epoch, order, source.time_s[order]-epoch
+    births = source.time_s[order]
+    offsets = births-epoch
+    restored = epoch+offsets
+    # Subtracting the epoch can lose one bit. Never merge releases or accept cancellation.
+    if (np.any(np.nextafter(restored, births) != births)
+            or np.any((np.diff(births) > 0) & (np.diff(offsets) <= 0))):
+        raise ValueError("Clock precision cannot resolve distinct releases")
+    return epoch, order, offsets
 
 
 def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=None, *, max_particle_step_s=None):
@@ -131,10 +138,12 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
             or not (np.diff(times) > 0).all()):
         raise ValueError("Expected positive step and rising times from zero at first birth")
     epoch, order, offsets = _release_order(source)
-    if offsets[-1] >= times[-1] or not np.array_equal(epoch+offsets, source.time_s[order]):
+    if offsets[-1] >= times[-1]:
         raise ValueError("Model clock must recover births before observation end")
     starts, indices = np.unique(offsets, return_index=True)
     plan = voltage_settings(drives, nodes, epoch_s=epoch, window_s=(epoch, epoch+times[-1]))
+    if np.any((epoch+offsets != source.time_s[order]) & np.isin(offsets, tuple(plan.events_s))):
+        raise ValueError("Clock precision cannot distinguish release from drive edge")
     times = _time_grid(times, plan.events_s, epoch, step, births=starts)
     if max_particle_step_s is not None:
         particle_step = real64(max_particle_step_s)
@@ -385,9 +394,19 @@ def _result(work, cfg, source, *, trial=None):
     first = np.searchsorted(t, offsets)
     if np.any(first >= len(t)) or not np.array_equal(t[first], offsets):
         raise ValueError("COMSOL release times differ from population")
+    # Bind the original absolute times to the verified native frames for fields and all tracks.
+    absolute = t+epoch
+    absolute[first] = source.time_s[order]
+    if np.any(np.diff(absolute) <= 0):
+        raise ValueError("Experiment clock cannot resolve the native samples")
     slots = np.arange(len(order))
     born = rows[:, slots, first].T
     _check_birth(born[np.argsort(order)], source)
+    # This operation assigns Freeze to every wall. Disappearance cannot prove a hit.
+    lost = order[rows[7, :, -1] == 4]
+    if lost.size:
+        raise ValueError(f"Unexpected disappearance in Freeze-only model (cpt.fs=4), "
+                         f"particle IDs {source.particle_id[lost].tolist()}. Check solver and wall evidence.")
     tracks = [None]*len(order)
     origin = MotionOrigin(source, trial)
     for slot, i in enumerate(order):
@@ -408,8 +427,7 @@ def _result(work, cfg, source, *, trial=None):
         end = _end(pid, row[:13, -1].tolist(), walls, epoch, offsets[slot], t[-1], None, complete=True)
         if row[7, -1] == 2 and not end.boundary:
             raise ValueError("Missing wall evidence for frozen particle")
-        times = t[start:] + epoch
-        times[0] = source.time_s[i]
+        times = absolute[start:]
         keep = times < end.stop_s
         states = np.c_[row[1:7, keep], row[1:7, -1]].T
         stamps = np.r_[times[keep], end.stop_s]
@@ -444,5 +462,5 @@ def _result(work, cfg, source, *, trial=None):
     if "mesh_expr" in cfg and (len(mesh) != 1+len(list(filter(None, cfg["mesh_regions"].split(";"))))
                                or any(n <= 0 or h <= 0 for n, h in mesh)):
         raise ValueError("Missing global or local mesh evidence")
-    return ElectrodeResult(source, immutable(t+epoch), immutable(probes), field[0], raw, force, recovered, walls,
+    return ElectrodeResult(source, immutable(absolute), immutable(probes), field[0], raw, force, recovered, walls,
                            None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh, origin)

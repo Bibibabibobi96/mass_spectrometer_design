@@ -117,6 +117,23 @@ def test_wire_pitch_and_installed_pa_bounds(tmp_path):
     owners = json.loads(fine.gem.split("; msdesign owners ")[1])
     assert owners[0][4:] == (np.array(rows[0]["bounds_m"])-lo).tolist()
     assert fine.gem.startswith("pa_define")
+    from msdesign.geometry.extent import Extent
+    from msdesign.adapters.simion.grid import array_spec, mesh_collision_request
+    from msdesign.adapters.simion.requests import prepare_command
+    import sys
+
+    win = Extent((-.0008, -.0008, .0001), (.0008, .0008, .0017))
+    local = stl_gem(geo, folder, pitch_m=10e-6, **dict(options, surface="none", window=win))
+    assert local.problem == fine.problem and local.origin_m == win.low_m
+    assert array_spec(local)[2] == (161, 161, 161)
+    with pytest.raises(ValueError, match="collision only"):
+        local.require_field_support()
+    with pytest.raises(ValueError, match="nodal"):
+        mesh_collision_request(None, fine, executable=sys.executable)
+    prepare_command(sys.executable, tmp_path, fine, electrode_voltages=dict.fromkeys(fine.groups, 0.))
+    meta = json.loads((tmp_path/"field.json").read_text())
+    assert meta["problem"] == local.problem and meta["shape"] == [721]*3
+    assert meta["origin_m"] == lo.tolist() and meta["surface"] == "fractional"
 
 
 def test_gun_release_and_ei_probability_and_counting():
@@ -328,6 +345,8 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
                       extracted=[("gas/ion", pid)], accepted=[("gas/ion", pid)])
     report = ion_yield(source, (ions, electrons), links, **conditions)
     assert report.contributions().tolist() == [1, 0]
+    np.testing.assert_array_equal(report.positions_m[report.accepted_mask], [[0., 0., .03]])
+    assert not report.extracted_mask.flags.writeable
     assert report.accepted.event_yield == .8 and report.formed.event_yield == 1.6
     with pytest.raises(ValueError, match="nested"):
         ion_yield(source, (ions, electrons), links, **dict(conditions, accepted=[("gas/ion", 6)]))
@@ -503,3 +522,75 @@ def test_partial_rates_competing_first_events_and_rare_weights():
     assert w.sum() == pytest.approx(1.)
     with pytest.raises(ValueError, match="No first-event"):
         Exposure([0., 1.], [[0.]]).conditional(0, [.1], parent_weight=1.)
+
+
+def test_exposure_retains_survival_across_vacuum_and_rejects_gaps():
+    from msdesign.analysis.first_event import Exposure
+    from msdesign.physics.collisions.ionization import nitrogen_parent_ion
+    from msdesign.physics.gas import Gas
+    from msdesign.tracing.motion import SampledTrack
+    from msdesign.tracing.terminal import TrackEnd
+
+    channel = nitrogen_parent_ion(primary_fraction=.5)
+    speed = np.sqrt(140*ELEMENTARY_CHARGE_C/electron().mass_kg)
+    t = np.arange(6)*1e-9
+    velocity = np.tile([0., 0., speed], (len(t), 1))
+    track = SampledTrack(t, velocity*t[:, None], velocity, TrackEnd(7, "duration", complete=True))
+    gas = Gas(channel.target, 1e21, 0.)
+    kw = dict(gas=gas, channels=[channel], windows_s=[[.5e-9, 1.5e-9], [3e-9, 4e-9]])
+    data = Exposure.from_track(track, max_gap_s=1.1e-9, **kw)
+    depth = 1e-9*speed*gas.density_m3*channel.area(speed)
+    expected = -np.expm1(-2*depth)
+    assert data.probabilities.sum() == pytest.approx(expected)
+    times, w = data.conditional(0, [0., .99, np.nextafter(1., 0.)], parent_weight=3.)
+    assert times[0] == .5e-9 and 3e-9 < times[1] < times[2] < 4e-9
+    assert w.sum() == pytest.approx(3*expected)
+    with pytest.raises(ValueError, match="gap"):
+        Exposure.from_track(track, max_gap_s=.5e-9, **kw)
+    with pytest.raises(ValueError, match="visits"):
+        Exposure.from_track(track, max_gap_s=2e-9, **dict(kw, windows_s=[[0., 3e-9], [2e-9, 5e-9]]))
+
+
+def test_conditional_samples_use_the_original_population_even_after_reordering():
+    from msdesign.analysis.first_event import conditional_contributions
+    from msdesign.particles.release import ParticleRelease
+
+    q = np.zeros((3, 3))
+    source = ParticleRelease(electron(), [17, 2, 9], [1., 2., 3.], [1., 1., 0.], q, q)
+    samples = ParticleRelease(electron(), [8, 4, 6], [.2, .5, .3], [1., 2., 3.], q, q,
+                              state_kind="secondary", weight_kind="importance", weight_basis="first event")
+    args = dict(parent_by_id={4: 2, 6: 17, 8: 17}, selected_ids=[6, 8])
+    assert conditional_contributions(source, samples, **args).tolist() == [.5, 0., 0.]
+    with pytest.raises(ValueError, match="parent weight"):
+        conditional_contributions(source, replace(samples, weight=[.9, .5, .3]), **args)
+    with pytest.raises(ValueError, match="precedes"):
+        conditional_contributions(source, replace(samples, time_s=[0., 2., 3.]), **args)
+    with pytest.raises(ValueError, match="Incomplete"):
+        conditional_contributions(source, samples, parent_by_id={6: 17, 8: 17}, selected_ids=[])
+
+
+def test_surface_flux_and_confirmed_collection_only():
+    from scipy.constants import k
+    from msdesign.assemblies.models.electron_optics import destinations
+    from msdesign.components.electron_emitter import PlanarCathode
+    from msdesign.tracing.terminal import BoundaryEvent, TrackEnd
+
+    pop = thermal_emission(PlanarCathode(.002, .001, "W"), range(4096), temperature_k=2500.,
+                           seed=8202, sample_group="disk")
+    v = pop.physical.velocity_m_s/np.sqrt(k*2500/electron().mass_kg)
+    np.testing.assert_allclose(np.mean(v*v, axis=0), [1., 1., 2.], atol=.1)
+    assert np.mean(v[:, 2]/np.linalg.norm(v, axis=1)) == pytest.approx(2/3, abs=.02)
+    source = pop.launch(1e-6).batch([0, 1, 2, 3, 4])
+    assert np.all(source.position_m[:, 2] == 1e-6) and np.all(pop.physical.position_m[:, 2] == 0.)
+    em, plate = ("source", "cathode"), ("collector", "plate")
+    ends = [TrackEnd(i, "contact", complete=True, stop_s=1e-9,
+                     boundary=BoundaryEvent(1e-9, "electrode", "selection", body))
+            for i, body in enumerate((em, plate, plate))]
+    ends.extend(TrackEnd(i, "unknown", complete=False) for i in (3, 4))
+    kw = dict(emitter=em, collector=plate, active_ids=[1])
+    labels = destinations(source, ends, unreleased_ids=[4], **kw)
+    assert list(labels.values()) == ["back_bombardment", "collected", "other_wall", "unknown", "unreleased"]
+    with pytest.raises(ValueError, match="Non-release"):
+        destinations(source, ends, unreleased_ids=[0], **kw)
+    with pytest.raises(ValueError, match="contact"):
+        destinations(source, ends, **dict(kw, active_ids=[0]))

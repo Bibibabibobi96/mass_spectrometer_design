@@ -614,8 +614,12 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
         for ext in (".pa#", ".pa1", ".pa2"):
             pa.with_suffix(ext).write_bytes(b"fixture")
     assert [r["source"] for r in native_windows(coverage, arrays, accuracy)] == ["inner", "outer"]
-    seed = tmp_path/"pair.iob"
-    seed.write_bytes(b"fixture")
+    def template(slots):
+        path = tmp_path/f"slots{slots}.iob"
+        path.write_bytes(b"\0".join(f"iob_seed_placeholder_{i:02d}.pa0".encode() for i in range(1, slots+1)))
+        return path
+
+    seed = template(2)
     args = dict(executable=sys.executable, namespace="test", drives=drives, source=source(),
                 seed_iob=seed, max_step_s=1e-8, duration_s=8e-6)
     with pytest.raises(ValueError, match="(?i)joint coverage"):
@@ -648,6 +652,9 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
 
     with pytest.raises(ValueError, match="(?i)cropped edge"):
         masked(box)
+    with pytest.raises(ValueError, match="4 numbered"):
+        masked(inner)
+    args["seed_iob"] = template(4)
     request = masked(inner)
     assert request.key != op.key and request.key != masked(trusted).key
     separate = tmp_path/"separate"

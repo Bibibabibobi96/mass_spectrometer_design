@@ -9,7 +9,7 @@ from operator import index
 import numpy as np
 
 from ...fields.wiring import Channel, DriveTable
-from ...geometry.electrodes import definition_signature, grid_members, members
+from ...geometry.electrodes import grid_members, members
 from ...geometry.extent import Extent
 from ...geometry.placement import Placement
 from ...geometry.solids import Extrude, bore, inside, local_xyz
@@ -17,7 +17,7 @@ from ...invocations.operation import Operation
 from ...physics.quantities import immutable, real64, vector
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
 from .evidence import observe, pa_files
-from .geometry import StlProjection, _ceil_grid, _grid, _native_member, group_numbers, owner_map
+from .geometry import StlProjection, _ceil_grid, _grid, _native_member, grid_problem, group_numbers, owner_map
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
@@ -125,10 +125,6 @@ def _place_grid(nodes, boundary, label, origin, step):
             raise ValueError(f"{plane.key} adjacent aperture layers occupied")
     area[mask] = label
     return int(interior.sum())
-
-
-def grid_problem(geometry, domain, *, ideal_grids):
-    return definition_signature((geometry, grid_members(ideal_grids), domain))
 
 
 def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), pitch_m=.0005, padding_m=.002,
@@ -283,7 +279,7 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
                           window is not None, surface)
 
 
-def _array_spec(projection):
+def array_spec(projection):
     """Only decode the two pa_define layouts emitted by this adapter."""
     if isinstance(projection, GridProjection):
         return projection.gem, projection.groups, projection.nodes.shape, projection.pitch_m
@@ -301,7 +297,7 @@ def verify_geometry(path, projection):
     """Stream a newly converted PA#. Return counts by electrode group, excluding free nodes."""
     from .inputs import pa_header
 
-    _, groups, shape, pitch_m = _array_spec(projection)
+    _, groups, shape, pitch_m = array_spec(projection)
     if set(groups.values()) != set(range(1, len(groups)+1)):
         raise ValueError("Potential groups do not match GEM IDs")
     counts = np.zeros(len(groups)+1, dtype=np.int64)
@@ -322,8 +318,11 @@ def verify_geometry(path, projection):
         if stream.read(1):
             raise ValueError("Unmapped extra PA nodes")
     result = {key: int(counts[i]) for key, i in groups.items()}
+    if not any(result.values()):
+        raise ValueError("No electrode material in native grid")
     for key, n in result.items():
-        if not n and not (isinstance(projection, GridProjection) and projection.local and not projection.drives):
+        if not n and not (isinstance(projection, StlProjection) and projection.local
+                          or isinstance(projection, GridProjection) and projection.local and not projection.drives):
             raise ValueError(f"Missing potential group {key} in native grid")
     return result
 
@@ -349,6 +348,16 @@ def collision_request(inputs, geometry, domain, *, pitch_m, ideal_grids, executa
     return _convert(inputs, projection, executable, meta)
 
 
+def mesh_collision_request(inputs, projection, *, executable):
+    """Convert the same installed mesh and analytic bodies without field refinement."""
+    if not isinstance(projection, StlProjection) or not projection.problem or projection.surface != "none":
+        raise ValueError("Require a bound mesh projection with nodal collision geometry")
+    gem, _, shape, pitch = array_spec(projection)
+    meta = dict(problem=projection.problem, origin_m=projection.origin_m, pitch_m=pitch, shape=shape,
+                local=projection.local, owners=owners(gem))
+    return _convert(inputs, projection, executable, meta)
+
+
 def geometry_request(inputs, projection, *, executable):
     """Convert generated GEM without Refine or Fly. Validate before publication."""
     return _convert(inputs, projection, executable, None)
@@ -363,7 +372,7 @@ def _convert(inputs, projection, executable, collision):
         projection.check_files(bound.watch)
     elif isinstance(projection, tuple):
         projection = projection[0], dict(projection[1])
-    gem, _, shape, _ = _array_spec(projection)
+    gem, _, shape, _ = array_spec(projection)
     if collision:
         gem = gem.replace(",electrostatic,", ",electric_,", 1)
     key = sha256((bound.identify(binary)+gem+json.dumps(collision)).encode("ascii")).hexdigest()

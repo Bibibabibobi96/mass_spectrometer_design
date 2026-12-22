@@ -25,7 +25,7 @@ from ...tracing.solvers.intersections import ballistic_entries
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy, file_stamp
 from .evidence import observe, pa_files
 from .geometry import StlProjection, numbered_voltages
-from .grid import GridProjection, grid_problem, owners
+from .grid import GridProjection, array_spec, grid_problem, owners
 from .gas import HS1
 from .regional import region_paths, stage_regions
 from .terminal import voltage_nodes
@@ -47,6 +47,15 @@ def _family(carrier):
     if carrier.suffix != ".pa0":
         raise ValueError("Fly requires plain PA or fully mapped PA0")
     return tuple(sorted(carrier.parent.glob(carrier.stem+".pa[0-9]*")))
+
+
+def _check_seed(path, slots):
+    """Multi-array launches stage a relocatable template with one placeholder per slot."""
+    data = path.read_bytes()
+    prefix = b"iob_seed_placeholder_"
+    if data.count(prefix) != slots or any(
+            prefix + f"{i:02d}.pa0".encode("ascii") not in data for i in range(1, slots+1)):
+        raise ValueError(f"Expected a SIMION workbench template with {slots} numbered PA placeholders")
 
 
 def native_inputs(seed_iob, carrier_pa, *, regions=(), identify, watch=None):
@@ -125,7 +134,7 @@ def _digest(values):
 
 def preparation_key(executable, gem_text, voltages, convergence, *, identify):
     problem = ((gem_text.problem, gem_text.origin_m, gem_text.local)
-               if type(gem_text) is GridProjection else None)
+               if isinstance(gem_text, (GridProjection, StlProjection)) else None)
     gem_text, keys, voltages, convergence = _basis_inputs(gem_text, voltages, convergence)
     binary = _absolute(executable)
     return _digest((str(binary), identify(binary), gem_text, problem, keys, voltages, convergence,
@@ -254,7 +263,7 @@ def _probes(points):
 def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7, parent=None):
     """Prepare independent Refine with numbered array, PA0 and native responses."""
     work = _absolute(work)
-    grid = gem_text if type(gem_text) is GridProjection else None
+    grid = gem_text if isinstance(gem_text, (GridProjection, StlProjection)) and gem_text.problem else None
     gem_text, keys, electrode_voltages, convergence = _basis_inputs(gem_text, electrode_voltages, convergence)
     cfg = dict(gem=(work / "geometry.gem").as_posix(), raw=(work / "field.pa#").as_posix(),
                out=(work / "field.pa0").as_posix(), voltages=electrode_voltages,
@@ -262,8 +271,9 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
     _write(work / "geometry.gem", gem_text)
     metadata = dict(groups=keys, owners=owners(gem_text))
     if grid is not None:
-        metadata.update(problem=grid.problem, origin_m=grid.origin_m, pitch_m=grid.pitch_m,
-                        shape=grid.nodes.shape, surface=grid.surface)
+        _, _, shape, pitch = array_spec(grid)
+        metadata.update(problem=grid.problem, origin_m=grid.origin_m, pitch_m=pitch,
+                        shape=shape, surface=grid.surface)
         if grid.local != (parent is not None):
             raise ValueError("Local solve requires corresponding parent response")
         if parent:
@@ -535,7 +545,6 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
         raise ValueError("Field program changed")
     if isinstance(gem, StlProjection):
         gem.require_field_support(watch=bound.watch)
-        gem = gem.gem, gem.groups
     elif isinstance(gem, tuple):
         gem = gem[0], dict(gem[1])
     voltages = dict(voltages)
@@ -554,7 +563,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
 
     def collect(work):
         products = pa_files(work, "field", names)
-        if isinstance(gem, GridProjection) and gem.surface == "fractional":
+        if isinstance(gem, (GridProjection, StlProjection)) and gem.surface == "fractional":
             # Aligned surfaces can legitimately produce no sidecar. Retain the actual fact.
             path = work/"field.json"
             meta = json.loads(path.read_text(encoding="ascii"))
@@ -647,6 +656,8 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         masks = collision_windows(collision_pas, base, origin, bound, current)
         options["_masks"] = masks
         extra.update({f"collision{i}.pa": Path(m["labels"]) for i, m in enumerate(masks, 1)})
+    if windows or collision_pas:
+        _check_seed(options["seed_iob"], (len(windows) or 1) + len(collision_pas))
     if mapping and "parent" in mapping[0] and not windows:
         raise ValueError("Local PA requires verified joint coverage")
     for row in windows[1:]:
