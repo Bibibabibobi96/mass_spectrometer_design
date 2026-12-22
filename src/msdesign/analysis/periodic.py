@@ -4,7 +4,53 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, real64
+from ..physics.quantities import array64, immutable, real64
+from .sensitivity import central_slopes
+
+
+class SectionMaps(NamedTuple):
+    local: np.ndarray
+    cumulative: np.ndarray
+    condition: np.ndarray
+
+
+def section_maps(*, steps, scales, minus, plus, half_minus, half_plus, branches, rank_tolerance):
+    """Paired probes in (sections, state, inputs) order. Normalized state units.
+
+    Supply the reference path followed by one measured path per probe.
+    Do not mix directions, passes or known loss branches.
+    """
+    size, tol = array64(scales), real64(rank_tolerance)
+    n = len(steps)
+    if not n or size.shape != (n,) or np.any(size <= 0) or not 0 < tol < 1:
+        raise ValueError("Require a positive scale per independent state variable")
+    paths = tuple(branches)
+    if len(paths) != 4*n+1 or paths[0] is None or any(p != paths[0] for p in paths):
+        raise ValueError("Require the same measured path at both perturbation scales")
+
+    def columns(probes):
+        values = array64(probes)
+        if values.ndim != 3 or len(values) < 2 or values.shape[1:] != (n, n):
+            raise ValueError("Expected section by state by paired input")
+        return values.reshape(-1, n)
+
+    slopes = central_slopes(steps=steps, minus=columns(minus), plus=columns(plus),
+                            half_minus=columns(half_minus), half_plus=columns(half_plus))
+
+    def maps(response):
+        r = response.reshape(-1, n, n)*size/size[:, None]
+        condition = np.linalg.cond(r[:-1])
+        if np.any(condition*tol >= 1):
+            raise ValueError("Unresolved incident section directions")
+        local = np.linalg.solve(r[:-1].transpose(0, 2, 1), r[1:].transpose(0, 2, 1)).transpose(0, 2, 1)
+        cumulative = np.empty_like(local)
+        current = np.eye(n)
+        for i, transfer in enumerate(local):
+            current = transfer @ current
+            cumulative[i] = current
+        return SectionMaps(*map(immutable, (local, cumulative, condition)))
+
+    return maps(slopes.coarse), maps(slopes.fine)
 
 
 class Stability(NamedTuple):

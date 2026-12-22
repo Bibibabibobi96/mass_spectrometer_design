@@ -164,6 +164,7 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     assert inputs["extraction_method"] == mr.simion.EXTRACTION_METHOD
     legacy = dict(inputs, native={}, request={})
     previous = SimpleNamespace(inputs=legacy)
+    assert not mr.check_archived_inputs(previous, dict(inputs, injection_method="old_unbounded_turns"))
     assert not mr.check_archived_inputs(previous, dict(inputs, phase_method="new_branch_check"))
     del legacy["extraction_method"]
     assert not mr.check_archived_inputs(SimpleNamespace(inputs=legacy), inputs)

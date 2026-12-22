@@ -1,6 +1,7 @@
 """Advance MR operating point from sealed inputs, independent of stage window."""
 from dataclasses import asdict, replace
 
+from ...assemblies.models.prism_injection import HANDOFF_METHOD
 from ...store.assets import asset, published_asset, reconciled_inputs, verify_inputs
 from ...store.index import Candidate, snapshot
 from ...store.workpoints import (
@@ -112,7 +113,7 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
     controls = asdict(policy)
     del controls["max_flights"]  # An adjusted limit cannot erase a measured candidate or its cost.
     search = digest([upstream, field_id, asdict(target), controls])
-    evaluation = ("prism-handoff-v1", field_id, upstream)
+    evaluation = (HANDOFF_METHOD, field_id, upstream)
 
     def check_trial(trial, result, pair, ident):
         if (trial.voltages_v != pair or trial.field_id != field_id

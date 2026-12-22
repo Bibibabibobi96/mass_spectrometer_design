@@ -2,11 +2,23 @@
 from dataclasses import dataclass
 from math import asin, cos, pi, sin, sqrt
 
+import numpy as np
+
 from ...fields.wiring import Wiring
 from ...geometry.curves import Path
 from ...geometry.electrodes import facing_plates
 from ...geometry.shapes import ObservationPlane
-from ...physics.quantities import real64
+from ...physics.interfaces import potential_step
+from ...physics.quantities import real64, vector
+
+
+@dataclass(frozen=True)
+class PrismTransit:
+    entry_m: tuple[float, float, float]
+    exit_m: tuple[float, float, float]
+    velocity_m_s: tuple[float, float, float]
+    approach_s: float
+    transit_s: float
 
 
 @dataclass(frozen=True)
@@ -37,6 +49,31 @@ class RightAnglePrism:
 
     def wiring(self, instance):
         return Wiring.direct(instance, ("bias",))
+
+    def transit(self, position_m, velocity_m_s, *, species, bias_v):
+        """Static hard boundaries, starting upstream in the prism's local frame."""
+        p, v = np.array(vector(position_m, 3)), np.array(vector(velocity_m_s, 3))
+        bias = real64(bias_v)
+        if not species.charge_c:
+            raise ValueError("Require a charged projectile")
+        entry, exit_face = self.planes
+
+        def cross(point, speed, face):
+            normal_speed = speed @ face.normal
+            if normal_speed <= 0:
+                raise ValueError("Ray does not enter the forward branch")
+            dt = -face.signed_distance_m(point)/normal_speed
+            hit = point + speed*dt
+            if (dt < 0 or not -self.height_m < hit[1] < 0
+                    or abs(hit[0]) >= self.gap_m/2 or not face.in_aperture(hit)):
+                raise ValueError("Ray misses the open prism face or touches its edge")
+            return hit, float(dt)
+
+        start, approach = cross(p, v, entry)
+        inner = potential_step(v, entry.normal, species.charge_to_mass_c_kg, bias)
+        end, duration = cross(start, inner, exit_face)
+        outgoing = potential_step(inner, exit_face.normal, species.charge_to_mass_c_kg, -bias)
+        return PrismTransit(vector(start, 3), vector(end, 3), vector(outgoing, 3), approach, duration)
 
 
 def _angle(value):

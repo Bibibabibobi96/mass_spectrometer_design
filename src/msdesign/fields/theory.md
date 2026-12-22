@@ -34,6 +34,14 @@
 
 ## 真空参考场
 
+[ParallelSteps](planar.py) 是严格二维的解析对照。两面无限平壁 $x=\pm a$ 上给相同的分段常势，y 不变。对 z 傅里叶变换后，真空解满足 $\hat\phi_{xx}=k^2\hat\phi$，偶解的传递因子为 $\cosh(kx)/\cosh(ka)$。中轴的归一化卷积核是 $\mathrm{sech}(\pi z/(2a))/(2a)$。积分得单阶跃，再取解析延拓的实部，令 $u=\pi(z-z_i)/(2a), v=\pi x/(2a)$，得到
+
+$$
+\phi(x,z)=V_0+\sum_i(V_{i+1}-V_i)\left[\tfrac12+\frac1\pi\arctan\frac{\sinh u}{\cos v}\right].
+$$
+
+在开隙内取负梯度得 $E_x,E_z$，$E_y=0$。`evaluate` 支持批量探针，`sample` 可供连续追踪。靠近壁面时除跃点外趋于给定电位，中面 $E_x=0$。本式忽略端盖、电极间隙、有限宽度和横向变化，不可替代真实电极场。参考 [Berdnikov 等的平面与轴对称解析电势](https://hero.epa.gov/reference/6971642/)。
+
 令内外半径为 $a,b$，电势差为内减外。高斯面通量恒定给出 $E_r=K/r^p$，圆柱 $p=1$，球 $p=2$。由电势降的积分，$K$ 分别为电势差除以 $\ln(b/a)$ 或 $1/a-1/b$。径向正方向向外。`faces` 的法向从真空指向域外，只有显式给壁面作用才会停止或反射。圆轨道用 `physics.kinematics.circular_speed_m_s`，须有 $mv^2/r=-qE_r>0$，速度垂直径向，圆柱取横向分量。
 
 `AxialQuadrupole` 的电势为 $(A+Bz/L)(x^2-y^2)/r_0^2+Cz/L$。横向二阶导数相消，轴向二阶导数为零。轴向电场也包含随横向位置变化的项。`HarmonicMode` 取 $V_0\cos(kx)\cos(ky)\sinh(\sqrt2 kz)/\sinh(\sqrt2 kL)$，横向两项各给 $-k^2$，纵向给 $2k^2$。两者电场取负梯度，后者用指数比计算，在 $|z|\le L$ 可避免大参数双曲函数溢出。

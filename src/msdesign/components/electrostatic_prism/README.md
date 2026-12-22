@@ -13,4 +13,6 @@ $$
 
 `required_barrier_v` 返回有符号势垒，换回实际电压时再乘电荷符号。`exit_angle_rad` 解正向支，两角绝对值均小于 45°。触及临界、法向能量不足或几何上走底边时不能套用。4000 V、4° 到 1.8° 约需 −153 V 有效势垒。已用正负电荷各自的两次电势阶跃核对。该关系不保证实际穿过两个斜面，也不能替代有端场的整机标定。
 
+`transit` 从局部上游点沿入射速度求第一面交点，按法向动能变化折射，再沿内部速度求第二面交点并反向施加势阶。每段时间为 $-\mathbf n\cdot(\mathbf r-\mathbf r_f)/(\mathbf n\cdot\mathbf v)$。两落点须严格在三角边及板间开口内。棱边、切向、穿不过势垒和走底边均不能当作出射。返回两个位置、接近时间、内部时间和出射速度。反向安装先变换到局部正向。拒绝透射不能代替实际实体碰撞归属。
+
 硬边界近似中，镜背景场在棱镜内仍可有梯度。以实际斜边的法向和交点施加[理想电势阶跃](../../physics/README.md#从电势到速度)，沿途仍积分镜背景。同一参考电势下只取穿越的常势区增量。禁止以质心代替边界，或把含镜场区整段拼成直线。当前公共追踪可处理平面阶跃，尚未验证真实棱镜边缘或曲线条带。[旧仓的含镜背景推导](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/multi_reflection_tof/docs/theory/injection_prism_source_and_calibration.md#L169)

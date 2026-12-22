@@ -7,14 +7,15 @@ import numpy as np
 
 from msdesign import physics, particles
 from research.compact_mr.geometry import (
-    detector_geometry, oa_placement, observation_planes, prism_geometry,
+    detector_geometry, oa_placement, prism_geometry,
 )
 from msdesign.geometry.placement import scale_points
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.physics.kinematics import kinetic_energy_j
 from msdesign.physics.quantities import array64, integer, real64, vector
 from msdesign.assemblies.models import isochronous_drift as drift, mirror_period, return_phase, return_detection
-from msdesign.assemblies.models.prism_injection import measure_prism_handoff, prism_response_weights
+from msdesign.assemblies.models.prism_injection import HANDOFF_METHOD, measure_prism_handoff, prism_response_weights
+from research.compact_mr.theory import mirror_axis
 from msdesign.compute.dual_stripe_mr_tof import tuning as proposals
 from research.compact_mr import geometry
 from msdesign.compute.dual_stripe_mr_tof import operating_point, tune_prism
@@ -141,6 +142,10 @@ def stage_inputs(stage, config, *, identify, sealed=None, executable=None):
             name = "0870/initial_states.parquet"
             resolved["hashes"] = dict(sealed["hashes"]) | {name: identify(base/name)}
         return resolved
+    if stage == "mirror":
+        resolved["axis_method"] = "linear-field-closed-integrals-v1"
+    if stage in ("first_prism", "second_prism", "stripe_focus"):
+        resolved["injection_method"] = HANDOFF_METHOD
     paths = list(STAGE_FILES.get(stage, ()))
     if stage in NATIVE_STAGES or stage == "detector_measurement":
         resolved["extraction_method"] = simion.EXTRACTION_METHOD
@@ -195,7 +200,8 @@ def check_archived_inputs(point, expected):
     if any(DEFAULT_FIELD_VERSIONS[key]!=value for key,value in expected.get("field_versions", {}).items()):
         return False
     for key in ("base","scale","grid","step_s","slow_search_v","programs","family","prism_v","tuning",
-                "extraction_method", "phase_method", "reference_id", "drift_selection"):
+                "extraction_method", "phase_method", "reference_id", "drift_selection",
+                "injection_method", "axis_method"):
         if key in expected and archived.get(key) != expected[key]:
             return False
     if "duration_s" in expected and expected["duration_s"] != DURATION_S:
@@ -236,15 +242,13 @@ def _analytic(stage, inputs, parent, result):
         voltage = fit["voltages_v"]
         energy = parent.result["axial_v"]
         np.testing.assert_allclose(energy,fit["energies_per_charge_v"][1],rtol=0,atol=1e-8)
-        table = read_archived_columns(base/"mirror.parquet",
-            ["z_mm", *(f"mirror_{letter}_ez_v_per_mm" for letter in "BCDE")])
-        z = np.array(table["z_mm"])*.001*s
-        field = sum(np.array(table[f"mirror_{letter}_ez_v_per_mm"])*v/10000
-                    for letter,v in zip("BCDE",voltage,strict=True))*1000/s
+        z, field, _ = mirror_axis(base/"mirror.parquet", voltage, scale=s)
         period = mirror_period.sampled_period(z,field,energy)
         np.testing.assert_allclose(period.reduced_period_m_v,fit["reduced_period_mm_per_sqrt_v"]*.001*s,
                                    rtol=1e-9,atol=0)
-        return dict(result,mode="axis_quadrature",voltages_v=voltage,axial_v=energy,**asdict(period))
+        return dict(result,mode="axis_integral",voltages_v=voltage,axial_v=energy,
+                    reduced_period_m_v=period.reduced_period_m_v,turns_m=period.turns_m,
+                    reduced_action_m_sqrt_v=period.reduced_action_m_sqrt_v)
     if stage=="drift_period":
         g = geometry.from_physical_model(load(base/"asset-0211/physical_model.json")).scaled(s)
         fit = load(base/"run-0860/drift_period.json")
@@ -300,10 +304,7 @@ def _native(stage, inputs, parent, run, recent, result):
     source = release(base, s)
     reference, = source.rows_for([inputs["reference_id"]], coverage="subset")
     protocol = load(base/"0870/tracing_protocol.json")
-    if stage == "stripe_focus":
-        planes = tuple(observation_planes(protocol, s).values())
-    else:
-        planes, handoff = prism_geometry(protocol, s, reference_id=inputs["reference_id"])
+    planes, handoff = prism_geometry(protocol, s, reference_id=inputs["reference_id"])
     seed = base/"0870/1_instance_seed.iob"
     carrier = base/"world.pa"
     settings = inputs.get("family", {}).get("settings_v")
@@ -382,9 +383,12 @@ def _native(stage, inputs, parent, run, recent, result):
             recent.clear()
             recent[flight.work.name] = flight.tracks
         g = geometry.from_physical_model(load(base/"asset-0211/physical_model.json")).scaled(s)
-        phase = return_phase.phase_from_track(track,
-                                      target_k=target_k,after_time_s=parent.result["time_s"])
-        return dict(result,residual_m=phase.residual_m(turn_y_m=g.drift_length_m,phase_y_m=0),**asdict(phase))
+        entry = measure_prism_handoff(track, stage="second_prism", **handoff)
+        regions_m = (handoff["negative_mirror_bounds_z_m"], handoff["positive_mirror_bounds_z_m"])
+        phase = return_phase.phase_from_track(track, target_k=target_k, after_time_s=entry.time_s,
+                                            mirror_regions_m=regions_m)
+        return dict(result,entry=asdict(entry), **asdict(phase),
+                    residual_m=phase.residual_m(turn_y_m=g.drift_length_m,phase_y_m=0))
 
 
 def study(run, base, scale, *, executable=None, stop_after=None, resume=None, start_from=None,

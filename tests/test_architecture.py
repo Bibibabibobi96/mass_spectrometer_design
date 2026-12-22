@@ -96,8 +96,8 @@ def _check(source, target, families, where):
     if owner == "visualization" and other != owner:
         assert name in {"physics.quantities", "geometry.placement", "particles.release",
                         "tracing.motion", "tracing.snapshots"}, where
-    if source in {"analysis.search", "analysis.selection", "analysis.sensitivity"}:
-        assert name == "physics.quantities", where
+    if source in {"analysis.search", "analysis.selection", "analysis.sensitivity", "analysis.periodic"}:
+        assert name == "physics.quantities" or (source, name) == ("analysis.periodic", "analysis.sensitivity"), where
     if source in {"analysis.focus", "analysis.phase_space", "analysis.peaks", "analysis.calibration", "analysis.optics"}:
         # These fits take aligned numbers, never tracks, apparatus or hidden truth labels.
         assert name in {"physics.quantities", "analysis.population"} or (

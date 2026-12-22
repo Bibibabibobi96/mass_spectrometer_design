@@ -63,7 +63,7 @@ def summarize_callbacks(raw, reference_id, *, cap):
     return (turn["position_mm"][1] * 1e-3, forward_angle_rad(vy, vz)), dict(counts), terminals
 
 
-def phase_from_native_callbacks(lines, *, particle_id, target_k):
+def phase_from_native_callbacks(lines, *, particle_id, target_k, mirror_regions_m):
     """Read the archived SIMION callback wire format with SI conversion at the boundary."""
     events = []
     for line in lines:
@@ -87,7 +87,7 @@ def phase_from_native_callbacks(lines, *, particle_id, target_k):
         np.asarray([row["position_mm"] for row in events]) * 1e-3,
         np.asarray([row["velocity_mm_per_us"] for row in events]) * 1e3,
         [row["kind"] for row in events], [row["half_cycles"] for row in events],
-        [row["direction"] for row in events], target_k=target_k,
+        [row["direction"] for row in events], target_k=target_k, mirror_regions_m=mirror_regions_m,
     )
 
 
@@ -193,10 +193,14 @@ def replay(old_store, snapshot):
         current_stripe_record = archive.receipt(current_stripe_id, "stripe_focus.json")
         current_trace = json.loads(archive.read(current_stripe_record["trajectory"]["manifest"]))
         stripe_product = current_trace["products"]["trajectory"]
+        wire = json.loads(archive.read(stripe_product["data"]["tracing_protocol"]))
+        regions = wire["mirror_turn"]["mirror_regions"]
         stripe_drift = archive.receipt("77d05908a30743bc89c35dc8c1b3718f", "drift_period.json")
         stripe_phase = phase_from_native_callbacks(
             archive.read(stripe_product["data"]["native_stdout"]).decode("utf-8-sig").splitlines(),
             particle_id=stripe_drift["reference_particle_id"], target_k=stripe_drift["target_period_ratio"],
+            mirror_regions_m=tuple(tuple(regions[side][key]*.001 for key in ("z_min_mm", "z_max_mm"))
+                                   for side in ("negative", "positive")),
         )
         stripe_residuals = stripe_phase.residual_m(
             turn_y_m=model["dual_stripe_l0"]["manufactured_design_abs_drift_length_L_mm"] * 1e-3,

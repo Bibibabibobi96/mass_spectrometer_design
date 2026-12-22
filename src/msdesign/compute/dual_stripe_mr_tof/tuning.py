@@ -4,7 +4,8 @@ from typing import Literal
 
 import numpy as np
 
-from ...analysis.search import bounded_correction
+from ...analysis.search import LinearFit, bounded_correction, constrained_fit
+from ...analysis.sensitivity import Slopes
 from ...physics.quantities import array64, integer, real64, vector
 
 Pair = tuple[float, float]
@@ -265,18 +266,52 @@ def accepts_handoff(decision: PrismDecision, angle_rad: float) -> bool:
     return decision.action in ("measured", "qualified") and np.isfinite(angle_rad) and angle_rad > 0
 
 
-def stripe_correction(residual_m, jacobian_m_v, *, voltages_v, bounds_v):
-    """One bounded S1/S2 proposal from a measured local response."""
-    r, jac, v, bounds = map(array64, (residual_m, jacobian_m_v, voltages_v, bounds_v))
-    if (r.shape != (2,) or jac.shape != (2, 2) or v.shape != (2,) or bounds.shape != (2, 2)
-            or np.any(bounds[:, 0] > v) or np.any(bounds[:, 1] < v)):
-        raise ValueError("invalid S1/S2 response or voltage bounds")
-    if np.linalg.matrix_rank(jac) < 2:
-        return None
-    delta = np.linalg.solve(jac, -r)
-    limits = np.where(delta > 0, bounds[:, 1] - v, v - bounds[:, 0])
-    nonzero = delta != 0
-    if not np.any(nonzero):
-        return None
-    step = min(1., np.min(limits[nonzero] / np.abs(delta[nonzero])))
-    return tuple(map(float, v + step * delta)) if step > 0 else None
+@dataclass(frozen=True)
+class Correction:
+    controls: tuple[str, ...]
+    outputs: tuple[str, ...]
+    fit: LinearFit
+    coarse_residual: tuple[float, ...]
+    fine_residual: tuple[float, ...]
+    active_bounds: tuple[str, ...]
+    proposal: tuple[float, ...] | None
+    status: str
+
+
+def coupled_step(*, point, bounds, scales, residuals, tolerances, response: Slopes, rank_tolerance):
+    """One bounded proposal. Matrix axes follow residual and control insertion order.
+    Works for mechanical, electrical and timing controls with explicit SI scales.
+    """
+    axes, rows = tuple(point), tuple(residuals)
+    if (not axes or not rows or set(axes) != set(bounds) or set(axes) != set(scales)
+            or set(rows) != set(tolerances) or not all(isinstance(s, str) and s for s in axes+rows)):
+        raise ValueError("Require matching named controls and residuals")
+    x = array64([point[k] for k in axes])
+    limits = array64([bounds[k] for k in axes])
+    scale = array64([scales[k] for k in axes])
+    r = array64([residuals[k] for k in rows])
+    tol = array64([tolerances[k] for k in rows])
+    coarse, fine = map(array64, response)
+    if (limits.shape != (len(x), 2) or np.any(x < limits[:, 0]) or np.any(x > limits[:, 1])
+            or np.any(tol <= 0) or fine.shape != (len(r), len(x)) or coarse.shape != fine.shape):
+        raise ValueError("Inconsistent bounds, tolerances or response dimensions")
+    fit = constrained_fit(fine/tol[:, None], r/tol, lower=limits[:, 0]-x, upper=limits[:, 1]-x,
+                          scales=scale, rank_tolerance=rank_tolerance)
+    trial = np.clip(x+fit.step, *limits.T)
+    active = tuple(k for k, v, pair in zip(axes, trial, limits, strict=True) if v in pair)
+    a, b = (r+jac @ (trial-x) for jac in (coarse, fine))
+    if np.all(abs(r) <= tol):
+        status = "within_tolerances"
+    elif fit.rank < fit.free:
+        status = "rank_deficient"
+    elif np.linalg.norm(b/tol) >= fit.initial_norm:
+        status = "no_improvement"
+    elif np.linalg.norm(a/tol) >= fit.initial_norm or np.any(abs(a-b) > tol):
+        status = "check_response"
+    elif any(np.max(abs(pred/tol)) > np.max(abs(r/tol)) or
+             np.any((abs(r) <= tol) & (abs(pred) > tol)) for pred in (a, b)):
+        status = "tradeoff"
+    else:
+        status = "proposal"
+    return Correction(axes, rows, fit, vector(a, len(r)), vector(b, len(r)), active,
+                      vector(trial, len(x)) if status == "proposal" else None, status)

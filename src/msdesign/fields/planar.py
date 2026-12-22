@@ -1,4 +1,4 @@
-"""Independent 2-D Dirichlet reference for parallel cylinders in a circular shield."""
+"""Independent two-dimensional electrostatic Dirichlet references."""
 
 from dataclasses import dataclass
 from itertools import combinations
@@ -6,7 +6,50 @@ from itertools import combinations
 import numpy as np
 
 from ..geometry.solids import Cylinder
-from ..physics.quantities import array64, immutable, integer, real64
+from ..physics.quantities import array64, immutable, integer, real64, vector
+from .query import FieldSample, FieldStatus
+
+
+@dataclass(frozen=True)
+class ParallelSteps:
+    """Identical stepped potentials on infinite walls x=+/-a. Invariant along y."""
+    half_gap_m: float
+    edges_z_m: tuple[float, ...]
+    potentials_v: tuple[float, ...]
+    breaks_s = ()
+
+    def __post_init__(self):
+        gap = real64(self.half_gap_m)
+        edges = tuple(map(real64, self.edges_z_m))
+        if gap <= 0 or not edges or np.any(np.diff(edges) <= 0):
+            raise ValueError("Specify a positive half gap and ordered step positions")
+        object.__setattr__(self, "half_gap_m", gap)
+        object.__setattr__(self, "edges_z_m", edges)
+        object.__setattr__(self, "potentials_v", vector(self.potentials_v, len(edges)+1))
+
+    def evaluate(self, x_m, z_m):
+        """Return potential, Ex and Ez at broadcast coordinates strictly inside the channel."""
+        x, z = np.broadcast_arrays(array64(x_m), array64(z_m))
+        if np.any(abs(x) >= self.half_gap_m):
+            raise ValueError("Probe outside the open channel")
+        k = np.pi/(2*self.half_gap_m)
+        u, v = k*(z[..., None]-self.edges_z_m), k*x[..., None]
+        # Evaluate sinh/cosh and sech separately to avoid overflow in the far field.
+        t = np.exp(-abs(u))
+        sech, tanh = 2*t/(1+t*t), np.tanh(u)
+        c, s = np.cos(v), np.sin(v)
+        jumps = np.diff(self.potentials_v)
+        potential = self.potentials_v[0] + (.5 + np.arctan2(tanh, c*sech)/np.pi) @ jumps
+        scale = -k/np.pi*sech/(tanh**2+(c*sech)**2)
+        return potential, (scale*tanh*s) @ jumps, (scale*c) @ jumps
+
+    def sample(self, position_m, time_s):
+        x, _, z = vector(position_m, 3)
+        real64(time_s)
+        if abs(x) >= self.half_gap_m:
+            return FieldSample(FieldStatus.OUTSIDE)
+        _, ex, ez = self.evaluate(x, z)
+        return FieldSample(FieldStatus.VALID, (ex, 0., ez))
 
 
 @dataclass(frozen=True)

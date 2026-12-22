@@ -1,6 +1,7 @@
 """Nonrelativistic SI transforms. The calling model chooses the distribution."""
 
 from math import hypot, sqrt, tau
+from typing import NamedTuple
 
 import numpy as np
 
@@ -8,6 +9,23 @@ from .quantities import array64, real64, vector
 from .species import Species
 
 BOLTZMANN_J_K = 1.380649e-23
+
+
+class ElectrostaticScale(NamedTuple):
+    length: float
+    voltage: float
+    electric: float
+    speed: float
+    duration: float
+    action: float
+
+
+def electrostatic_scale(length, voltage):
+    """Ratios for a geometrically similar static problem at fixed mass and charge."""
+    s, v = real64(length), real64(voltage)
+    if min(s, v) <= 0:
+        raise ValueError("Require positive length and potential-difference ratios")
+    return ElectrostaticScale(s, v, v/s, sqrt(v), s/sqrt(v), s*sqrt(v))
 
 
 def kinetic_energy_j(species: Species, velocity_m_s):

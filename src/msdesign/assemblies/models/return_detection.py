@@ -5,10 +5,11 @@ from math import isfinite
 import numpy as np
 
 from ...analysis.acceptance import Outcomes
-from ...analysis.beam import contact_outcomes
+from ...analysis.beam import contact_outcomes, event_delays
+from ...analysis.population import Moments, moments
 from ...fields.timing import Action, Control, Timing, Trigger
 from ...geometry.placement import unit_vector
-from ...physics.quantities import integer, real64, vector
+from ...physics.quantities import immutable, integer, real64, vector
 from ...tracing.terminal import StopReason
 
 
@@ -79,6 +80,33 @@ def detector_outcomes(observation, *, plane, crossing, target, offset_m, depth_a
         group.append(end.particle_id)
     return Outcomes(source=observation.source, passed_ids=passed, failed_ids=failed,
                     missing_ids=missing, pending_ids=pending)
+
+
+@dataclass(frozen=True, eq=False)
+class ReturnBeam:
+    outcomes: Outcomes
+    particle_ids: np.ndarray
+    weights: np.ndarray
+    entrance_s: np.ndarray
+    impact_s: np.ndarray
+    timing: Moments | None
+
+
+def return_beam(observation, *, origin_s, plane, crossing, target, offset_m, depth_atol_m, gate_s):
+    """One branch. Preserve the denominator and distinguish entrance from actual impact."""
+    observation.source.require_population()
+    outcomes = detector_outcomes(observation, plane=plane, crossing=crossing, target=target,
+                                 offset_m=offset_m, depth_atol_m=depth_atol_m, gate_s=gate_s)
+    inward = observation.select(plane=plane, direction=-1, crossing=crossing)
+    selected = np.isin(inward.particle_id, outcomes.passed_ids)
+    rows = inward.parent_rows[selected]
+    weights = immutable(observation.source.weight[rows])
+    entrance = event_delays(inward, origin_s=origin_s)[selected]
+    end = np.array([observation.ends[i].stop_s for i in rows])
+    impact = entrance+(end-inward.time_s[selected])
+    timing = moments(np.column_stack((entrance, impact)), weights=weights) if weights.any() else None
+    return ReturnBeam(outcomes, immutable(inward.particle_id[selected]), weights,
+                      immutable(entrance), immutable(impact), timing)
 
 
 def detector_focus(arrivals, *, offset_m, reference_ids,

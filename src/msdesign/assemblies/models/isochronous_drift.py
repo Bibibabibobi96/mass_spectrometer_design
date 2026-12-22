@@ -5,7 +5,10 @@ from math import atan, isfinite, sqrt
 
 import numpy as np
 from scipy.optimize import brentq
+from scipy.special import roots_legendre
 
+from ...analysis.search import LinearFit, constrained_fit
+from ...geometry.curves import BSplineCurve
 from ...physics.kinematics import barrier_factors
 from ...physics.quantities import array64, integer, real64, vector
 
@@ -143,6 +146,50 @@ class WidthMatch:
     condition: float
 
 
+@dataclass(frozen=True)
+class BandFit:
+    edges: tuple[tuple[BSplineCurve, BSplineCurve], ...]
+    fit: LinearFit
+    residuals: tuple[tuple[float, float], ...]
+
+
+def fit_band_edges(*, energy_v, biases_v, lanes_m, min_width_m, gap_m,
+                   y_m, targets, degree, knots_m, tolerances, rank_tolerance):
+    """Fit absolute, disjoint one-way intervals. Targets are (delta A, delta B)
+    after removing known tilt and fixed regions. Knot parameter equals physical y.
+    """
+    from scipy.interpolate import BSpline
+
+    lanes, nodes, goal = map(array64, (lanes_m, y_m, targets))
+    minimum, gap = _positive(min_width_m, gap_m)
+    tol = vector(_positive(*tolerances), 2)
+    if (lanes.ndim != 2 or not len(lanes) or lanes.shape[1] != 2
+            or np.any(lanes[1:, 0]-lanes[:-1, 1] < gap)
+            or np.any(lanes[:, 1]-lanes[:, 0] <= minimum)
+            or nodes.ndim != 1 or not len(nodes) or np.any(np.diff(nodes) <= 0)
+            or goal.shape != (len(nodes), 2)):
+        raise ValueError("Require disjoint ordered lanes and one target pair per ordered section")
+    response = np.stack(_round_trip(real64(energy_v), vector(biases_v, len(lanes))))
+    k, t = integer(degree), array64(knots_m)
+    if k < 1 or t.ndim != 1 or len(t) < 2*(k+1):
+        raise ValueError("Invalid spline order or knots")
+    controls = np.array([t[i+1:i+k+1].mean() for i in range(len(t)-k-1)])
+
+    def edge(z):
+        return BSplineCurve(degree=k, knots=t, control_points_m=np.column_stack((controls, z)))
+
+    bottom = [edge(np.full_like(controls, lo)) for lo, _ in lanes]
+    basis = BSpline.design_matrix(nodes, t, k, extrapolate=False).toarray()
+    matrix = np.kron((response.T/tol).T, basis)
+    upper = np.repeat(lanes[:, 1]-lanes[:, 0], len(controls))
+    fit = constrained_fit(matrix, -(goal/tol).T.ravel(), lower=np.full_like(upper, minimum),
+                          upper=upper, scales=upper-minimum, rank_tolerance=rank_tolerance)
+    widths = np.reshape(fit.step, (len(lanes), -1))
+    edges = tuple((lower, edge(lo+w)) for lower, (lo, _), w in zip(bottom, lanes, widths, strict=True))
+    residuals = basis @ widths.T @ response.T - goal
+    return BandFit(edges, fit, tuple(map(tuple, residuals.tolist())))
+
+
 def match_two_bands(energy_v, *, biases_v, action_change, period_change):
     """Match two signed changes locally. Row two is scaled by energy before fitting."""
     energy = real64(energy_v)
@@ -161,16 +208,107 @@ class StripeDrift:
     injection_angle_rad: float
 
 
+@dataclass(frozen=True)
+class FrozenSection:
+    y_m: float
+    axial_v: float
+    slow_v: float
+    reduced_period_m_v: float
+    action_residual_m_sqrt_v: float
+
+
+@dataclass(frozen=True)
+class AdiabaticReturn:
+    sections: tuple[FrozenSection, ...]
+    period_ratio: float
+    reduced_return_m_v: float
+
+
+def _return_nodes(entry, turn, order):
+    n = integer(order)
+    if n < 2 or entry == turn:
+        raise ValueError("Require a finite slow excursion and at least two quadrature nodes")
+    nodes, weights = roots_legendre(n)
+    u = (1-nodes)/2
+    return turn-(turn-entry)*u**2, abs(turn-entry)*weights*u
+
+
+def _simple_turn(entry, turn, action):
+    # Test the one-sided action rise at fixed turning energy. A quadratic
+    # contact can give a plausible finite answer at any one quadrature order.
+    h = (entry-turn)*np.cbrt(np.finfo(float).eps)
+    end = action(turn)
+    coarse, fine = action(turn+h)-end, 2*(action(turn+h/2)-end)
+    if fine <= abs(fine-coarse)+8*abs(np.spacing(end)):
+        raise OutsideBranch("Cannot establish a simple slow turn")
+
+
+def fixed_action_return(section, *, entry_m, turn_m, axial_energy_v, energy_bounds_v,
+                        quadrature_order, check_y_m=()):
+    """Solve A(E,y)=A(entry) on one declared transmitted branch.
+
+    section(E,y) supplies reduced action and its positive energy derivative B.
+    Include any known internal bottlenecks in check_y_m. Return from the slow
+    turn follows the same static path. No assumption of constant B.
+    """
+    entry, turn, initial = map(real64, (entry_m, turn_m, axial_energy_v))
+    low, high = vector(energy_bounds_v, 2)
+    y, weights = _return_nodes(entry, turn, quadrature_order)
+    if not 0 < low <= initial < high:
+        raise ValueError("Positive energy interval must include injection and allow a slow turn")
+
+    def values(e, coordinate):
+        a, b = vector(section(e, coordinate), 2)
+        if min(a, b) <= 0:
+            raise OutsideBranch("Nonpositive action or period")
+        return a, b
+
+    invariant, first_period = values(initial, entry)
+
+    def solve(coordinate):
+        def residual(e):
+            return values(e, coordinate)[0]-invariant
+
+        if residual(low) > 0 or residual(high) < 0:
+            raise OutsideBranch("Fixed action outside the declared energy interval")
+        energy = brentq(residual, low, high, xtol=np.finfo(float).tiny)
+        a, b = values(energy, coordinate)
+        if abs(a-invariant) > 16*(np.spacing(invariant)+b*np.spacing(energy)):
+            raise OutsideBranch("Fixed action failed to close on a continuous energy branch")
+        return energy, b, a-invariant
+
+    total, last_period, error = solve(turn)
+    if total <= initial:
+        raise OutsideBranch("No positive slow energy at injection")
+    _simple_turn(entry, turn, lambda yi: values(total, yi)[0])
+    first = FrozenSection(entry, initial, total-initial, first_period, 0.)
+    last = FrozenSection(turn, total, 0., last_period, error)
+
+    def interior(coordinate):
+        if not min(entry, turn) < coordinate < max(entry, turn):
+            raise ValueError("Interior section must lie strictly inside the excursion")
+        energy, b, err = solve(coordinate)
+        if total-energy <= 8*np.spacing(total):
+            raise OutsideBranch("Earlier or numerically unresolved slow turn")
+        return FrozenSection(coordinate, energy, total-energy, b, err)
+
+    checks = tuple(interior(real64(yi)) for yi in check_y_m)
+    samples = tuple(interior(float(yi)) for yi in y)
+    schedule = sorted((*checks, *samples), key=lambda row: row.y_m, reverse=turn < entry)
+    age = weights/np.sqrt([row.slow_v for row in samples])
+    return AdiabaticReturn((first, *schedule, last),
+                           float(np.sum(age/[row.reduced_period_m_v for row in samples])),
+                           float(sum(age)))
+
+
 def stripe_drift(*, axial_energy_v: float, mirror_reduced_period_m_v: float,
                  entry_m: float, turn_m: float, widths_m, biases_v, shortening_m=None, quadrature_order=128):
-    """Integrate slow return against the local fast period from hard-boundary action.
+    """Linearize slow energy using the bare period at injection. Keep the local fast period.
 
     widths_m(y) returns the total one-way length of each set sharing a
     bias. The bare-mirror reduced period is in m/sqrt(V). The apparent endpoint
     singularity is removed with y=turn-(turn-entry)*u**2.
     """
-    from scipy.special import roots_legendre
-
     energy, period = real64(axial_energy_v), real64(mirror_reduced_period_m_v)
     entry_m, turn_m = real64(entry_m), real64(turn_m)
     biases = array64(biases_v)
@@ -194,14 +332,14 @@ def stripe_drift(*, axial_energy_v: float, mirror_reduced_period_m_v: float,
     slow_v = (start - end) / period
     if slow_v <= 0:
         raise OutsideBranch("declared slow turn does not have positive turning energy")
-    nodes, weights = roots_legendre(quadrature_order)
-    u = (nodes + 1) / 2
-    action, delta = np.asarray([changes(turn_m - (turn_m - entry_m) * x * x) for x in u]).T
+    _simple_turn(entry_m, turn_m, lambda yi: changes(yi)[0])
+    y, weights = _return_nodes(entry_m, turn_m, quadrature_order)
+    action, delta = np.asarray([changes(yi) for yi in y]).T
     remain = (action - end) / period
     local_period = period + delta
     if np.any(remain <= 0) or np.any(local_period <= 0):
         raise OutsideBranch("fast-period integration left the physical branch")
-    ratio = abs(turn_m - entry_m) * (weights @ (u / (local_period * np.sqrt(remain))))
+    ratio = weights @ (1 / (local_period * np.sqrt(remain)))
     return StripeDrift(float(ratio), float(slow_v), injection_angle_rad(slow_v, energy))
 
 
@@ -215,6 +353,21 @@ class StripeDriftCandidate:
 class StripeDriftSelection:
     search: DriftSolution
     candidates: tuple[StripeDriftCandidate, ...]
+
+
+def scaled_barriers(energy_v, biases_v, *, action_scale):
+    """Scale hard-edge action changes at one fixed energy, preserving their ratios."""
+    energy, factor = _positive(energy_v, action_scale)
+    biases = array64(biases_v)
+    if biases.ndim != 1 or not biases.size:
+        raise ValueError("Specify a nonempty vector of effective barriers")
+    offset = barrier_factors(energy, biases)[0]*factor
+    if factor == 1.:
+        return vector(biases, len(biases))
+    free = sqrt(energy)
+    if np.any(free+offset <= 0):
+        raise OutsideBranch("stripe action inverse leaves the transmitted branch")
+    return vector(-offset*(2*free+offset), len(biases))
 
 
 def select_stripe_drift(*, axial_energy_v, mirror_reduced_period_m_v, entry_m, turn_m, widths_m,
@@ -234,15 +387,10 @@ def select_stripe_drift(*, axial_energy_v, mirror_reduced_period_m_v, entry_m, t
     options = dict(axial_energy_v=axial_energy_v, mirror_reduced_period_m_v=mirror_reduced_period_m_v,
                    entry_m=entry_m, turn_m=turn_m, widths_m=fixed_widths, quadrature_order=quadrature_order)
     seed = stripe_drift(**options, biases_v=biases)
-    free = sqrt(axial_energy_v)
-    seed_offset = barrier_factors(axial_energy_v, biases)[0]
 
     @cache
     def evaluate(slow_energy):
-        offset = seed_offset * (slow_energy / seed.slow_energy_per_charge_v)
-        if np.any(free + offset <= 0):
-            raise OutsideBranch("stripe action inverse leaves the transmitted branch")
-        proposal = tuple(map(float, -offset * (2 * free + offset)))
+        proposal = scaled_barriers(axial_energy_v, biases, action_scale=slow_energy/seed.slow_energy_per_charge_v)
         return StripeDriftCandidate(proposal, stripe_drift(**options, biases_v=proposal))
 
     solution = solve_slow_energy(lambda energy: evaluate(energy).drift.period_ratio,

@@ -180,6 +180,14 @@ def test_prism_bias_agrees_with_two_physical_steps_and_both_charge_signs():
         result = potential_step(inside, (0., 1., 1.), qm, -charge*barrier)
         assert np.linalg.norm(result) == pytest.approx(np.linalg.norm(incoming))
         assert np.arctan2(result[1], result[2]) == pytest.approx(b)
+        pair = RightAnglePrism(.025, .004, .010)
+        start = np.array([0., -.0125, -.03])
+        ray = pair.transit(start, incoming, species=ion(100., charge), bias_v=barrier*charge)
+        np.testing.assert_allclose(ray.velocity_m_s, result)
+        np.testing.assert_allclose(start+incoming*ray.approach_s, ray.entry_m)
+        np.testing.assert_allclose(ray.entry_m+inside*ray.transit_s, ray.exit_m)
+        with pytest.raises(ValueError, match="open prism"):
+            pair.transit([.002, -.0125, -.03], incoming, species=ion(100., charge), bias_v=0.)
     with pytest.raises(ValueError, match="transmitted"):
         exit_angle_rad(energy, a, -energy)
     prism = RightAnglePrism(.025, .004, .010)
@@ -343,15 +351,38 @@ def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
     vy = 2 * (1.7 - t)
     pos = np.column_stack((np.zeros_like(t), y, z))
     v = np.column_stack((np.zeros_like(t), vy, vz))
-    result = return_phase.phase_from_track(SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True)), target_k=1.5)
+    gate = dict(target_k=1.5, after_time_s=t[0], mirror_regions_m=((-1.1, -.9), (.9, 1.1)))
+    result = return_phase.phase_from_track(SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True)), **gate)
     assert result.fast_turn_numbers == (1, 2)
     assert result.central_direction_z == 1
     assert result.adjacent_slow_velocity_signs == (1, -1)
+    original = SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True))
+    path = return_phase.fast_pass(original, **gate, first_side=1)
+    assert path.branch == (1, 3, ((2, -1),)) and len(path.centers) == 3
+    with pytest.raises(ValueError, match="outside"):
+        return_phase.fast_pass(original, **gate, first_side=-1)
+    outside = dict(gate, mirror_regions_m=((-1.1, -.9), (.1, .2)))
+    with pytest.raises(ValueError, match="outside"):
+        return_phase.phase_from_track(original, **outside)
     assert result.slow_turn_time_s == pytest.approx(1.7)
     residual = result.residual_m(turn_y_m=4.01, phase_y_m=4-1.3**2-.02)
-    options = dict(voltages_v=(1., 2.), bounds_v=((0., 1.005), (1., 3.)))
-    assert proposals.stripe_correction(residual, np.eye(2), **options) == pytest.approx((1.005, 1.99), abs=3e-5)
-    assert proposals.stripe_correction(residual, np.ones((2, 2)), **options) is None
+    from msdesign.analysis.sensitivity import Slopes
+    options = dict(point=dict(s1=1., s2=2.), bounds=dict(s1=(0., 1.005), s2=(1., 3.)),
+                   scales=dict(s1=.01, s2=.01), residuals=dict(turn=residual[0], phase=residual[1]),
+                   tolerances=dict(turn=1e-4, phase=1e-4), rank_tolerance=1e-9)
+    step = proposals.coupled_step(response=Slopes(np.eye(2), np.eye(2)), **options)
+    assert step.proposal == pytest.approx((1.005, 1.98), abs=3e-5)
+    assert step.active_bounds == ("s1",) and step.status == "proposal"
+    singular = Slopes(np.ones((2, 2)), np.ones((2, 2)))
+    assert proposals.coupled_step(response=singular, **options).status == "rank_deficient"
+    unstable = Slopes(-np.eye(2), np.eye(2))
+    assert proposals.coupled_step(response=unstable, **options).status == "check_response"
+    trade = np.array([[1.], [1.], [-.25]])
+    conflict = proposals.coupled_step(point={"s1": 0.}, bounds={"s1": (-2., 2.)}, scales={"s1": 1.},
+                                     residuals=dict(a=1., b=1., c=1.), tolerances=dict(a=.1, b=.1, c=.1),
+                                     response=Slopes(trade, trade), rank_tolerance=1e-8)
+    assert conflict.status == "tradeoff" and conflict.proposal is None
+    assert conflict.fit.bounded_norm < conflict.fit.initial_norm and conflict.fine_residual[-1] > 1.
     assert result.slow_turn_y_m == pytest.approx(4., abs=3e-5)
     assert result.phase_y_m == pytest.approx(4 - 1.3 ** 2, abs=3e-5)
     # A later reversal cannot disappear behind the first accepted event.
@@ -359,10 +390,10 @@ def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
     rebound[t > 2.45, 1] *= -1
     extra = SampledTrack(t, pos, rebound, TrackEnd(1, StopReason.DURATION, complete=True))
     with pytest.raises(ValueError, match="reverse drift"):
-        return_phase.phase_from_track(extra, target_k=1.5)
+        return_phase.phase_from_track(extra, **gate)
     with pytest.raises(ValueError, match="complete Stripe fast phase"):
         short = SampledTrack(t[:-50], pos[:-50], v[:-50], TrackEnd(1, StopReason.DURATION, complete=True))
-        return_phase.phase_from_track(short, target_k=1.5)
+        return_phase.phase_from_track(short, **gate)
 
 
 def test_sampled_axial_period_matches_constant_field_mirrors():
@@ -384,6 +415,7 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
     vel = np.column_stack((np.zeros(10), np.full(10, 1000.),
                            np.array([-40, -40, -40, -40, -1, 40, 40, 40, 5, -40]) * 1000.))
     options = dict(first_prism_exit=ObservationPlane.axial("p1", -.100),
+                   negative_mirror_bounds_z_m=(-.32, -.102),
                    negative_mirror_entrance=ObservationPlane.axial("mirror", -.102),
                    second_prism_entry=ObservationPlane.axial("p2", -.026), second_entry_y_m=(-.026, 0.))
     track = SampledTrack(t, pos, vel, TrackEnd(1, StopReason.DURATION, complete=True))
@@ -444,7 +476,8 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
     entry[-1]["y_bounds_mm"] = [-26., 0.]
     arm = dict(frame_id=frame, particle_id=17, entry_path=entry, arm_observation_id="p2_low_field_reference",
                arm_aperture_mm=dict(x_mm=[-2., 2.], y_mm=[-32., 3.]),
-               mirror_regions=dict(positive=dict(z_min_mm=102., z_max_mm=320.)))
+               mirror_regions=dict(positive=dict(z_min_mm=102., z_max_mm=320.),
+                                   negative=dict(z_min_mm=-320., z_max_mm=-102.)))
     record = dict(plane_observation_authority=dict.fromkeys((*names, "p2_low_field_reference"), row),
                   mirror_turn=arm)
     _, windows = prism_geometry(record, .6, reference_id=17)
@@ -499,6 +532,17 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     assert contact_outcomes(obs, target=target).passed_ids.tolist() == [1, 4]
     opts = dict(plane=plane, target=target, offset_m=.001, depth_atol_m=1e-8, gate_s=(3., 4.))
     detected = detector_outcomes(obs, crossing=1, **opts)
+    from msdesign.assemblies.models.return_detection import return_beam
+    from msdesign.analysis.beam import dynamic_aperture
+    report = return_beam(obs, crossing=2, origin_s=.5, **opts)
+    assert report.particle_ids.tolist() == [4]
+    assert report.outcomes.totals().population.count == 4
+    np.testing.assert_allclose(report.timing.mean, [2.5, 3.5])
+    outcomes, cell = dynamic_aperture(obs, path=[(plane.key, d) for d in (-1, 1, -1)],
+                                      coordinates=[.1, .2, 1.1, 1.2], edges=[[0., 1., 2.]],
+                                      particle_ids=[1, 2, 3, 4], sample_weights=[1, 2, 1, 3])
+    assert outcomes.passed_ids.tolist() == [4]
+    np.testing.assert_allclose(cell.lower, [0., .75])
     assert detected.passed_ids.tolist() == [1] and detected.missing_ids.tolist() == [3]
     assert set(detected.failed_ids) == {2, 4}
     assert detector_outcomes(obs, crossing=2, **opts).passed_ids.tolist() == [4]

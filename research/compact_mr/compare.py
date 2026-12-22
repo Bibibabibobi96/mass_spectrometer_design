@@ -11,6 +11,7 @@ from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store.codecs.observations import read_observations
 from msdesign.store.codecs.parameters import read_parameters
 from msdesign.geometry.placement import scale_points
+from msdesign.physics.kinematics import electrostatic_scale
 from msdesign.analysis.focus import sample_focus
 
 
@@ -84,7 +85,8 @@ def _observation_scope(obs, scale):
     return frozenset(planes), frozenset(obs.directions), selected, obs.selected_direction, obs.selected_crossing
 
 
-def compare(original, compact, *, scale=.6):
+def compare(original, compact, *, scale=.6, voltage_ratio=1.):
+    similarity = electrostatic_scale(scale, voltage_ratio)
     a,x = read_observations(original)
     b,y = read_observations(compact)
     rows = a.rows_for(b.particle_id, coverage="complete")
@@ -95,7 +97,8 @@ def compare(original, compact, *, scale=.6):
     np.testing.assert_allclose(scale_points(a.position_m[rows], factor=scale), b.position_m, rtol=0, atol=1e-15)
     if _observation_scope(x, scale) != _observation_scope(y, 1.):
         raise ValueError("Scaled plane, aperture or event selection mismatch")
-    for attr in ("weight","velocity_m_s","time_s"):
+    np.testing.assert_allclose(a.velocity_m_s[rows]*similarity.speed, b.velocity_m_s, rtol=1e-14, atol=0)
+    for attr in ("weight","time_s"):
         np.testing.assert_array_equal(getattr(a,attr)[rows],getattr(b,attr))
     i, first = event_sequence(x)
     j, second = event_sequence(y)
@@ -105,9 +108,9 @@ def compare(original, compact, *, scale=.6):
     if np.any(original_tof <= 0) or np.any(compact_tof <= 0):
         raise ValueError("Scaling requires positive flight times")
     ratios = compact_tof / original_tof
-    return dict(events=len(i),max_ratio_error=float(np.max(abs(ratios-scale))),
+    return dict(events=len(i),max_ratio_error=float(np.max(abs(ratios-similarity.duration))),
                 max_position_error_m=float(np.max(abs(y.position_m[j]/scale-x.position_m[i]))),
-                max_velocity_error_m_s=float(np.max(abs(y.velocity_m_s[j]-x.velocity_m_s[i]))))
+                max_velocity_error_m_s=float(np.max(abs(y.velocity_m_s[j]/similarity.speed-x.velocity_m_s[i]))))
 
 
 def seam_planes(scale):

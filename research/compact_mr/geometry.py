@@ -77,13 +77,16 @@ def prism_geometry(protocol, scale, *, reference_id):
         return lo*factor, hi*factor
 
     factor = .001*scale_factor(scale)
-    limits = arm["mirror_regions"]["positive"]
+    def region(side):
+        limits = arm["mirror_regions"][side]
+        return interval((limits["z_min_mm"], limits["z_max_mm"]))
+
     return tuple(planes.values()), dict(
         first_prism_exit=planes["first_prism_exit"], negative_mirror_entrance=planes["negative_mirror_entrance"],
         second_prism_entry=planes["second_prism_entry"], second_entry_y_m=interval(entry[-1]["y_bounds_mm"]),
         p2_reference=planes[arm["arm_observation_id"]],
         p2_aperture_xy_m=tuple(interval(arm["arm_aperture_mm"][key]) for key in ("x_mm", "y_mm")),
-        positive_mirror_bounds_z_m=interval((limits["z_min_mm"], limits["z_max_mm"])))
+        negative_mirror_bounds_z_m=region("negative"), positive_mirror_bounds_z_m=region("positive"))
 
 
 def from_physical_model(model) -> DualStripeAnalyzer:

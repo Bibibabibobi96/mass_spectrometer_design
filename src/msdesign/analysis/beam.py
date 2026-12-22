@@ -9,7 +9,7 @@ import numpy as np
 from ..particles.release import ids
 from ..physics.quantities import immutable, integer, real64
 from ..tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason, boundary_key
-from .acceptance import Outcomes
+from .acceptance import Outcomes, acceptance_map
 from .population import EventTotals, Tally, event_totals, tally
 
 
@@ -147,6 +147,22 @@ def directed_crossings(path):
         count = counts.get((key, direction), 0) + 1
         counts[key, direction] = count
         yield dict(plane=key, direction=direction, crossing=count)
+
+
+def dynamic_aperture(observation, *, path, coordinates, particle_ids, edges, sample_weights):
+    """Finite-horizon survival on a declared path. The path ends at the tested section."""
+    source = observation.source
+    source.require_population()
+    if set(observation.directions) != {-1, 1} or any(v is not None for v in (
+            observation.selected_plane, observation.selected_direction, observation.selected_crossing)):
+        raise ValueError("Aperture requires complete two-way crossing coverage")
+    for _, arrival, last, _ in _path(source, observation, directed_crossings(path)):
+        if np.any(arrival.time_s == last[arrival.parent_rows]):
+            raise ValueError("Distinct return sections must advance the clock")
+    outcomes = arrival_outcomes(arrival)
+    cells = acceptance_map(outcomes, coordinates, particle_ids=particle_ids,
+                           edges=edges, sample_weights=sample_weights)
+    return outcomes, cells
 
 
 def _path(source, observation, selections):
