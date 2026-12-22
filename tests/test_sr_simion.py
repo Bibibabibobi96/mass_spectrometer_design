@@ -168,12 +168,12 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
         verify_geometry(path, (header,groups))
 
     from msdesign.adapters.desktop import file_stamp
-    from msdesign.adapters.simion.geometry import StlProjection
+    from msdesign.adapters.simion.geometry import GemProjection
     from msdesign.adapters.simion.requests import basis_request
     mesh = tmp_path/"part.stl"
     mesh.write_bytes(b"original")
-    projection = StlProjection(header, groups, ((mesh, tuple(file_stamp(mesh))),))
-    thin = StlProjection("; MSDesign geometry only: thin wire\n"+header, groups, projection.files)
+    projection = GemProjection(header, groups, ((mesh, tuple(file_stamp(mesh))),))
+    thin = GemProjection("; MSDesign geometry only: thin wire\n"+header, groups, projection.files)
     convert = geometry_request(Inputs(), thin, executable=sys.executable)
     with pytest.raises(ValueError, match="thin wire"):
         basis_request(Inputs(), thin, dict.fromkeys(groups, 0.), 1e-7, executable=sys.executable, namespace="test")

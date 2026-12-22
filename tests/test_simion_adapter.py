@@ -240,7 +240,7 @@ def test_hs1_scope_readback_and_witnessed_jump(tmp_path):
     hs1 = HS1(bath, path, sample_group="cool", seed=5, steps_per_mfp=20)
     with pytest.raises(ValueError, match="(?i)version"):
         hs1.bind(source())
-    from msdesign.adapters.simion.gas import _profile, _streams
+    from msdesign.adapters.simion.gas import _profile, _streams, ranecu
     from msdesign.fields.gas import AxialGas
     group = source()
     profile = AxialGas("x", (0., .001), (bath.gas, Gas.ideal(n, .2, 300)), "linear")
@@ -253,6 +253,11 @@ def test_hs1_scope_readback_and_witnessed_jump(tmp_path):
         second+",", first.rstrip(",")]
     assert second in _streams(group.batch(group.particle_id[1:]), hs1)
     assert second not in _streams(group, replace(hs1, sample_group="other"))
+    params = dict(seed=5, process="first-event", sample_group="cool")
+    draws = ranecu(group, **params)
+    assert "math.random" not in draws and "streams[ion_number]" in draws
+    assert draws.splitlines()[2] == ranecu(group.batch(group.particle_id[1:]), **params).splitlines()[1]
+    assert draws != ranecu(group, **dict(params, process="scattering"))
     cold = replace(hs1, bath=replace(bath, gas=Gas.ideal(n, 6, 3)), steps_per_mfp=40)
     moving = replace(group, velocity_m_s=[[1100., 0, 0]]*2)
     limit_us = float(_streams(moving, cold).splitlines()[1].rstrip("},").split(",")[-1])
@@ -541,8 +546,8 @@ def test_angular_sector_and_contact_grid_keep_shared_rod_identity():
     front, back = body_gems(geometry, pitch_m=.00025, extent_m=(.02, .013, .008),
                             origin_m=args["domain"].low_m, ideal_grids=(), surface="fractional",
                             deflection_m=1e-6)
-    assert len(front[1]) == 8 and tuple(front[1]) == tuple(reversed(back[1]))
-    a, _, b, *_ = front[1]
+    assert len(front.groups) == 8 and tuple(front.groups) == tuple(reversed(back.groups))
+    a, _, b, *_ = front.groups
     same = {a: 1, b: 1}
     assert _unanimous({0: 1}, {0: a}, {0: a}, same) == a
     assert _unanimous({0: 1}, {0: a}, {0: b}, same) is None

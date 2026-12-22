@@ -34,22 +34,22 @@ def contact_targets(flight, geometry, arrays, **options):
             or options.get("ideal_grids") != ()):
         raise ValueError("Require one native solid array with no ideal grids")
     original, = evidence.grids
-    gem, groups = native_gem(geometry, **options)
+    original_gem = native_gem(geometry, **options)
     path = Path(original.config["labels"])
-    if (path.with_name("geometry.gem").read_text(encoding="ascii") != gem
+    if (path.with_name("geometry.gem").read_text(encoding="ascii") != original_gem.gem
             or not np.array_equal(options.get("origin_m", (0.,)*3), original.origin)
             or not np.array_equal(original.step, original.pitch)):
         raise ValueError("Original GEM or installation differs")
-    lookup = {(name, e.body.name): groups[name, e.group] for name, e in geometry.members}
+    lookup = {(name, e.body.name): original_gem.groups[name, e.group] for name, e in geometry.members}
     witnesses = []
-    for work, (text, numbers) in zip(arrays, body_gems(geometry, **options), strict=True):
+    for work, witness in zip(arrays, body_gems(geometry, **options), strict=True):
         folder = Path(work)
-        if (folder/"geometry.gem").read_text(encoding="ascii") != text:
+        if (folder/"geometry.gem").read_text(encoding="ascii") != witness.gem:
             raise ValueError("Body labels require both native projections in order")
         pa = folder/"geometry.pa#"
         grid = _ContactGrid(dict(labels=pa, stamp=file_stamp(pa), origin_m=original.origin, owners=[]),
                             dict(shape=original.shape, pitch_mm=original.pitch*1e3))
-        witnesses.append((grid, {number: key for key, number in numbers.items()}))
+        witnesses.append((grid, {number: key for key, number in witness.groups.items()}))
     result = {}
     for track in flight.tracks:
         boundary = track.end.boundary

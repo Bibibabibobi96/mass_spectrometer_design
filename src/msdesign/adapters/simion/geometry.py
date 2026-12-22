@@ -251,11 +251,15 @@ def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, d
     for instance, electrode in bodies:
         label = groups[instance, electrode.group]
         lines.extend(_native_member(instance, electrode, label, frame, extent, deflection_m, surface))
-    return "\n".join(lines)+"\n"+owner_map(bodies, groups, origin), groups
+    gem = "\n".join(lines)+"\n"+owner_map(bodies, groups, origin)
+    domain = Extent(origin, origin+extent)
+    problem = None if ideal_grids is None else grid_problem(geometry, domain, ideal_grids=())
+    return GemProjection(gem, groups, (), problem, tuple(origin), surface)
 
 
 @dataclass(frozen=True)
-class StlProjection:
+class GemProjection:
+    """Installed analytic or mesh geometry with one field and contact identity."""
     gem: str
     groups: Mapping[Channel, int]
     files: tuple
@@ -344,7 +348,7 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
         part = _placed(f'stl("{path.as_posix()}")', frame)
         lines.append(f'e({groups[instance, e.group]}) {{ {part} }} ; {row["sha256"]}')
     owners = owner_map(bodies, groups, origin_m, pa_bounds=pa_bounds)
-    return StlProjection("\n".join(lines)+"\n"+owners, groups, tuple(files),
+    return GemProjection("\n".join(lines)+"\n"+owners, groups, tuple(files),
                          grid_problem(geometry, domain, ideal_grids=()), tuple(frame.translation_m * -1),
                          surface, window is not None)
 

@@ -348,6 +348,13 @@ def test_cold_ionization_conservation_direct_links_and_replay(tmp_path):
     np.testing.assert_array_equal(report.positions_m[report.accepted_mask], [[0., 0., .03]])
     assert not report.extracted_mask.flags.writeable
     assert report.accepted.event_yield == .8 and report.formed.event_yield == 1.6
+    from msdesign.tracing.motion import MotionOrigin
+    from msdesign.visualization.selection import events
+    points = events(MotionOrigin(source, "trial"), event=("gas", "ionization"),
+                    particle_ids=source.particle_id[report.parent_rows], position_m=report.positions_m,
+                    time_s=ions.time_s, ordinals=[event.event_id, later.event_id]).points([1, 0])
+    assert [points.pick(i).sample for i in range(2)] == [6, pid]
+    assert points.pick(0).particle_id == points.pick(1).particle_id == pid
     with pytest.raises(ValueError, match="nested"):
         ion_yield(source, (ions, electrons), links, **dict(conditions, accepted=[("gas/ion", 6)]))
     with pytest.raises(ValueError, match="(?i)Insufficient product capacity"):
@@ -482,6 +489,15 @@ def test_crossed_source_spare_and_shared_anode():
     source = thermal_emission(wire, [91], temperature_k=2500, seed=10, sample_group="dual").physical
     assert device.births("a", source).position_m[0, 0] < 0 < device.births("b", source).position_m[0, 0]
     assert len(device.layout("ei").electrode_geometry.members) == 5
+    from msdesign.adapters.simion.geometry import native_gem
+    from msdesign.adapters.simion.grid import project_grid
+    from msdesign.geometry.extent import Extent
+    bare = electron_ionization_source(cell).layout("bare").electrode_geometry
+    region = Extent((-.005,)*3, (.005,)*3)
+    field = native_gem(bare, pitch_m=.00025, origin_m=region.low_m, extent_m=(.01,)*3,
+                       surface="fractional", ideal_grids=(), deflection_m=1e-6)
+    contact = project_grid(bare, pitch_m=.000125, domain=region, ideal_grids=())
+    assert field.problem == contact.problem and field.origin_m == contact.origin_m
     gas = Gas(Species("Ar", 6.63e-26, 0.), 1.e19, 300)
     assert cell.gas_field(gas).sample((0., 0., 0.), 0.).gases == (gas,)
     tube = example_tube().geometry

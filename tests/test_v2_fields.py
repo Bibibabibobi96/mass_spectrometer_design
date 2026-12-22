@@ -305,7 +305,8 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
     assert dc.run_case(None, None, executable=None, voltages_v=())["basis"] is None
     placed = Instance("rf", Placement(translation_m=(.015, .015, 0.)), electrodes=rf.RODS.electrodes)
     rods = Layout("rods", (placed,))
-    gem, groups = native_gem(rods.electrode_geometry, surface="none", pitch_m=.00025, extent_m=(.03, .03, .011))
+    projected = native_gem(rods.electrode_geometry, surface="none", pitch_m=.00025, extent_m=(.03, .03, .011))
+    gem, groups = projected.gem, projected.groups
     assert groups == {("rf", "even"): 1, ("rf", "odd"): 2}
     assert gem.count("e(1)") == gem.count("e(2)") == 2
     assert "cylinder3d(23.592,15,1,23.592,15,9,4.592)" in gem

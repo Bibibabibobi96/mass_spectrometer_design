@@ -17,7 +17,7 @@ from ...invocations.operation import Operation
 from ...physics.quantities import immutable, real64, vector
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
 from .evidence import observe, pa_files
-from .geometry import StlProjection, _ceil_grid, _grid, _native_member, grid_problem, group_numbers, owner_map
+from .geometry import GemProjection, _ceil_grid, _grid, _native_member, grid_problem, group_numbers, owner_map
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
@@ -283,7 +283,7 @@ def array_spec(projection):
     """Only decode the two pa_define layouts emitted by this adapter."""
     if isinstance(projection, GridProjection):
         return projection.gem, projection.groups, projection.nodes.shape, projection.pitch_m
-    if isinstance(projection, StlProjection):
+    if isinstance(projection, GemProjection):
         gem, groups = projection.gem, projection.groups
     else:
         gem, groups = projection
@@ -321,7 +321,7 @@ def verify_geometry(path, projection):
     if not any(result.values()):
         raise ValueError("No electrode material in native grid")
     for key, n in result.items():
-        if not n and not (isinstance(projection, StlProjection) and projection.local
+        if not n and not (isinstance(projection, GemProjection) and projection.local
                           or isinstance(projection, GridProjection) and projection.local and not projection.drives):
             raise ValueError(f"Missing potential group {key} in native grid")
     return result
@@ -350,7 +350,7 @@ def collision_request(inputs, geometry, domain, *, pitch_m, ideal_grids, executa
 
 def mesh_collision_request(inputs, projection, *, executable):
     """Convert the same installed mesh and analytic bodies without field refinement."""
-    if not isinstance(projection, StlProjection) or not projection.problem or projection.surface != "none":
+    if not isinstance(projection, GemProjection) or not projection.files or not projection.problem or projection.surface != "none":
         raise ValueError("Require a bound mesh projection with nodal collision geometry")
     gem, _, shape, pitch = array_spec(projection)
     meta = dict(problem=projection.problem, origin_m=projection.origin_m, pitch_m=pitch, shape=shape,
@@ -368,7 +368,7 @@ def _convert(inputs, projection, executable, collision):
 
     binary = _absolute(executable)
     bound = BoundFiles(inputs.identify)
-    if isinstance(projection, StlProjection):
+    if isinstance(projection, GemProjection):
         projection.check_files(bound.watch)
     elif isinstance(projection, tuple):
         projection = projection[0], dict(projection[1])

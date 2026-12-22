@@ -24,7 +24,7 @@ from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 from ...tracing.solvers.intersections import ballistic_entries
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy, file_stamp
 from .evidence import observe, pa_files
-from .geometry import StlProjection, numbered_voltages
+from .geometry import GemProjection, numbered_voltages
 from .grid import GridProjection, array_spec, grid_problem, owners
 from .gas import HS1
 from .regional import region_paths, stage_regions
@@ -134,7 +134,7 @@ def _digest(values):
 
 def preparation_key(executable, gem_text, voltages, convergence, *, identify):
     problem = ((gem_text.problem, gem_text.origin_m, gem_text.local)
-               if isinstance(gem_text, (GridProjection, StlProjection)) else None)
+               if isinstance(gem_text, (GridProjection, GemProjection)) else None)
     gem_text, keys, voltages, convergence = _basis_inputs(gem_text, voltages, convergence)
     binary = _absolute(executable)
     return _digest((str(binary), identify(binary), gem_text, problem, keys, voltages, convergence,
@@ -263,7 +263,7 @@ def _probes(points):
 def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7, parent=None):
     """Prepare independent Refine with numbered array, PA0 and native responses."""
     work = _absolute(work)
-    grid = gem_text if isinstance(gem_text, (GridProjection, StlProjection)) and gem_text.problem else None
+    grid = gem_text if isinstance(gem_text, (GridProjection, GemProjection)) and gem_text.problem else None
     gem_text, keys, electrode_voltages, convergence = _basis_inputs(gem_text, electrode_voltages, convergence)
     cfg = dict(gem=(work / "geometry.gem").as_posix(), raw=(work / "field.pa#").as_posix(),
                out=(work / "field.pa0").as_posix(), voltages=electrode_voltages,
@@ -543,7 +543,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
         parent = dict(path=path.as_posix(), offset_mm=offset*1e3, roundoff_v=16*np.spacing(2*maximum))
     if executable_identity is not None and bound.identify(executable) != executable_identity:
         raise ValueError("Field program changed")
-    if isinstance(gem, StlProjection):
+    if isinstance(gem, GemProjection):
         gem.require_field_support(watch=bound.watch)
     elif isinstance(gem, tuple):
         gem = gem[0], dict(gem[1])
@@ -563,7 +563,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
 
     def collect(work):
         products = pa_files(work, "field", names)
-        if isinstance(gem, (GridProjection, StlProjection)) and gem.surface == "fractional":
+        if isinstance(gem, (GridProjection, GemProjection)) and gem.surface == "fractional":
             # Aligned surfaces can legitimately produce no sidecar. Retain the actual fact.
             path = work/"field.json"
             meta = json.loads(path.read_text(encoding="ascii"))

@@ -1,4 +1,4 @@
-"""Bind the installed SIMION HS1 example inside its own adjustable scope."""
+"""Particle-local random streams and the installed SIMION HS1 collision model."""
 
 from dataclasses import dataclass
 from hashlib import sha256
@@ -101,13 +101,22 @@ end
 
 
 def _streams(source, hs1):
-    # L'Ecuyer / RANECU. Integer products fit exactly in Lua doubles.
-    streams = particle_rngs(hs1.seed, source.particle_id, "hs1-ranecu", sample_group=hs1.sample_group)
-    pairs = (r.integers(1, (2147483563, 2147483399)) for r in streams)
     # HS1 only sets the next limit after an accepted step. Prime the first one in us.
-    limits = (_number(1e6/(rate*hs1.steps_per_mfp)) if rate else "nil"
+    limits = (1e6/(rate*hs1.steps_per_mfp) if rate else None
               for rate in hs1.bath.birth_rates_s_inv(source))
-    states = ",\n".join(f"{{{a},{b},{limit}}}" for (a, b), limit in zip(pairs, limits, strict=True))
+    return ranecu(source, seed=hs1.seed, process="hs1-ranecu", sample_group=hs1.sample_group,
+                  step_limits_us=limits)
+
+
+def ranecu(source, *, seed, process, sample_group, step_limits_us=None):
+    """Lua rand() for one workbench stream per stable birth ID. Integer products fit in doubles."""
+    streams = particle_rngs(seed, source.particle_id, process, sample_group=sample_group)
+    pairs = (r.integers(1, (2147483563, 2147483399)) for r in streams)
+    if step_limits_us is None:
+        states = ",\n".join(f"{{{a},{b}}}" for a, b in pairs)
+    else:
+        states = ",\n".join(f"{{{a},{b},{_number(limit) if limit is not None else 'nil'}}}"
+                           for (a, b), limit in zip(pairs, step_limits_us, strict=True))
     return """local streams = {
 """ + states + """
 }

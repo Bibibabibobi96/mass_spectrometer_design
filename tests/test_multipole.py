@@ -198,8 +198,9 @@ def test_finite_profiles_keep_one_identity_in_cad_and_native_projections():
         assert not overlaps and not contacts
         assert minimum[0] == pytest.approx(transverse_gap_m(guide.order, .001, guide.profile), abs=3e-7)
         cfg, _ = projection(geo, measurements={k: measure_solid(s) for k,s in solids.items()})
-        gem, groups = native_gem(geo, pitch_m=.000125, origin_m=(-.004,)*3, extent_m=(.008,)*3,
+        projected = native_gem(geo, pitch_m=.000125, origin_m=(-.004,)*3, extent_m=(.008,)*3,
                                  surface="fractional", ideal_grids=(), deflection_m=1e-6)
+        gem, groups = projected.gem, projected.groups
         assert len(solids) == cfg["bodies"] == 2*guide.order
         assert len(groups) == 2 and all(e.body.name in gem for e in guide.electrodes)
 

@@ -171,7 +171,7 @@ def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(t
     thinner = replace(two, electrodes=replace(rods, profile=replace(rods.profile, radius_m=.003)).electrodes).electrode_geometry
     params, _ = projection(thinner)
     assert params["b0.rx"] == .003 and params["b0.x"] == pytest.approx(.057)
-    gem, _ = native_gem(thinner, surface="none", pitch_m=.00025, extent_m=(.07, .04, .011))
+    gem = native_gem(thinner, surface="none", pitch_m=.00025, extent_m=(.07, .04, .011)).gem
     assert "cylinder3d(57,20,1,57,20,9,3)" in gem
     new_path = export_step(thinner, tmp_path/"thin.step")
     rod = cold_read(new_path, thinner)["second", "rod_0"]
@@ -258,7 +258,8 @@ for count in (4, 6, 12):
         electrodes.append(Electrode(Body("fresh_"+str(i),shape,pose),str(i%2)))
     geometry = ElectrodeSet.local("experiment",electrodes)
     params,_ = projection(geometry)
-    gem,groups = native_gem(geometry, surface="none",pitch_m=.0005,extent_m=(.05,.05,.02))
+    projected = native_gem(geometry, surface="none",pitch_m=.0005,extent_m=(.05,.05,.02))
+    gem, groups = projected.gem, projected.groups
     a, b = ("experiment", "0"), ("experiment", "1")
     table = DriveTable({b: StaticDrive(1), a: PulseDrive(4., 1., 2.)})
     raster = project_grid(geometry, drives=table, ideal_grids=())
@@ -324,7 +325,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
                    pitch_m=.00025, surface="fractional", ideal_grids=())
     with pytest.raises(ValueError, match="deflection_m"):
         native_gem(geometry, **options)
-    gem, _ = native_gem(geometry, deflection_m=1e-6, **options)
+    gem = native_gem(geometry, deflection_m=1e-6, **options).gem
     assert "revolve_zx()" in gem and "cylinder(0,0,5,1,2,5)" in gem and "extrude_xy(" in gem
     path = export_step(geometry, tmp_path/"assembly", mode="package")
     parts = cold_read(path, geometry, atol_m3=1e-16)
@@ -524,8 +525,8 @@ def test_convex_half_spaces_and_nested_boolean_gem():
     shell = bored(Cylinder(.005,.007), Cylinder(.001,.007))
     shape = Boolean("intersection", shell, (hull,))
     geo = ElectrodeSet.local("field", [Electrode(Body("cut", shape),"g")])
-    gem, _ = native_gem(geo, pitch_m=.00025, origin_m=(-.005,-.005,0.), extent_m=(.01,.01,.01),
-                        surface="none", ideal_grids=())
+    gem = native_gem(geo, pitch_m=.00025, origin_m=(-.005,-.005,0.), extent_m=(.01,.01,.01),
+                        surface="none", ideal_grids=()).gem
     assert "within_inside_or_on" in gem
     assert gem.count("half_space(") == 4 and "notin_inside { cylinder3d(5,5,-7,5,5,14,1)" in gem
     far = Moved(Box(.001,.001,.005), Placement(translation_m=(.008,.001,0.)))
@@ -533,7 +534,7 @@ def test_convex_half_spaces_and_nested_boolean_gem():
         body = Body("clip", Boolean("intersection", shell, (tool,)))
         return native_gem(ElectrodeSet.local("field", [Electrode(body, "g")]),
                           pitch_m=.00025, origin_m=(-.005,-.005,0.), extent_m=(.01,.01,.01),
-                          surface="fractional", ideal_grids=())[0]
+                          surface="fractional", ideal_grids=()).gem
     with pytest.raises(ValueError, match="no overlapping"):
         intersect(far)
     assert intersect(Boolean("union", hull, (far,))) == intersect(hull)
@@ -549,9 +550,9 @@ def test_gem_split_oversize_wedge_does_not_add_an_empty_intersection():
 
     band = SectorWindow(.00475, .00525, .003, pi/2).solid(spherical=True)
     geo = ElectrodeSet.local("test", [Electrode(Body("shell", band), "g")])
-    gem, _ = native_gem(geo, pitch_m=.000125, origin_m=(-.006,-.006,-.0035),
+    gem = native_gem(geo, pitch_m=.000125, origin_m=(-.006,-.006,-.0035),
                         extent_m=(.012,.012,.007), deflection_m=1e-6,
-                        surface="fractional", ideal_grids=())
+                        surface="fractional", ideal_grids=()).gem
     assert gem.count("revolve_zx()") == gem.count("extrude_xy(") == 1
 
 
