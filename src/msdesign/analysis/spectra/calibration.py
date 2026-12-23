@@ -75,21 +75,6 @@ class SquareLaw:
         return real64(np.linalg.norm((gradient*d @ basis)*np.sqrt(eigen.clip(min=0))))
 
 
-def possible_origins(time_s, *, windows_s):
-    """All compatible labels per detection. Closed bounds include timing uncertainty."""
-    times = array64(time_s)
-    if times.ndim != 1 or not windows_s:
-        raise ValueError("Specify a time vector and labelled intervals")
-    candidates = [[] for _ in times]
-    for label, interval in windows_s.items():
-        first, last = vector(interval, 2)
-        if first > last:
-            raise ValueError("Reversed candidate interval")
-        for i in np.flatnonzero((times >= first) & (times <= last)):
-            candidates[i].append(label)
-    return tuple(map(tuple, candidates))
-
-
 @dataclass(frozen=True)
 class Affine:
     offset: float
@@ -269,14 +254,19 @@ class Calibration:
         return np.array([brentq(lambda x: r.mass_per_charge(x)-v, *self.span,
                                 xtol=np.nextafter(0., 1.)) for v in m.flat]).reshape(m.shape)
 
-    def apply(self, spectrum, *, branch, acquired_s=None, position_method=None):
-        if isinstance(spectrum, CentroidSpectrum) and self.method != position_method:
+    def require(self, axis, condition, polarity, branch, *, acquired_s, position_method):
+        if self.method != position_method:
             raise ValueError("Check how the supplied peaks were located")
-        if (spectrum.axis, spectrum.condition, spectrum.polarity, branch) != (
+        if (axis, condition, polarity, branch) != (
                 self.axis, self.condition, self.polarity, self.branch):
             raise ValueError("Wrong axis, condition, polarity or path")
         if self.valid_s is not None and not self.valid_s[0] <= real64(acquired_s) < self.valid_s[1]:
             raise ValueError("Outside drift interval")
+
+    def apply(self, spectrum, *, branch, acquired_s=None, position_method=None):
+        method = position_method if isinstance(spectrum, CentroidSpectrum) else self.method
+        self.require(spectrum.axis, spectrum.condition, spectrum.polarity, branch,
+                     acquired_s=acquired_s, position_method=method)
         x = self.mass_per_charge(spectrum.x)
         y = spectrum.values
         if isinstance(spectrum, BinnedSpectrum) and spectrum.measure == "density":

@@ -7,14 +7,14 @@ import numpy as np
 import pytest
 
 from msdesign.analysis import curves
-from msdesign.analysis.readout import digitize, record
-from msdesign.analysis.spectra import formation, peaks, processing
+from msdesign.analysis.readout import digitize, merge_events, record
+from msdesign.analysis.spectra import attribution, formation, peaks, performance, processing, recovery
 from msdesign.analysis.spectra.calibration import (
-    Affine, Calibration, Reciprocal, Reference, SquareLaw, Table, possible_origins,
+    Affine, Calibration, Reciprocal, Reference, SquareLaw, Table,
 )
 from msdesign.physics.quantities import Axis
 from msdesign.physics.signals import (
-    Digitizer, Events, Intervals, ReadoutGroup, SampleClock, Timer, Waveform,
+    Digitizer, Events, Intervals, PulseTimes, ReadoutGroup, SampleClock, Timer, Waveform,
 )
 from msdesign.physics.spectra import (
     MASS, THOMSON, BinnedSpectrum, CentroidSpectrum, Origin, SampledSpectrum, TimeCodes,
@@ -25,6 +25,136 @@ A, B = ("detector", "left"), ("detector", "right")
 SOURCE = Origin("acquisition", "pulse1", A)
 CLOCK = SampleClock(0., .5)
 FLIGHT = Axis("flight_time", "s", ("pulse",))
+
+
+def test_history_coverage_and_competition_precede_selection():
+    from msdesign.fields.drive import gated_drive
+
+    p = PulseTimes.from_slots(A, [1, 0, -1, 1], clock=CLOCK)
+    assert p.covers(0., .9) and not p.covers(0., 1.) and p.covers(1.5, 1.5)
+    with pytest.raises(ValueError):
+        gated_drive(p, width_s=.1, on_v=7., off_v=0.)
+    z = 2**60
+    t = TimeCodes(SOURCE, CLOCK, [z, z+1, z+4], z, z+8)
+    p = t.pulse_times(z)
+    d = gated_drive(p, width_s=.5, on_v=7., off_v=-1.)
+    np.testing.assert_equal(d.voltage_v([0., .5, 1., 2., 2.5]), [7, 7, -1, 7, -1])
+    assert t.window(z+1, z+4)[0] == 1
+    with pytest.raises(ValueError):
+        t.relative_s(0)
+    end = 2**63
+    final = TimeCodes(SOURCE, CLOCK, [end-2, end-1], end-2, end)
+    np.testing.assert_equal(final.window(end-1, end)[1].ticks, [end-1])
+    packets = [Events(A, [1.9, 3.]), Events(A, [2.1])]
+    stream, rows = merge_events(packets)
+    np.testing.assert_equal(rows, [0, 2, 1])
+    group, timer = ReadoutGroup(B, (A,)), Timer(CLOCK, .5, False)
+    all_hits = record(group, [stream], timer, state=None)
+    first = record(group, [Events(A, [1.9])], timer, state=None)
+    second = record(group, [Events(A, [2.1, 3.])], timer, state=first.state)
+    np.testing.assert_equal(all_hits.ticks, np.r_[first.ticks, second.ticks])
+    np.testing.assert_equal(all_hits.observed(SOURCE, start=0, stop=8).window(4, 8)[1].ticks, [6])
+
+
+def test_past_starts_gaps_numerical_boundary_and_multiple_paths():
+    train = PulseTimes(A, np.arange(-100., 60., 20.), ((-100., 60.),))
+    def explain(p, **changes):
+        settings = dict(delays_s={"out": (11.6, 137.9)}, missing=(), measurement_s=0., numerical_s=0.)
+        return attribution.arrivals(52.4, p, **(settings | changes))
+    assert len(explain(train).candidates) == 7
+    start = PulseTimes(A, [0., 20., 40.], ((-100., 60.),))
+    assert len(explain(start).candidates) == 3
+    assert explain(start).status() == "ambiguous"
+    p = PulseTimes(A, [20.], ((0., 60.),))
+    assert explain(p).status() == "incomplete"
+    assert explain(replace(p, coverage_s=train.coverage_s)).status() == "unique"
+    assert explain(p, delays_s={"a": (33., 34.)}).status() == "unexplained"
+    assert explain(p, delays_s={"a": (32.4, 34.)}, numerical_s=.01).status() == "numerically unresolved"
+    edge = PulseTimes(A, [.2], ((.2, 1.),))
+    assert attribution.arrivals(1.2, edge, delays_s={"a": (1., 1.)}, missing=(),
+                                measurement_s=0., numerical_s=0.).status() == "unique"
+    r = explain(p, delays_s={"a": (30., 35.), "b": (31., 33.)})
+    assert r.status(by="pulse") == "unique" and r.status(by="branch") == "ambiguous"
+    c = explain(p, delays_s={"a": (32.4, 32.4)}).candidates[0]
+    fit = Calibration(SquareLaw(2.4, 3.), FLIGHT, (11., 138.), "test", "a", 1, "max", "fit")
+    kw = dict(axis=FLIGHT, condition="test", polarity=1, position_method="max")
+    np.testing.assert_allclose(c.mass_range(fit, **kw), [100., 100.])
+    with pytest.raises(ValueError):
+        c.mass_range(replace(fit, branch="b"), **kw)
+    pairs = attribution.delay_pairs([1., 2.], [3., 4.], reference_s=0., propagation_s=5., tolerance_s=.1)
+    np.testing.assert_equal(pairs, [[0, 1], [1, 0]])
+
+
+def test_two_periods_can_match_two_disjoint_mixtures():
+    def match(periods):
+        patterns = {k: {p: np.mod(delays, p) for p in periods}
+                    for k, delays in enumerate(([32., 75.], [52., 55.]))}
+        return attribution.compatible_patterns(patterns[0], patterns, tolerance={p: [0., 0.] for p in periods})
+    assert match([20, 23]) == (0, 1)
+    assert match([20, 23, 17]) == (0,)
+    assert attribution.compatible_patterns({"t": [1., 2.]}, {1: {"t": [1., 1.]}},
+                                           tolerance={"t": [1., 0.]}) == (1,)
+    hits = {"sector": [[1., 10.], [2., 20.]]}
+    patterns = {"crossed": {"sector": [[1., 20.], [2., 10.]]},
+                "paired": {"sector": hits["sector"][::-1]}}
+    assert attribution.compatible_patterns(hits, patterns, tolerance={"sector": [.1, 1.]}) == ("paired",)
+
+
+def test_linear_and_cyclic_recovery_require_observed_support():
+    s = SampledSpectrum(FLIGHT, [0, 1, 2], [10, 6, 4], "V", "sample", (SOURCE,))
+    opts = dict(evidence="known unit response", nonnegative=True, background=0.)
+    r = recovery.recover(s, [[1, 1], [1, 0], [0, 1]], weights=[2, 1, 1], **opts)
+    np.testing.assert_allclose(r.values, [6, 4])
+    deficient = recovery.recover(s.section(0, 1), [[1, 1]], **opts)
+    assert deficient.rank == 1 and np.isinf(deficient.condition)
+    np.testing.assert_allclose(deficient.residual, 0., atol=1.e-13)
+    p = PulseTimes(A, [0., 1., 4.], ((-4., 5.),))
+    a = recovery.pulse_matrix(np.arange(6), p, [0., 2.])
+    np.testing.assert_equal(a @ [2., 3.], [2., 2., 3., 3., 2.])
+    with pytest.raises(ValueError):
+        recovery.pulse_matrix([0., 3.], replace(p, coverage_s=((0., 5.),)), [1.])
+    for g in ([1, 1, 0], [0, 0, 1]):
+        forward = sum(np.roll(g, i)*v for i, v in enumerate([4., -1., 6.]))
+        out = recovery.hadamard(replace(s, values=forward), g, background=0., evidence="cyclic")
+        np.testing.assert_allclose(out.values, [4., -1., 6.])
+    with pytest.raises(ValueError):
+        recovery.hadamard(s, [1, 1, 1], background=0., evidence="missing slots")
+    # Losing one opening can yield a different valid code, even with zero residual.
+    planned = np.array([1, 1, 1, 0, 1, 0, 0])
+    actual = np.array([0, 1, 1, 0, 1, 0, 0])
+    measured = replace(s, x=np.arange(7), values=actual)
+    wrong = recovery.hadamard(measured, planned, background=0., evidence="wrong code control")
+    right = recovery.hadamard(measured, actual, background=0., evidence="recorded code")
+    np.testing.assert_allclose(wrong.residual, 0., atol=1.e-14)
+    assert not np.allclose(wrong.values, right.values)
+    np.testing.assert_allclose(right.values, [1, 0, 0, 0, 0, 0, 0], atol=1.e-14)
+    with pytest.raises(ValueError):
+        recovery.recover(replace(s, flags=(("clipped", [1]),)), np.eye(3), **opts)
+    from scipy.sparse import eye
+    big = replace(s, x=np.arange(1024), values=np.ones(1024))
+    sparse = recovery.recover(big, eye(1024), **opts)
+    assert sparse.rank is sparse.condition is None
+    np.testing.assert_allclose(sparse.values, big.values)
+
+
+def test_measured_ranges_and_independent_updates_keep_gaps():
+    assert performance.common_ranges([(1, 10)], [(0, 2), (5, 11)], [(2, 7)]) == ((2., 2.), (5., 7.))
+    kw = dict(elapsed_s=2., pushes=10, acquisitions=8, updates=6, yield_total=20)
+    r = performance.rates(qualified_by_group=[("a", True), ("b", False)], **kw)
+    assert (r.updates_hz, r.independent_hz, r.qualified_hz) == (3., 1., .5)
+    with pytest.raises(ValueError):
+        performance.rates(qualified_by_group=[("a", True)]*2, **kw)
+    assert performance.rates(qualified_by_group=None, **kw).independent_hz is None
+    readings = [[0, 0], [0, 1], [10, 10], [60, 60]]
+    opts = dict(independent_ids=[1, 2], used_ids=[0], slope=1., offset=0., threshold=.5,
+                min_detection=.9, max_false_positive=.1, max_relative_bias=.1, max_cv=.2)
+    levels = performance.check_levels([0, 1, 10, 100], readings, **opts)
+    np.testing.assert_equal(levels.qualified_rows, [1])
+    np.testing.assert_equal(levels.detected_rows, [1, 2])
+    readings[0][0] = 1
+    assert not performance.check_levels([0, 1, 10, 100], readings, **opts).detected_rows.size
+    with pytest.raises(ValueError):
+        performance.check_levels([0, 1, 10, 100], readings, **(opts | dict(used_ids=[2])))
 
 
 def test_observed_clock_uses_no_hidden_slots_losses_or_analog_jitter():
@@ -107,7 +237,8 @@ def test_fit_is_in_time_and_excludes_calibrants_from_the_check():
         with pytest.raises(ValueError):
             fit.residuals_ppm([row], independent=True)
     assert fit.relation.uncertainty(2., covariance=np.outer([1., 1., 0.], [1., 1., 0.])) == 0.
-    assert possible_origins([1., 2., 4.], windows_s={"p": (1., 2.), "q": (2., 3.)}) == (("p",), ("p", "q"), ())
+    labels = attribution.possible_origins([4., 2., 1., 2.], windows_s={"p": (1., 2.), "q": (2., 3.)})
+    assert labels == ((), ("p", "q"), ("p",), ("p", "q"))
     locked = fit.lock(check, adjust="zero", valid_s=(4., 5.), evidence="lock")
     assert locked.mass_per_charge(2.) == pytest.approx(check.mass)
     s = BinnedSpectrum(FLIGHT, [1., 1.5, 3.], [3, 5], "count", "total", (SOURCE,), "oa", 1)

@@ -111,8 +111,10 @@ def _check(source, target, families, where):
             assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
         if first in {"motion", "induction"}:
             assert other in {"physics", "analysis"} or name == "tracing.motion", where
-        if first in {"signals", "readout"}:
-            assert other == "physics" or name in {"particles.streams", "analysis.signals"}, where
+        if first == "signals":
+            assert name in {"physics.quantities", "physics.signals", "particles.streams"}, where
+        if first == "readout":
+            assert name in {"physics.quantities", "physics.signals", "physics.spectra", "analysis.signals"}, where
         if first == "acceptance" and other == owner:
             assert group == "statistics", where
         # Numerical fits must stay independent of particle, event and task records.

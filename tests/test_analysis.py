@@ -439,7 +439,8 @@ def test_asymmetric_tail_secondary_peak_area_and_bandwidth():
 
 
 def test_mass_calibration_independent_point_and_ambiguous_origins():
-    from msdesign.analysis.spectra.calibration import SquareLaw, equivalent_resolution, possible_origins
+    from msdesign.analysis.spectra.attribution import possible_origins
+    from msdesign.analysis.spectra.calibration import SquareLaw, equivalent_resolution
     from msdesign.analysis.curves import square_law_resolution
 
     masses = np.array([ion(m, z).mass_kg/abs(ion(m, z).charge_c) for m, z in [(25, 1), (200, 2), (225, -1)]])

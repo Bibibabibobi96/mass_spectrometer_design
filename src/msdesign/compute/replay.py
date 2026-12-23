@@ -2,8 +2,12 @@
 
 from dataclasses import dataclass
 
+import numpy as np
+
+from ..fields.drive import invariant_shift
 from ..fields.timing import Control
 from ..fields.wiring import DriveTable
+from ..physics.quantities import boolean, immutable, real64
 from ..particles.events import EVENT_STREAM
 from ..particles.release import ParticleRelease
 from ..tracing.collisions import CollisionHistory
@@ -87,6 +91,29 @@ class ReplayPass:
         if self.drives != drives:
             raise ValueError("Effective drives differ from request")
         return self
+
+
+def translated_arrivals(previous: ReplayPass, incidents, source, *, shift_s, basis, drives,
+                        stationary_independent):
+    """Translate observed times only, preserving rows and the original statistical sample.
+
+    The caller must establish independent motion and time-invariant non-electrical
+    conditions. Only static supplies and continuous fixed carriers are certified here.
+    """
+    dt = real64(shift_s)
+    if (not boolean(stationary_independent) or previous.observation is not incidents.observation
+            or incidents.gate_s is not None or drives is None or previous.collisions is not None
+            or basis.random_stream is not None):
+        raise ValueError("Require independent deterministic motion and ungated observations")
+    previous.require(previous.source, basis, drives=drives)
+    previous.source.shifted(time_s=dt).require_same_births(source)
+    if not invariant_shift(drives.channels.values(), dt):
+        raise ValueError("Unproven equivalence of the full drive history")
+    times = incidents.time_s+dt
+    if (not np.all(np.isfinite(times)) or
+            len(np.unique(times)) != len(np.unique(incidents.time_s))):
+        raise ValueError("Translation lost event timing precision")
+    return immutable(times)
 
 
 def replay(trace, previous: ReplayPass, control: Control, *, basis: ReplayBasis, check: PrefixCheck,

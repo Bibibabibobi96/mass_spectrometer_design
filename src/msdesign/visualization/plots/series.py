@@ -29,6 +29,15 @@ def history(ax, time_s, values, *, label, max_gap_s, unit="µs", origin_s=0.,
                    label=label, **(options | style))[0]
 
 
+def intervals(ax, bounds, rows, *, label, factor=1., **style):
+    """One pickable interval per supplied row, including coincident alternatives."""
+    x, y, k = array64(bounds), array64(rows), real64(factor)
+    if (k <= 0 or y.ndim != 1 or x.shape != (len(y), 2) or np.any(x[:, 0] > x[:, 1])):
+        raise ValueError("Supply ordered bounds and one display coordinate per row")
+    options = dict(color=s.TRACK, linewidth=2., picker=True, capstyle="round")
+    return ax.hlines(y, x[:, 0]*k, x[:, 1]*k, label=label, **(options | style))
+
+
 def spectrum(ax, result, *, label, factor=1., **style):
     """One artist per spectrum. Artist order retains the source rows, even on decreasing axes."""
     k = real64(factor)

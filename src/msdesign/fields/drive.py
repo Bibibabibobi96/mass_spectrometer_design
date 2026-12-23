@@ -8,6 +8,7 @@ from typing import get_args
 import numpy as np
 
 from ..physics.quantities import array64, immutable, integer, real64
+from ..physics.signals import PulseTimes
 
 
 def _values(obj, *names):
@@ -175,6 +176,21 @@ class SampledDrive:
             v = (1-w)*v + w*y[j+1]
         v = np.where(t >= x[-1], y[-1], v)
         return np.where(out, 0., v)[()] if self.outside == "zero" else v[()]
+
+
+def gated_drive(pulses: PulseTimes, *, width_s, on_v, off_v):
+    """Rectangular gates from known starts. Initially closed, overlapping gates stay open."""
+    width, on, off = real64(width_s), real64(on_v), real64(off_v)
+    if len(pulses.coverage_s) != 1 or width <= 0:
+        raise ValueError("Require one continuous known sequence and positive gate width")
+    (a, b), = pulses.coverage_s
+    starts = pulses.time_s
+    ends = starts+width
+    if np.any(ends <= starts) or not np.isfinite(ends).all():
+        raise ValueError("Gate width not resolvable on experiment clock")
+    t = np.unique(np.r_[a, starts, ends[ends < b], b])
+    active = starts.searchsorted(t, "right") > ends.searchsorted(t, "right")
+    return SampledDrive(t, np.where(active, on, off), 0., 0., None, "hold", "reject", 1)
 
 
 @dataclass(frozen=True)
@@ -356,4 +372,18 @@ class Segments:
 
 
 Drive = Elementary | SumDrive | Segments
+
+
+def invariant_shift(drives, shift_s):
+    """Certify only static voltages and whole cycles of every continuous carrier."""
+    dt = real64(shift_s)
+    for drive in drives:
+        for d in drive.terms if isinstance(drive, SumDrive) else (drive,):
+            if isinstance(d, StaticDrive):
+                continue
+            if (not isinstance(d, RFDrive) or d.stop_s is not None or type(d.amplitude_v) is not float
+                    or type(d.frequency_hz) is not float or abs(dt*d.frequency_hz) >= 2**52
+                    or round(dt*d.frequency_hz)/d.frequency_hz != dt):
+                return False
+    return True
 

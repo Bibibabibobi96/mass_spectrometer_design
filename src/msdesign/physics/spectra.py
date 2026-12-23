@@ -1,11 +1,12 @@
 """Observable records and one-dimensional spectra. Coordinates refer to SI quantities."""
 
+from bisect import bisect_left
 from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .quantities import Axis, Channel, array64, channel_key, immutable, integer, physical_axes, real64
-from .signals import SampleClock
+from .signals import PulseTimes, SampleClock
 from .species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 
 MASS = Axis("mass_per_charge", "kg/C")
@@ -38,6 +39,8 @@ class Origin:
 def relative_s(ticks, clock, origin_tick):
     zero = integer(origin_tick)
     delta = np.fromiter((integer(x)-zero for x in ticks), dtype=float, count=len(ticks))
+    if np.any(np.abs(delta) >= 2**53):
+        raise ValueError("Select a closer local tick origin before conversion to seconds")
     return immutable(array64(delta*clock.period_s))
 
 
@@ -62,6 +65,22 @@ class TimeCodes:
 
     def relative_s(self, origin_tick):
         return relative_s(self.ticks, self.clock, origin_tick)
+
+    def pulse_times(self, origin_tick):
+        """For a recorded drive monitor only. Keep trigger quantization in the error budget."""
+        if self.overflow:
+            raise ValueError("Incomplete trigger history")
+        span = relative_s((self.start, self.stop), self.clock, origin_tick)
+        return PulseTimes(self.origin.channel, self.relative_s(origin_tick), (span,))
+
+    def window(self, start, stop):
+        """Return a view of an observed interval, preserving the original row offset."""
+        start, stop = integer(start), integer(stop)
+        if not self.start <= start < stop <= self.stop:
+            raise ValueError("Window outside acquisition")
+        # A half-open stop may be one past int64. Never promote this comparison to float.
+        i, j = (bisect_left(self.ticks, k, key=int) for k in (start, stop))
+        return i, replace(self, ticks=self.ticks[i:j], start=start, stop=stop)
 
 
 def _aligned(value, n):

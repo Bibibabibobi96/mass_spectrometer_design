@@ -1,10 +1,11 @@
 """Measured quantities in experiment time. No equipment behavior or file access."""
 
+from bisect import bisect_right
 from dataclasses import dataclass
 
 import numpy as np
 
-from .quantities import Channel, array64, channel_key, immutable, integer, real64
+from .quantities import Channel, array64, channel_key, immutable, integer, real64, vector
 from .response import ResponseScope, check_chain
 
 
@@ -20,6 +21,53 @@ def _column(values, times):
     if y.shape != times.shape:
         raise ValueError("Provide one value per observation")
     return immutable(y)
+
+
+@dataclass(frozen=True, eq=False)
+class PulseTimes:
+    """Effective starts on one channel and half-open intervals with known history."""
+    channel: Channel
+    time_s: np.ndarray
+    coverage_s: tuple[tuple[float, float], ...]
+
+    def __post_init__(self):
+        channel_key(self.channel)
+        t = clock(self.time_s, events=True)
+        spans = []
+        for a, b in self.coverage_s:
+            a, b = real64(a), real64(b)
+            if a >= b or spans and a < spans[-1][1]:
+                raise ValueError("Expected ordered disjoint coverage")
+            if spans and a == spans[-1][1]:
+                a = spans.pop()[0]
+            spans.append((a, b))
+        if (np.any(np.diff(t) == 0) or
+                sum(t.searchsorted(b)-t.searchsorted(a) for a, b in spans) != len(t)):
+            raise ValueError("Supply distinct effective starts inside known history")
+        object.__setattr__(self, "time_s", t)
+        object.__setattr__(self, "coverage_s", tuple(spans))
+
+    @classmethod
+    def from_slots(cls, channel, slots, *, clock, first=0):
+        """One measured slot per tick. 1 fired, 0 quiet including misses, -1 unknown."""
+        code = array64(slots)
+        if code.ndim != 1 or not np.isin(code, [-1, 0, 1]).all():
+            raise ValueError("Require effective, quiet or unknown slots")
+        edges = clock.times(first, len(code)+1)
+        runs = np.flatnonzero(np.diff(code != -1, prepend=False, append=False)).reshape(-1, 2)
+        return cls(channel, edges[:-1][code == 1], tuple(map(tuple, edges[runs])))
+
+    def covers(self, first_s, last_s, *, delays_s=(0., 0.), right_open=False):
+        """Is every possible start for this arrival window and delay range known?"""
+        a, b = real64(first_s), real64(last_s)
+        low, high = vector(delays_s, 2)
+        if low > high:
+            raise ValueError("Reversed delay limits")
+        i = bisect_right(self.coverage_s, a, key=lambda span: span[0]+high)
+        if i == 0:
+            return False
+        end = self.coverage_s[i-1][1]+low
+        return a < b <= end if right_open else a <= b < end
 
 
 @dataclass(frozen=True, eq=False)

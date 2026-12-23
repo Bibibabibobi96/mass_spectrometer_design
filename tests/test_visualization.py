@@ -20,7 +20,7 @@ from msdesign.tracing.snapshots import SampleStatus, Snapshots
 from msdesign.tracing.terminal import State, StopReason, TrackEnd
 from msdesign.visualization import scene, style
 from msdesign.visualization.plots.spatial import Section
-from msdesign.visualization.plots.series import acceptance, density, history, profile
+from msdesign.visualization.plots.series import acceptance, density, history, intervals, profile
 from msdesign.visualization.selection import events, frame_summary, snapshot, trajectories
 
 
@@ -186,6 +186,9 @@ def test_history_and_weighted_layers_keep_clock_integrals_and_sparse_membership(
     path = history(a, track, track.position_m[:,0], label="Position",
                    unit="ms", origin_s=1., max_gap_s=1.)
     np.testing.assert_equal(path.get_xdata(), [0.,1000.,np.nan,1000.,2000.,np.nan,6000.])
+    gates = intervals(a, [[1., 2.], [1., 1.]], [1., 2.], factor=1000., label="Gate")
+    assert gates.get_picker()
+    np.testing.assert_equal(gates.get_segments(), [[[1000, 1], [2000, 1]], [[1000, 2], [1000, 2]]])
     result = histogram(source.time_s, weights=source.weight, edges=[0.,.5,2.])
     data = profile(b, result, factor=1000., label="Weight per ms").get_data()
     assert np.dot(data.values, np.diff(data.edges)) == pytest.approx(result.sample.weight)

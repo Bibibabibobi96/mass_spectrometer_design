@@ -8,7 +8,7 @@
 
 - 中心参考用于工作点，扰动参考用于斜率。人工分布要说明抽样权重。真实入口束团只支持入口条件下的结论。整机从原始出生追踪，保留未达和仍在飞行者。电离后用 [product_totals](../../analysis/population.py) 回连母群，产物数与有贡献的母粒子数分别报告，包括零贡献母粒子。不同后代不能当作独立重复。
 - 对相同路径用 [segment_times](../../analysis/beam.py) 拆分时间。总时间方差为各段协方差矩阵所有元素之和，不能把各段最小峰宽直接相加。按可控制的入口条件 $X$ 分组，$\mathrm{Var}(t)=\mathbb E[\mathrm{Var}(t|X)]+\mathrm{Var}(\mathbb E[t|X])$。只能依赖 X 逐粒子平移到时的理想补偿最多消掉后一项。分箱、选择性损失或更换路径都会改变估计，须同时列出命中率和共同成员。详见[条件相空间](../../analysis/theory.md#条件相空间与可补偿性)。
-- 由分支内的 $\mu=m/|q|$ 标定 $t(\mu)$，窄峰 $R=\mu|dt/d\mu|/\Delta t$。仅对已验证的 $t=t_0+c\sqrt\mu$ 才化为 $(t-t_0)/(2\Delta t)$。`equivalent_resolution` 输入的是逆标定斜率 $d\mu/dt$。用实测峰形取相同定义的宽度。各质量与通过次数用不同窗口交给 [possible_origins](../../analysis/spectra/calibration.py)，窗口重叠保留全部候选，零候选保留未归属。
+- 由分支内的 $\mu=m/|q|$ 标定 $t(\mu)$，窄峰 $R=\mu|dt/d\mu|/\Delta t$。仅对已验证的 $t=t_0+c\sqrt\mu$ 才化为 $(t-t_0)/(2\Delta t)$。`equivalent_resolution` 输入的是逆标定斜率 $d\mu/dt$。用实测峰形取相同定义的宽度。各质量与通过次数用不同窗口交给 [possible_origins](../../analysis/spectra/attribution.py)，窗口重叠保留全部候选，零候选保留未归属。
 
 `detector_focus(arrivals, offset_m=撞击面深度, reference_ids=参考ID, birth_axis=出生轴)` 需要原母群中三个不同的参考粒子，每个都须有唯一选中的向内入射。直接核对这份观测中相应粒子的接触终态。最后状态须恰在已知停止时刻，且不早于入射。撞击点须在横向孔径内，沿负法向的深度与给定值相差不超过 10⁻⁸ m。不得另传命中名单。此处复核的是三粒子几何聚焦，不能凭几何相符确认具名实体或检测效率。
 

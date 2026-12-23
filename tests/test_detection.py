@@ -42,6 +42,26 @@ def motion(numbers=(2, 7), *, at=4., trial="a", kind="count", weights=None, spec
     return Observation.from_crossings(s, (FACE,), rows, ends, method="test", origin=MotionOrigin(s, trial))
 
 
+def test_translate_only_independent_passes_with_equivalent_supplies():
+    from msdesign.compute.replay import ReplayBasis, ReplayPass, translated_arrivals
+    from msdesign.fields.drive import RFDrive, PulseDrive
+    from msdesign.fields.wiring import DriveTable
+
+    obs = motion(at=4.)
+    hits = Incidents(observation=obs, plane=FACE)
+    basis = ReplayBasis("same phase", "independent vacuum", "same geometry", None)
+    def shift(dt, extra, independent=True):
+        drives = DriveTable({TARGET: RFDrive(10., 2.e6), ("gun", "supply"): extra})
+        original = ReplayPass(obs.source, basis, (), (), observation=obs, drives=drives)
+        return translated_arrivals(original, hits, obs.source.shifted(time_s=dt), shift_s=dt,
+                                   basis=basis, drives=drives, stationary_independent=independent)
+    np.testing.assert_array_equal(shift(5.e-7, StaticDrive(2.)), hits.time_s+5.e-7)
+    for args in [(1.25e-7, StaticDrive(2.)), (5.e-7, PulseDrive(1., 0., 3.)),
+                 (5.e-7, StaticDrive(2.), False)]:
+        with pytest.raises(ValueError):
+            shift(*args)
+
+
 def test_incidents_are_rederived_from_one_trial_and_physical_scope():
     obs = motion()
     a = Incidents(observation=obs, target=TARGET, plane=FACE, crossing=2, gate_s=(3., 5.), offset_m=.001)

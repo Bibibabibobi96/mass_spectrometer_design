@@ -108,6 +108,20 @@ class Timing(NamedTuple):
         return TimeCodes(origin, self.state.timer.clock, self.ticks[mask], start, stop, overflow)
 
 
+def merge_events(packets):
+    """Merge independent contributions on the same line before response or arbitration."""
+    first, *rest = packets
+    group = (first, *rest)
+    if any(type(e) is not Events or e.scope != "hardware" or
+           (e.channel, e.response, e.charge_c is None) !=
+           (first.channel, first.response, first.charge_c is None) for e in group):
+        raise ValueError("Require complete packets from the same physical output")
+    times = np.concatenate([e.time_s for e in group])
+    order = np.argsort(times, kind="stable")
+    charges = None if first.charge_c is None else np.concatenate([e.charge_c for e in group])[order]
+    return Events(first.channel, times[order], charges, response=first.response), immutable(order)
+
+
 def record(group, inputs, timer, *, state, priority=None):
     """Recovery acts on physical times before encoding. Submit complete sets of equal times."""
     streams = group.ordered(inputs)
