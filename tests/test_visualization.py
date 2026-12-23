@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from msdesign.analysis.acceptance import Outcomes, acceptance_map
-from msdesign.analysis.peaks import histogram
+from msdesign.analysis.curves import histogram
 from msdesign.fields.drive import StaticDrive
 from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.query import measure

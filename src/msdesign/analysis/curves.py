@@ -1,4 +1,4 @@
-"""Estimate a width on an explicit axis. The caller chooses the clock, window and calibration."""
+"""Numerical summaries and crossings of one-dimensional curves."""
 
 from math import log, sqrt
 from typing import NamedTuple

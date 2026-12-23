@@ -6,7 +6,7 @@ from typing import NamedTuple
 import numpy as np
 from scipy.optimize import brentq
 
-from ...analysis.peaks import peak_width
+from ...analysis.curves import peak_width
 from ...physics.quantities import array64, immutable, integer, real64
 from .stability import Band, first_tip, quadrupole_scale_per_v, stability_band
 

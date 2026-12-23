@@ -7,6 +7,7 @@ import numpy as np
 
 from ..physics.quantities import Channel, gap_exceeded, immutable, integer, real64, vector
 from ..physics.signals import Digitizer, Discriminator, Events, Intervals, ReadoutGroup, Timer, Waveform, clock
+from ..physics.spectra import TimeCodes, relative_s
 from .signals import exposure_mean, sample
 
 
@@ -97,9 +98,14 @@ class Timing(NamedTuple):
     state: Recovery
 
     def relative_s(self, origin_tick):
-        """Subtract raw ticks before conversion, even beyond float64 clock precision."""
-        zero = integer(origin_tick)
-        return immutable(np.array([int(x)-zero for x in self.ticks], float)*self.state.timer.clock.period_s)
+        return relative_s(self.ticks, self.state.timer.clock, origin_tick)
+
+    def observed(self, origin, *, start, stop, overflow=False):
+        """Project one observed channel, including a silent input, after shared arbitration."""
+        if origin.channel not in self.state.group.inputs:
+            raise ValueError("Channel outside this readout group")
+        mask = np.fromiter((c == origin.channel for c in self.channels), bool, len(self.ticks))
+        return TimeCodes(origin, self.state.timer.clock, self.ticks[mask], start, stop, overflow)
 
 
 def record(group, inputs, timer, *, state, priority=None):
@@ -163,7 +169,7 @@ class Digitized(NamedTuple):
 def digitize(wave, setting, *, first, count, max_gap_s, jitter_s=None):
     """Offset binary floor quantization. Nominal ticks and actual sample centers stay distinct."""
     _hardware(wave, "V")
-    t = setting.clock.times(first, count)
+    nominal = t = setting.clock.times(first, count)
     if jitter_s is not None:
         if np.shape(jitter_s) != t.shape:
             raise ValueError("Require one timing deviation per sample")
@@ -175,7 +181,7 @@ def digitize(wave, setting, *, first, count, max_gap_s, jitter_s=None):
     bins = 1 << setting.bits
     codes = np.floor((v-lo)/(hi-lo)*bins).clip(0, bins-1)
     clip = np.where(np.isnan(v), np.nan, (v >= hi).astype(float)-(v < lo))
-    return Digitized(Waveform(wave.channel, t, codes, "code", width, paths=wave.paths),
+    return Digitized(Waveform(wave.channel, nominal, codes, "code", width),
                      Waveform(wave.channel, t, v, "V", width, paths=wave.paths), immutable(clip), first, setting)
 
 

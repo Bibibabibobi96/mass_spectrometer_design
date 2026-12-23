@@ -9,7 +9,7 @@ import pytest
 from msdesign import particles, physics, tracing
 from msdesign.analysis.beam import arrival_outcomes, arrival_totals, final_transmission, transmission
 from msdesign.analysis.comparison import event_sequence, paired_arrivals
-from msdesign.analysis.peaks import gaussian_fwhm, half_height, histogram, square_law_resolution
+from msdesign.analysis.curves import gaussian_fwhm, half_height, histogram, square_law_resolution
 from msdesign.analysis.population import event_totals
 from msdesign.analysis.statistics import moments, tally, weighted_quantiles
 from msdesign.fields.electric import AxialField
@@ -472,7 +472,7 @@ assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
 sys.modules['msdesign.store'] = None
 sys.modules['msdesign.tracing'] = None
 from msdesign.analysis.statistics import moments
-from msdesign.analysis.peaks import half_height
+from msdesign.analysis.curves import half_height
 assert half_height([-1, 0, 1], [0, 1, 0], background=0).fwhm == 1
 del sys.modules['msdesign.tracing']
 from msdesign.analysis.beam import transmission

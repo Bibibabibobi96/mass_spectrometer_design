@@ -382,7 +382,7 @@ def test_sampling_units_and_step_trend_are_separate():
 
 
 def test_hit_train_is_not_a_histogram_or_measured_resolution():
-    from msdesign.analysis.peaks import half_height, time_width_budget_s
+    from msdesign.analysis.curves import half_height, time_width_budget_s
     from msdesign.analysis.signals import pulse_train
     t = np.arange(10.)
     pulses = dict(hit_times_s=[2., 2., 6.], amplitudes=[1., 2., 2.], lag_s=[0, 1, 2], response=[0, 1, 0])
@@ -413,7 +413,7 @@ def test_narrower_by_selection_only_and_unavailable_common_width():
 
 
 def test_asymmetric_tail_secondary_peak_area_and_bandwidth():
-    from msdesign.analysis.peaks import gaussian_density, half_height, peak_pair, peak_width, overlap_area
+    from msdesign.analysis.curves import gaussian_density, half_height, peak_pair, peak_width, overlap_area
 
     x = np.arange(7.)
     peak = peak_width(x, [0., 1., 5., 4., 3., 1., 0.], background=0., fraction=.05)
@@ -439,13 +439,13 @@ def test_asymmetric_tail_secondary_peak_area_and_bandwidth():
 
 
 def test_mass_calibration_independent_point_and_ambiguous_origins():
-    from msdesign.analysis.calibration import SquareLaw, equivalent_resolution, possible_origins
-    from msdesign.analysis.peaks import square_law_resolution
+    from msdesign.analysis.spectra.calibration import SquareLaw, equivalent_resolution, possible_origins
+    from msdesign.analysis.curves import square_law_resolution
 
     masses = np.array([ion(m, z).mass_kg/abs(ion(m, z).charge_c) for m, z in [(25, 1), (200, 2), (225, -1)]])
     fit = SquareLaw.fit(masses[:2], [12e-6, 22e-6], weights=[1., 1.])
     assert fit.zero_s == pytest.approx(2e-6, abs=1e-19)
-    assert fit.time_s(masses[2]) == pytest.approx(32e-6, abs=1e-18)
+    assert fit.inverse(masses[2]) == pytest.approx(32e-6, abs=1e-18)
     np.testing.assert_allclose(fit.mass_per_charge([12e-6, 22e-6, 32e-6]), masses, rtol=2e-15)
     slope = 2*30e-6/fit.scale**2
     assert equivalent_resolution(value=masses[2], slope=slope, width=1e-9) == pytest.approx(

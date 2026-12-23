@@ -69,6 +69,8 @@ def _check(source, target, families, where):
         assert owner == "store" and first != "codecs", where
     if external in {"pyarrow", "h5py"}:
         assert owner == "store" and first == "codecs", where
+    if external in {"pyteomics", "psims", "pyopenms"}:
+        assert owner == "adapters" and first == "mzml", where
     if target in ATTEMPT_WRITES:
         assert owner == "execution", where
     if owner in SCIENCE | DESIGN | {"visualization"}:
@@ -98,6 +100,8 @@ def _check(source, target, families, where):
             assert first == group and local.split(".")[1:2] == item.split(".")[1:2], where
     if source == "assemblies.measurements":
         assert other in {"physics", "geometry"} or name == "assemblies.assembly", where
+    if owner == "adapters" and first == "mzml":
+        assert name in {"physics.quantities", "physics.spectra"} or name.startswith("adapters.mzml."), where
     if other == "particles" and group in {"sampling", "distributions"}:
         # Storage, backends, analysis and solvers receive realized births.
         assert owner in DESIGN | {"particles", "compute"}, where
@@ -115,12 +119,15 @@ def _check(source, target, families, where):
         if first in {"search", "selection", "sensitivity", "periodic", "statistics", "transfer", "harmonics"}:
             assert name == "physics.quantities" or (
                 first in {"transfer", "harmonics"} and name == "analysis.sensitivity"), where
-        if first in {"focus", "phase_space", "peaks", "calibration", "optics", "field_quality"}:
+        if first == "spectra":
+            assert name in {"physics.quantities", "physics.spectra", "physics.signals",
+                            "analysis.statistics", "analysis.curves"} or name.startswith("analysis.spectra."), where
+        if first in {"focus", "phase_space", "curves", "optics", "field_quality"}:
             assert name in {"physics.quantities", "analysis.statistics"} or (first, name) in {
                 ("focus", "analysis.search"), ("optics", "analysis.phase_space"),
                 ("field_quality", "physics.kinematics"), ("field_quality", "analysis.periodic")}, where
     if owner == "visualization" and other != owner:
-        assert name in {"physics.quantities", "geometry.placement", "particles.release",
+        assert name in {"physics.quantities", "physics.spectra", "geometry.placement", "particles.release",
                         "tracing.motion", "tracing.snapshots"}, where
     if source in {"compute.iteration", "compute.scan"}:
         assert name in {"physics.quantities", "analysis.search", "analysis.selection"}, where

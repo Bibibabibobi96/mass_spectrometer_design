@@ -3,6 +3,7 @@
 import numpy as np
 
 from ...physics.quantities import array64, real64, vector
+from ...physics.spectra import BinnedSpectrum, CentroidSpectrum, SampledSpectrum
 from .. import style as s
 from ...tracing.motion import SampledTrack, breaks
 
@@ -26,6 +27,22 @@ def history(ax, time_s, values, *, label, max_gap_s, unit="µs", origin_s=0.,
         options.update(marker=".", markevery=(endpoints[singles]+singles).tolist())
     return ax.plot(np.insert(x, cuts, np.nan), np.insert(y, cuts, np.nan),
                    label=label, **(options | style))[0]
+
+
+def spectrum(ax, result, *, label, factor=1., **style):
+    """One artist per spectrum. Artist order retains the source rows, even on decreasing axes."""
+    k = real64(factor)
+    if k <= 0 or result.flags:
+        raise ValueError("Select unflagged data and a positive display scale")
+    x, y = result.x*k, result.values
+    options = dict(label=label, color=s.TRACK, linewidth=1.4, picker=True) | style
+    if isinstance(result, BinnedSpectrum):
+        return ax.stairs(y/k if result.measure == "density" else y, x, baseline=None, **options)
+    if isinstance(result, CentroidSpectrum):
+        return ax.vlines(x, 0., y, **options)
+    if isinstance(result, SampledSpectrum):
+        return ax.plot(x, y, **options)[0]
+    raise ValueError("Expected a spectrum")
 
 
 def profile(ax, result, *, label, factor=1., **style):

@@ -9,7 +9,7 @@ from scipy.optimize import brentq
 
 from msdesign.analysis.acceptance import Outcomes
 from msdesign.analysis.harmonics import Ring, angular_harmonics
-from msdesign.analysis.peaks import level_intervals
+from msdesign.analysis.curves import level_intervals
 from msdesign.analysis.periodic import carrier_fit, electric_work_j, stability
 from msdesign.components.multipole.filtering import (
     aperture_frequency_limit_m_s, filter_setting, mass_response, mass_window_kg_c, operating_voltages_v,
