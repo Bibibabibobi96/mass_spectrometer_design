@@ -209,5 +209,14 @@ class Observation:
             raise ValueError("Comparison requires exactly one event per parent")
         return rows
 
+    def reference_release(self):
+        """Selected crossings as independent probes. No continued history or control state."""
+        self.require_recorded_window()
+        if self.event_scope()[2] is None or not len(self.particle_id):
+            raise ValueError("Select one recorded visit, including direction and ordinal")
+        return replace(self.source.batch(self.particle_id), time_s=self.time_s,
+                       position_m=self.position_m, velocity_m_s=self.velocity_m_s,
+                       state_kind="crossing", role="reference")
+
     def tof_s(self):
         return self.time_s - self.source.time_s[self.parent_rows]

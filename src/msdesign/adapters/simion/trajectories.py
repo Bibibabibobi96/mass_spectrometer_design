@@ -42,7 +42,8 @@ class FlightTracks:
         i, = self.source.rows_for([particle_id], coverage="subset")
         track = self.tracks[i]
         return Readings("electric_v_m", condition, track.position_m, track.time_s,
-                        self.accepted_fields_v_m[i], source="integration")
+                        self.accepted_fields_v_m[i], source="integration",
+                        sample_key=track.origin.sample_key(track.particle_id))
 
 
 def _evidence(work, source):

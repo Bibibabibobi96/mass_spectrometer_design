@@ -19,6 +19,64 @@ def beam():
                            np.zeros((4, 3)), np.tile([0, 0, 1], (4, 1)))
 
 
+def test_scoped_path_tied_events_and_continuous_residence():
+    from msdesign.analysis.beam import assess_path, directed_crossings, hold_outcomes, ordered_arrivals
+    from msdesign.geometry.shapes import ObservationPlane
+    from msdesign.tracing.observations import Observation
+    from msdesign.tracing.snapshots import Snapshots
+    from msdesign.tracing.terminal import StopReason, TrackEnd
+
+    src = beam()
+    a, b, c, d = src.particle_id
+    planes = tuple(ObservationPlane.axial("gate", 1., key) for key in ("A", "B", "monitor"))
+    ends = [TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=4) for pid in src.particle_id]
+    sequence = [(a, 1, 0, 1), (a, 1, 2, 1), (a, 2, 1, 1), (b, 1, 0, 1), (b, 1, 1, 1),
+                (c, 1, 0, 1), (c, 2, 0, -1), (c, 3, 1, 1), (d, 1, 0, 1), (d, 2, 1, 1)]
+    obs = Observation.from_crossings(src, planes, [
+        (pid, t, [0, 0, 1], [0, 0, sign], i, sign, 1) for pid, t, i, sign in sequence
+    ], ends, method="plane")
+    path = [(p.key, 1) for p in planes[:2]]
+    accepted = obs.particle_id != d
+    with pytest.raises(ValueError, match="Simultaneous"):
+        ordered_arrivals(src, obs, directed_crossings(path))
+    with pytest.raises(ValueError, match="Ambiguous"):
+        assess_path(obs, path=[("gate", 1)])
+    fixed = obs.select(plane=planes[1], direction=1, crossing=1).reference_release()
+    assert fixed.role == "reference" and fixed.state_kind == "crossing"
+    np.testing.assert_equal(fixed.time_s, [2, 1, 3, 2])
+    with pytest.raises(ValueError):
+        fixed.require_population()
+    ordered = assess_path(obs, path=path, accepted=accepted, by_s=4)
+    assert ordered.matched_rows == ((0, 2), (3,), (5, 7), ())
+    assert [g.tolist() for g in ordered.outcomes.groups] == [[a, c], [d], [], [b]]
+    strict = assess_path(obs, path=path, strict=True, accepted=accepted)
+    assert strict.conflict_rows == (None, None, 6, 8)
+    assert [g.tolist() for g in strict.outcomes.groups] == [[a], [c, d], [], [b]]
+    assert assess_path(obs, path=path, accepted=accepted).outcomes.pending_ids.tolist() == [d]
+    snap = Snapshots(src.batch([d, b, c, a]), [1, 2], [b, a, d, c], np.zeros((2, 4, 3)))
+    mask = np.ones((2, 4), bool)
+    assert len(hold_outcomes(snap, inside=mask).missing_ids) == 4
+    held = hold_outcomes(snap, inside=mask, covered=[[True, False, True, True]], exited_ids=[c])
+    assert [g.tolist() for g in ordered.outcomes.combine(held, require="all").groups] == [
+        [], [c, d], [], [a, b]]
+    assert ordered.outcomes.combine(held, require="any").passed_ids.tolist() == [a, b, c, d]
+
+
+def test_ordered_visits_stop_at_first_branch_and_report_cancellation():
+    from msdesign.analysis.comparison import visit_changes
+    from msdesign.analysis.sensitivity import factor_effects
+
+    keys = [(side, n) for n in (1, 2) for side in (+1, -1)]
+    visits = visit_changes([0, 1, 2, 3], [1, 6, 3, 9], reference_keys=keys,
+                           candidate_keys=keys[:3]+[("wall", 1)])
+    assert visits.difference.tolist() == [1, 5, 1] and visits.increments.tolist() == [4, -4]
+    assert visits.next_reference == (-1, 2) and visits.next_candidate == ("wall", 1)
+    with pytest.raises(ValueError):
+        visit_changes([0, 1], [0, 1], reference_keys=[1, 1], candidate_keys=[1, 2])
+    effects = factor_effects(baseline=0, first=2, second=3, both=1)
+    assert effects.interaction == -4 and effects.first + effects.interaction == -2
+
+
 def test_same_count_different_members_and_calibrated_current():
     src = beam()
     a, b, c, d = src.particle_id

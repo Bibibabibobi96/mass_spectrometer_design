@@ -48,6 +48,11 @@ class MotionOrigin:
             raise ValueError("Cannot mix motion evidence across trials")
         self.source.require_same_births(other.source)
 
+    def sample_key(self, particle_id):
+        """Use the same external row identity as trajectory and display selections."""
+        self.source.rows_for([particle_id], coverage="subset")
+        return None if self.trial is None else (self.trial, self.source.birth_digest, int(particle_id))
+
 
 @dataclass(frozen=True, eq=False)
 class SampledTrack:
@@ -86,9 +91,25 @@ class SampledTrack:
     def particle_id(self):
         return self.end.particle_id
 
-    def _samples(self, times, columns, side, max_gap_s):
+    def window_rows(self, start_s, stop_s, *, mask=None):
+        """Original rows in a closed interval. A region filter never certifies the joins."""
+        start, stop = real64(start_s), real64(stop_s)
+        if stop < start:
+            raise ValueError("Reversed motion window")
+        lo = self.time_s.searchsorted(start)
+        hi = self.time_s.searchsorted(stop, side="right")
+        if mask is None:
+            return np.arange(lo, hi)
+        selected = np.asarray(mask)
+        if selected.dtype != bool or selected.shape != self.time_s.shape:
+            raise ValueError("Require one selection flag per original state")
+        return lo + np.flatnonzero(selected[lo:hi])
+
+    def _samples(self, times, columns, side, max_gap_s, method="linear"):
         if side not in (None, "before", "after"):
             raise ValueError("Specify before or after for simultaneous states")
+        if method not in ("linear", "hermite"):
+            raise ValueError("Choose linear or smooth position-velocity Hermite interpolation")
         t = self.time_s
         # Exact jumps have two indices in reverse order. Interior times bracket
         # the previous post-interaction state and the next pre-interaction one.
@@ -106,32 +127,42 @@ class SampledTrack:
             rows = rows[~gap] if self.end.complete else rows[:0]
         a, b = left[rows], right[rows]
         fraction = ((times[rows]-t[a])/(t[b]-t[a]))[:, None]
+        if method == "hermite" and len(rows):
+            # Evaluate the cubic and its derivative on this bracket only.
+            p, v = self.position_m, self.velocity_m_s
+            h, u = (t[b]-t[a])[:, None], fraction
+            slope = (p[b]-p[a])/h
+            c, d = 3*slope-2*v[a]-v[b], v[a]+v[b]-2*slope
         for values in columns:
             result = np.full((len(times), 3), np.nan)
             result[exact] = values[(left if side == "after" else right)[exact]]
-            result[rows] = (1-fraction)*values[a]+fraction*values[b]
+            if method == "linear":
+                result[rows] = (1-fraction)*values[a]+fraction*values[b]
+            elif len(rows):
+                result[rows] = (p[a]+h*u*(v[a]+u*(c+u*d)) if values is self.position_m
+                                else v[a]+u*(2*c+3*u*d))
             yield result
 
-    def state_at(self, time_s, *, side=None, max_gap_s=None):
-        """Exact by default. Allow linear interpolation only with a positive gap limit."""
+    def state_at(self, time_s, *, side=None, max_gap_s=None, method="linear"):
+        """Exact by default. Use Hermite only on independently established smooth spans."""
         t = real64(time_s)
-        p, v = self._samples(np.array([t]), (self.position_m, self.velocity_m_s), side, max_gap_s)
+        p, v = self._samples(np.array([t]), (self.position_m, self.velocity_m_s), side, max_gap_s, method)
         return None if np.isnan(p[0, 0]) else State(t, p[0], v[0])
 
-    def positions_at(self, time_s, *, max_gap_s=None):
+    def positions_at(self, time_s, *, max_gap_s=None, method="linear"):
         """Sample positions alone. The two sides of an instantaneous jump coincide."""
         times = array64(time_s)
         if times.ndim != 1:
             raise ValueError("Specify one column of experiment times")
-        points, = self._samples(times, (self.position_m,), "before", max_gap_s)
+        points, = self._samples(times, (self.position_m,), "before", max_gap_s, method)
         return points
 
-    def states_at(self, time_s, *, side, max_gap_s=None):
+    def states_at(self, time_s, *, side, max_gap_s=None, method="linear"):
         """One lookup for positions and velocities, preserving instantaneous jumps."""
         times = array64(time_s)
         if times.ndim != 1 or side not in ("before", "after"):
             raise ValueError("Specify one time column and before or after")
-        return tuple(self._samples(times, (self.position_m, self.velocity_m_s), side, max_gap_s))
+        return tuple(self._samples(times, (self.position_m, self.velocity_m_s), side, max_gap_s, method))
 
     def breaks(self, max_gap_s):
         """None certifies individual samples only, including when a gap limit was supplied."""

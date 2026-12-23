@@ -85,8 +85,14 @@ class Readings:
     status: np.ndarray | str = "valid"
     source: str = "query"
     side: str | None = None
+    sample_key: tuple[str, str, int] | None = None
 
     def __post_init__(self):
+        if self.sample_key is not None:
+            trial, group, series = self.sample_key
+            if not all(isinstance(s, str) and s.strip() for s in (trial, group)):
+                raise ValueError("Identify the originating sample series")
+            object.__setattr__(self, "sample_key", (trial, group, integer(series)))
         if self.quantity not in ("potential_v", "electric_v_m", "magnetic_t"):
             raise ValueError("Choose potential, electric field or magnetic field")
         if (self.source not in ("query", "raw", "recovered", "projected", "force_expression",

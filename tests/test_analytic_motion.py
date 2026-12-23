@@ -1,5 +1,6 @@
 """Independent flight and sampling references, in SI."""
 
+from dataclasses import replace
 from math import pi, sqrt
 
 import numpy as np
@@ -7,7 +8,11 @@ import pytest
 
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign.fields.electric import AxialVoltages, UniformField
-from msdesign.fields.query import FieldSample, FieldStatus
+from msdesign.analysis.motion import (common_intervals, compare_motion, event_shift, first_departure,
+                                      force_effects, force_on_track, integrate_impulse,
+                                      local_increments, motion_balance)
+from msdesign.fields.query import FieldSample, FieldStatus, Readings
+from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane, RadialSurface, RoundSide
 from msdesign.particles.release import ParticleRelease
 from msdesign.physics.kinematics import (cyclotron_angular_frequency_rad_s, electrostatic_work_j,
@@ -18,7 +23,8 @@ from msdesign.tracing.boundaries import Wall
 from msdesign.tracing.snapshots import SampleStatus, Snapshots
 from msdesign.tracing.solvers.intersections import first_gyro_crossing, uniform_crossings
 from msdesign.tracing.solvers.uniform import UniformMotion, advance_uniform
-from msdesign.tracing.terminal import BoundaryKind, State
+from msdesign.tracing.motion import MotionOrigin, SampledTrack
+from msdesign.tracing.terminal import BoundaryKind, State, StopReason, TrackEnd
 
 
 ZERO = (0., 0., 0.)
@@ -32,6 +38,99 @@ def uniform(e=ZERO, b=ZERO):
 def beam(initial, species=UNIT):
     return ParticleRelease(species, [2**53+1], [1.], [initial.time_s],
                            [initial.position_m], [initial.velocity_m_s])
+
+
+def history(t, x, v, trial):
+    source = beam(State(0., ZERO, ZERO))
+    end = TrackEnd(2**53+1, StopReason.DURATION, complete=True, stop_s=t[-1])
+    return SampledTrack(t, np.outer(x, [1, 0, 0]), np.outer(v, [1, 0, 0]), end,
+                        origin=MotionOrigin(source, trial))
+
+
+def test_motion_windows_event_clock_and_first_temporary_departure():
+    a = history([0, 1, 2, 5, 6], [0, 1, 4, 25, 36], [0, 2, 4, 10, 12], "a")
+    b = history([0, .5, 1, 1, 2, 5, 6], [0, .25, 1, 1, 2, 5, 6], [0, 1, 2, 1, 1, 1, 1], "b")
+    assert common_intervals(a, b, max_gap_s=1) == ((0, 1), (1, 2), (5, 6))
+    assert b.window_rows(1, 1).tolist() == [2, 3]
+    options = dict(time_s=[0, .5, 1, 2, 3, 5, 6, 7], side="after")
+    exact = compare_motion(a, b, **options)
+    assert exact.reference_rows.tolist() == [0, -2, 1, 2, -2, 3, 4, -2]
+    smooth = compare_motion(a, b, max_gap_s=1, method="hermite", **options)
+    assert smooth.reference_rows[1] == -1 and smooth.candidate_rows[2] == 3
+    assert smooth.position_m[:4, 0].tolist() == [0, 0, 0, -2]
+    assert smooth.velocity_m_s[:4, 0].tolist() == [0, 0, -1, -3]
+    result = first_departure(smooth.position_m, limit=1, error=1)
+    assert result == (3, 3, 3, 5, 2, 4, (5, 7), ((3, 4), (5, 7)))
+    assert first_departure([0, -.1, 2, 0], limit=1) == (1, None, 2, None, 1, None, (0, 4), ((2, 3),))
+    assert first_departure([0, np.nan, 2], limit=1).previous_within is None
+    assert b.state_at(1, side="before").velocity_m_s[0] == 2
+    shift = event_shift(a, b, reference_s=1.5, candidate_s=2, max_gap_s=1, method="hermite")
+    assert (shift.time_s, shift.simultaneous_m[0], shift.timing_m[0]) == (.5, -.75, .5)
+    assert shift.total_m[0] == -.25
+    for start, stop in ((.5, 2), (2, 5)):
+        with pytest.raises(ValueError):
+            event_shift(a, b, reference_s=start, candidate_s=stop, max_gap_s=1)
+    changed = replace(b.origin.source, weight=[2])
+    with pytest.raises(ValueError):
+        compare_motion(a, replace(b, origin=MotionOrigin(changed)), **options)
+
+
+def test_integrated_force_identity_discrete_kick_and_moving_axes():
+    # F = 6t, unit mass, instantaneous +2 at t = 1. Final x = 2**3 + 2.
+    tr = history([0, 1, 1, 2], [0, 1, 1, 10], [0, 3, 5, 14], "kick")
+    e = Readings("electric_v_m", "ramp", tr.position_m, tr.time_s,
+                 np.outer(tr.time_s, [6, 0, 0]), source="integration",
+                 sample_key=tr.origin.sample_key(tr.particle_id))
+    force = force_on_track(tr, electric=e, magnetic=None, charge_c=1.)
+    birth = tr.origin.source.birth_digest
+    for other in (replace(e, sample_key=None), replace(e, sample_key=("kick", birth, 2**53)),
+                  replace(e, sample_key=("kick", "sibling", tr.particle_id)),
+                  replace(e, sample_key=("next", birth, tr.particle_id)), replace(e, time_s=tr.time_s+.1)):
+        with pytest.raises(ValueError):
+            force_on_track(tr, electric=other, magnetic=None, charge_c=1.)
+    data = tr.time_s, tr.position_m, tr.velocity_m_s, force
+    for limit, jumps in [(1., None), (.5, [[2, 0, 0]])]:
+        with pytest.raises(ValueError):
+            motion_balance(*data, mass_kg=1., max_gap_s=limit, jumps_n_s=jumps)
+    result = motion_balance(*data, mass_kg=1., max_gap_s=1., jumps_n_s=[[2, 0, 0]])
+    assert not result.momentum_residual_n_s.any() and not result.position_residual_m.any()
+    assert result.force_m[-1, 0] == 8 and result.discrete_m[-1, 0] == 2
+    frames = [Placement(np.eye(3), ZERO), Placement([[0, -1, 0], [1, 0, 0], [0, 0, 1]], ZERO)]
+    moving, turning = local_increments([[1, 0, 0]]*2, frames)
+    assert not moving.any() and turning.tolist() == [[-1., -1., 0.]]
+
+
+def test_cross_evaluate_both_fields_at_both_states_without_propagation():
+    a = history([0, 1, 2], [0, 1, 4], [0, 2, 4], "a")
+    b = history([0, 1, 2], [0, 2, 8], [0, 4, 8], "b")
+
+    def field(track, scale):
+        return (Readings("electric_v_m", str(scale), track.position_m, track.time_s,
+                         scale*(track.position_m+[1, 0, 0])), None)
+
+    arms = dict(aa=field(a, 1), ba=field(a, 3), ab=field(b, 1), bb=field(b, 3))
+    effects = force_effects(a, b, **arms)
+    sparse = history([0, 2], [0, 8], [0, 8], "b")
+    with pytest.raises(ValueError, match="common clock"):
+        force_effects(a, sparse, **arms)
+    reduced = force_effects(a, sparse, time_s=a.time_s, max_gap_s=2, method="hermite", **arms)
+    np.testing.assert_equal(effects.interaction, reduced.interaction)
+    assert effects.first[:, 0].tolist() == [2, 4, 10]
+    assert effects.second[:, 0].tolist() == [0, 1, 4]
+    assert effects.interaction[:, 0].tolist() == [0, 2, 8]
+    assert integrate_impulse(a.time_s, sum(effects), max_gap_s=1)[-1, 0] == 19
+    with pytest.raises(ValueError):
+        force_effects(a, b, **dict(arms, ab=arms["aa"]))
+    with pytest.raises(ValueError):
+        force_effects(a, b, **dict(arms, ab=arms["bb"]))
+    with pytest.raises(ValueError, match="independently"):
+        force_effects(a, b, **{k: (replace(e, source="integration"), None) for k, (e, _) in arms.items()})
+    part = Readings("electric_v_m", "a", a.position_m[::2], [0, 2], a.velocity_m_s[::2])
+    assert force_on_track(a, electric=part, magnetic=None, charge_c=1., rows=[0, 2]).shape == (2, 3)
+    with pytest.raises(ValueError):
+        force_on_track(a, electric=part, magnetic=None, charge_c=1.)
+    with pytest.raises(ValueError):
+        force_on_track(a, electric=None, magnetic=None, charge_c=1.)
 
 
 def test_signed_work_and_momentum():

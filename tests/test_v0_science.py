@@ -236,13 +236,20 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path
     from msdesign.tracing.snapshots import Snapshots
     group = particles.ParticleRelease(physics.ion(100, 1), [17], [1], [0], [[0]*3], [[0, 0, 2]])
     track = replace(track, origin=MotionOrigin(group, "bounce"))
-    from msdesign.store.codecs.tracks import read_tracks, write_tracks
+    from msdesign.store.codecs.tracks import read_track_samples, read_tracks, write_tracks
     # Split exactly between the two states at t=1.
     monkeypatch.setattr("msdesign.store.codecs.tracks.MOTION_ROWS", 2)
     path = tmp_path / "jumps.parquet"
     write_tracks(path, group, (track,), frame="lab", basis="reflection")
     track, = read_tracks(path, group, frame="lab", basis="reflection", ends=(track.end,), particle_ids=[17])
     assert track.has_jumps and track.origin.trial == "bounce" and track.origin.source is group
+    options = dict(frame="lab", basis="reflection", ends=(track.end,), particle_id=17)
+    jump = read_track_samples(path, group, **options, window_s=(1., 1.), quantities="velocity")
+    track.origin.require_same(jump.origin)
+    assert jump.position_m is None and jump.rows.tolist() == [1, 2]
+    np.testing.assert_array_equal(jump.velocity_m_s, track.velocity_m_s[jump.rows])
+    empty = read_track_samples(path, group, **options, window_s=(3., 4.), quantities="position")
+    assert empty.velocity_m_s is None and empty.position_m.shape == (0, 3)
     for side, expected in (("before", 2.), ("after", -2.)):
         grid = Snapshots.from_tracks(group, [track], [.5, 1., 1.5, 3.], velocity_side=side, max_gap_s=1.)
         np.testing.assert_equal(grid.velocity_m_s[:, 0, 2], [2., expected, -2., np.nan])

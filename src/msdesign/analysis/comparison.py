@@ -167,6 +167,29 @@ def event_sequence(obs):
     return indices, [keys[i] for i in indices]
 
 
+class VisitChanges(NamedTuple):
+    """Keep the original order up to the first unmatched visit. End of data is not loss."""
+    keys: tuple
+    next_reference: object | None
+    next_candidate: object | None
+    difference: np.ndarray
+    increments: np.ndarray
+
+
+def visit_changes(reference, candidate, *, reference_keys, candidate_keys):
+    """Compare one ordered branch, including the initial offset, without skipping a visit."""
+    x, y = array64(reference), array64(candidate)
+    a, b = tuple(reference_keys), tuple(candidate_keys)
+    if (not x.ndim or not y.ndim or x.shape[1:] != y.shape[1:]
+            or any(len(keys) != len(values) or len(set(keys)) != len(keys) or None in keys
+                   for keys, values in ((a, x), (b, y)))):
+        raise ValueError("Require one distinct physical key per visit, including direction and ordinal")
+    n = next((i for i, pair in enumerate(zip(a, b)) if pair[0] != pair[1]), min(len(a), len(b)))
+    delta = immutable(y[:n]-x[:n])
+    return VisitChanges(a[:n], a[n] if n < len(a) else None, b[n] if n < len(b) else None,
+                        delta, immutable(np.diff(delta, axis=0)))
+
+
 def require_same_path(observations):
     """Check complete observable branches. Return the matching event rows for each recording."""
     orders = []
@@ -190,7 +213,10 @@ def require_same_path(observations):
             ends[end.particle_id] = (reason, end.status, end.loss, cutoff,
                                      None if hit is None else (hit.kind, hit.target, hit.reflected))
         orders.append(order)
-        return ({p.key: p for p in obs.planes}, set(obs.directions), events, ends)
+        # A tie in one run and a strict order in another are different observations.
+        ties = [obs.time_s[i] == obs.time_s[j] and obs.particle_id[i] == obs.particle_id[j]
+                for i, j in zip(order, order[1:])]
+        return ({p.key: p for p in obs.planes}, set(obs.directions), events, ties, ends)
 
     first, *others = observations
     expected = path(first)
@@ -234,6 +260,15 @@ class StopPair(NamedTuple):
     distance_m: float | None
 
 
+def same_contact(x, y):
+    """Only a measured stop on the same physical body. Electrical grouping is irrelevant."""
+    return (x.complete and y.complete and x.reason == y.reason == StopReason.CONTACT
+            and x.boundary is not None and y.boundary is not None and x.boundary.target is not None
+            and x.boundary.target == y.boundary.target and x.boundary.kind == y.boundary.kind
+            and all(e.stop_s == e.boundary.time_s and e.last and e.last.time_s == e.stop_s
+                    for e in (x, y)))
+
+
 def compare_stops(left, right):
     """Keep the original denominator. Only compare co-identified contacts at observed stops."""
     rows = right.source.rows_for(left.source.particle_id, coverage="complete")
@@ -242,11 +277,7 @@ def compare_stops(left, right):
     for x, row in zip(left.ends, rows, strict=True):
         y = right.ends[row]
         dt = distance = None
-        if (x.complete and y.complete and x.reason == y.reason == StopReason.CONTACT
-                and x.boundary and y.boundary and x.boundary.target is not None
-                and x.boundary.target == y.boundary.target and x.boundary.kind == y.boundary.kind
-                and all(e.stop_s == e.boundary.time_s and e.last and e.last.time_s == e.stop_s
-                        for e in (x, y))):
+        if same_contact(x, y):
             dt = y.stop_s-x.stop_s
             distance = float(np.linalg.norm(np.subtract(y.last.position_m, x.last.position_m)))
         pairs.append(StopPair(x.particle_id, x, y, dt, distance))

@@ -83,7 +83,7 @@ def write_particle_table(path, table, kind, *, version=1, **metadata):
                 writer.write_table(batch)
 
 
-def read_particle_table(path, kind, *, version=1, columns=None, expected=None, select=None):
+def read_particle_table(path, kind, *, version=1, columns=None, expected=None, select=None, window_s=None):
     import pyarrow.parquet as pq
 
     with pq.ParquetFile(path, pre_buffer=True) as file:
@@ -95,16 +95,28 @@ def read_particle_table(path, kind, *, version=1, columns=None, expected=None, s
         if expected and any(k not in m or m[k] != v for k, v in expected.items()):
             raise ValueError("Frame, source, population, termination or unit mismatch")
         if select is None:
+            if window_s is not None:
+                raise ValueError("Time window requires particle selection")
             return file.read(columns=columns), m
         # Both motion tables have a sorted, scalar first column. Statistics only prune groups.
         key, values = select
         if file.schema.column(0).path != key:
             raise ValueError("Particle table first index mismatch")
         groups = []
+        time_col = file.schema.names.index("time_s") if window_s is not None else None
         for i in range(file.num_row_groups):
-            stats = file.metadata.row_group(i).column(0).statistics
+            group = file.metadata.row_group(i)
+            if window_s is not None:
+                ts = group.column(time_col).statistics
+                if ts and ts.has_min_max and (ts.max < window_s[0] or ts.min > window_s[1]):
+                    continue
+            stats = group.column(0).statistics
             if (not stats or not stats.has_min_max or
                     np.searchsorted(values, stats.min) < np.searchsorted(values, stats.max, side="right")):
                 groups.append(i)
         data = file.read_row_groups(groups, columns=columns)
-        return data.filter(np.isin(data[key].to_numpy(), values)), m
+        mask = np.isin(data[key].to_numpy(), values)
+        if window_s is not None:
+            t = data["time_s"].to_numpy()
+            mask &= (window_s[0] <= t) & (t <= window_s[1])
+        return data.filter(mask), m

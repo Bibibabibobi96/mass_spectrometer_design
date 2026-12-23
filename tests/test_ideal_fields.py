@@ -55,9 +55,10 @@ def test_field_evidence_is_aligned_per_quantity_and_per_side():
                  ["valid"]*3+["outside", "missing"])
     b = replace(a, values=[1., 0., np.nan, 0., np.nan], status=["valid"]*2+["solid", "valid", "outside"])
     delta = compare_fields(a, b, weights=[1, 3, 5, 1, 2], probabilities=[.75])
-    assert delta.mean == .5 and delta.rms == 1 and delta.quantiles[0] == 1
+    assert delta.mean == -.5 and delta.rms == 1 and delta.quantiles[0] == 1
+    np.testing.assert_equal(delta.signed, -compare_fields(reference=b, candidate=a).signed)
     assert delta.only_left[2] and delta.only_right[3] and delta.changed_status[4]
-    assert compare_fields(a, b, gauge_v=1., gauge_basis="supply platform").signed[1] == 0.
+    assert compare_fields(a, b, gauge_v=-1., gauge_basis="supply platform").signed[1] == 0.
     for bad in (replace(b, time_s=1.), replace(b, positions_m=p[1:6])):
         with pytest.raises(ValueError):
             compare_fields(a, bad)

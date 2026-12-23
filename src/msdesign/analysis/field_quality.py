@@ -36,21 +36,21 @@ class Difference(NamedTuple):
         return self.signed/scale
 
 
-def compare_fields(left, right, *, weights=None, probabilities=(), gauge_v=0., gauge_basis=None):
-    """Left minus right minus the declared voltage offset. Coverage is independent of weight."""
-    _aligned(left, right)
+def compare_fields(reference, candidate, *, weights=None, probabilities=(), gauge_v=0., gauge_basis=None):
+    """Candidate minus reference, less the declared candidate voltage offset."""
+    _aligned(reference, candidate)
     offset = real64(gauge_v)
-    scalar = left.quantity == "potential_v"
-    if left.quantity != right.quantity or left.side != right.side:
+    scalar = reference.quantity == "potential_v"
+    if reference.quantity != candidate.quantity or reference.side != candidate.side:
         raise ValueError("Compare the same quantity and side, use a jump for interfaces")
     if offset and not (scalar and gauge_basis and gauge_basis.strip()):
         raise ValueError("A constant voltage change requires an explicit physical basis")
-    a, b = left.valid, right.valid
+    a, b = reference.valid, candidate.valid
     common = a & b
     w = np.ones(common.shape) if weights is None else array64(weights)
     if w.shape != common.shape or np.any(w < 0):
         raise ValueError("One nonnegative weight per site")
-    delta = immutable(np.asarray(left.values-right.values-offset))
+    delta = immutable(np.asarray(candidate.values-reference.values-offset))
     size = immutable(np.asarray(abs(delta) if scalar else np.linalg.norm(delta, axis=-1)))
     use = common & (w > 0)
     mean = rms = peak = quantiles = None
@@ -60,7 +60,7 @@ def compare_fields(left, right, *, weights=None, probabilities=(), gauge_v=0., g
         rms = float(np.sqrt(np.average(size[use]**2, weights=weight)))
         peak = np.unravel_index(np.argmax(np.where(use, size, -1.)), size.shape)
         quantiles = immutable(weighted_quantiles(size[use], weights=weight, probabilities=probabilities))
-    return Difference(delta, size, common, a & ~b, b & ~a, left.status != right.status,
+    return Difference(delta, size, common, a & ~b, b & ~a, reference.status != candidate.status,
                       mean, rms, peak, quantiles)
 
 
@@ -148,7 +148,8 @@ def lorentz_force_n(electric, magnetic, *, velocity_m_s, charge_c):
         raise ValueError("Supply a measured interaction and velocity vectors")
     if electric is not None and magnetic is not None:
         _aligned(electric, magnetic)
-        if electric.condition != magnetic.condition or electric.side != magnetic.side:
+        if (electric.condition != magnetic.condition or electric.side != magnetic.side
+                or electric.sample_key != magnetic.sample_key):
             raise ValueError("Align the electric and magnetic conditions")
     if v.shape != (electric if electric is not None else magnetic).positions_m.shape:
         raise ValueError("One velocity per position")

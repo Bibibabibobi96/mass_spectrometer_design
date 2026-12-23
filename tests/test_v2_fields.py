@@ -743,6 +743,10 @@ def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
     assert track.end.reason is StopReason.DURATION
     assert compare_stops(free.observation, solid.observation)[0].distance_m is None
     assert compare_stops(solid.observation, solid.observation)[0].distance_m == 0.
+    # Identical voltage, shape and arrival time cannot identify another installed body.
+    other = tracing.trace_field(beam, _uniform(), duration_s=2e-6, max_step_s=2e-6,
+                                boundaries=Wall.on_body("A", body, kind="wall", action="stop"))
+    assert compare_stops(solid.observation, other.observation)[0].distance_m is None
 
 
 def test_standing_on_an_interface_and_unresolved_events():

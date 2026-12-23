@@ -2,12 +2,15 @@
 
 from collections import defaultdict
 from collections.abc import Mapping
+from itertools import groupby
 from typing import NamedTuple
 
 import numpy as np
 
 from ..particles.release import ids
 from ..physics.quantities import immutable, integer, real64
+from ..tracing.observations import resolve_plane_index
+from ..tracing.snapshots import SampleStatus
 from ..tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason, boundary_key
 from .acceptance import Outcomes, acceptance_map
 from .population import EventTotals, Tally, event_totals, tally
@@ -149,6 +152,98 @@ def directed_crossings(path):
         yield dict(plane=key, direction=direction, crossing=count)
 
 
+class Passage(NamedTuple):
+    outcomes: Outcomes
+    matched_rows: tuple[tuple[int, ...], ...]
+    conflict_rows: tuple[int | None, ...]
+
+
+def assess_path(observation, *, path, strict=False, accepted=None, by_s=None):
+    """Ordered subsequence or exact sequence on the named planes only. Never renumber visits.
+
+    The optional aperture mask qualifies original observation rows. A deadline is inclusive.
+    A tied group cannot establish a strict temporal order between two of its members.
+    """
+    obs = observation
+    expected = tuple((resolve_plane_index(obs.planes, key), integer(d)) for key, d in path)
+    if not expected or any(d not in (-1, 1) for _, d in expected) or type(strict) is not bool:
+        raise ValueError("Specify a directed path and an explicit ordering rule")
+    if (set(obs.directions) != {-1, 1} or any(v is not None for v in (
+            obs.selected_plane, obs.selected_direction, obs.selected_crossing))):
+        raise ValueError("Use original two-way observations before filtering")
+    mask = np.ones(len(obs.time_s), bool) if accepted is None else np.asarray(accepted)
+    if mask.dtype != bool or mask.shape != obs.time_s.shape:
+        raise ValueError("Qualify original event rows")
+    deadline = None if by_s is None else real64(by_s)
+    scope = {plane for plane, _ in expected}
+    visits = defaultdict(list)
+    for i in np.argsort(obs.time_s, kind="stable"):
+        if deadline is not None and obs.time_s[i] > deadline:
+            break
+        if obs.plane_index[i] in scope:
+            visits[obs.parent_rows[i]].append(i)
+
+    passed, failed, pending, missing = [], [], [], []
+    matched, conflicts = [], []
+    for row, end in enumerate(obs.ends):
+        history = visits[row]
+        hits, conflict, ambiguous = [], None, False
+        for _, group in groupby(history, key=obs.time_s.__getitem__):
+            batch = tuple(group)
+            valid = {(obs.plane_index[i], obs.direction[i]): int(i) for i in batch if mask[i]}
+            j = len(hits)
+            if strict and len(batch) > 1:
+                ambiguous = True
+                break
+            if j < len(expected) and expected[j] in valid:
+                hits.append(valid[expected[j]])
+                if j+1 < len(expected) and expected[j+1] != expected[j] and expected[j+1] in valid:
+                    ambiguous = True
+            elif strict:
+                conflict = int(batch[0])
+                break
+        matched.append(tuple(hits))
+        conflicts.append(conflict)
+        reached = deadline is not None and end.stop_s is not None and end.stop_s >= deadline
+        if not end.complete or ambiguous and (strict or len(hits) < len(expected)):
+            group = missing
+        elif conflict is not None:
+            group = failed
+        elif len(hits) == len(expected) and (not strict or deadline is None or reached or end.loss):
+            group = passed
+        elif reached or end.loss is not None:
+            group = failed
+        elif end.reason in (StopReason.DURATION, StopReason.PLANE):
+            group = pending
+        else:
+            group = missing
+        group.append(end.particle_id)
+    result = Outcomes(source=obs.source, passed_ids=passed, failed_ids=failed,
+                      pending_ids=pending, missing_ids=missing)
+    return Passage(result, tuple(matched), tuple(conflicts))
+
+
+def hold_outcomes(snapshots, *, inside, covered=None, exited_ids=()):
+    """Require presence over the closed interval. A sampled mask alone cannot prove continuity."""
+    mask, status = np.asarray(inside), snapshots.status
+    if mask.dtype != bool or mask.shape != status.shape or len(mask) < 2:
+        raise ValueError("One region mask per recorded instant, including both endpoints")
+    proof = np.zeros_like(mask[1:]) if covered is None else np.asarray(covered)
+    if proof.dtype != bool or proof.shape != mask[1:].shape:
+        raise ValueError("Provide independent evidence of continuous residence per interval")
+    present = status == SampleStatus.PRESENT
+    failed = np.any(~(mask & present) & ~snapshots.unresolved, axis=0)
+    exited = snapshots.source.rows_for(exited_ids, coverage="subset")
+    failed |= np.isin(snapshots.parent_rows, exited)
+    passed = ~failed & (mask & present).all(axis=0) & proof.all(axis=0)
+    future = status == SampleStatus.NOT_COMPUTED
+    pending = (~failed & future.any(axis=0) & ~(snapshots.unresolved & ~future).any(axis=0)
+               & (proof | future[1:]).all(axis=0))
+    ids = snapshots.particle_ids
+    return Outcomes(source=snapshots.source, passed_ids=ids[passed], failed_ids=ids[failed],
+                    pending_ids=ids[pending], missing_ids=ids[~(passed | failed | pending)])
+
+
 def dynamic_aperture(observation, *, path, coordinates, particle_ids, edges, sample_weights):
     """Finite-horizon survival on a declared path. The path ends at the tested section."""
     source = observation.source
@@ -181,6 +276,8 @@ def _path(source, observation, selections):
         rows = selected.parent_rows
         if not np.all(selected.time_s >= last[rows]):
             raise ValueError("Missing upstream event or reversed chronology")
+        if len(seen) > 1 and np.any(selected.time_s == last[rows]):
+            raise ValueError("Simultaneous crossings cannot establish ordered passage")
         current = np.full_like(last, np.nan)
         current[rows] = selected.time_s
         yield key, selected, last, current

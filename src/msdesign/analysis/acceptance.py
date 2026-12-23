@@ -35,6 +35,25 @@ class Outcomes:
         return OutcomeTotals(tally(w), *(tally(w[self.source.rows_for(g, coverage="events")])
                                          for g in self.groups))
 
+    def combine(self, *others, require):
+        """Conjunction or union over one birth population. A conclusive outcome takes priority."""
+        if require not in ("all", "any") or not others:
+            raise ValueError("Combine at least two outcomes with all or any")
+        flags = np.zeros((4, len(self.source.particle_id)), dtype=bool)
+        for task in (self, *others):
+            if task.source is not self.source:
+                task.source.rows_for(self.source.particle_id, coverage="complete")
+                self.source.require_same_births(task.source.batch(self.source.particle_id))
+            for seen, group in zip(flags, task.groups, strict=True):
+                seen[self.source.rows_for(group, coverage="events")] = True
+        success, failure, pending, missing = flags
+        decision = failure if require == "all" else success
+        opposite = ~(decision | pending | missing)
+        passed, failed = (opposite, decision) if require == "all" else (decision, opposite)
+        ids = self.source.particle_id
+        return Outcomes(source=self.source, passed_ids=ids[passed], failed_ids=ids[failed],
+                        missing_ids=ids[missing & ~decision], pending_ids=ids[pending & ~decision & ~missing])
+
 
 class OutcomeTotals(NamedTuple):
     population: Tally
