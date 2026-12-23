@@ -37,6 +37,7 @@ from ..components.stripe_corrector.corrector import StripeCorrector
 from ..components.stripe_corrector.profile import StripeProfile, NormalizedProfile
 from ..fields.accuracy import Resolution, Refinement, FieldAccuracy
 from ..fields.drive import StaticDrive, PulseDrive, Ramp, SampledDrive, RFDrive, SumDrive, Segments
+from ..fields.weighting import Weighting
 from ..fields.timing import Timing, Trigger, Action, Control
 from ..fields.wiring import Connection, PhaseLock, Wiring, DriveTable
 from ..geometry.stack import AffineLength
@@ -52,6 +53,7 @@ from ..geometry.solids import Box, Cylinder, EllipticCylinder, Frustum, ConvexPo
 from ..particles.release import ParticleRelease
 from ..physics.gas import Gas
 from ..physics.response import JointResponse, Output, ResponseScope, ResponseTable
+from ..physics.signals import SampleClock, Impulse, ReadoutGroup, Discriminator, Digitizer, Timer
 from ..physics.species import Species
 from ..physics.collisions.rates import CrossSection, Channel
 from ..fields.drive import Sweep as FrequencySweep
@@ -122,6 +124,8 @@ TYPES = {
     "dual_stripe_mr_tof": AnalyzerDesign, "stripe_cut": StripeCut, "gun_bias": GunBias,
     "gun_domain": GunDomain, "gun_setup": GunSetup, "transverse_gun": TransverseGun,
     "response_scope": ResponseScope, "response_table": ResponseTable,
+    "weighting": Weighting, "readout_group": ReadoutGroup, "sample_clock": SampleClock,
+    "impulse": Impulse, "discriminator": Discriminator, "timer": Timer, "digitizer": Digitizer,
     "joint_response": JointResponse, "response_output": Output,
     "faraday_cup": FaradayCup, "microchannel_plate": MicrochannelPlate,
     "pores": Channels, "axial_potential": AxialPotential,

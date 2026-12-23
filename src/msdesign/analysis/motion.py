@@ -4,8 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, real64
-from ..tracing.motion import SampledTrack, checked_tracks, gap_exceeded
+from ..physics.quantities import array64, gap_exceeded, immutable, real64
+from ..tracing.motion import SampledTrack, checked_tracks
 from .comparison import same_contact
 from .field_quality import lorentz_force_n
 from .sensitivity import factor_effects, implicit_slope

@@ -7,17 +7,8 @@ from types import MappingProxyType
 from typing import get_args
 
 from ..geometry.electrodes import physical_name
-from ..physics.quantities import real64
+from ..physics.quantities import Channel, channel_key, real64
 from .drive import Drive, PulseDrive, RFDrive, Ramp, SampledDrive, Segments, StaticDrive, breaks_s
-
-
-Channel = tuple[str, str]
-
-
-def channel_key(key):
-    if type(key) is not tuple or len(key) != 2 or any(type(s) is not str or not s.strip() for s in key):
-        raise ValueError("Channel requires instance and local name")
-    return key
 
 
 @dataclass(frozen=True)

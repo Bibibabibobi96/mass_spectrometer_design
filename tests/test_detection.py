@@ -123,6 +123,12 @@ def test_fixed_poisson_and_individual_correlated_outputs_replay():
         sample_outputs(events, replace(joint, scope=other), **settings)
     sample = sample_outputs(events, joint, **settings)
     assert joint.probability == .5 and set(sample.sample_rows) == {0, 1}
+    left, slots = sample.channel("left")
+    right, paired = sample.channel("right")
+    assert left.scope == "hardware" and left.channel == ("first", "left")
+    assert slots == tuple((i, 0) for i, _ in paired)
+    np.testing.assert_allclose(right.time_s-left.time_s, .1)
+    np.testing.assert_array_equal(right.charge_c, 3*left.charge_c)
     for i, j, t, out in sample.outputs():
         assert sample.sample_rows[i] == 1 and out.channel == ("left", "right")[j]
         assert t == events.time_s[i] + out.delay_s
@@ -178,7 +184,16 @@ def test_blind_collector_floor_taper_step_and_separate_suppressor():
     assert body.contains([.0014, 0., -.002]) and not body.contains([.0011, 0., -.002])
     assembly = Assembly((Mount("cup", cup, Placement()),
                          Mount("suppressor", ring, Placement(translation_m=(0., 0., .001)))))
+    from msdesign.assemblies.measurements import readout_group
+    from msdesign.fields.weighting import Weighting
     geo, w = assembly.electrical("receiver")
+    inputs = (("cup", "collector"), ("suppressor", "bias"))
+    group = readout_group(assembly, ("card", "diff"), inputs)
+    assert group.inputs == inputs
+    with pytest.raises(ValueError, match="pickup"):
+        readout_group(assembly, group.name, (("missing", "collector"),))
+    pickup = Weighting.installed(geo, inputs[0], problem="cup:vacuum")
+    assert pickup.excitation().voltages_v(0.) == {inputs[0]: 1., inputs[1]: 0.}
     d = w.bind({("cup", "collector"): StaticDrive(0.), ("suppressor", "bias"): StaticDrive(-80.)})
     grid = project_grid(geo, pitch_m=.00025, drives=d, ideal_grids=())
     bottom = np.rint((np.array([0., 0., -.003])-grid.origin_m)/grid.pitch_m).astype(int)
@@ -212,6 +227,14 @@ def test_two_plates_share_design_and_preserve_local_axes_graded_terminals_and_de
         m.pore_axis((-.00051, 0.), placement=inverted)
     pair = Assembly((Mount("first", m, Placement()), Mount("second", m, inverted)))
     geo, w = pair.electrical("pair")
+    from msdesign.assemblies.measurements import readout_group
+    from msdesign.fields.weighting import Weighting
+    with pytest.raises(ValueError, match="wall"):
+        Weighting.installed(geo, ("first", "input"), problem="biased wall")
+    sample = JointResponse(SCOPE, "incident", ((Output("anode", .1, E),),))
+    readout_group(pair, ("card", "one"), (("first", "anode"),), responses=(sample,))
+    with pytest.raises(ValueError):
+        readout_group(pair, ("card", "one"), (("second", "anode"),), responses=(sample,))
     drives = w.bind({(k, t): StaticDrive(u+shift) for k, shift in [("first", 0.), ("second", 200.)]
                      for t, u in [("input", -800.), ("output", 0.)]})
     assert m.bias_v(drives, instance="second", time_s=0.) == 800.

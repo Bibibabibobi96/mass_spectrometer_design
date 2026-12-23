@@ -187,7 +187,8 @@ def test_batch_rows_preserve_exact_ids_and_original_denominator():
 
 
 def test_interval_rounding_does_not_change_exact_samples_or_join_real_gaps():
-    from msdesign.tracing.motion import MotionOrigin, SampledTrack, gap_exceeded
+    from msdesign.physics.quantities import gap_exceeded
+    from msdesign.tracing.motion import MotionOrigin, SampledTrack
     from msdesign.tracing.snapshots import SampleStatus, Snapshots
 
     dt = 2e-9

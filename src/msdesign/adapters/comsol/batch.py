@@ -109,6 +109,8 @@ _RESULTS = {
     ("CoupledRun", "coupled-read"): ("read", ("coupled.json",)),
     ("DriveRun", "electrode-solve"): ("solve", ("drive.json", "drive.mph")),
     ("DriveRun", "electrode-read"): ("read", ("drive.json",)),
+    ("DriveRun", "static-solve"): ("solve", ("static.json", "static.mph")),
+    ("DriveRun", "static-read"): ("read", ("static.json",)),
     ("DriveRun", "drive-solve"): ("solve", ("drive.json", "drive.mph")),
     ("DriveRun", "drive-read"): ("read", ("drive.json",)),
     ("PlateRun", "plate-solve"): ("solve", ("plate.json", "plate.mph")),

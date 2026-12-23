@@ -179,21 +179,6 @@ def square_law_resolution(*, effective_time_s, time_fwhm_s) -> float:
     return real64(.5 * t / width)
 
 
-def pulse_train(time_s, *, hit_times_s, amplitudes, lag_s, response):
-    """Linear superposition of a supplied causal impulse response. Zero outside its support."""
-    t, hits, a, lag, shape = map(array64, (time_s, hit_times_s, amplitudes, lag_s, response))
-    if (t.ndim != 1 or not t.size or np.any(np.diff(t) <= 0)
-            or hits.ndim != 1 or hits.shape != a.shape
-            or lag.ndim != 1 or len(lag) < 2 or lag[0] < 0 or np.any(np.diff(lag) <= 0)
-            or shape.shape != lag.shape):
-        raise ValueError("Specify amplitude per hit, increasing clock and response on increasing nonnegative delays")
-    signal = np.zeros_like(t)
-    for hit, amplitude in zip(hits, a, strict=True):
-        window = slice(np.searchsorted(t, hit+lag[0]), np.searchsorted(t, hit+lag[-1], side="right"))
-        signal[window] += amplitude*np.interp(t[window]-hit, lag, shape)
-    return signal
-
-
 def time_width_budget_s(*, effective_time_s, minimum_resolution):
     """Allowable FWHM under the same narrow, local square law as square_law_resolution."""
     t, minimum = real64(effective_time_s), real64(minimum_resolution)

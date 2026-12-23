@@ -9,6 +9,22 @@ from ..geometry.centerline import Centerline
 from ..geometry.measurement import Section
 from ..geometry.placement import Placement, unit_vector
 from ..physics.quantities import array64, boolean, real64
+from ..physics.signals import ReadoutGroup
+
+
+def readout_group(design, name, inputs, *, instance="part", responses=()):
+    """Bind physical pickups or explicitly calibrated outputs without consulting drive wiring."""
+    group = ReadoutGroup(name, inputs)
+    assembly = as_assembly(design, instance=instance)
+    available = {(key, e.group) for key, (part, _) in assembly.instances.items()
+                 for e in getattr(part, "electrodes", ()) if len(e.terminals) == 1}
+    for response in responses:
+        if response.scope.effects[0][0] not in assembly.instances:
+            raise ValueError("Response begins outside the installation")
+        available.update((response.scope.effects[-1][0], out.channel) for row in response.rows for out in row)
+    if not set(group.inputs) <= available:
+        raise ValueError("Unknown installed pickup or calibrated output")
+    return group
 
 
 def sites(part):

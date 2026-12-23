@@ -7,6 +7,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..particles.release import ids
+from ..physics.signals import Events
 from ..physics.quantities import array64, immutable, real64, vector
 from ..particles.streams import particle_rng
 from ..physics.response import JointResponse, ResponseScope, check_chain
@@ -18,10 +19,12 @@ class DetectorResponse(NamedTuple):
     events: Incidents | Interactions
     response: ResponseScope
     hit_s: np.ndarray
-    registered_s: np.ndarray
+    candidate_s: np.ndarray
+    ungated_weight: np.ndarray
     in_gate: np.ndarray
     expected_weight: np.ndarray
     live_fraction: float
+    prior: tuple[ResponseScope, ...]
 
 
 def _column(events, value):
@@ -49,6 +52,7 @@ def linear_response(events: Incidents | Interactions, *, response: ResponseScope
     Supply constants, mappings by unique ID or functions (events, row). Jitter is a realized offset,
     not a width. None for gates means live throughout the acquisition window.
     """
+    prior = tuple(prior)
     _check_response(events, response, prior)
     hit = events.time_s
     probability, delay, offsets = (_column(events, v) for v in (efficiency, delay_s, jitter_s))
@@ -68,10 +72,10 @@ def linear_response(events: Incidents | Interactions, *, response: ResponseScope
         live |= (a <= registered) & (registered < b)
         duration += b-a
         previous = b
-    expected = events.source.weight[events.parent_rows]*probability*live
-    return DetectorResponse(events, response, hit, immutable(registered),
-                            immutable(live.view(np.uint8)).view(bool), immutable(expected),
-                            duration/(stop-start))
+    expected = events.source.weight[events.parent_rows]*probability
+    return DetectorResponse(events, response, hit, immutable(registered), immutable(expected),
+                            immutable(live.view(np.uint8)).view(bool), immutable(expected*live),
+                            duration/(stop-start), prior)
 
 
 class ChargeBalance(NamedTuple):
@@ -180,13 +184,24 @@ def independent_counts(events, *, response: ResponseScope, efficiency, populatio
     return PacketCounts(events, response, counts, population, seed, sample_group)
 
 
-class Readout(NamedTuple):
+class DetectorSample(NamedTuple):
     events: Incidents | Interactions
     samples: JointResponse
     sample_rows: np.ndarray
     scope: str
     seed: int
     sample_group: str
+    prior: tuple[ResponseScope, ...]
+
+    def channel(self, name):
+        """Return time-ordered charges and the original (incident, joint output) rows."""
+        instance = self.samples.scope.effects[-1][0]
+        rows = sorted((t, i, j, out.charge_c) for i, j, t, out in self.outputs() if out.channel == name)
+        if not any(out.channel == name for row in self.samples.rows for out in row):
+            raise ValueError("Channel absent from joint response")
+        stream = Events((instance, name), [t for t, *_ in rows], [q for *_, q in rows],
+                        self.scope, (*self.prior, self.samples.scope))
+        return stream, tuple((i, j) for _, i, j, _ in rows)
 
     def outputs(self):
         """Retain incident and output slots. Empty rows remain represented in sample_rows."""
@@ -197,6 +212,7 @@ class Readout(NamedTuple):
 
 def sample_outputs(events, samples: JointResponse, *, operating_point, scope, seed, sample_group, prior=()):
     """Bootstrap whole joint rows for individual arrivals under independent response draws."""
+    prior = tuple(prior)
     _check_response(events, samples.scope, prior)
     if samples.denominator != "incident" or operating_point != samples.scope.operating_point:
         raise ValueError("Require an unconditional sample at the specified working point")
@@ -211,4 +227,4 @@ def sample_outputs(events, samples: JointResponse, *, operating_point, scope, se
         elif events.action is not None:
             raise ValueError("Retain all hardware interactions")
     rng = _streams(events, seed, sample_group, samples.scope.effects)
-    return Readout(events, samples, ids(r.integers(len(samples.rows)) for r in rng), scope, seed, sample_group)
+    return DetectorSample(events, samples, ids(r.integers(len(samples.rows)) for r in rng), scope, seed, sample_group, prior)

@@ -5,20 +5,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from ..particles.release import ParticleRelease, id64, ids, numeric
-from ..physics.quantities import array64, immutable, real64
+from ..physics.quantities import array64, gap_exceeded, immutable, real64
 from .terminal import State, StopReason, TrackEnd, checked_ends
-
-
-def gap_exceeded(left_s, right_s, max_gap_s):
-    """Compare durations only. Charge each endpoint half its spacing towards the other."""
-    limit = real64(max_gap_s)
-    if limit <= 0:
-        raise ValueError("Maximum sample gap must be positive")
-    left_s, right_s = array64(left_s), array64(right_s)
-    dt = right_s-left_s
-    left = np.nextafter(left_s, np.inf)-left_s
-    right = right_s-np.nextafter(right_s, -np.inf)
-    return (dt > limit) & ((dt-limit > .5*(left+right)) | (np.maximum(left, right) > limit))
 
 
 def breaks(time_s, max_gap_s):

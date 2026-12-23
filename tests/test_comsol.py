@@ -842,6 +842,17 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
         _inputs(geo, drives, src, **dict(args, bounds_m=[[-.5]*3, [.5]*3]))
 
     from msdesign.adapters.comsol import drive
+    settings.write_text("operation=geometry-build\n"+"".join(f"{k}={v}\n" for k,v in shape.items()))
+    with monkeypatch.context() as isolated:
+        isolated.setattr(drive, "_run_drive", lambda *items: items[3])
+        static = {k: args[k] for k in ("bounds_m", "probes_m", "mesh_level")}
+        voltages = {("stage/pair", "v"): 0., ("stage/pair", "u"): 1.}
+        auxiliary = drive.solve_static(None, None, None, tmp_path, geo, voltages, ideal_grids=grids, **static)
+        assert auxiliary["grid0"] == auxiliary["body0"] == "group0"
+        assert (auxiliary["group0"], auxiliary["group1"]) == ("1.0[V]", "0.0[V]")
+        assert "birth_digest" not in auxiliary and "times" not in auxiliary
+        with pytest.raises(ValueError, match="every"):
+            drive.solve_static(None, None, None, tmp_path, geo, {}, ideal_grids=grids, **static)
     settings.write_text("operation=electrode-solve\n"+"".join(f"{k}={v}\n" for k,v in cfg.items()))
     monkeypatch.setattr(drive, "_run_drive", lambda scope, exe, version, data, model, action, check:
                         (data.get("mesh_solver", data["probes"]), action))

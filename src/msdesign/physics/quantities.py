@@ -7,6 +7,15 @@ from typing import NamedTuple
 import numpy as np
 
 
+Channel = tuple[str, str]
+
+
+def channel_key(key):
+    if type(key) is not tuple or len(key) != 2 or any(type(s) is not str or not s.strip() for s in key):
+        raise ValueError("Channel requires instance and local name")
+    return key
+
+
 class Axis(NamedTuple):
     """Physical coordinate, unit and optional instance or observation path."""
     quantity: str
@@ -80,6 +89,18 @@ def array64(values, *, allow_missing=False) -> np.ndarray:
     if invalid.any():
         raise ValueError("Array must be finite")
     return result
+
+
+def gap_exceeded(left_s, right_s, max_gap_s):
+    """Compare durations only. Charge each endpoint half its spacing towards the other."""
+    limit = real64(max_gap_s)
+    if limit <= 0:
+        raise ValueError("Maximum sample gap must be positive")
+    left_s, right_s = array64(left_s), array64(right_s)
+    dt = right_s-left_s
+    left = np.nextafter(left_s, np.inf)-left_s
+    right = right_s-np.nextafter(right_s, -np.inf)
+    return (dt > limit) & ((dt-limit > .5*(left+right)) | (np.maximum(left, right) > limit))
 
 
 def circle_direction(angle_rad):

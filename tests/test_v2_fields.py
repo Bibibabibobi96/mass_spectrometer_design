@@ -179,6 +179,12 @@ def test_static_response_fixed_once_and_domains():
     with pytest.raises(ValueError, match="(?i)hole"):
         Coverage(domain, (inner,))
     point = [.00075, .0005, .0005]
+    from msdesign.fields.weighting import Weighting
+    pickup = Weighting(left, "plates:1", {left: 1., right: 0.})
+    sample = pickup.from_basis(basis, [point], accuracy=accuracy)
+    assert sample.psi is None and sample.per_m[0] == pytest.approx([0., 0., 1000.])
+    with pytest.raises(ValueError, match="terminal"):
+        pickup.from_basis(basis, [point], inputs_v={left: 1., right: 1.})
     settings = {right: 5., left: 12.}
     a = basis.at_voltages(settings)
     settings[left] = 0.

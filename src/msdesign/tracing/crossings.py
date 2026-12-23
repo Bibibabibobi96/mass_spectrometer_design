@@ -5,8 +5,8 @@ from itertools import chain
 import numpy as np
 
 from ..geometry.shapes import boundary_distance_m, normal_component
-from ..physics.quantities import array64
-from .motion import SampledTrack, checked_tracks, gap_exceeded
+from ..physics.quantities import array64, gap_exceeded
+from .motion import SampledTrack, checked_tracks
 from .observations import Observation
 from .terminal import StopReason
 

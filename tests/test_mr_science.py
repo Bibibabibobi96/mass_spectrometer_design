@@ -590,20 +590,24 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     # The return gate uses physical contact time. Electronics use delayed timestamps.
     from msdesign.analysis.response import linear_response
     from msdesign.physics.response import ResponseScope
-    from msdesign.analysis.peaks import pulse_train
+    from msdesign.analysis.signals import expected_pulses
+    from msdesign.physics.signals import Impulse
 
-    response = ResponseScope("impact", "record", (("mr", "readout"),), "fixed", "synthetic")
+    response = ResponseScope("impact", "charge", (("mr", "conversion"),), "fixed", "synthetic")
     settings = dict(response=response, efficiency={1: .6}, delay_s=1., jitter_s={1: -.25},
                     window_s=(4., 7.), gates_s=[(4.75, 5.), (5.5, 6.)])
     result = linear_response(events, **settings)
     assert result.events.outcomes.missing_ids.tolist() == [3]
-    assert result.hit_s.tolist() == [4.] and result.registered_s.tolist() == [4.75]
+    assert result.hit_s.tolist() == [4.] and result.candidate_s.tolist() == [4.75]
     assert result.expected_weight.tolist() == [.6] and result.live_fraction == .25
-    signal = pulse_train([4.75, 5., 5.25], hit_times_s=result.registered_s,
-                         amplitudes=result.expected_weight, lag_s=[0., .25, .5], response=[0., 2., 0.])
-    assert signal.tolist() == [0., 1.2, 0.]
     closed = linear_response(events, **dict(settings, gates_s=[(4., 4.75)]))
     assert closed.expected_weight.tolist() == [0.] and not closed.in_gate[0]
+    assert closed.ungated_weight.tolist() == [.6]
+    shape = Impulse([0., .25, .5], [0., 2., 0.], "V/C",
+                    ResponseScope("charge", "volts", (("amp", "gain"),), "fixed", "synthetic"))
+    for mean in (result, closed):
+        signal = expected_pulses(mean, shape, [4.75, 5., 5.25], channel=("mr", "anode"), charge_c=1.)
+        assert signal.values.tolist() == [0., 1.2, 0.] and signal.scope == "expectation"
     for changes in (dict(efficiency=1.1), dict(jitter_s={4: 0.}), dict(delay_s=.1),
                     dict(gates_s=[(4., 5.), (4.5, 6.)])):
         with pytest.raises(ValueError):

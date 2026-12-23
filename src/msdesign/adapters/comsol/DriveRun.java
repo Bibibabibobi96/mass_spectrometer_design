@@ -437,6 +437,13 @@ public class DriveRun {
             checkMesh(c);
         }
         c.mesh("mesh1").run();
+        if (get("operation").equals("static-solve")) {
+            m.study().create("std1");
+            m.study("std1").setGenPlots(false);
+            m.study("std1").create("field","Stationary");
+            m.study("std1").feature("field").label("Static electrode response");
+            return;
+        }
         c.physics().create("cpt","ChargedParticleTracing","geom1");
         var pt = c.physics("cpt");
         pt.prop("Formulation").set("Formulation",formulation());
@@ -538,7 +545,7 @@ public class DriveRun {
         if (useRecovery()) {
             plot(m,create,"forceZ","Axial field used for force","fdata","Multislice",electricField(false)[2]);
         }
-        plot(m,create,"tracks","Particle trajectories","pdata","ParticleTrajectories",null);
+        if (!get("operation").startsWith("static-")) plot(m,create,"tracks","Particle trajectories","pdata","ParticleTrajectories",null);
     }
 
     private static void plot(Model m, boolean create, String tag, String label, String dataset,
@@ -660,6 +667,30 @@ public class DriveRun {
         return Arrays.toString(result);
     }
 
+    private static String sampleFields(Model m, int n, int count) {
+        String[] probes = n>0 ? get("probes").split(";") : null;
+        double[] edges = n>0 ? null : numbers(get("edges"));
+        double[][] points = new double[3][n>0 ? probes.length : 2*count-1];
+        for (int i=0; i<points[0].length; i++) {
+            double[] v = n>0 ? numbers(probes[i]) : new double[]{number("width")/2,number("width")/2,(edges[i/2]+edges[(i+1)/2])/2};
+            for (int k=0;k<3;k++) points[k][i]=v[k];
+        }
+        var interp = m.result().numerical().create("fields","Interp");
+        interp.set("data","fdata");
+        interp.set("coord",points);
+        String[] probesExpr = {"V/1[V]","es.Ex/1[V/m]","es.Ey/1[V/m]","es.Ez/1[V/m]"};
+        if (useRecovery()) {
+            probesExpr = Arrays.copyOf(probesExpr,get("half_turn")==null ? 7 : 10);
+            String[] components = electricField(false);
+            for (int i=0; i<3; i++) {
+                probesExpr[i+4] = recovered("es.E"+"xyz".charAt(i))+"/1[V/m]";
+                if (probesExpr.length==10) probesExpr[i+7] = "("+components[i]+")/1[V/m]";
+            }
+        }
+        interp.set("expr",probesExpr);
+        return Arrays.deepToString(interp.getData());
+    }
+
     private static void read(Model m, int count) throws Exception {
         ModelNode c = m.component("comp1");
         for (String key : p.stringPropertyNames()) {
@@ -686,8 +717,6 @@ public class DriveRun {
         int n = Integer.parseInt(p.getProperty("bodies","0"));
         int[][] faces = n>0 ? surfaces(c,n) : null;
         String meshData=meshEvidence(c);
-        if (n>0) walls(c,faces,false);
-        else interfaces(c,count,false);
         for (int i=0; i<count; i++) {
             String tag = (n>0 ? "group" : "plate")+i;
             var bc = c.physics("es").feature(tag);
@@ -696,6 +725,17 @@ public class DriveRun {
                     || !Arrays.equals(bc.selection().entities(),c.selection(tag).entities(2)))
                 throw new IllegalStateException("Electrode differs: "+tag);
         }
+        if (get("operation").startsWith("static-")) {
+            if (!"sol1".equals(m.result().dataset("fdata").getString("solution"))
+                    || !Arrays.equals(c.physics().tags(),new String[]{"es"}))
+                throw new IllegalStateException("Expected one stationary electrostatic solution");
+            plots(m,false);
+            Files.writeString(Path.of("static.json"),"{\"field\":"+sampleFields(m,n,count)
+                +",\"faces\":"+Arrays.deepToString(faces)+",\"mesh_edges_m\":"+meshData+"}");
+            return;
+        }
+        if (n>0) walls(c,faces,false);
+        else interfaces(c,count,false);
         var pt = c.physics("cpt");
         magnetic(c,false);
         releases(c,false);
@@ -737,26 +777,7 @@ public class DriveRun {
                 || !"sol2".equals(m.result().dataset("fdata").getString("solution"))
                 || !"sol1".equals(m.result().dataset("pdata").getString("solution")))
             throw new IllegalStateException("Particle force, solver or dataset differs");
-        String[] probes = n>0 ? get("probes").split(";") : null;
-        double[] edges = n>0 ? null : numbers(get("edges"));
-        double[][] points = new double[3][n>0 ? probes.length : 2*count-1];
-        for (int i=0; i<points[0].length; i++) {
-            double[] v = n>0 ? numbers(probes[i]) : new double[]{number("width")/2,number("width")/2,(edges[i/2]+edges[(i+1)/2])/2};
-            for (int k=0;k<3;k++) points[k][i]=v[k];
-        }
-        var interp = m.result().numerical().create("fields","Interp");
-        interp.set("data","fdata");
-        interp.set("coord",points);
-        String[] probesExpr = {"V/1[V]","es.Ex/1[V/m]","es.Ey/1[V/m]","es.Ez/1[V/m]"};
-        if (useRecovery()) {
-            probesExpr = Arrays.copyOf(probesExpr,get("half_turn")==null ? 7 : 10);
-            String[] components = electricField(false);
-            for (int i=0; i<3; i++) {
-                probesExpr[i+4] = recovered("es.E"+"xyz".charAt(i))+"/1[V/m]";
-                if (probesExpr.length==10) probesExpr[i+7] = "("+components[i]+")/1[V/m]";
-            }
-        }
-        interp.set("expr",probesExpr);
+        var fieldData = sampleFields(m,n,count);
         var ev = m.result().numerical().create("track","Particle");
         ev.set("data","pdata");
         String[] expr = {"cpt.pidx","qx/1[m]","qy/1[m]","qz/1[m]","cpt.vx/1[m/s]","cpt.vy/1[m/s]","cpt.vz/1[m/s]",
@@ -788,7 +809,7 @@ public class DriveRun {
         String result=Arrays.deepToString(tracks).replace("NaN","null"); // Undefined before release.
         Files.writeString(Path.of("drive.json"),"{\"time_s\":"+Arrays.toString(m.sol("sol1").getPVals())
             +",\"field_time_s\":"+Arrays.toString(m.sol("sol2").getPVals())
-            +",\"field\":"+Arrays.deepToString(interp.getData())+",\"faces\":"+Arrays.deepToString(faces)
+            +",\"field\":"+fieldData+",\"faces\":"+Arrays.deepToString(faces)
             +",\"mesh_edges_m\":"+meshData+",\"track\":"+result+"}");
     }
 
@@ -804,9 +825,18 @@ public class DriveRun {
             long start = System.nanoTime();
             m = ModelUtil.loadCopy("Drive",Path.of("input.mph").toString());
             System.out.println("MSDESIGN_COMSOL_LOAD_NS="+(System.nanoTime()-start));
-            if ("electrode-solve".equals(get("operation")) && get("mesh_solver")==null) build(m,count,input);
+            if (get("operation").endsWith("-solve") && get("mesh_solver")==null) build(m,count,input);
         }
-        if (get("operation").endsWith("-solve")) solve(m,get("mesh_solver")!=null);
+        if ("static-solve".equals(get("operation"))) {
+            System.out.println("MSDESIGN_COMSOL_SOLVE_START");
+            System.out.flush();
+            m.study("std1").run();
+            m.result().dataset().create("fdata","Solution");
+            m.result().dataset("fdata").set("solution","sol1");
+            plots(m,true);
+            m.save("static.mph");
+            System.out.println("MSDESIGN_COMSOL_SAVED=static.mph");
+        } else if (get("operation").endsWith("-solve")) solve(m,get("mesh_solver")!=null);
         read(m,count);
         // This one-shot process owns the model. Explicit removal can crash 6.4 during cleanup.
         System.out.println("MSDESIGN_COMSOL_COMPLETE");

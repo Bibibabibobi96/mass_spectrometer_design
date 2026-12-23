@@ -382,7 +382,8 @@ def test_sampling_units_and_step_trend_are_separate():
 
 
 def test_hit_train_is_not_a_histogram_or_measured_resolution():
-    from msdesign.analysis.peaks import half_height, pulse_train, time_width_budget_s
+    from msdesign.analysis.peaks import half_height, time_width_budget_s
+    from msdesign.analysis.signals import pulse_train
     t = np.arange(10.)
     pulses = dict(hit_times_s=[2., 2., 6.], amplitudes=[1., 2., 2.], lag_s=[0, 1, 2], response=[0, 1, 0])
     signal = pulse_train(t, **pulses)

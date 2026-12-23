@@ -299,23 +299,13 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
             shape=None, elastic: ElasticBath | None = None, collision_argument=None,
             record_collision_times=False, max_particle_step_s=None, axial_half_turn=False,
             recover_field=False, magnetic_field=None, particle_times_s=()):
-    bodies = members(geometry)
     grids = grid_members(ideal_grids)
-    definition = definition_signature((geometry, grids))
-    if shape is not None and (shape["definition"] != definition or int(shape["grids"]) != len(grids)):
-        raise ValueError("Built solids or ideal grids differ from the installed geometry")
-    groups = potential_groups(bodies, grids)
-    nodes = {k: f"group{i}" for i, k in enumerate(groups)}
-    bounds = array64(bounds_m)
-    if ((mesh_level is None) == (accuracy is None)
-            or accuracy is not None and type(accuracy) is not FieldAccuracy):
-        raise ValueError("Choose either mesh level or spatial accuracy")
-    level = None if mesh_level is None else integer(mesh_level)
-    if bounds.shape != (2, 3) or np.any(bounds[0] >= bounds[1]) or level is not None and not 1 <= level <= 9:
-        raise ValueError("Specify vacuum corners and mesh level")
-    lo, hi = bounds
+    nodes, definition = _nodes(geometry, grids, shape)
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field,
                              max_particle_step_s=max_particle_step_s)
+    lo, hi = _domain(settings, geometry, grids, nodes, definition, bounds_m, mesh_level, accuracy, probes_m, shape)
+    if not np.all((lo < source.position_m) & (source.position_m < hi)):
+        raise ValueError("Births must lie inside domain")
     # Passive probes must not change the stored field that drives other particles.
     frames = array64(particle_times_s)
     grid = np.fromstring(settings["times"], sep=" ")
@@ -360,6 +350,27 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
                         flow=",".join(f"{v}[m/s]" for v in gas.velocity_m_s))
         if len(elastic.states) > 1:
             _gas_profile(settings, elastic.gas)
+    return settings
+
+
+def _nodes(geometry, grids, shape):
+    groups = potential_groups(members(geometry), grids)
+    definition = definition_signature((geometry, grids))
+    if shape is not None and (shape["definition"] != definition or int(shape["grids"]) != len(grids)):
+        raise ValueError("Built solids or ideal grids differ from the installed geometry")
+    return {k: f"group{i}" for i, k in enumerate(groups)}, definition
+
+
+def _domain(settings, geometry, grids, nodes, definition, bounds_m, mesh_level, accuracy, probes_m, shape):
+    bodies = members(geometry)
+    bounds = array64(bounds_m)
+    if ((mesh_level is None) == (accuracy is None)
+            or accuracy is not None and type(accuracy) is not FieldAccuracy):
+        raise ValueError("Choose either mesh level or spatial accuracy")
+    level = None if mesh_level is None else integer(mesh_level)
+    if bounds.shape != (2, 3) or np.any(bounds[0] >= bounds[1]) or level is not None and not 1 <= level <= 9:
+        raise ValueError("Specify vacuum corners and mesh level")
+    lo, hi = bounds
     # Use the verified build reference for non-analytic solids, never the kernel's display box.
     boxes = []
     for i, (_, e) in enumerate(bodies):
@@ -373,10 +384,9 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     # Never clip metal or accept a lone contact with an outer wall.
     low, high = np.moveaxis(np.asarray(boxes), 1, 0)
     span = (low == lo) & (high == hi)
-    if (not np.all((lo < source.position_m) & (source.position_m < hi))
-            or not np.all(((lo < low) & (high < hi)) | span)
+    if (not np.all(((lo < low) & (high < hi)) | span)
             or np.any(span != span[0]) or span[0].sum() > 1):
-        raise ValueError("Electrodes and births must lie inside domain or share one full electrode span")
+        raise ValueError("Electrodes must lie inside domain or share one full electrode span")
     settings.update(_mesh_inputs(Extent(lo, hi), accuracy) if level is None else {"mesh": level})
     settings.update(definition=definition, bodies=len(bodies),
                     probes=_probe_list(probes_m, lo, hi),
@@ -416,7 +426,44 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
         settings[f"label.grid{i}"] = surface.plane.key
         if shape is not None:
             settings[f"area.grid{i}"] = real64(float(shape[f"g{i}.area"]))
-    return settings
+    return lo, hi
+
+
+def static_samples(work):
+    """Read a published stationary solution or a new probe extraction in SI."""
+    data = json.loads((Path(work)/"static.json").read_text(encoding="ascii"))
+    cfg = _settings(Path(work), "static-solve", "static-read")
+    points = np.array([row.split(",") for row in cfg["probes"].split(";")], dtype=float)
+    sample = array64(data["field"])
+    if sample.shape != (4, 1, len(points)):
+        raise ValueError("Incomplete electrostatic samples")
+    return immutable(points), immutable(sample[0, 0]), immutable(sample[1:, 0].T)
+
+
+def solve_static(scope, bin_dir, version, geometry_work, geometry, voltages_v, *,
+                 bounds_m, probes_m, mesh_level=None, accuracy=None, ideal_grids=()):
+    """Independent electrode voltages, insulating outer box, no particle physics."""
+    work = Path(geometry_work)
+    grids = grid_members(ideal_grids)
+    shape = _settings(work, "geometry-build")
+    nodes, definition = _nodes(geometry, grids, shape)
+    if voltages_v.keys() != nodes.keys():
+        raise ValueError("Specify every installed potential explicitly")
+    cfg = dict(count=len(nodes))
+    for key, tag in nodes.items():
+        cfg[tag], cfg["label."+tag] = f"{real64(voltages_v[key])}[V]", key
+    _domain(cfg, geometry, grids, nodes, definition, bounds_m, mesh_level, accuracy, probes_m, shape)
+    return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "static-solve", static_samples)
+
+
+def read_static(scope, bin_dir, version, work, *, probes_m=None):
+    """Reopen and verify the saved model without running a study."""
+    work = Path(work)
+    cfg = _settings(work, "static-solve")
+    if probes_m is not None:
+        lo = np.fromstring(cfg["origin"], sep=",")
+        cfg["probes"] = _probe_list(probes_m, lo, lo + np.fromstring(cfg["size"], sep=","))
+    return _run_drive(scope, bin_dir, version, cfg, work/"static.mph", "static-read", static_samples)
 
 
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,

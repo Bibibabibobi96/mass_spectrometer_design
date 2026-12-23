@@ -11,8 +11,7 @@ from ...geometry.electrodes import members
 from ...geometry.material import entering, occupies, supporting_faces
 from ...geometry.shapes import ObservationPlane, RadialSurface, RoundSide, TorusSide, normal_at, normal_component
 from ...physics.kinematics import cyclotron_angular_frequency_rad_s
-from ...physics.quantities import real64
-from ..motion import gap_exceeded
+from ...physics.quantities import gap_exceeded, real64
 from ..terminal import State
 from .uniform import UniformMotion, constant_acceleration
 
