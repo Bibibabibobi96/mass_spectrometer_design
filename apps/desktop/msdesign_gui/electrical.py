@@ -181,6 +181,9 @@ class Circuit(W.QTabWidget):
         self.keys, self.groups, self.rows = (), {}, []
         self.table = None
         self.feeds = {}
+        self.wiring = None
+        self.members = {}
+        self.supplies = {}
 
     def select(self, row, column):
         self.selected.emit(*row.data(0, C.Qt.UserRole))
@@ -188,6 +191,8 @@ class Circuit(W.QTabWidget):
     def load(self, doc):
         self.keys, self.groups, self.rows, self.table = (), {}, [], None
         self.feeds = {}
+        self.wiring = None
+        self.members = {}
         for tree in self.tables:
             tree.clear()
         if doc.design is None:
@@ -196,6 +201,7 @@ class Circuit(W.QTabWidget):
                 p.electrodes for p, _ in doc.assembly.instances.values()):
             return "Mechanical or reference geometry only. No electrical terminals."
         geo, wiring, groups, self.keys = doc.electrical()
+        self.wiring = wiring
         self.feeds = {g: tuple(sorted(wiring.rows[g].gains)) for g in groups}
         self.groups = {k: (k[0], g) for k, g in geo.groups.items()}
         for grid in doc.assembly.ideal_grids:
@@ -208,7 +214,7 @@ class Circuit(W.QTabWidget):
             item.setData(0, C.Qt.UserRole, (members, inputs))
             self.rows.append((item, members, inputs, key, slot))
 
-        by_group = {g: set() for g in groups}
+        by_group = self.members = {g: set() for g in groups}
         for k, g in self.groups.items():
             by_group[g].add(k)
         physical = geo.groups.keys()
@@ -234,14 +240,23 @@ class Circuit(W.QTabWidget):
             return "Unassigned: " + ", ".join(missing)
         return ""
 
-    def highlight(self, selected, inputs):
+    def scope(self, bodies):
+        """Retain installed order and include supplies shared from outside this subtree."""
+        groups = [g for g, members in self.members.items() if not members.isdisjoint(bodies)]
+        keys = {k for g in groups for k in self.feeds[g]}
+        return groups, [k for k in self.keys if k in keys]
+
+    def highlight(self, selected, inputs, bodies=None):
+        _, keys = self.scope(bodies) if bodies is not None else ((), self.keys)
         for tree in self.tables:
             tree.clearSelection()
         seen = set()
         for row, members, drives, *_ in self.rows:
             tree = row.treeWidget()
+            row.setHidden(bodies is not None and (members.isdisjoint(bodies) if members else
+                                                  drives.isdisjoint(keys)))
             match = drives & inputs if inputs and tree is self.tables[2] else members & selected
-            if match:
+            if match and not row.isHidden():
                 row.setSelected(True)
                 if tree not in seen:
                     tree.scrollToItem(row)
@@ -249,6 +264,7 @@ class Circuit(W.QTabWidget):
 
     def update_time(self, doc, time_s):
         volts, supplies, issues = {}, {}, []
+        self.supplies = supplies
         for k, d in doc.channels.items():
             try:
                 supplies[k] = d.voltage_v(time_s)

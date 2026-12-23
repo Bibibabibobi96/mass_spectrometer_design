@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+import textwrap
 import traceback
 
 os.environ.setdefault("QT_API", "pyside6")
@@ -13,13 +14,16 @@ import numpy as np
 from msdesign.adapters.cadquery.queries import bounds_m
 from msdesign.adapters.cadquery.solids import source_members
 from msdesign.adapters.cadquery.step import geometry_relations
-from msdesign.assemblies.assembly import Assembly, datums
+from msdesign.assemblies.assembly import Alignment, Assembly, datums
+from msdesign.model_io import read_items
 from msdesign.components.multipole import Multipole
 from msdesign.geometry.electrodes import physical_name
 
 from . import __version__
 from .document import Document
-from .editors import Inputs, button, choice, form, numbers, scaled
+from .editors import Inputs, button, choice, form, numbers, panel, scaled
+from .connections import Connections
+from .traces import Lane, samples, table, voltage
 from .electrical import Circuit, edit_supplies, wiring_dialog
 from .examples import COMPONENTS, EXAMPLES, SHAPES, shape_example
 from .export import deliver
@@ -52,21 +56,6 @@ def number(value, suffix):
     return field
 
 
-def panel(*widgets):
-    area = W.QWidget()
-    layout = W.QVBoxLayout(area)
-    layout.setContentsMargins(6, 4, 6, 4)
-    for w in widgets:
-        if isinstance(w, list):
-            row = W.QHBoxLayout()
-            for item in w:
-                row.addWidget(item)
-            layout.addLayout(row)
-        else:
-            layout.addWidget(w)
-    return area
-
-
 class Window(W.QMainWindow):
     def __init__(self, path=None, *, settings=None):
         super().__init__()
@@ -86,8 +75,30 @@ class Window(W.QMainWindow):
         self.setDockOptions(W.QMainWindow.AllowTabbedDocks | W.QMainWindow.AnimatedDocks)
         self.resize(1500, 900)
         self.setStyleSheet(STYLE)
-        self.views = W.QTabWidget()
-        self.setCentralWidget(self.views)
+        self.scope, self.grids = "", set()
+        self.views = W.QTabBar()
+        self.views.setObjectName("pages")
+        self.views.setDrawBase(False)
+        for label in ("Mount", "Wiring", "Waveforms"):
+            self.views.addTab(label)
+        self.counts = W.QLabel()
+        self.counts.setObjectName("muted")
+        self.scopes = W.QTabBar()
+        self.scopes.setObjectName("scopes")
+        self.scopes.setDrawBase(False)
+        self.scopes.setExpanding(False)
+        self.scopes.setElideMode(C.Qt.ElideMiddle)
+        self.scopes.currentChanged.connect(lambda i: self.set_scope(self.scopes.tabData(i)) if i >= 0 else None)
+        self.scopes.tabBarClicked.connect(self.reselect_scope)
+        self.selection = choice([])
+        self.selection.setMinimumContentsLength(12)
+        self.selection.setSizeAdjustPolicy(W.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.selection.activated.connect(self.select_member)
+        self.back = button("Back to assembly", lambda: self.set_scope(""))
+        self.clear = button("Clear selection", lambda: self.set_scope(self.scope))
+        self.scope_title = W.QLabel()
+        self.scope_title.setObjectName("heading")
+        self.scope_title.setSizePolicy(W.QSizePolicy.Preferred, W.QSizePolicy.Fixed)
         self.scene = Viewport()
         self.scene.picked.connect(lambda k: self.focus({k}))
         self.scene.view.view_isometric()
@@ -108,9 +119,18 @@ class Window(W.QMainWindow):
         self.clip.toggled.connect(self.cut)
         for check in (self.wire, self.frames):
             check.toggled.connect(self.paint)
-        self.views.addTab(panel([self.mode, self.wire, self.frames, self.opacity,
-                                button("Fit", self.scene.fit)], self.scene,
-                                [self.legend, self.limit]), "3D model")
+        self.pan = button("Pan", lambda checked: setattr(self.scene, "pan_mode", checked))
+        self.pan.setCheckable(True)
+        self.pan.setToolTip("Pan with left drag. Middle drag or Shift + left drag also works.")
+        self.fit_button = button("Fit", lambda: self.scene.fit())
+        self.model = button("Model", lambda: self.model_dock.setVisible(not self.model_dock.isVisible()))
+        self.model.setCheckable(True)
+        self.opacity.setToolTip("3D opacity")
+        self.swatches = W.QLabel('<span style="color:#e9a43c">■</span> Selected &nbsp; '
+                                 '<span style="color:#29bca9">■</span> Related')
+        self.scene_box = panel([self.scope_title, None, self.mode, self.wire, self.frames, self.opacity,
+                                self.pan, self.fit_button, button("Top", lambda: self.scene.fit(top=True))],
+                               self.scene, [self.swatches, None, self.legend, self.limit])
         self.axis = choice(["X", "Y", "Z", "Guide station"])
         self.offset = number(0., " mm")
         self.station = choice([])
@@ -120,16 +140,32 @@ class Window(W.QMainWindow):
         self.axis.currentIndexChanged.connect(self.cut)
         self.offset.valueChanged.connect(self.cut)
         self.station.currentIndexChanged.connect(self.cut)
-        self.views.addTab(panel([self.axis, self.station, self.offset, self.clip], self.section), "Section")
+        self.positions = table(["Mount", "Mode", "X (mm)", "Y (mm)", "Z (mm)", "Gap (mm)", "Reference"])
+        self.positions.itemClicked.connect(lambda r, _: self.set_scope(r.text(0)))
+        self.mount_tabs = W.QTabWidget()
+        self.mount_tabs.addTab(self.positions, "Installed positions")
+        self.mount_tabs.addTab(panel([self.axis, self.station, self.offset, self.clip], self.section), "Section")
+        self.mount_tabs.currentChanged.connect(self.plot)
         self.wave = FigureCanvasQTAgg(Figure(layout="constrained"))
         self.wave.mpl_connect("button_press_event", self.seek)
         self.start, self.end = number(0., " us"), number(4., " us")
         for field in (self.start, self.end):
             field.valueChanged.connect(self.plot)
-        self.quantity = choice(["Supplies", "Groups", "Difference"])
+        self.quantity = choice(["All signals", "Supplies", "Groups", "Difference"])
         self.quantity.currentIndexChanged.connect(self.plot)
-        self.views.addTab(panel([self.quantity, self.start, self.end], self.wave), "Waveforms")
+        self.lanes = table(["Signal", "Time (µs)", "± Scale (V)", "Reading"])
+        self.lanes.header().setStretchLastSection(False)
+        self.lanes.header().setSectionResizeMode(0, W.QHeaderView.Interactive)
+        self.lanes.header().setSectionResizeMode(1, W.QHeaderView.Stretch)
+        self.lanes.setColumnWidth(0, 190)
+        self.lanes.setVerticalScrollMode(W.QAbstractItemView.ScrollPerPixel)
+        self.lanes.itemClicked.connect(self.pick_lane)
+        self.overlay = W.QCheckBox("Overlay")
+        self.overlay.toggled.connect(self.plot)
+        self.lane_rows = []
+        self.wave_box = panel([self.quantity, self.start, self.end, self.overlay], self.lanes, self.wave)
         self.tree = W.QTreeWidget()
+        self.toggled_item = None
         self.tree.setSelectionMode(W.QAbstractItemView.ExtendedSelection)
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(14)
@@ -149,8 +185,13 @@ class Window(W.QMainWindow):
         self.index.itemClicked.connect(self.select_index)
         self.index.hide()
         self.perspective.currentIndexChanged.connect(self.reindex)
-        self.dock("Model", C.Qt.LeftDockWidgetArea, panel(self.perspective, self.search, self.tree, self.index,
-                  [button("Isolate", self.isolate), button("Show all", self.reveal)]), 210)
+        self.model_dock = W.QDockWidget("Model", self)
+        self.model_dock.setObjectName("Model")
+        self.model_dock.setWidget(panel(self.perspective, self.search, self.tree, self.index,
+                                  [button("Isolate", self.isolate), button("Show all", self.reveal)]))
+        self.addDockWidget(C.Qt.LeftDockWidgetArea, self.model_dock)
+        self.model_dock.visibilityChanged.connect(self.model.setChecked)
+        self.model_dock.hide()
         self.editor = Inputs()
         self.caption = W.QLabel()
         self.caption.setWordWrap(True)
@@ -165,9 +206,16 @@ class Window(W.QMainWindow):
         self.editor.itemChanged.connect(lambda *_: self.preview_timer.start())
         apply = button("Apply", self.apply)
         apply.setObjectName("primary")
-        self.dock("Properties", C.Qt.RightDockWidgetArea,
-                  panel(self.caption, self.editor, self.shared, self.affected, self.preview,
-                        [button("Revert", self.reset_editor), apply]), 337)
+        self.placement = W.QLabel()
+        self.placement.setWordWrap(True)
+        self.placement.setObjectName("summary")
+        self.move = button("Move / rotate…", lambda: self.mount("Move"))
+        self.align = button("Align…", lambda: self.mount("Align"))
+        self.freeze = button("Freeze", lambda: self.mount("Freeze"))
+        self.caption.setObjectName("heading")
+        self.properties = panel(self.caption, self.placement, [self.move, self.align, self.freeze],
+                                self.editor, self.shared, self.affected, self.preview,
+                                [button("Revert", self.reset_editor), apply])
         self.circuit = Circuit()
         self.circuit.selected.connect(self.focus)
         self.circuit.edit.connect(self.supply)
@@ -176,35 +224,65 @@ class Window(W.QMainWindow):
         self.slider = W.QSlider(C.Qt.Horizontal)
         self.slider.setRange(0, 1000)
         self.slider.valueChanged.connect(self.scrub)
-        self.dock("Electrical", C.Qt.BottomDockWidgetArea,
-                  panel([button("Edit supplies...", self.supply), button("Wiring...", self.connect_supply),
-                         W.QLabel("Experiment time"), self.cursor, self.slider], self.circuit), 228)
-        self.views.currentChanged.connect(self.plot)
+        self.connections = Connections(self)
+        self.lower = W.QStackedWidget()
+        for widget in (self.mount_tabs, self.connections.diagram, self.wave_box):
+            self.lower.addWidget(widget)
+        self.timebar = panel([W.QLabel("Experiment time"), self.cursor, self.slider])
+        self.split = W.QSplitter(C.Qt.Vertical)
+        self.split.addWidget(self.scene_box)
+        bottom = panel(self.timebar, self.lower)
+        bottom.setMinimumHeight(170)
+        bottom.setSizePolicy(W.QSizePolicy.Preferred, W.QSizePolicy.Ignored)
+        self.split.addWidget(bottom)
+        self.split.setChildrenCollapsible(False)
+        self.side = W.QStackedWidget()
+        self.side.addWidget(self.properties)
+        self.side.addWidget(self.connections)
+        self.side.setMinimumWidth(338)
+        self.columns = W.QSplitter()
+        self.columns.addWidget(self.split)
+        self.columns.addWidget(self.side)
+        self.columns.setChildrenCollapsible(False)
+        self.columns.setStretchFactor(0, 1)
+        self.columns.setStretchFactor(1, 0)
+        self.setCentralWidget(panel([self.views, None, self.counts],
+                                    [self.model, W.QLabel("Scope"), self.scopes, None, self.selection, self.clear, self.back],
+                                    self.columns))
+        self.views.currentChanged.connect(self.switch_page)
         self.state = W.QLabel()
         self.state.setObjectName("state")
         self.statusBar().addPermanentWidget(self.state)
         self.actions()
-        self.initial_layout = self.saveState()
+        self.dark.setChecked(True)
+        self.reset_layout()
         if settings is not None:
             if settings.contains("layout"):
                 self.restoreState(settings.value("layout"))
                 self.restoreGeometry(settings.value("geometry"))
-            self.dark.setChecked(settings.value("dark", False, bool))
+                self.columns.restoreState(settings.value("columns"))
+                self.split.restoreState(settings.value("split"))
+            self.dark.setChecked(settings.value("dark", True, bool))
             self.recent_files()
         if path:
             self.load(Document(None), None)
+            C.QTimer.singleShot(0, lambda: self.open_file(path))
+        elif self.bundled:
+            self.load(Document(None), None)
+            C.QTimer.singleShot(0, lambda: self.example_file(next(reversed(self.bundled))))
         else:
             self.new(EXAMPLES["Tandem quadrupoles"](), "Tandem quadrupoles")
-        if path:
-            C.QTimer.singleShot(0, lambda: self.open_file(path))
 
-    def dock(self, title, area, widget, size):
-        dock = W.QDockWidget(title, self)
-        dock.setObjectName(title)
-        dock.setWidget(widget)
-        self.addDockWidget(area, dock)
-        orientation = C.Qt.Vertical if area == C.Qt.BottomDockWidgetArea else C.Qt.Horizontal
-        self.resizeDocks([dock], [size], orientation)
+    def reset_layout(self):
+        self.model_dock.hide()
+        self.columns.setSizes([1060, 397])
+        self.split.setSizes([375, 370])
+
+    def example_file(self, path):
+        self.title()
+        if self.confirm():
+            _, read = read_items(path)
+            self.load(Document.selected(read, "design", "drives"), path)
 
     def actions(self):
         bar = self.addToolBar("Design")
@@ -213,6 +291,18 @@ class Window(W.QMainWindow):
         mark = W.QLabel("  MSDesign    ")
         mark.setObjectName("brand")
         bar.addWidget(mark)
+        self.bundled = {}
+        if getattr(sys, "frozen", False):
+            folder = Path(sys.executable).parent / "Examples"
+            for label, filename in (("RF + IP + MR", "RF-IP-MR.msd.json"),
+                                    ("Full instrument", "Full-Instrument-67.msd.json")):
+                path = folder / filename
+                if path.is_file():
+                    b = button(label, lambda _, p=path: self.example_file(p))
+                    b.setCheckable(True)
+                    self.bundled[path] = b
+                    bar.addWidget(b)
+        bar.addSeparator()
 
         def action(menu, title, call, key="", tool=False):
             a = menu.addAction(title)
@@ -282,7 +372,7 @@ class Window(W.QMainWindow):
         view = self.menuBar().addMenu("&View")
         for d in self.findChildren(W.QDockWidget):
             view.addAction(d.toggleViewAction())
-        action(view, "Reset layout", lambda: self.restoreState(self.initial_layout))
+        action(view, "Reset layout", self.reset_layout)
         self.dark = view.addAction("Dark theme")
         self.dark.setCheckable(True)
         self.dark.toggled.connect(self.theme)
@@ -317,7 +407,7 @@ class Window(W.QMainWindow):
 
     def theme(self, dark):
         self.setStyleSheet(STYLE + (DARK if dark else ""))
-        self.scene.view.set_background("#172b3b" if dark else "#dce6ee", top="#2b485e" if dark else "#f8fafc")
+        self.scene.view.set_background("#10202d" if dark else "#dce6ee", top="#142837" if dark else "#f8fafc")
         self.scene.view.render()
 
     def save_view(self):
@@ -325,8 +415,10 @@ class Window(W.QMainWindow):
         if not path:
             return
         with Path(path).open("xb") as f:
-            if self.views.currentIndex():
-                canvas = self.section if self.views.currentIndex() == 1 else self.wave
+            if self.views.currentIndex() == 2 or (not self.views.currentIndex() and self.mount_tabs.currentIndex()):
+                canvas = self.wave if self.views.currentIndex() == 2 else self.section
+                if canvas is self.wave and self.lanes.isVisible():
+                    self.draw_overlay()
                 canvas.figure.savefig(f, format="png", facecolor="white", dpi=180)
             else:
                 from PIL import Image
@@ -360,10 +452,11 @@ class Window(W.QMainWindow):
 
     def layers_changed(self):
         if self.scene.ready:
-            self.scene.layers(self.hidden, *(self.layers[k].isChecked() for k in
+            self.scene.layers(self.invisible(), *(self.layers[k].isChecked() for k in
                               ("Design curves", "Body names", "Ideal grids")))
             self.paint()
-            self.plot()
+            if not self.views.currentIndex():
+                self.plot()
 
     def station_pose(self):
         if self.axis.currentIndex() == 3:
@@ -388,7 +481,8 @@ class Window(W.QMainWindow):
                 except ValueError as exc:
                     self.statusBar().showMessage(str(exc))
             self.scene.set_cut(plane)
-        self.plot()
+        if not self.views.currentIndex():
+            self.plot()
 
     def reindex(self):
         alternate = bool(self.perspective.currentIndex())
@@ -430,6 +524,8 @@ class Window(W.QMainWindow):
 
     def title(self):
         label = self.file.name if self.file else self.example or "Untitled"
+        for path, b in self.bundled.items():
+            b.setChecked(path == self.file)
         self.setWindowTitle(f"{label}{'' if self.stack.isClean() else ' *'}   |   MSDesign Desktop   v{__version__}")
 
     def submit(self, work, done):
@@ -456,11 +552,14 @@ class Window(W.QMainWindow):
         self.file = path
         self.recent_files(path)
         self.stack.clear()
-        self.path = next(iter(doc.assembly.instances)) if doc.design is not None else ""
+        self.path = next(iter(doc.assembly.instances), "") if doc.design is not None else ""
+        self.scope = ""
+        self.connections.active = None
         self.hidden.clear()
         self.selected.clear()
         self.inputs.clear()
-        self.clip.setChecked(False)
+        with C.QSignalBlocker(self.clip):
+            self.clip.setChecked(False)
         self.show_document(doc, fit=True)
         self.title()
 
@@ -480,6 +579,10 @@ class Window(W.QMainWindow):
             if fit or doc.design is None:
                 self.scene.reset()
             self.tree_model()
+            self.grids = {g.plane.key for g in doc.assembly.ideal_grids} if doc.design else set()
+            if self.scope not in self.nodes:
+                self.scope = ""
+            self.populate_mounts()
             if doc.design is not None:
                 assembly = doc.assembly
 
@@ -489,9 +592,12 @@ class Window(W.QMainWindow):
                     if error:
                         self.error = error
                     else:
-                        self.scene.install(assembly, result, fit or not self.scene.ready)
+                        frame = fit or not self.scene.ready
+                        self.scene.install(assembly, result)
                         self.layers_changed()
                         self.cut()
+                        if frame:
+                            self.scene.fit()
                 if self.prepared is not None:
                     result, self.prepared = self.prepared, None
                     display(result, None)
@@ -501,9 +607,7 @@ class Window(W.QMainWindow):
                                 if version == self.generation else None, display)
         self.reindex()
         self.reset_editor()
-        self.circuit.highlight(self.selected, self.inputs)
-        self.tick()
-        self.plot()
+        self.refresh()
 
     def tree_model(self):
         self.nodes = {}
@@ -549,22 +653,144 @@ class Window(W.QMainWindow):
                     self.body_nodes[key] = item
             self.hidden.intersection_update(self.body_nodes)
             if self.path not in self.nodes:
-                self.path = next(iter(a.instances))
+                self.path = next(iter(a.instances), "")
             self.selected.intersection_update(self.body_nodes)
-            if not self.selected:
-                self.selected = set(list(self.body_nodes)[:1])
             self.tree.expandToDepth(1)
             if len(self.selected) == 1:
                 key = next(iter(self.selected))
                 self.path = key[0]
                 self.tree.setCurrentItem(self.body_nodes[key])
             else:
-                self.tree.setCurrentItem(self.nodes[self.path])
+                self.tree.setCurrentItem(self.nodes.get(self.scope, root))
         self.sync_visibility()
         self.filter()
 
+    def populate_mounts(self):
+        self.positions.clear()
+        with C.QSignalBlocker(self.scopes):
+            while self.scopes.count():
+                self.scopes.removeTab(0)
+            self.scopes.setTabData(self.scopes.addTab("Assembly"), "")
+            if not self.doc.design:
+                return
+            a = self.doc.assembly
+            for m in a.mounts:
+                self.scopes.setTabData(self.scopes.addTab(m.name), m.name)
+            for path in self.nodes:
+                if not path:
+                    continue
+                prefix, _, key = path.rpartition("/")
+                if prefix:
+                    parent = owner(self.doc.design, prefix)[1]
+                    if not isinstance(parent, Assembly):
+                        continue
+                else:
+                    parent = a
+                mount = next(m for m in parent.mounts if m.name == key)
+                align = mount.placement if isinstance(mount.placement, Alignment) else None
+                xyz = a.extract(path, installed=True).placement.translation_m
+                row = W.QTreeWidgetItem(self.positions, [path, "Follow" if align else "Free",
+                      *(f"{v*1000:.7g}" for v in xyz), f"{align.gap_m*1000:.6g}" if align else "—",
+                      f"{align.relative_to}/{align.reference}" if align else "Parent origin"])
+                row.setToolTip(0, path)
+
+    def reselect_scope(self, index):
+        if index >= 0 and index == self.scopes.currentIndex() and (
+                self.selected or self.inputs or self.scope != self.scopes.tabData(index)):
+            self.set_scope(self.scopes.tabData(index))
+
+    def set_scope(self, path):
+        if not self.drafts():
+            self.show_selection()
+            return
+        self.scope = path
+        self.path = path
+        if not path and self.doc.design:
+            self.path = next(iter(self.doc.assembly.instances), "")
+        self.selected.clear()
+        self.inputs.clear()
+        self.hidden.clear()
+        self.connections.active = None
+        if path in self.nodes:
+            self.tree.setCurrentItem(self.nodes[path])
+        self.sync_visibility()
+        self.reset_editor()
+        self.refresh()
+        if self.scene.ready:
+            self.scene.fit()
+
+    def select_member(self, i):
+        if i >= 0:
+            path, key = self.selection.itemData(i)
+            if key:
+                self.focus({key})
+            else:
+                self.set_scope(path)
+
+    def show_selection(self):
+        members = self.below(self.scope)
+        label = self.scope or "Assembly"
+        with C.QSignalBlocker(self.scopes):
+            for i in range(self.scopes.count()):
+                if self.scopes.tabData(i) == self.scope.partition("/")[0]:
+                    self.scopes.setCurrentIndex(i)
+                    break
+        self.scope_title.setText(f"{label}  /  {len(members-self.grids)} solids")
+        self.scope_title.setToolTip(self.scope_title.text())
+        self.selection.clear()
+        self.selection.addItem("All in " + label, (self.scope, None))
+        for path in self.nodes:
+            if path and path != self.scope and (not self.scope or path.startswith(self.scope+"/")):
+                self.selection.addItem("Component  ·  " + path, (path, None))
+        for k in self.body_nodes:
+            if k in members:
+                self.selection.addItem(physical_name(k), (k[0], k))
+                if self.selected == {k}:
+                    self.selection.setCurrentIndex(self.selection.count()-1)
+        if len(self.selected) > 1:
+            self.selection.setPlaceholderText(f"{len(self.selected)} selected")
+            self.selection.setCurrentIndex(-1)
+        self.selection.setEnabled(bool(members))
+        self.selection.setToolTip(self.selection.currentText())
+        self.back.setVisible(bool(self.scope))
+        self.clear.setVisible(bool(self.selected or self.inputs))
+        for i in range(self.positions.topLevelItemCount()):
+            row = self.positions.topLevelItem(i)
+            row.setSelected(row.text(0) == self.edit_path)
+        c = self.circuit
+        locks = len(c.wiring.locks) if c.wiring else 0
+        self.counts.setText(f"{len(self.body_nodes)-len(self.grids)} solids + {len(self.grids)} grids  ·  "
+                            f"{len(c.keys)} inputs  ·  {len(c.feeds)} groups  ·  {locks} phase locks")
+        self.circuit.highlight(self.selected, self.inputs, self.selected or members)
+
+    def switch_page(self, page):
+        if not self.drafts():
+            with C.QSignalBlocker(self.views):
+                self.views.setCurrentIndex(self.lower.currentIndex())
+            return
+        self.lower.setCurrentIndex(page)
+        self.side.setCurrentIndex(int(page != 0))
+        self.refresh()
+
+    def refresh(self):
+        page = self.views.currentIndex()
+        self.timebar.setVisible(page != 0)
+        self.show_selection()
+        if page:
+            members = self.selected or self.below(self.scope)
+            groups, keys = self.circuit.scope(members)
+            if self.inputs and not self.selected:
+                groups = [g for g in groups if self.inputs.intersection(self.circuit.feeds[g])]
+                keys = [k for k in keys if any(k in self.circuit.feeds[g] for g in groups)]
+            self.connections.populate(members, groups, keys, page == 2)
+        self.tick()
+        self.plot()
+
     def below(self, path):
         return {k for k in self.body_nodes if not path or k[0] == path or k[0].startswith(path + "/")}
+
+    def invisible(self):
+        return self.hidden | (set(self.body_nodes) - self.below(self.scope)) if self.scope else self.hidden
 
     def filter(self):
         needle = self.search.text().lower()
@@ -586,9 +812,10 @@ class Window(W.QMainWindow):
                 item.setCheckState(0, C.Qt.Checked if not keys & self.hidden else
                                    C.Qt.PartiallyChecked if keys - self.hidden else C.Qt.Unchecked)
         self.layers_changed()
-        self.plot()
 
     def toggle(self, item, _):
+        self.toggled_item = item
+        C.QTimer.singleShot(0, lambda: setattr(self, "toggled_item", None))
         path, key = item.data(0, C.Qt.UserRole)
         keys = {key} if key else self.below(path)
         if item.checkState(0) == C.Qt.Checked:
@@ -598,15 +825,20 @@ class Window(W.QMainWindow):
         self.sync_visibility()
 
     def reveal(self):
-        self.hidden.clear()
-        self.sync_visibility()
+        self.set_scope("")
 
     def isolate(self):
-        self.hidden = set(self.body_nodes) - self.selected
+        self.hidden = set(self.body_nodes) - (self.selected or self.below(self.scope))
         self.sync_visibility()
+        self.scene.fit()
 
     def select_tree(self, item, _):
+        if item is self.toggled_item:
+            return
         path, key = item.data(0, C.Qt.UserRole)
+        if key is None and len(self.tree.selectedItems()) <= 1:
+            self.set_scope(path)
+            return
         keys = set()
         for node in self.tree.selectedItems():
             path_i, k = node.data(0, C.Qt.UserRole)
@@ -615,26 +847,49 @@ class Window(W.QMainWindow):
 
     def focus(self, keys, inputs=None, path=None):
         if not self.drafts():
+            self.show_selection()
             return
-        self.selected = set(keys)
-        self.inputs = set(inputs) if inputs is not None else set()
-        if path is not None or keys:
-            k = next((k for k in self.body_nodes if k in keys), None)
+        self.inputs = set(inputs or ())
+        self.selected = set(keys) & self.body_nodes.keys()
+        if self.scope and not self.selected.issubset(self.below(self.scope)):
+            local = self.selected & self.below(self.scope)
+            if self.inputs and local:
+                self.selected = local
+            else:
+                self.scope = ""
+                self.sync_visibility()
+                self.scene.fit()
+        k = next((k for k in self.body_nodes if k in self.selected), None)
+        if path is not None or k:
             self.path = path if path is not None else k[0]
             if path is None:
                 self.tree.clearSelection()
-                for body in keys:
+                for body in self.selected:
                     self.body_nodes[body].setSelected(True)
                 self.tree.scrollToItem(self.body_nodes[k])
             self.reset_editor()
-        self.circuit.highlight(self.selected, self.inputs)
-        self.tick()
-        self.plot()
+        self.connections.active = None
+        self.refresh()
 
     def reset_editor(self):
         self.edit_path, part = owner(self.doc.design, self.path)
         self.caption.setText((self.edit_path or "Root")+"   /   "+type(part).__name__ if part else "Insert a part")
         self.editor.set_object(None if isinstance(part, Assembly) else part)
+        self.move.setEnabled(False)
+        self.align.setEnabled(False)
+        self.freeze.setEnabled(False)
+        self.placement.setText("Choose a mount or insert a component" if not part else "Independent design")
+        if self.edit_path:
+            prefix, _, key = self.edit_path.rpartition("/")
+            parent = owner(self.doc.design, prefix)[1]
+            mount = next(m for m in parent.mounts if m.name == key)
+            align = mount.placement if isinstance(mount.placement, Alignment) else None
+            self.move.setEnabled(not align)
+            self.freeze.setEnabled(bool(align))
+            self.align.setEnabled(parent.mounts[0].name != key)
+            xyz = self.doc.assembly.extract(self.edit_path, installed=True).placement.translation_m
+            ref = f"Follows {align.relative_to}/{align.reference}  ·  {align.gap_m*1000:g} mm" if align else "Free"
+            self.placement.setText(ref + "\nLab XYZ   " + "   ".join(f"{v*1000:.7g}" for v in xyz) + " mm")
         uses = tuple(self.doc.design.uses(part)) if self.edit_path else ()
         self.shared.setChecked(False)
         self.shared.setVisible(len(uses) > 1)
@@ -645,11 +900,12 @@ class Window(W.QMainWindow):
         self.preview_inputs()
 
     def drafts(self):
-        if not self.editor.changed():
+        if not self.editor.changed() and not self.connections.drive.changed():
             return True
         if W.QMessageBox.question(self, "Unapplied input", "Discard the pending property edits?",
                                   W.QMessageBox.Discard | W.QMessageBox.Cancel) == W.QMessageBox.Discard:
             self.reset_editor()
+            self.connections.reset_drive()
             return True
         return False
 
@@ -737,7 +993,10 @@ class Window(W.QMainWindow):
             raise ValueError(self.issue or "No independent supplies")
         if self.drafts():
             keys = self.circuit.keys
-            k = next((k for k in keys if k in self.inputs), keys[0])
+            k = self.connections.supply_key() if self.views.currentIndex() else None
+            if not k:
+                _, related = self.circuit.scope(self.selected or self.below(self.scope))
+                k = next((k for k in keys if k in self.inputs), (related or keys)[0])
             self.commit("Edit supplies", edit_supplies(self, self.doc, keys, k))
 
     def seek(self, event):
@@ -761,83 +1020,125 @@ class Window(W.QMainWindow):
         elif len(groups) == 2 and set(groups) <= self.volts.keys():
             a, b = groups
             self.statusBar().showMessage(f"{physical_name(a)} - {physical_name(b)}  =  {self.volts[a]-self.volts[b]:.9g} V")
+        if self.views.currentIndex():
+            self.connections.tick()
         if self.views.currentIndex() == 2:
-            if self.marker:
-                self.marker.set_xdata([self.cursor.value()]*2)
-                self.wave.draw_idle()
-            else:
-                self.plot()
+            self.move_cursor()
+
+    def move_cursor(self):
+        time = self.cursor.value()
+        if self.marker and not self.wave.isHidden():
+            self.marker.set_xdata([time]*2)
+            self.wave.draw_idle()
+        for item, kind, key, lane in self.lane_rows:
+            values = self.circuit.supplies if kind == "input" else self.volts
+            item.setText(3, voltage(values, key))
+            if lane:
+                lane.marker = (time-lane.lo)/(lane.hi-lane.lo)
+                lane.update()
+
+    def pick_lane(self, item, column):
+        target = item.data(0, C.Qt.UserRole)
+        if target:
+            self.connections.choose(*target)
 
     def paint(self):
         mode = self.mode.currentText()
-        voltage = mode == "Potential"
-        self.limit.setVisible(voltage)
-        self.legend.setText("Blue -   /   0   /   + Red     Mesh unknown   /   clip ±" if voltage else
-                            "Drag to rotate    /    wheel to zoom    /    pick a body")
+        voltage_mode = mode == "Potential"
+        self.swatches.setVisible(mode == "Instance")
+        self.limit.setVisible(voltage_mode)
+        self.legend.setText("Blue −   /   0   /   + Red     Mesh unknown   /   clip ±" if voltage_mode else
+                            "Drag to rotate   ·   Shift + drag to pan   ·   Wheel to zoom")
         if self.scene.ready:
+            related = self.connections.related if self.views.currentIndex() else ()
             self.scene.style(mode, self.circuit.groups, self.volts, self.limit.value(), self.selected,
-                             self.hidden, self.opacity.value()/100, self.wire.isChecked(), self.frames.isChecked(),
-                             self.circuit.feeds, self.conflicts, self.layers["Ideal grids"].isChecked())
+                             self.invisible(), self.opacity.value()/100, self.wire.isChecked(), self.frames.isChecked(),
+                             self.circuit.feeds, self.conflicts, self.layers["Ideal grids"].isChecked(),
+                             related, self.scope)
 
     def plot(self):
         page = self.views.currentIndex()
-        if not page:
-            return
-        canvas = self.section if page == 1 else self.wave
-        canvas.figure.clear()
-        ax = canvas.figure.subplots()
-        ax.grid(True, color="#e2e8ef")
-        if page == 1:
+        if page == 0 and self.mount_tabs.currentIndex() == 1:
+            self.section.figure.clear()
+            ax = self.section.figure.subplots()
+            ax.grid(True, color="#e2e8ef")
             if self.scene.ready:
                 try:
                     self.scene.section(self.axis.currentIndex(), self.offset.value(), ax, self.station_pose())
                 except ValueError as exc:
                     ax.set_title(str(exc), fontsize=9, wrap=True)
-        else:
-            self.marker = None
-            lo, hi = self.start.value(), self.end.value()
-            if hi <= lo:
-                ax.set_title("Choose an increasing time window")
+            self.section.draw_idle()
+        if page != 2:
+            return
+        self.lanes.clear()
+        self.lane_rows.clear()
+        self.marker = None
+        mode = self.quantity.currentText()
+        lo, hi = self.start.value(), self.end.value()
+        self.overlay.setEnabled(mode != "Difference")
+        self.wave.setVisible(self.overlay.isChecked() or mode == "Difference")
+        self.lanes.setVisible(self.wave.isHidden())
+        c = self.connections
+        self.plot_error = ""
+        try:
+            self.times, self.signals = samples(self.doc, self.circuit, c.groups, c.keys, lo, hi, mode)
+            if not self.signals:
+                self.plot_error = "No signals in this selection"
+        except ValueError as exc:
+            self.plot_error, self.signals = str(exc), {}
+        if not self.wave.isHidden():
+            self.draw_overlay()
+            return
+        self.lanes.headerItem().setText(1, f"{lo:g}  —  {(lo+hi)/2:g}  —  {hi:g} µs")
+        self.lanes.headerItem().setText(0, f"{len(self.signals)} signals")
+        if self.plot_error:
+            W.QTreeWidgetItem(self.lanes, [self.plot_error]).setFirstColumnSpanned(True)
+        for (kind, key), values in self.signals.items():
+            label = physical_name(key).removeprefix(self.scope + "/")
+            color = "#69b5ff" if kind == "input" else "#42dbc5"
+            if not self.dark.isChecked():
+                color = "#14629c" if kind == "input" else "#007466"
+            item = W.QTreeWidgetItem(self.lanes, [label])
+            item.setData(0, C.Qt.UserRole, (kind, key))
+            item.setForeground(0, G.QColor(color))
+            if kind == "group":
+                info = ", ".join(k[1] for k in sorted(self.circuit.members[key] & c.bodies))
+                item.setText(0, label + "\n" + textwrap.fill(info, 22))
             else:
-                groups = [g for g in self.circuit.feeds if g in {self.circuit.groups.get(k) for k in self.selected}]
-                keys = self.inputs or {s for g in groups for s in self.circuit.feeds[g]}
-                samples = np.linspace(scaled(lo, 1e-6), scaled(hi, 1e-6), 1601)
-                traces = {}
-                mode = self.quantity.currentText()
-                try:
-                    edges = np.array([s for k, d in self.doc.channels.items() if not keys or k in keys
-                                      for s in d.breaks_s if samples[0] < s <= samples[-1]])
-                    times = np.unique(np.concatenate([samples, edges, np.nextafter(edges, -np.inf)]))
-                    if mode == "Supplies":
-                        for k in self.circuit.keys:
-                            if k in self.doc.channels and (not keys or k in keys):
-                                traces[physical_name(k)] = self.doc.channels[k].voltage_v(times)
-                    else:
-                        if self.circuit.table is None or not set(groups or self.circuit.feeds) <= self.circuit.table.groups:
-                            raise ValueError("Assign the selected groups first")
-                        if mode == "Difference" and len(groups) != 2:
-                            raise ValueError("Select two groups with Ctrl in the model tree")
-                        active = self.circuit.table.for_groups(groups or self.circuit.feeds)
-                        values = [active.voltages_v(t) for t in times]
-                        traces = {physical_name(g): np.array([v[g] for v in values])
-                                  for g in (groups or self.circuit.feeds)}
-                        if mode == "Difference":
-                            a, b = traces
-                            traces = {a+" - "+b: traces[a]-traces[b]}
-                    for label, y in traces.items():
-                        ax.plot(times*1e6, y, label=label)
-                    if 0 < len(edges) < 40:
-                        for t in np.unique(edges):
-                            ax.axvline(t*1e6, color="#8796a3", lw=.6, ls=":")
-                except ValueError as exc:
-                    ax.set_title(str(exc), fontsize=9, wrap=True)
-                if ax.lines and traces:
-                    ax.legend(fontsize=8, loc="upper right")
-                elif not self.doc.channels and mode == "Supplies":
-                    ax.set_title("Assign an independent supply")
-                ax.set(xlabel="Experiment time (us)", ylabel=mode+" (V)", xlim=(lo, hi))
-                self.marker = ax.axvline(self.cursor.value(), color="#bb5734", linestyle="--")
-        canvas.draw_idle()
+                info = type(self.doc.channels[key]).__name__ if key in self.doc.channels else "Unassigned"
+                item.setText(0, label + "\n" + info)
+            item.setToolTip(0, f"{kind.title()}  ·  {label}\n{info}")
+            lane = None
+            if values is not None:
+                lane = Lane(self.times, values, color)
+                lane.seek.connect(self.cursor.setValue)
+                self.lanes.setItemWidget(item, 1, lane)
+                item.setText(2, f"{float(np.max(np.abs(values))) or 1.:.6g}")
+            else:
+                item.setText(1, "Unassigned or outside time range")
+            self.lane_rows.append((item, kind, key, lane))
+        self.move_cursor()
+
+    def draw_overlay(self):
+        self.wave.figure.clear()
+        ax = self.wave.figure.subplots()
+        for (kind, key), values in self.signals.items():
+            if values is not None:
+                label = " − ".join(map(physical_name, key)) if kind == "difference" else (
+                    kind.title() + "  " + physical_name(key))
+                ax.plot(self.times, values, label=label)
+        if self.plot_error:
+            ax.set_title(self.plot_error)
+        elif not ax.lines:
+            ax.set_title("No signals defined for this interval")
+        elif len(ax.lines) <= 6:
+            ax.legend(fontsize=8, loc="upper right")
+        ax.grid(True, color="#e2e8ef")
+        ax.set(xlabel="Experiment time (µs)", ylabel="Voltage (V)")
+        if self.end.value() > self.start.value():
+            ax.set_xlim(self.start.value(), self.end.value())
+        self.marker = ax.axvline(self.cursor.value(), color="#bb5734", linestyle="--")
+        self.wave.draw_idle()
 
     def measure_frames(self):
         a = self.doc.assembly
@@ -866,7 +1167,8 @@ class Window(W.QMainWindow):
     def check(self, selected):
         if not self.scene.ready:
             raise ValueError(self.error or "Wait for a design preview")
-        solids = {k: v for k, v in self.scene.solids.items() if not selected or k in self.selected}
+        members = self.selected or self.below(self.scope)
+        solids = {k: v for k, v in self.scene.solids.items() if not selected or k in members}
         if not solids:
             raise ValueError("Select physical solids for a CAD check")
         revision = self.doc
@@ -949,7 +1251,7 @@ class Window(W.QMainWindow):
         if not self.drafts():
             return
         values = export_options(self, kind, self.scene.solids, self.start.value(), self.end.value(),
-                                self.selected, self.doc.assembly.ideal_grids)
+                                self.selected or self.below(self.scope), self.doc.assembly.ideal_grids)
         if values:
             path, options = values
             doc, sources = self.doc, dict(self.sources)
@@ -971,6 +1273,8 @@ class Window(W.QMainWindow):
                 self.settings.setValue("layout", self.saveState())
                 self.settings.setValue("geometry", self.saveGeometry())
                 self.settings.setValue("dark", self.dark.isChecked())
+                self.settings.setValue("columns", self.columns.saveState())
+                self.settings.setValue("split", self.split.saveState())
             self.scene.view.close()
             event.accept()
         else:
@@ -978,38 +1282,71 @@ class Window(W.QMainWindow):
 
 
 DARK = """
-QWidget, QMenuBar, QMenu, QTreeWidget, QLineEdit, QComboBox, QDoubleSpinBox, QPlainTextEdit {
-    background: #172433; color: #e0ecf4; alternate-background-color: #203143; }
-QHeaderView::section, QTabBar::tab, QPushButton, QDockWidget::title, QStatusBar {
-    background: #273c50; color: #e0ecf4; }
-QTabBar::tab:selected, QPushButton:hover { background: #356070; color: white; }
-QLabel#state { color: #75ddca; }
+QMainWindow, QDockWidget, QWidget, QMenuBar, QMenu, QStatusBar, QTabWidget::pane {
+    background: #162431; color: #e2edf5; border-color: #324859; }
+QToolBar, QMenuBar, QStatusBar { background: #0c1925; }
+QMenu::item:selected, QMenuBar::item:selected, QComboBox QAbstractItemView::item:selected {
+    background: #174949; color: #6df5dd; }
+QHeaderView::section, QDockWidget::title { background: #1c3041; color: #b6cadd; }
+QTreeWidget, QListWidget, QTableWidget, QLineEdit, QComboBox, QDoubleSpinBox, QPlainTextEdit, QSpinBox {
+    background: #132230; color: #e0ecf4; alternate-background-color: #1a2c3b;
+    selection-background-color: #195151; selection-color: #c6fff5; border-color: #334959; }
+QTabBar::tab, QPushButton { background: #152431; color: #dce8f1; border-color: #354d5e; }
+QTabBar::tab:selected, QPushButton:checked, QPushButton:hover {
+    background: #113d3d; color: #5ff0db; border-color: #3aaba0; }
+QWidget:disabled { color: #798d9e; }
+QLabel#state, QLabel#brand { color: #65e9d7; }
+QLabel#muted { color: #adbed0; }
+QLabel#summary { background: #113b3d; color: #73ebd9; }
+QLabel#phase { background: #322e49; color: #cbb5f7; }
+QPushButton#input { background: #233952; border-color: #587ea7; color: #9dcaff; }
+QPushButton#member, QPushButton#offset { background: #223544; border-color: #526878; color: #e0ebf4; }
+QPushButton#group { background: #123b3e; border-color: #368b86; color: #76eedb; }
+QPushButton#group:checked, QPushButton#member:checked, QPushButton#input:checked {
+    background: #483521; color: #ffce86; border-color: #e5ab61; border-left: 4px solid #ffc773; }
+QPushButton#group:hover, QPushButton#input:hover, QPushButton#member:hover { border-color: #8df6e3; }
+QSplitter::handle { background: #354a59; }
+QScrollBar { background: #12202d; border: 0; }
+QScrollBar::handle { background: #466072; min-height: 22px; min-width: 22px; border-radius: 4px; }
+QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QToolTip { background: #20394c; color: #ecf7ff; padding: 5px; border: 1px solid #4f6777; }
 """
 
 STYLE = """
 QMainWindow, QDockWidget, QToolBar { background: #edf2f6; color: #233649; }
-QWidget { font: 9pt 'Segoe UI'; color: #24394b; }
+QWidget { font: 14px 'Segoe UI'; color: #24394b; }
 QMenuBar, QMenu { background: white; }
-QToolBar { padding: 5px; spacing: 4px; background: #182f43; border: 0; }
+QMenuBar::item { padding: 4px 8px; }
+QToolBar { padding: 5px; spacing: 4px; background: #0c1925; border: 0; }
 QToolBar QToolButton, QLabel#brand { color: #f6f9ff; padding: 6px; border-radius: 4px; }
 QToolBar QToolButton:hover { background: #37546b; }
 QToolBar QToolButton:disabled { color: #8197a8; }
 QToolBar QToolButton::menu-indicator { width: 0; }
-QLabel#brand { font: bold 12pt 'Segoe UI'; color: #75ddca; }
+QLabel#brand { font: bold 17px 'Segoe UI'; color: #75ddca; }
+QLabel#heading { font: bold 14px 'Segoe UI'; padding: 4px; }
+QLabel#muted { color: #557083; font: bold 12px 'Segoe UI'; padding: 3px; }
 QDockWidget::title { background: #dce5ed; padding: 5px; font-weight: bold; }
 QTabWidget::pane { border: 1px solid #d5dfe6; background: white; }
-QTabBar::tab { background: #edf2f6; padding: 7px 13px; }
-QTabBar::tab:selected { background: white; border-top: 2px solid #087c78; }
-QTreeWidget { background: white; alternate-background-color: #f6f9fb; border: 1px solid #d7e1e9;
+QTabBar::tab { background: #edf2f6; padding: 5px 10px; margin-right: 3px; border: 1px solid #c8d6e0; border-radius: 4px; }
+QTabBar#pages::tab { padding: 7px 15px; font-weight: bold; border: 0; }
+QTabBar#scopes::tab { padding: 4px 9px; border: 0; }
+QTabBar::tab:selected, QPushButton:checked { background: #d4efeb; color: #096f67; border-color: #087c78; }
+QTreeWidget, QListWidget { background: white; alternate-background-color: #f6f9fb; border: 1px solid #d7e1e9;
               selection-background-color: #ccece9; selection-color: #0e4b54; }
-QTreeWidget::item { padding: 3px 1px; }
+QTreeWidget::item { padding: 4px 2px; }
 QHeaderView::section { padding: 5px; border: 0; border-right: 1px solid #e2e8ed; background: #edf2f6; }
-QLineEdit, QComboBox, QPushButton { border: 1px solid #bbcbd6; border-radius: 4px;
+QLineEdit, QComboBox, QPushButton, QDoubleSpinBox { border: 1px solid #bbcbd6; border-radius: 4px;
                                                  background: white; padding: 4px 7px; }
 QPushButton:hover { border-color: #108984; background: #effcf9; }
+QPushButton#input, QPushButton#group, QPushButton#member, QPushButton#offset {
+    text-align: left; padding: 4px 8px; font-size: 13px; }
 QPushButton#primary { background: #087c78; color: white; }
 QLabel#state { color: #08706c; font-weight: bold; }
+QLabel#summary, QLabel#phase { padding: 9px; background: #d4efeb; color: #105359; border-radius: 5px; }
 QStatusBar { background: #f9fbfd; }
+QSplitter::handle { background: #c6d5e0; }
+QSplitter::handle:hover { background: #29ac9c; }
 """
 
 
@@ -1026,6 +1363,6 @@ def main():
         W.QMessageBox.warning(app.activeWindow(), "Check design", str(error) or kind.__name__)
 
     sys.excepthook = show_error
-    window = Window(Path(sys.argv[1]) if len(sys.argv) > 1 else None, settings=C.QSettings("MSDesign", "Desktop"))
+    window = Window(Path(sys.argv[1]) if len(sys.argv) > 1 else None, settings=C.QSettings("MSDesign", "DesktopWorkspaces"))
     window.show()
     return app.exec()

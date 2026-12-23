@@ -1,6 +1,6 @@
 """Exercise the actual Qt controllers, CAD worker and selection without any vendor runtime."""
 from dataclasses import replace
-from time import monotonic
+from time import monotonic, sleep
 
 import numpy as np
 import pytest
@@ -27,7 +27,8 @@ def test_editor(tmp_path):
     def ready():
         limit = monotonic()+40
         while win.jobs and monotonic() < limit:
-            QTest.qWait(20)
+            app.processEvents()
+            sleep(.01)  # Release the GIL for the CAD worker during lazy imports.
         app.processEvents()
         assert not win.jobs and not win.error
         assert win.scene.ready
@@ -35,6 +36,33 @@ def test_editor(tmp_path):
     try:
         ready()
         assert len(win.scene.solids) == 8
+        canvas = win.scene.view.interactor
+        camera = win.scene.view.camera
+        eye, center, scale = np.array(camera.position), np.array(camera.focal_point), camera.parallel_scale
+        start = canvas.rect().center()
+        QTest.mousePress(canvas, C.Qt.LeftButton, C.Qt.ShiftModifier, start)
+        QTest.mouseMove(canvas, start+C.QPoint(40, 20))
+        QTest.mouseRelease(canvas, C.Qt.LeftButton, C.Qt.ShiftModifier, start+C.QPoint(40, 20))
+        assert not np.allclose(eye, camera.position)
+        assert np.allclose(camera.position-eye, camera.focal_point-center)
+        assert not win.selected and camera.parallel_scale == scale
+        win.scene.fit()
+        win.views.setCurrentIndex(1)
+        assert len(win.connections.bodies) == 8
+        assert len(win.connections.groups) == len(win.circuit.feeds)
+        win.scopes.setCurrentIndex(1)
+        assert win.scope == "front" and len(win.connections.bodies) == 4
+        assert sum(a.visibility for a in win.scene.actors.values()) == 4
+        win.views.setCurrentIndex(2)
+        all_front = set(win.signals)
+        assert len(all_front) == len(win.connections.keys) + len(win.connections.groups)
+        win.focus({("front", "rod_1")})
+        assert len(win.connections.groups) == 1 and set(win.signals) < all_front
+        win.clear.click()
+        assert set(win.signals) == all_front
+        win.back.click()
+        assert not win.scope and len(win.connections.bodies) == 8 and all_front < set(win.signals)
+        win.views.setCurrentIndex(0)
         win.scene.view.camera.parallel_scale = .032
         win.remember_camera()
         win.scene.fit()
@@ -83,8 +111,14 @@ def test_editor(tmp_path):
         win.isolate()
         assert sum(a.visibility for a in win.scene.actors.values()) == 1
         win.reveal()
-        win.views.setCurrentIndex(1)
+        win.mount_tabs.setCurrentIndex(1)
         assert win.section.figure.axes[0].collections
+        win.mount_tabs.setCurrentIndex(0)
+        win.views.setCurrentIndex(1)
+        assert len(win.connections.groups) == 2
+        win.set_scope("stage/rear")
+        assert win.connections.groups == [("stage/rear", "bias")]
+        win.set_scope("")
         win.focus(set(win.body_nodes))
         win.views.setCurrentIndex(2)
         win.quantity.setCurrentText("Difference")
@@ -129,10 +163,10 @@ def test_editor(tmp_path):
         win.perspective.setCurrentIndex(0)
         win.axis.setCurrentIndex(3)
         win.offset.setValue(49.7)
-        win.views.setCurrentIndex(1)
+        win.mount_tabs.setCurrentIndex(1)
         win.clip.setChecked(True)
         assert len(win.section.figure.axes[0].collections) == 8
-        win.views.setCurrentIndex(0)
+        win.mount_tabs.setCurrentIndex(0)
         win.clip.setChecked(False)
         win.load(tandem(), None)
         ready()

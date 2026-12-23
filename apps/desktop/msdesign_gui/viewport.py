@@ -1,9 +1,11 @@
 """Drawing state is local to the view. CAD checks always use the installed solids."""
+from itertools import product
 import numpy as np
 from PySide6 import QtCore as C, QtWidgets as W
 import pyvista as pv
 from pyvistaqt import QtInteractor
 from vtkmodules.vtkCommonDataModel import vtkPlane
+from vtkmodules.vtkRenderingCore import vtkCellPicker
 
 from msdesign.adapters.cadquery.exchange import surface_meshes
 from msdesign.adapters.cadquery.step import placed_solids
@@ -54,7 +56,7 @@ def grid_surface(grid):
     return pv.PolyData(points, [4, 0, 1, 2, 3])
 
 
-PALETTE = ("#308b9a", "#c18144", "#6477b2", "#a5566c", "#639875", "#9274ab", "#8d795f")
+PALETTE = ("#6395b4", "#879fb3", "#6f83c2", "#bd7084", "#6ca880", "#a58aca", "#be9063")
 
 
 def design_line(part):
@@ -80,14 +82,56 @@ class Viewport(W.QWidget):
         self.view.set_background("#dce6ee", top="#f8fafc")
         self.view.enable_parallel_projection()
         self.view.add_axes()
-        self.view.enable_mesh_picking(callback=self.pick, left_clicking=True, use_actor=True,
-                                      show=False, show_message=False)
+        self.pan_mode = False
+        self.drag = self.press = None
+        self.view.interactor.installEventFilter(self)
         self.actors, self.meshes, self.solids = {}, {}, {}
         self.colors, self.frames, self.cache, self.outlines = {}, [], {}, {}
         self.curves, self.labels = {}, None
         self.clip = vtkPlane()
         self.clipped = False
         self.ready = False
+
+    def eventFilter(self, source, event):
+        # Pick only a click. A drag on an electrode must leave the current scope intact.
+        kind = event.type()
+        if kind == C.QEvent.MouseButtonPress:
+            left = event.button() == C.Qt.LeftButton
+            if event.button() == C.Qt.MiddleButton or left and (
+                    self.pan_mode or event.modifiers() & C.Qt.ShiftModifier):
+                self.drag = event.position()
+                self.press = None
+                source.setCursor(C.Qt.ClosedHandCursor)
+                return True
+            self.press = event.position() if left else None
+        elif kind == C.QEvent.MouseMove and self.drag is not None:
+            delta = event.position() - self.drag
+            self.drag = event.position()
+            camera = self.view.camera
+            normal = np.asarray(camera.GetDirectionOfProjection())
+            right = np.cross(normal, camera.up)
+            right /= np.linalg.norm(right)
+            shift = (np.cross(right, normal)*delta.y() - right*delta.x()) * (
+                2*camera.parallel_scale / max(1, source.height()))
+            eye, center = np.asarray(camera.position), np.asarray(camera.focal_point)
+            camera.position = eye + shift
+            camera.focal_point = center + shift
+            self.view.render()
+            return True
+        elif kind == C.QEvent.MouseButtonRelease:
+            if self.drag is not None:
+                self.drag = None
+                source.unsetCursor()
+                return True
+            start, self.press = self.press, None
+            if start is not None and (event.position() - start).manhattanLength() < 4:
+                point = event.position()
+                scale = source.devicePixelRatioF()
+                picker = vtkCellPicker()
+                picker.SetTolerance(.0004)
+                picker.Pick(point.x()*scale, (source.height()-point.y())*scale-1, 0, self.view.renderer)
+                self.pick(picker.GetActor())
+        return False
 
     def pick(self, actor):
         for key, a in self.actors.items():
@@ -109,7 +153,7 @@ class Viewport(W.QWidget):
         self.view.render()
 
     def references_clear(self):
-        for actor in (*self.frames, *self.curves.values()):
+        for actor in (*(a for a, _ in self.frames), *self.curves.values()):
             self.view.remove_actor(actor, render=False)
         self.curves.clear()
         self.frames.clear()
@@ -117,7 +161,7 @@ class Viewport(W.QWidget):
             self.view.remove_actor(self.labels, render=False)
             self.labels = None
 
-    def install(self, assembly, result, fit):
+    def install(self, assembly, result):
         for k in list(self.actors):
             if k not in result or self.cache.get(k) is not result[k]:
                 self.view.remove_actor(self.actors.pop(k), render=False)
@@ -156,17 +200,39 @@ class Viewport(W.QWidget):
                                                        render=False, reset_camera=False, pickable=False)
             for i, color in enumerate(("#c3574b", "#168468", "#346ace")):
                 line = pv.Arrow(start=pose.translation_m, direction=pose.rotation[:, i], scale=length)
-                self.frames.append(self.view.add_mesh(line, color=color, render=False, reset_camera=False,
-                                                      pickable=False))
+                actor = self.view.add_mesh(line, color=color, render=False, reset_camera=False, pickable=False)
+                self.frames.append((actor, path))
         self.ready = True
-        if fit:
-            self.fit()
-        else:
-            self.view.reset_camera_clipping_range()
+        self.view.reset_camera_clipping_range()
 
-    def fit(self):
-        self.view.view_vector((1., -2.2, 1.5), viewup=(1., .55, .38))
-        self.view.reset_camera()
+    def fit(self, *, top=False):
+        # Frame only visible parts. Align long instruments with the wide viewport.
+        corners = [p for k, a in self.actors.items() if a.visibility
+                   for p in product(*np.asarray(self.meshes[k].bounds).reshape(3, 2))]
+        if not corners:
+            self.view.reset_camera()
+            return
+        xyz = np.asarray(corners)
+        direction = np.array([0., 0., 1.] if top else [.33, -2.2, 1.5])
+        direction /= np.linalg.norm(direction)
+        right = np.array([1., 0., 0.])
+        if not top:
+            _, _, axes = np.linalg.svd(xyz - xyz.mean(axis=0), full_matrices=False)
+            right = axes[0] * (1 if axes[0].sum() >= 0 else -1)
+            if abs(right @ direction) > .94:
+                direction = np.array([0., 0., 1.])
+        up = np.cross(direction, right)
+        up /= np.linalg.norm(up)
+        right = np.cross(up, direction)
+        basis = np.stack([right, up, direction], axis=1)
+        local = xyz @ basis
+        center = basis @ ((local.min(axis=0)+local.max(axis=0)) / 2)
+        w, h, depth = np.ptp(local, axis=0)
+        aspect = self.width()/max(self.height(), 1)
+        self.view.camera_position = [center + direction*max(w, h, depth)*3, center, up]
+        self.view.camera.parallel_scale = max(h, w/max(.01, aspect), 1e-8)*.565
+        self.view.reset_camera_clipping_range()
+        self.view.render()
 
     def layers(self, hidden, show_curves, show_names, show_grids):
         for path, actor in self.curves.items():
@@ -193,7 +259,7 @@ class Viewport(W.QWidget):
         self.view.render()
 
     def style(self, mode, groups, volts, limit, selected, hidden, opacity, wire, frames,
-              feeds, conflicts, grids=True):
+              feeds, conflicts, grids=True, related=(), scope=""):
         colors = {}
         for k in (*self.solids, *(k for k in self.actors if k not in self.solids)):
             a = self.actors[k]
@@ -214,14 +280,17 @@ class Viewport(W.QWidget):
                     color = tuple(int(v) for v in (232 + (target-232)*min(abs(value), 1.)))
             self.colors[k] = color
             a.visibility = k not in hidden and (grids or k in self.solids)
+            if mode == "Instance":
+                color = "#f0aa44" if k in selected else "#26b7a5" if k in related else color
             a.prop.color = color
             a.prop.style = "wireframe" if wire else "surface"
             a.prop.show_edges = mode == "Potential" and group is not None and group not in volts
             a.prop.opacity = min(opacity, .42 if k not in self.solids else 1.)
             self.outlines[k].visibility = a.visibility and (k in selected or k in conflicts)
             self.outlines[k].prop.color = "#da3025" if k in conflicts else "#db8123"
-        for a in self.frames:
-            a.visibility = frames or not self.actors
+        for a, path in self.frames:
+            a.visibility = (frames or not self.actors) and (
+                not scope or path == scope or path.startswith(scope + "/"))
         self.view.render()
 
     def section(self, axis, offset_mm, plot, pose=None):

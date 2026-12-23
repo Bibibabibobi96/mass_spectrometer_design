@@ -21,6 +21,24 @@ def button(text, call):
     return b
 
 
+def panel(*widgets):
+    area = W.QWidget()
+    layout = W.QVBoxLayout(area)
+    layout.setContentsMargins(6, 4, 6, 4)
+    for w in widgets:
+        if isinstance(w, list):
+            row = W.QHBoxLayout()
+            for item in w:
+                if item is None:
+                    row.addStretch()
+                else:
+                    row.addWidget(item)
+            layout.addLayout(row)
+        else:
+            layout.addWidget(w, int(isinstance(w, (W.QSplitter, W.QStackedWidget))))
+    return area
+
+
 def choice(items):
     control = W.QComboBox()
     control.addItems(items)
@@ -79,15 +97,50 @@ def numbers(s, count, factor=1.):
 
 def pose_dialog(parent, pose):
     from scipy.spatial.transform import Rotation
+    dialog = W.QDialog(parent)
+    dialog.setWindowTitle("Move / rotate in parent frame")
+    grid = W.QGridLayout(dialog)
+    mode = choice(["Absolute placement", "Relative displacement"])
+    grid.addWidget(mode, 0, 0, 1, 4)
+    for i, label in enumerate("XYZ", 1):
+        grid.addWidget(W.QLabel(label), 1, i)
+    xyz, angles = [], []
+    for row, title, fields in ((2, "Position (mm)", xyz), (3, "Rotation (deg)", angles)):
+        grid.addWidget(W.QLabel(title), row, 0)
+        for i in range(3):
+            fields.append(W.QLineEdit())
+            grid.addWidget(fields[-1], row, i+1)
+    grid.addWidget(W.QLabel("Fixed X, then Y, then Z about the mount origin. Translation uses parent axes."), 4, 0, 1, 4)
     rotation = Rotation.from_matrix(pose.rotation).as_euler("xyz", degrees=True)
-    fmt = lambda x: "  ".join(format(v, ".15g") for v in x)
-    angles = fmt(rotation)
-    pos = fmt(pose.translation_m*1000)
-    return form(parent, "Placement in parent frame",
-                [("X Y Z  (mm)", pos), ("Fixed X Y Z  (deg)", angles)],
-                lambda xyz, r: Placement(pose.rotation if r == angles else
-                                         Rotation.from_euler("xyz", numbers(r, 3), degrees=True).as_matrix(),
-                                         pose.translation_m if xyz == pos else numbers(xyz, 3, .001)))
+    absolute = [format(v, ".15g") for v in (*pose.translation_m*1000, *rotation)]
+    fields = xyz + angles
+    drafts = [absolute, ["0"]*6]
+
+    def show_mode(i):
+        drafts[1-i] = [f.text() for f in fields]
+        for field, value in zip(fields, drafts[i]):
+            field.setText(value)
+
+    def convert():
+        relative = mode.currentIndex()
+        values = [f.text() for f in fields]
+        translation = pose.translation_m.copy()
+        for i, v in enumerate(values[:3]):
+            if relative:
+                translation[i] += scaled(v, .001)
+            elif v != absolute[i]:
+                translation[i] = scaled(v, .001)
+        matrix = pose.rotation
+        if relative or values[3:] != absolute[3:]:
+            change = Rotation.from_euler("xyz", list(map(float, values[3:])), degrees=True).as_matrix()
+            matrix = change @ matrix if relative else change
+        return Placement(matrix, translation)
+
+    for field, v in zip(fields, absolute):
+        field.setText(v)
+    mode.currentIndexChanged.connect(show_mode)
+    grid.addWidget(buttons(dialog, convert), 5, 0, 1, 4)
+    return dialog.result_value if dialog.exec() else None
 
 
 def _scaled(value, factor):
