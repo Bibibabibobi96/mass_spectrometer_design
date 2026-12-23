@@ -7,13 +7,8 @@ from typing import get_args
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, integer, real64
+from ..physics.quantities import array64, immutable, integer, real64, real_fields as _values
 from ..physics.signals import PulseTimes
-
-
-def _values(obj, *names):
-    for name in names:
-        object.__setattr__(obj, name, real64(getattr(obj, name)))
 
 
 def _time(value):

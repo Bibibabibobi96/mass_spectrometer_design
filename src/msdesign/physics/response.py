@@ -5,7 +5,7 @@ from itertools import product
 
 import numpy as np
 
-from .quantities import array64, immutable, real64, vector
+from .quantities import array64, immutable, real64, real_fields, vector
 
 
 @dataclass(frozen=True)
@@ -103,9 +103,9 @@ class Output:
     position_m: tuple[float, float] | None = None
 
     def __post_init__(self):
-        if not self.channel.strip() or real64(self.delay_s) < 0:
+        real_fields(self, "delay_s", "charge_c")
+        if not self.channel.strip() or self.delay_s < 0:
             raise ValueError("Specify output channel and causal delay")
-        real64(self.charge_c)
         if self.position_m is not None:
             object.__setattr__(self, "position_m", vector(self.position_m, 2))
 

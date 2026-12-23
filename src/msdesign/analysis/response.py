@@ -6,11 +6,10 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..particles.release import ids
-from ..physics.signals import Events
-from ..physics.quantities import array64, immutable, real64, vector
 from ..particles.streams import particle_rng
+from ..physics.quantities import array64, channel_key, immutable, integers64, real64, vector
 from ..physics.response import JointResponse, ResponseScope, check_chain
+from ..physics.signals import Events
 from ..tracing.terminal import StopReason
 from .incidents import Incidents, Interactions
 
@@ -26,13 +25,19 @@ class DetectorResponse(NamedTuple):
     live_fraction: float
     prior: tuple[ResponseScope, ...]
 
+    def expected_charge_c(self, channel, charge_c):
+        """Mean input per incident before the analysis gate. Only counts scale a single-hit charge."""
+        if self.events.source.weight_kind != "count" or channel_key(channel)[0] != self.response.effects[-1][0]:
+            raise ValueError("Require incident counts and a channel on the responding instance")
+        return self.ungated_weight*real64(charge_c)
+
 
 def _column(events, value):
     if callable(value):
         return array64([real64(value(events, i)) for i in range(len(events.rows))])
     if isinstance(value, Mapping):
         accepted = events.particle_id
-        if len(value) != len(accepted) or set(ids(value)) != set(accepted):
+        if len(value) != len(accepted) or set(integers64(value)) != set(accepted):
             raise ValueError("Specify exactly one response per unambiguous particle ID")
         return array64([value[i] for i in accepted])
     return real64(value)
@@ -94,8 +99,9 @@ def collection(*records: Incidents, duration_s=None, effective_c=None, closed=Fa
         raise ValueError("Supply collection records and declare physical closure")
     first = records[0]
     kind = first.source.weight_kind
-    if kind not in ("count", "rate") or duration_s is not None and (
-            kind != "count" or real64(duration_s) <= 0):
+    if duration_s is not None:
+        duration_s = real64(duration_s)
+    if kind not in ("count", "rate") or duration_s is not None and (kind != "count" or duration_s <= 0):
         raise ValueError("Need physical counts or rates. Divide counts by exposure only once")
     if effective_c is not None and len(records) != 1:
         raise ValueError("Effective charge already accounts for the declared response")
@@ -168,7 +174,7 @@ class PacketCounts(NamedTuple):
 
 def independent_counts(events, *, response: ResponseScope, efficiency, population, seed, sample_group, prior=()):
     """One draw per independent packet. Counts carry no synthetic individual timestamps."""
-    _check_response(events, response, prior)
+    _check_response(events, response, tuple(prior))
     if events.source.weight_kind != "count" or len(set(events.particle_id)) != len(events.rows):
         raise ValueError("Need independent incident counts, not rates or correlated visits")
     n = events.source.weight[events.parent_rows]
@@ -179,8 +185,8 @@ def independent_counts(events, *, response: ResponseScope, efficiency, populatio
     if fixed and np.any(n != np.floor(n)):
         raise ValueError("Fixed particle counts must be integral")
     streams = _streams(events, seed, sample_group, (population, response.effects))
-    counts = ids(r.binomial(int(k), prob) if fixed else r.poisson(k*prob)
-                 for r, k, prob in zip(streams, n, p, strict=True))
+    counts = integers64(r.binomial(int(k), prob) if fixed else r.poisson(k*prob)
+                        for r, k, prob in zip(streams, n, p, strict=True))
     return PacketCounts(events, response, counts, population, seed, sample_group)
 
 
@@ -227,4 +233,5 @@ def sample_outputs(events, samples: JointResponse, *, operating_point, scope, se
         elif events.action is not None:
             raise ValueError("Retain all hardware interactions")
     rng = _streams(events, seed, sample_group, samples.scope.effects)
-    return DetectorSample(events, samples, ids(r.integers(len(samples.rows)) for r in rng), scope, seed, sample_group, prior)
+    rows = integers64(r.integers(len(samples.rows)) for r in rng)
+    return DetectorSample(events, samples, rows, scope, seed, sample_group, prior)

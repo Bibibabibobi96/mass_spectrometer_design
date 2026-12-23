@@ -45,6 +45,9 @@ def test_history_coverage_and_competition_precede_selection():
     end = 2**63
     final = TimeCodes(SOURCE, CLOCK, [end-2, end-1], end-2, end)
     np.testing.assert_equal(final.window(end-1, end)[1].ticks, [end-1])
+    b = formation.counts(final, [end-2, end-1, np.uint64(end)], origin_tick=end-2, reference="pulse")
+    np.testing.assert_equal(b.values, [1, 1])
+    np.testing.assert_equal(b.x, [0., .5, 1.])
     packets = [Events(A, [1.9, 3.]), Events(A, [2.1])]
     stream, rows = merge_events(packets)
     np.testing.assert_equal(rows, [0, 2, 1])
@@ -119,6 +122,20 @@ def test_linear_and_cyclic_recovery_require_observed_support():
         np.testing.assert_allclose(out.values, [4., -1., 6.])
     with pytest.raises(ValueError):
         recovery.hadamard(s, [1, 1, 1], background=0., evidence="missing slots")
+    for offset in (0, 2**52):
+        gap = replace(s, axis=Axis("time", "s"), x=np.array([0, 1, 3])+offset)
+        with pytest.raises(ValueError, match="uniform"):
+            recovery.hadamard(gap, [1, 1, 0], background=0., evidence="one missing sample")
+        with pytest.raises(ValueError, match="uniform"):
+            processing.frequency_spectrum(gap, window="boxcar", scaling="amplitude")
+    # Slot identity is independent of the measured drift-time jitter.
+    slots = replace(s, axis=Axis("slot", "1"), coordinates=((Axis("drift_time", "s"), [.01, 1.02, 1.99]),))
+    code = dict(gate=[1, 1, 0], background=0., evidence="recorded slots")
+    decoded = recovery.hadamard(slots, **code)
+    assert decoded.observed is slots
+    np.testing.assert_allclose(decoded.residual, 0., atol=1e-14)
+    with pytest.raises(ValueError, match="consecutive"):
+        recovery.hadamard(replace(slots, x=[0, 2, 4]), **code)
     # Losing one opening can yield a different valid code, even with zero residual.
     planned = np.array([1, 1, 1, 0, 1, 0, 0])
     actual = np.array([0, 1, 1, 0, 1, 0, 0])
@@ -173,6 +190,12 @@ def test_observed_clock_uses_no_hidden_slots_losses_or_analog_jitter():
     assert d.analog.time_s[0] == .6 and s.x.tolist() == [.5, 1.]
     assert s.values[-1] == 255 and not s.flags and d.overrange[-1] == 1
     with pytest.raises(ValueError):
+        formation.sampled(d.analog, SOURCE, reference="trigger")
+    flagged = formation.sampled(d.codes, SOURCE, reference="trigger", flags=(("clipped", [1]),))
+    assert not flagged.section(0, 1).flags and not replace(s, flags=(("clipped", []),)).flags
+    with pytest.raises(ValueError):
+        recovery.recover(flagged, np.eye(2), background=0., nonnegative=False, evidence="test")
+    with pytest.raises(ValueError):
         formation.sampled(d.codes, replace(SOURCE, channel=B), reference="trigger")
 
 
@@ -198,20 +221,28 @@ def test_integer_edges_coverage_and_conservation():
     huge = replace(b, values=[2**63-1, 1, 0])
     with pytest.raises(OverflowError):
         formation.rebin(huge, [1., 3.])
+    wide = replace(b, x=np.arange(128), values=np.ones(127, dtype=int))
+    assert len(wide.section(0, np.int8(127)).x) == 128
 
 
 def test_scan_uses_individual_exposures_and_explicit_reduction():
     i = Intervals(A, [0., 2.], [1., 4.], [3, 4], "count")
+    with pytest.raises(ValueError):
+        formation.scan(replace(i, scope="diagnostic"), SOURCE, axis=Axis("voltage", "V"), settings=[1, 2])
     a = formation.scan(i, SOURCE, axis=Axis("drive", "V"), settings=[12., 9.], condition="scan")
+    exact = formation.scan(replace(i, values=[2**53+1, 0]), SOURCE, axis=a.axis, settings=a.x)
+    assert exact.values.tolist() == [2**53+1, 0]
+    with pytest.raises(ValueError):
+        replace(i, values=[-1, 0])
     start = a.coordinates[0][0]
     b = replace(a, origins=(Origin("run2", "pulse1", A),), coordinates=((start, [5., 6.]),))
     def pool(s, method):
-        return formation.combine([a, s], method=method, along=(start,))
+        return formation.combine(iter((a, s)), method=method, along=(start,))
     with pytest.raises(ValueError):
         formation.combine([a, b], method="sum")
     assert pool(b, "sum").values.tolist() == [6, 8]
-    avg = pool(b, "mean")
-    assert avg.unit == "expected" and avg.values.tolist() == [3., 4.]
+    avg = pool(replace(b, values=[4, 5]), "mean")
+    assert avg.unit == "expected" and avg.values.tolist() == [3.5, 4.5] and avg.origins == a.origins+b.origins
     rate = pool(b, "rate")
     assert rate.values.tolist() == [3., 2.] and not rate.coordinates
     assert processing.normalize(rate, denominator=3., basis="base peak").values[0] == 1.
@@ -241,6 +272,11 @@ def test_fit_is_in_time_and_excludes_calibrants_from_the_check():
     assert labels == ((), ("p", "q"), ("p",), ("p", "q"))
     locked = fit.lock(check, adjust="zero", valid_s=(4., 5.), evidence="lock")
     assert locked.mass_per_charge(2.) == pytest.approx(check.mass)
+    held = replace(check, observation="held")
+    assert abs(locked.residuals_ppm([held], independent=True, acquired_s=4.)[0]) < 1.e-8
+    for t in (None, 5.):
+        with pytest.raises(ValueError, match="drift interval"):
+            locked.residuals_ppm([held], independent=True, acquired_s=t)
     s = BinnedSpectrum(FLIGHT, [1., 1.5, 3.], [3, 5], "count", "total", (SOURCE,), "oa", 1)
     density = locked.apply(formation.density(s), branch="v", acquired_s=4.)
     np.testing.assert_allclose(density.values*np.diff(density.x), s.values)

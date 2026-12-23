@@ -18,6 +18,7 @@ def _hardware(wave, unit):
 
 class Latch(NamedTuple):
     channel: Channel
+    paths: tuple
     setting: Discriminator
     last_s: float
     last_v: float
@@ -32,7 +33,7 @@ def discriminate(wave, setting, *, max_gap_s, state):
     if state is None:
         opened = None if y[0] <= low else np.nan
     else:
-        if (state.channel, state.setting) != (wave.channel, setting) or t[0] <= state.last_s:
+        if (state.channel, state.paths, state.setting) != (wave.channel, wave.paths, setting) or t[0] <= state.last_s:
             raise ValueError("Wrong discriminator history")
         t, y = np.r_[state.last_s, t], np.r_[setting.polarity*state.last_v, y]
         opened = state.raised_s
@@ -55,14 +56,16 @@ def discriminate(wave, setting, *, max_gap_s, state):
             if np.isfinite(opened):
                 spans.append((opened, when))
             opened = None
-    return Events(wave.channel, rises), tuple(spans), Latch(wave.channel, setting, t[-1], wave.values[-1], opened)
+    latch = Latch(wave.channel, wave.paths, setting, t[-1], wave.values[-1], opened)
+    return Events(wave.channel, rises), tuple(spans), latch
 
 
 def constant_fraction(wave, *, delay_s, fraction, arm_v, max_gap_s, polarity=1):
     """Delayed constant-fraction zero crossings in a covered record, armed on undelayed pulses."""
     _hardware(wave, "V")
-    if (integer(polarity) not in (-1, 1) or not 0 < real64(fraction) < 1
-            or real64(delay_s) <= 0 or real64(arm_v)*polarity <= 0):
+    polarity = integer(polarity)
+    delay_s, fraction, arm_v = map(real64, (delay_s, fraction, arm_v))
+    if polarity not in (-1, 1) or not 0 < fraction < 1 or delay_s <= 0 or arm_v*polarity <= 0:
         raise ValueError("Specify positive delay, fraction and signed arming level")
     t, y = wave.time_s, wave.values*polarity
     if np.isnan(y).any() or gap_exceeded(t[:-1], t[1:], max_gap_s).any():
@@ -81,7 +84,7 @@ def constant_fraction(wave, *, delay_s, fraction, arm_v, max_gap_s, polarity=1):
     return Events(wave.channel, hits)
 
 
-class Recovery(NamedTuple):
+class TimerState(NamedTuple):
     group: ReadoutGroup
     timer: Timer
     last_s: float
@@ -95,7 +98,7 @@ class Timing(NamedTuple):
     ticks: np.ndarray
     accepted: tuple
     losses: tuple
-    state: Recovery
+    state: TimerState
 
     def relative_s(self, origin_tick):
         return relative_s(self.ticks, self.state.timer.clock, origin_tick)
@@ -131,7 +134,7 @@ def record(group, inputs, timer, *, state, priority=None):
     if set(order) != set(group.inputs) or len(order) != len(group.inputs):
         raise ValueError("Specify the complete physical arbitration order")
     if state is None:
-        state = Recovery(group, timer, -np.inf, -np.inf, 0)
+        state = TimerState(group, timer, -np.inf, -np.inf, 0)
     if state.group != group or state.timer != timer:
         raise ValueError("Wrong timer history")
     last, until, count = state.last_s, state.until_s, state.recorded
@@ -159,7 +162,7 @@ def record(group, inputs, timer, *, state, priority=None):
             if timer.dead_s and (until == t or not np.isfinite(until)):
                 raise ValueError("Unresolved recovery time")
     return Timing(tuple(k for k, _ in hits), immutable(np.asarray(ticks, dtype=np.int64)), tuple(hits),
-                  tuple(losses), Recovery(group, timer, last, until, count))
+                  tuple(losses), TimerState(group, timer, last, until, count))
 
 
 def _tick(reference, time_s):
@@ -195,8 +198,8 @@ def digitize(wave, setting, *, first, count, max_gap_s, jitter_s=None):
     bins = 1 << setting.bits
     codes = np.floor((v-lo)/(hi-lo)*bins).clip(0, bins-1)
     clip = np.where(np.isnan(v), np.nan, (v >= hi).astype(float)-(v < lo))
-    return Digitized(Waveform(wave.channel, nominal, codes, "code", width),
-                     Waveform(wave.channel, t, v, "V", width, paths=wave.paths), immutable(clip), first, setting)
+    analog = Waveform(wave.channel, t, v, "V", width, scope="diagnostic", paths=wave.paths)
+    return Digitized(Waveform(wave.channel, nominal, codes, "code", width), analog, immutable(clip), first, setting)
 
 
 def integrate(wave, start_s, stop_s, *, max_gap_s, baseline_a, initial_c, limits_c=None):
@@ -204,7 +207,7 @@ def integrate(wave, start_s, stop_s, *, max_gap_s, baseline_a, initial_c, limits
     _hardware(wave, "A")
     a, b = clock(start_s), clock(stop_s)
     dq = (exposure_mean(wave, a, b, max_gap_s=max_gap_s)-real64(baseline_a))*(b-a)
-    net = Intervals(wave.channel, a, b, dq, "C")
+    net = Intervals(wave.channel, a, b, dq, "C", scope="hardware" if limits_c is None else "diagnostic")
     lo, hi = (-np.inf, np.inf) if limits_c is None else vector(limits_c, 2)
     if lo >= hi:
         raise ValueError("Reversed saturation limits")

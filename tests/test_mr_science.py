@@ -552,7 +552,8 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     from msdesign.tracing.observations import Observation
     from msdesign.tracing.terminal import BoundaryEvent
 
-    source = ParticleRelease(ion(100, 1), [1, 2, 3, 4], [1]*4, [0]*4, np.zeros((4, 3)), np.zeros((4, 3)))
+    source = ParticleRelease(ion(100, 1), [1, 2, 3, 4], [1]*4, [0]*4, np.zeros((4, 3)), np.zeros((4, 3)),
+                             weight_kind="count", weight_basis="one ion per row")
     plane = ObservationPlane.axial("entrance", 0., "mr", radius_m=.002)
     target = ("mr", "sensor")
 
@@ -608,6 +609,8 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     for mean in (result, closed):
         signal = expected_pulses(mean, shape, [4.75, 5., 5.25], channel=("mr", "anode"), charge_c=1.)
         assert signal.values.tolist() == [0., 1.2, 0.] and signal.scope == "expectation"
+    with pytest.raises(ValueError):
+        expected_pulses(result, shape, [5.], channel=("other", "anode"), charge_c=1.)
     for changes in (dict(efficiency=1.1), dict(jitter_s={4: 0.}), dict(delay_s=.1),
                     dict(gates_s=[(4., 5.), (4.5, 6.)])):
         with pytest.raises(ValueError):

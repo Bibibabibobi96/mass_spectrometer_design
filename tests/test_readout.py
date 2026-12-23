@@ -50,6 +50,7 @@ def test_charge_is_signed_and_conserved_without_fabricating_a_final_collection()
         charges(replace(one, positions_m=xyz[::-1]))
     dv = Waveform(A, [0., 1., 2.], [0., 20., 0.], "V")
     np.testing.assert_allclose(capacitive_charge(dv, -1e-12, terminal=B).values, [-2e-11, 2e-11])
+    assert capacitive_charge(replace(dv, scope="selected"), -1e-12, terminal=B).scope == "selected"
 
 
 def test_reconstruct_each_measurement_boundary_before_combining_samples():
@@ -84,6 +85,8 @@ def test_pulse_history_delay_and_actual_electronic_order(tmp_path):
         amplifier(diff, gain=1., baseline_v=0., stage=replace(stage, effects=SCOPE.effects))
     clipped, raw = amplifier(a, gain=-2., baseline_v=0., limits_v=(-1., 1.), stage=stage)
     assert clipped.values.min() == -1. and raw.values.min() == pytest.approx(-1.5)
+    with pytest.raises(ValueError):
+        discriminate(raw, Discriminator(.5, .1), max_gap_s=.25, state=None)
     values = dict(wires=PAIR, response=shape, adc=Digitizer(CLOCK, .2, -1., 1., 12),
                   tdc=Timer(CLOCK, .1, True), selection=Discriminator(.4, .2),
                   field=Weighting(A, "vacuum", {A: 1., B: 0.}))
@@ -128,6 +131,8 @@ def test_hysteresis_open_edge_and_constant_fraction():
                                         max_gap_s=1., state=state)
     np.testing.assert_array_equal(np.r_[first.time_s, second.time_s], edge.time_s)
     assert other == spans and final == end
+    with pytest.raises(ValueError, match="history"):
+        discriminate(Waveform(A, [3.], [0.], "V", paths=((SCOPE,),)), s, max_gap_s=1., state=state)
     for scale in (1., -3.):
         wave = Waveform(B, [0., 1., 2., 3., 4.], scale*np.array([0., 0., 1., 2., 0.]), "V")
         sign = int(np.sign(scale))
@@ -160,6 +165,9 @@ def test_sample_clock_aperture_gaps_and_charge_memory():
     d = digitize(v, adc, first=0, count=12, max_gap_s=1.)
     np.testing.assert_array_equal(d.codes.values, [0, 3, 3, 0, 0, 3, np.nan, np.nan, np.nan, np.nan, 2, 2])
     assert list(d.overrange[:2]) == [0., 1.]
+    narrow = Digitizer(SampleClock(0, 1), 0, np.int8(-100), np.int8(100), np.int8(8))
+    levels = Waveform(A, [0, 1, 2], [0, 1, 100], "V")
+    np.testing.assert_equal(digitize(levels, narrow, first=0, count=3, max_gap_s=1).codes.values, [128, 129, 255])
     # A constant at a code boundary must not move by a count with the clock epoch.
     samples = SampleClock(0., 1e-10).times(0, 100001)
     dc = Waveform(A, samples, np.full_like(samples, .5), "V")
@@ -170,6 +178,7 @@ def test_sample_clock_aperture_gaps_and_charge_memory():
     net, charge = integrate(i, [0., .5, 1., 2.], [.5, 1., 1.5, 2.5], max_gap_s=1.,
                             baseline_a=0., initial_c=0., limits_c=(-.1, .1))
     np.testing.assert_allclose(net.mean_current().values, [-.5, .5, .5, -.5])
+    assert net.mean_current().scope == "diagnostic" and charge.scope == "hardware"
     np.testing.assert_allclose(charge.values, [-.1, .1, .1, -.1])
 
 
@@ -182,5 +191,11 @@ def test_absolute_noise_and_filter_state_survive_block_boundaries():
     args = dict(period_s=.5, tau_s=1.)
     full, _ = lowpass(v, state=0., **args)
     a, state = lowpass(replace(v, time_s=v.time_s[:100], values=y[:100]), state=0., **args)
-    b, _ = lowpass(replace(v, time_s=v.time_s[100:], values=y[100:]), state=state, **args)
+    tail = replace(v, time_s=v.time_s[100:], values=y[100:])
+    b, _ = lowpass(tail, state=state, **args)
     np.testing.assert_array_equal(full.values, np.r_[a.values, b.values])
+    for changed in (dict(scope="expectation"), dict(scope="selected"), dict(unit="A"), dict(scope="diagnostic")):
+        with pytest.raises(ValueError, match="history"):
+            lowpass(replace(tail, **changed), state=state, **args)
+    with pytest.raises(ValueError, match="history"):
+        lowpass(tail, state=state, stage=SCOPE, **args)

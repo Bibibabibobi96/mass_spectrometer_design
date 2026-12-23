@@ -515,7 +515,7 @@ print(transmission(source, obs.select(plane="exit", direction=1)))
 
 def test_sampling_keys_and_joint_space_time():
     from msdesign.particles.sampling import sequence, uniforms
-    from msdesign.particles.streams import shared_rng
+    from msdesign.physics.streams import shared_rng
     from msdesign.particles.distributions import (correlated_normal, cylinder, directions, normal,
                                                   sphere, tabulated, thermal_velocity, uniform)
 

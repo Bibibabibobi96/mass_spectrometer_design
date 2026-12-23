@@ -8,7 +8,7 @@ from scipy.fft import irfft, rfft
 from scipy.optimize import lsq_linear
 from scipy.sparse import csc_matrix, issparse
 
-from ...physics.quantities import array64, boolean, immutable, real64
+from ...physics.quantities import array64, boolean, immutable, real64, uniform_step
 from ...physics.signals import PulseTimes, clock
 from ...physics.spectra import BinnedSpectrum, SampledSpectrum
 from .formation import complete
@@ -117,6 +117,12 @@ def hadamard(observed, gate, *, background, evidence):
     g, n = array64(gate), len(y)
     if g.shape != y.shape or n < 3 or not np.isin(g, [0, 1]).all():
         raise ValueError("Require one measured binary gate value per slot")
+    if observed.axis.quantity == "slot":
+        x = observed.x
+        if observed.axis.unit != "1" or np.any(x != np.trunc(x)) or np.any(np.diff(x) != 1):
+            raise ValueError("Require consecutive integer slot indices")
+    elif observed.axis.unit != "s" or uniform_step(observed.x) <= 0:
+        raise ValueError("Require successive slots or a uniform increasing time axis")
     k = 2*g-1
     response = periodic_correlation(k, k)
     if abs(k.sum()) != 1 or not np.allclose(response[1:], -1., atol=1.e-9, rtol=0):

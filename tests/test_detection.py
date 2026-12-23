@@ -138,6 +138,12 @@ def test_fixed_poisson_and_individual_correlated_outputs_replay():
     mean = linear_response(events, response=SCOPE, efficiency=lambda group, i: joint.probability,
                            delay_s=0., jitter_s=0., window_s=(0., 4.), gates_s=None)
     assert mean.expected_weight.sum() == 15 and mean.events is events
+    for kind in ("relative", "importance", "rate"):
+        incident = Incidents(observation=motion(kind=kind), plane=FACE)
+        weighted = linear_response(incident, response=SCOPE, efficiency=.5, delay_s=0., jitter_s=0.,
+                                   window_s=(0., 4.), gates_s=None)
+        with pytest.raises(ValueError):
+            weighted.expected_charge_c(("first", "left"), E)
     with pytest.raises(ValueError):
         other = replace(SCOPE, effects=(("second", "conversion"),))
         sample_outputs(events, replace(joint, scope=other), **settings)

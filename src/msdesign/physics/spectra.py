@@ -5,21 +5,12 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .quantities import Axis, Channel, array64, channel_key, immutable, integer, physical_axes, real64
+from .quantities import Axis, Channel, array64, channel_key, immutable, integer, integers64, physical_axes, real64
 from .signals import PulseTimes, SampleClock
 from .species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 
 MASS = Axis("mass_per_charge", "kg/C")
 THOMSON = ATOMIC_MASS_KG / ELEMENTARY_CHARGE_C
-
-
-def _integers(values):
-    if not isinstance(values, np.ndarray):
-        values = np.array([integer(v) for v in values], dtype=np.int64)
-    if values.ndim != 1 or values.dtype.kind not in "iu" or (
-            values.dtype.kind == "u" and np.any(values > np.iinfo(np.int64).max)):
-        raise ValueError("Expected a signed 64-bit integer column")
-    return immutable(values.astype(np.int64, copy=False))
 
 
 @dataclass(frozen=True)
@@ -55,12 +46,15 @@ class TimeCodes:
     overflow: bool = False
 
     def __post_init__(self):
-        t = _integers(self.ticks)
+        t = integers64(self.ticks)
+        start, stop = integer(self.start), integer(self.stop)
         if (not isinstance(self.origin, Origin) or self.origin.channel is None
                 or type(self.overflow) is not bool or not isinstance(self.clock, SampleClock)
-                or integer(self.start) >= integer(self.stop) or np.any(t[1:] < t[:-1])
-                or (t.size and (int(t[0]) < self.start or int(t[-1]) >= self.stop))):
+                or start >= stop or np.any(t[1:] < t[:-1])
+                or (t.size and (int(t[0]) < start or int(t[-1]) >= stop))):
             raise ValueError("Require ordered records inside the stated acquisition")
+        object.__setattr__(self, "start", start)
+        object.__setattr__(self, "stop", stop)
         object.__setattr__(self, "ticks", t)
 
     def relative_s(self, origin_tick):
@@ -73,14 +67,20 @@ class TimeCodes:
         span = relative_s((self.start, self.stop), self.clock, origin_tick)
         return PulseTimes(self.origin.channel, self.relative_s(origin_tick), (span,))
 
+    def edge_indices(self, edges):
+        """First row at or after each edge. Exclusive limits can exceed signed int64."""
+        e = tuple(map(integer, edges))
+        if (len(e) < 2 or e[0] < self.start or e[-1] > self.stop or
+                any(a >= b for a, b in zip(e, e[1:]))):
+            raise ValueError("Require increasing edges inside the acquisition")
+        if -(1 << 63) <= e[0] and e[-1] < 1 << 63:
+            return np.searchsorted(self.ticks, e)
+        return np.fromiter((bisect_left(self.ticks, k, key=int) for k in e), dtype=np.intp)
+
     def window(self, start, stop):
         """Return a view of an observed interval, preserving the original row offset."""
-        start, stop = integer(start), integer(stop)
-        if not self.start <= start < stop <= self.stop:
-            raise ValueError("Window outside acquisition")
-        # A half-open stop may be one past int64. Never promote this comparison to float.
-        i, j = (bisect_left(self.ticks, k, key=int) for k in (start, stop))
-        return i, replace(self, ticks=self.ticks[i:j], start=start, stop=stop)
+        i, j = self.edge_indices((start, stop))
+        return int(i), replace(self, ticks=self.ticks[i:j], start=start, stop=stop)
 
 
 def _aligned(value, n):
@@ -115,7 +115,7 @@ class Spectrum:
         if self.measure not in kinds.get(type(self), ()) or not isinstance(self.unit, str) or not self.unit.strip():
             raise ValueError("Specify a representation, signal unit and compatible measure")
         x = array64(self.x)
-        y = (_integers(self.values) if self.unit == "count" and self.measure == "total"
+        y = (integers64(self.values) if self.unit == "count" and self.measure == "total"
              else immutable(array64(self.values, allow_missing=True)))
         if self.unit == "count" and np.any(y < 0):
             raise ValueError("Negative counts")
@@ -135,7 +135,7 @@ class Spectrum:
             raise ValueError("Specify positive or negative polarity")
         if self.condition is not None and (not isinstance(self.condition, str) or not self.condition.strip()):
             raise ValueError("Specify a work condition")
-        flags = tuple((reason, _integers(rows)) for reason, rows in self.flags)
+        flags = tuple((reason, integers64(rows)) for reason, rows in self.flags)
         for reason, rows in flags:
             if not isinstance(reason, str) or not reason.strip() or np.any((rows < 0) | (rows >= len(y))):
                 raise ValueError("Flag outside the record")
@@ -151,7 +151,7 @@ class Spectrum:
         object.__setattr__(self, "x", immutable(x))
         object.__setattr__(self, "values", y)
         object.__setattr__(self, "coordinates", coords)
-        object.__setattr__(self, "flags", flags)
+        object.__setattr__(self, "flags", tuple((reason, rows) for reason, rows in flags if rows.size))
         object.__setattr__(self, "processing", steps)
 
     @property
@@ -162,14 +162,15 @@ class Spectrum:
 
     def section(self, start, stop):
         """Half-open selection by row. Keep the actual bounding edges and aligned metadata."""
-        if not 0 <= integer(start) <= integer(stop) <= len(self.values):
+        start, stop = integer(start), integer(stop)
+        if not 0 <= start <= stop <= len(self.values):
             raise ValueError("Section outside the spectrum")
         def cut(v):
             return v[start:stop] if isinstance(v, np.ndarray) else v
         flags = ((f, i[(i >= start) & (i < stop)]-start) for f, i in self.flags)
         return replace(self, x=self.x[start:stop+isinstance(self, BinnedSpectrum)], values=cut(self.values),
                        processing=self.processing+(f"rows [{start}, {stop})",),
-                       flags=tuple((f, i) for f, i in flags if len(i)), exposure_s=cut(self.exposure_s),
+                       flags=tuple(flags), exposure_s=cut(self.exposure_s),
                        coordinates=tuple((a, cut(v)) for a, v in self.coordinates))
 
 

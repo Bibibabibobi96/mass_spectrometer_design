@@ -6,20 +6,16 @@ import numpy as np
 from scipy.fft import rfft, rfftfreq
 from scipy.signal import savgol_filter, windows
 
-from ...physics.quantities import Axis, array64, gap_exceeded, immutable, integer, real64, vector
+from ...physics.quantities import Axis, array64, gap_exceeded, immutable, integer, real64, uniform_step, vector
 from ...physics.spectra import BinnedSpectrum, CentroidSpectrum, SampledSpectrum
 from .formation import complete, matched
 
 
 def _spacing(s):
     complete(s)
-    if not isinstance(s, SampledSpectrum) or len(s.x) < 2:
+    if not isinstance(s, SampledSpectrum):
         raise ValueError("Require a complete sampled profile")
-    dx = (s.x[-1]-s.x[0])/(len(s.x)-1)
-    error = np.max(np.abs(np.diff(s.x)-dx))
-    if error > 4*np.spacing(np.max(np.abs(s.x))):
-        raise ValueError("Require uniform sample spacing")
-    return dx
+    return uniform_step(s.x)
 
 
 def frequency_spectrum(s, *, window, scaling, nfft=None):

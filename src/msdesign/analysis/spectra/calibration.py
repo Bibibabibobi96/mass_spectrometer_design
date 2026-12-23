@@ -6,7 +6,7 @@ import numpy as np
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import brentq
 
-from ...physics.quantities import Axis, array64, immutable, integer, physical_axes, real64, vector
+from ...physics.quantities import Axis, array64, immutable, integer, physical_axes, real64, real_fields, vector
 from ...physics.spectra import MASS, BinnedSpectrum, CentroidSpectrum
 from ..statistics import moments
 
@@ -27,8 +27,7 @@ class SquareLaw:
     scale: float
 
     def __post_init__(self):
-        object.__setattr__(self, "zero_s", real64(self.zero_s))
-        object.__setattr__(self, "scale", real64(self.scale))
+        real_fields(self, "zero_s", "scale")
         if self.scale <= 0:
             raise ValueError("Require an increasing calibration branch")
 
@@ -81,8 +80,7 @@ class Affine:
     scale: float
 
     def __post_init__(self):
-        object.__setattr__(self, "offset", real64(self.offset))
-        object.__setattr__(self, "scale", real64(self.scale))
+        real_fields(self, "offset", "scale")
         if not self.scale:
             raise ValueError("Flat calibration")
 
@@ -112,8 +110,7 @@ class Reciprocal:
     b: float
 
     def __post_init__(self):
-        object.__setattr__(self, "a", real64(self.a))
-        object.__setattr__(self, "b", real64(self.b))
+        real_fields(self, "a", "b")
 
     def mass_per_charge(self, x):
         f = array64(x)
@@ -177,11 +174,10 @@ class Reference:
     polarity: int
 
     def __post_init__(self):
+        real_fields(self, "mass", "position")
         if (not all(isinstance(k, str) and k.strip() for k in (self.observation, self.ion, self.method))
-                or real64(self.mass) <= 0 or integer(self.polarity) not in (-1, 1)):
+                or self.mass <= 0 or integer(self.polarity) not in (-1, 1)):
             raise ValueError("Require identified ion, polarity, peak observation and position convention")
-        object.__setattr__(self, "mass", real64(self.mass))
-        object.__setattr__(self, "position", real64(self.position))
 
 
 @dataclass(frozen=True)
@@ -260,8 +256,12 @@ class Calibration:
         if (axis, condition, polarity, branch) != (
                 self.axis, self.condition, self.polarity, self.branch):
             raise ValueError("Wrong axis, condition, polarity or path")
-        if self.valid_s is not None and not self.valid_s[0] <= real64(acquired_s) < self.valid_s[1]:
-            raise ValueError("Outside drift interval")
+        self._check_time(acquired_s)
+
+    def _check_time(self, acquired_s):
+        if self.valid_s is not None and (acquired_s is None or
+                                         not self.valid_s[0] <= real64(acquired_s) < self.valid_s[1]):
+            raise ValueError("Require acquisition time inside the drift interval")
 
     def apply(self, spectrum, *, branch, acquired_s=None, position_method=None):
         method = position_method if isinstance(spectrum, CentroidSpectrum) else self.method
@@ -274,7 +274,8 @@ class Calibration:
         return replace(spectrum, axis=MASS, x=x, values=y,
                        processing=spectrum.processing+(f"calibration {self.evidence} {branch} {self.method}",))
 
-    def residuals_ppm(self, references, *, independent):
+    def residuals_ppm(self, references, *, independent, acquired_s=None):
+        self._check_time(acquired_s)
         rows = tuple(references)
         if not rows or len(set(r.observation for r in rows)) != len(rows):
             raise ValueError("Require distinct peak observations")
@@ -289,10 +290,10 @@ class Calibration:
 
     def lock(self, reference, *, adjust, valid_s, evidence):
         """Explicit one-parameter TOF correction for a bounded acquisition interval."""
-        self.residuals_ppm([reference], independent=True)
         r = self.relation
         if not isinstance(r, SquareLaw) or self.valid_s is not None:
             raise ValueError("Correct one fixed base time law")
+        self.residuals_ppm([reference], independent=True)
         u = np.sqrt(reference.mass)
         if adjust == "zero":
             law = SquareLaw(reference.position-r.scale*u, r.scale)

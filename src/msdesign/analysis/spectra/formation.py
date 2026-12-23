@@ -1,28 +1,28 @@
 """Construct spectra from observations. No particle identities or simulated hardware states."""
 
 from dataclasses import replace
+from itertools import chain
 
 import numpy as np
 
-from ...physics.quantities import Axis, array64, integer, real64
+from ...physics.quantities import Axis, array64, real64
 from ...physics.signals import Intervals, Waveform
 from ...physics.spectra import BinnedSpectrum, SampledSpectrum, TimeCodes, relative_s
 
 
 def counts(record: TimeCodes, edges, *, origin_tick, reference, condition=None, polarity=None, exposure_s=None):
     """Integer edges are absolute. The final edge, like a gate closing, excludes its tick."""
-    e = np.asarray([integer(i) for i in edges], dtype=np.int64)
-    if (record.overflow or len(e) < 2 or np.any(e[1:] <= e[:-1]) or int(e[0]) < record.start
-            or int(e[-1]) > record.stop or not reference):
-        raise ValueError("Require complete coverage without overflow, increasing edges and a trigger")
-    i = np.searchsorted(record.ticks, e, side="left")
+    if record.overflow or not reference:
+        raise ValueError("Require complete coverage without overflow and a trigger")
+    e = tuple(edges)
+    i = record.edge_indices(e)
     note = f"clock {record.clock} zero {origin_tick} excluded left={i[0]} right={len(record.ticks)-i[-1]}"
     return BinnedSpectrum(Axis("flight_time", "s", (reference,)), relative_s(e, record.clock, origin_tick),
                           np.diff(i), "count", "total", (record.origin,), condition, polarity, exposure_s,
                           processing=(note,))
 
 
-def sampled(wave: Waveform, origin, *, reference, condition=None, polarity=None, trigger_s=None):
+def sampled(wave: Waveform, origin, *, reference, condition=None, polarity=None, trigger_s=None, flags=()):
     if wave.channel != origin.channel or wave.scope != "hardware" or not reference:
         raise ValueError("Require a recorded waveform on the stated channel")
     axis, x, history = "time", wave.time_s, ()
@@ -31,22 +31,17 @@ def sampled(wave: Waveform, origin, *, reference, condition=None, polarity=None,
         history = (f"trigger {trigger_s} s",)
     return SampledSpectrum(Axis(axis, "s", (reference,)), x, wave.values, wave.unit,
                            "mean" if wave.aperture_s else "sample", (origin,), condition, polarity,
-                           exposure_s=wave.aperture_s or None, processing=history)
+                           exposure_s=wave.aperture_s or None, flags=flags, processing=history)
 
 
-def scan(readings: Intervals, origin, *, axis, settings, condition=None, polarity=None):
+def scan(readings: Intervals, origin, *, axis, settings, condition=None, polarity=None, flags=()):
     """Each setting belongs to one actual dwell, even when the scan runs backwards."""
-    if origin.channel != readings.channel:
-        raise ValueError("Wrong acquisition channel")
+    if readings.scope != "hardware" or origin.channel != readings.channel:
+        raise ValueError("Require recorded intervals on the stated channel")
     total = readings.unit in ("count", "C")
-    values = readings.values
-    if readings.unit == "count":
-        if not np.all((values == np.trunc(values)) & (values < 2**53)):
-            raise ValueError("Require exact recorded counts")
-        values = values.astype(np.int64)
-    return SampledSpectrum(axis, settings, values, readings.unit, "total" if total else "mean",
+    return SampledSpectrum(axis, settings, readings.values, readings.unit, "total" if total else "mean",
                            (origin,), condition, polarity, exposure_s=readings.stop_s-readings.start_s,
-                           coordinates=((Axis("start", "s"), readings.start_s),))
+                           coordinates=((Axis("start", "s"), readings.start_s),), flags=flags)
 
 
 def complete(s):
@@ -108,40 +103,41 @@ def matched(a, b, *, along=()):
 
 def combine(spectra, *, method, along=()):
     """Combine distinct observations on an explicitly matched grid. Never infer alignment."""
-    first, *rest = spectra
-    group = [first, *rest]
+    rest = iter(spectra)
+    first = next(rest, None)
     along = tuple(along)
     if (not isinstance(first, (BinnedSpectrum, SampledSpectrum)) or not first.condition or first.unit == "unknown"
             or not set(along) <= set(dict(first.coordinates))):
         raise ValueError("Require sampled or binned readings under a stated condition")
-    for s in group:
+    unit, measure = first.unit, first.measure
+    if method not in ("sum", "rate", "mean"):
+        raise ValueError("Specify sum, rate per pooled exposure or equal-weight mean")
+    if method != "mean" and (measure != "total" or unit == "relative"):
+        raise ValueError("Only totals are additive")
+    # Keep a single accumulator even for long series of profile scans.
+    y = np.zeros_like(first.values, dtype=float if method == "mean" else first.values.dtype)
+    exposure = None if method == "mean" else 0.
+    origins, history = [], {}
+    for n, s in enumerate(chain((first,), rest), 1):
         complete(s)
         if not s.origins or not matched(first, s, along=along):
             raise ValueError("Match sources, conditions, axes, polarity and measures first")
-    origins = tuple(o for s in group for o in s.origins)
-    unit, measure = first.unit, first.measure
-    exposure = None
-    if method in ("sum", "rate"):
-        if measure != "total" or unit == "relative":
-            raise ValueError("Only totals are additive")
-        y = first.values.copy()
-        for s in rest:
-            y += s.values
-            if unit == "count" and np.any(y < 0):
-                raise OverflowError("Integer count overflow")
-        if all(s.exposure_s is not None for s in group):
-            exposure = sum(s.exposure_s for s in group)
-        if method == "rate":
-            if exposure is None:
-                raise ValueError("No exposure evidence")
-            y, unit, measure = y/exposure, ("A" if unit == "C" else unit+"/s"), "rate"
-    elif method == "mean":
-        y = np.mean([s.values for s in group], axis=0, dtype=float)
+        origins.extend(s.origins)
+        history.update(dict.fromkeys(s.processing))
+        if exposure is not None:
+            exposure = None if s.exposure_s is None else exposure+s.exposure_s
+        y += s.values
+        if y.dtype.kind == "i" and np.any(y < 0):
+            raise OverflowError("Integer count overflow")
+    if method == "mean":
+        y /= n
         if unit == "count":
             unit = "expected"
-    else:
-        raise ValueError("Specify sum, rate per pooled exposure or equal-weight mean")
-    step = method + (f" across {tuple(along)}" if along else "")
+    elif method == "rate":
+        if exposure is None:
+            raise ValueError("No exposure evidence")
+        y, unit, measure = y/exposure, ("A" if unit == "C" else unit+"/s"), "rate"
+    step = method + (f" across {along}" if along else "")
     return replace(first, values=y, unit=unit, measure=measure, exposure_s=exposure, origins=origins,
                    coordinates=tuple((a, v) for a, v in first.coordinates if a not in along),
-                   processing=tuple(dict.fromkeys(p for s in group for p in s.processing))+(step,))
+                   processing=(*history, step))

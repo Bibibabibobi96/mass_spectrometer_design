@@ -8,25 +8,8 @@ from typing import Literal
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, integer, real64, vector
+from ..physics.quantities import array64, immutable, int64 as id64, integers64 as ids, real64, vector
 from ..physics.species import Species
-
-
-def id64(value) -> int:
-    value = integer(value)
-    if not -(1 << 63) <= value < 1 << 63:
-        raise ValueError("Particle ID exceeds int64")
-    return value
-
-
-def ids(values):
-    if not isinstance(values, np.ndarray):
-        values = np.fromiter(map(id64, values), dtype=np.int64)
-    if values.ndim != 1 or values.dtype.kind not in "iu":
-        raise ValueError("Expected 1D integer particle IDs")
-    if values.dtype.kind == "u" and np.any(values > np.iinfo(np.int64).max):
-        raise ValueError("Particle ID exceeds int64")
-    return immutable(values.astype(np.int64, copy=False))
 
 
 def numeric(values, shape):

@@ -6,7 +6,7 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.signal import find_peaks
 
-from ...physics.quantities import array64, gap_exceeded, immutable, real64
+from ...physics.quantities import array64, gap_exceeded, immutable, real64, uniform_step
 from ...physics.spectra import BinnedSpectrum, CentroidSpectrum, SampledSpectrum
 from ..curves import Peak, gaussian_fwhm, half_height
 from .formation import complete
@@ -19,9 +19,10 @@ def _profile(s):
     if len(s.values) < 3:
         raise ValueError("Need at least three samples")
     if isinstance(s, BinnedSpectrum) and s.measure != "density":
-        dx = np.diff(s.x)
-        if np.ptp(dx) > 4*np.spacing(np.max(np.abs(s.x))):
-            raise ValueError("Convert unequal bin totals to density before shape analysis")
+        try:
+            uniform_step(s.x)
+        except ValueError as error:
+            raise ValueError("Resolve equal bins or convert totals to density before shape analysis") from error
 
 
 def candidates(s, *, background, max_gap, height=None, prominence=None, separation=None):

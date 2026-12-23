@@ -109,12 +109,14 @@ def _check(source, target, families, where):
         if other == "tracing":
             # Consume records only. Event extraction and propagation stay in tracing.
             assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
-        if first in {"motion", "induction"}:
+        if first == "motion":
             assert other in {"physics", "analysis"} or name == "tracing.motion", where
-        if first == "signals":
-            assert name in {"physics.quantities", "physics.signals", "particles.streams"}, where
-        if first == "readout":
-            assert name in {"physics.quantities", "physics.signals", "physics.spectra", "analysis.signals"}, where
+        if first in {"incidents", "response"} and other == owner:
+            assert group not in {"induction", "signals", "readout", "spectra"}, where
+        if first in {"induction", "signals", "readout"}:
+            assert name in {"physics.quantities", "physics.signals"} or (first, name) in {
+                ("induction", "tracing.motion"), ("signals", "physics.streams"),
+                ("readout", "physics.spectra"), ("readout", "analysis.signals")}, where
         if first == "acceptance" and other == owner:
             assert group == "statistics", where
         # Numerical fits must stay independent of particle, event and task records.

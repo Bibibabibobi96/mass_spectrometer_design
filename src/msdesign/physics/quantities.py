@@ -47,10 +47,33 @@ def real64(value) -> float:
     return result
 
 
+def real_fields(obj, *names):
+    """Normalize frozen design and instrument settings before any arithmetic."""
+    for name in names:
+        object.__setattr__(obj, name, real64(getattr(obj, name)))
+
+
 def integer(value) -> int:
     if isinstance(value, bool) or not isinstance(value, Integral):
         raise ValueError("Expected integer, no booleans or floats")
     return int(value)
+
+
+def int64(value) -> int:
+    value = integer(value)
+    if not -(1 << 63) <= value < 1 << 63:
+        raise ValueError("Integer exceeds signed 64-bit range")
+    return value
+
+
+def integers64(values) -> np.ndarray:
+    """Exact signed column. Never pass identifiers, ticks or counts through a float."""
+    if not isinstance(values, np.ndarray):
+        values = np.fromiter(map(int64, values), dtype=np.int64)
+    if values.ndim != 1 or values.dtype.kind not in "iu" or (
+            values.dtype.kind == "u" and np.any(values > np.iinfo(np.int64).max)):
+        raise ValueError("Expected a signed 64-bit integer column")
+    return immutable(values.astype(np.int64, copy=False))
 
 
 def boolean(value) -> bool:
@@ -89,6 +112,25 @@ def array64(values, *, allow_missing=False) -> np.ndarray:
     if invalid.any():
         raise ValueError("Array must be finite")
     return result
+
+
+def uniform_step(values, *, period=None):
+    """Infer a signed grid step or check a positive clock period, including single-sample blocks."""
+    x = array64(values)
+    if x.ndim != 1 or x.size < (2 if period is None else 1):
+        raise ValueError("Insufficient samples for a uniform grid")
+    if period is None:
+        step = real64((x[-1]-x[0])/(len(x)-1))
+        rounding = 4*np.spacing(np.max(np.abs(x)))
+    else:
+        step = real64(period)
+        rounding = 2*np.spacing(np.maximum(abs(x[1:]), abs(x[:-1])))
+    error = abs(np.diff(x)-step)
+    # Rounding cannot establish uniformity if adjacent slot assignments overlap.
+    if (not step or period is not None and step < 0 or np.any(error > rounding)
+            or np.any((error != 0) & (2*rounding >= abs(step)))):
+        raise ValueError("Require resolved uniform spacing, use a closer origin if necessary")
+    return step
 
 
 def gap_exceeded(left_s, right_s, max_gap_s):

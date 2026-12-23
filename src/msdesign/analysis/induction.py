@@ -52,4 +52,4 @@ def capacitive_charge(drive, capacitance_f, *, terminal):
     if drive.unit != "V" or drive.aperture_s:
         raise ValueError("Use instantaneous applied volts")
     return Intervals(terminal, drive.time_s[:-1], drive.time_s[1:],
-                     real64(capacitance_f)*np.diff(drive.values), "C")
+                     real64(capacitance_f)*np.diff(drive.values), "C", scope=drive.scope)

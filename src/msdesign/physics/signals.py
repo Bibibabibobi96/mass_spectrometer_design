@@ -1,12 +1,14 @@
 """Measured quantities in experiment time. No equipment behavior or file access."""
 
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .quantities import Channel, array64, channel_key, immutable, integer, real64, vector
+from .quantities import Channel, array64, channel_key, immutable, integer, integers64, real64, real_fields, vector
 from .response import ResponseScope, check_chain
+
+_SCOPES = ("hardware", "selected", "expectation", "diagnostic")
 
 
 def clock(time_s, *, events=False):
@@ -105,8 +107,8 @@ class Waveform:
         channel_key(self.channel)
         object.__setattr__(self, "time_s", clock(self.time_s))
         object.__setattr__(self, "values", _column(self.values, self.time_s))
-        if (self.unit not in ("V", "A", "C", "code") or real64(self.aperture_s) < 0
-                or self.scope not in ("hardware", "selected", "expectation")):
+        real_fields(self, "aperture_s")
+        if self.unit not in ("V", "A", "C", "code") or self.aperture_s < 0 or self.scope not in _SCOPES:
             raise ValueError("Specify voltage, current, charge or raw codes, aperture and coverage")
         if self.unit == "code" and (np.any(np.abs(self.values) >= 2**53)
                                     or np.any(self.values != np.trunc(self.values), where=~np.isnan(self.values))):
@@ -133,21 +135,25 @@ class Intervals:
     stop_s: np.ndarray
     values: np.ndarray
     unit: str
+    scope: str = "hardware"
 
     def __post_init__(self):
         channel_key(self.channel)
         a, b = clock(self.start_s, events=True), clock(self.stop_s, events=True)
         if (a.shape != b.shape or np.any(a >= b) or np.any(a[1:] < b[:-1])
-                or self.unit not in ("C", "A", "count", "V")):
-            raise ValueError("Specify disjoint positive intervals and their quantity")
+                or self.unit not in ("C", "A", "count", "V") or self.scope not in _SCOPES):
+            raise ValueError("Specify disjoint positive intervals, quantity and scope")
         object.__setattr__(self, "start_s", a)
         object.__setattr__(self, "stop_s", b)
-        object.__setattr__(self, "values", _column(self.values, a))
+        values = integers64(self.values) if self.unit == "count" else _column(self.values, a)
+        if self.unit == "count" and (values.shape != a.shape or np.any(values < 0)):
+            raise ValueError("Require one nonnegative integer count per exposure")
+        object.__setattr__(self, "values", values)
 
     def mean_current(self):
         if self.unit != "C":
             raise ValueError("Expected charge per exposure")
-        return Intervals(self.channel, self.start_s, self.stop_s, self.values/(self.stop_s-self.start_s), "A")
+        return replace(self, values=self.values/(self.stop_s-self.start_s), unit="A")
 
 
 @dataclass(frozen=True)
@@ -157,8 +163,8 @@ class SampleClock:
     period_s: float
 
     def __post_init__(self):
-        real64(self.epoch_s)
-        if real64(self.period_s) <= 0:
+        real_fields(self, "epoch_s", "period_s")
+        if self.period_s <= 0:
             raise ValueError("Positive sample period required")
 
     def times(self, first, count):
@@ -256,8 +262,10 @@ class Discriminator:
     interpolate: bool = True
 
     def __post_init__(self):
-        if (integer(self.polarity) not in (-1, 1) or type(self.interpolate) is not bool
-                or self.polarity*(real64(self.threshold_v)-real64(self.reset_v)) <= 0):
+        real_fields(self, "threshold_v", "reset_v")
+        object.__setattr__(self, "polarity", integer(self.polarity))
+        if (self.polarity not in (-1, 1) or type(self.interpolate) is not bool
+                or self.polarity*(self.threshold_v-self.reset_v) <= 0):
             raise ValueError("Order trigger and reset levels in the chosen direction")
 
 
@@ -269,8 +277,11 @@ class Timer:
     capacity: int | None = None
 
     def __post_init__(self):
-        if (type(self.clock) is not SampleClock or real64(self.dead_s) < 0 or type(self.extending) is not bool
-                or self.capacity is not None and integer(self.capacity) < 1):
+        real_fields(self, "dead_s")
+        if self.capacity is not None:
+            object.__setattr__(self, "capacity", integer(self.capacity))
+        if (type(self.clock) is not SampleClock or self.dead_s < 0 or type(self.extending) is not bool
+                or self.capacity is not None and self.capacity < 1):
             raise ValueError("Specify time bins, recovery law and optional positive record limit")
 
 
@@ -283,6 +294,8 @@ class Digitizer:
     bits: int
 
     def __post_init__(self):
-        if (type(self.clock) is not SampleClock or real64(self.aperture_s) < 0
-                or real64(self.upper_v) <= real64(self.lower_v) or not 1 <= integer(self.bits) <= 32):
+        real_fields(self, "aperture_s", "lower_v", "upper_v")
+        object.__setattr__(self, "bits", integer(self.bits))
+        if (type(self.clock) is not SampleClock or self.aperture_s < 0
+                or self.upper_v <= self.lower_v or not 1 <= self.bits <= 32):
             raise ValueError("Provide clock, aperture and finite ADC range with 1 to 32 bits")

@@ -7,9 +7,9 @@ from typing import NamedTuple
 import numpy as np
 from scipy.signal import convolve, lfilter
 
-from ..particles.streams import shared_rng
-from ..physics.quantities import array64, gap_exceeded, integer, real64, vector
+from ..physics.quantities import array64, gap_exceeded, integer, real64, uniform_step, vector
 from ..physics.signals import Events, Waveform, clock
+from ..physics.streams import shared_rng
 
 
 def pulse_train(time_s, *, hit_times_s, amplitudes, lag_s, response):
@@ -29,13 +29,15 @@ def pulse_train(time_s, *, hit_times_s, amplitudes, lag_s, response):
 
 def gaussian(lag_s, *, peak_s, sigma_s):
     """Dimensionless shape. Declare truncation and normalization through Impulse."""
-    if real64(sigma_s) <= 0 or real64(peak_s) < 0:
+    peak_s, sigma_s = map(real64, (peak_s, sigma_s))
+    if sigma_s <= 0 or peak_s < 0:
         raise ValueError("Require causal peak and positive width")
     return np.exp(-.5*((array64(lag_s)-peak_s)/sigma_s)**2)
 
 
 def double_exponential(lag_s, *, rise_s, decay_s):
-    if not 0 < real64(rise_s) < real64(decay_s):
+    rise_s, decay_s = map(real64, (rise_s, decay_s))
+    if not 0 < rise_s < decay_s:
         raise ValueError("Require a shorter rise than decay time constant")
     t = clock(lag_s)
     if t[0] < 0:
@@ -60,7 +62,7 @@ def pulses(events, impulse, time_s):
 def expected_pulses(mean, impulse, time_s, *, channel, charge_c):
     """Linear contribution before an analysis window. Never promote weights to individual hits."""
     stages = (*mean.prior, mean.response, impulse.scope)
-    y = pulse_train(time_s, hit_times_s=mean.candidate_s, amplitudes=mean.ungated_weight*real64(charge_c),
+    y = pulse_train(time_s, hit_times_s=mean.candidate_s, amplitudes=mean.expected_charge_c(channel, charge_c),
                     lag_s=impulse.lag_s, response=impulse.values)
     return Waveform(channel, time_s, y, "V" if impulse.unit == "V/C" else "A", scope="expectation", paths=(stages,))
 
@@ -70,17 +72,10 @@ def _analog(wave):
         raise ValueError("Require instantaneous analog samples")
 
 
-def _uniform(t, dt):
-    if (dt <= 0 or np.any(np.diff(t) <= 0)
-            or np.any(abs(np.diff(t)-dt) > 2*np.spacing(np.maximum(abs(t[1:]), abs(t[:-1]))))):
-        raise ValueError("Require a continuous uniform sample clock")
-
-
 def shape_current(wave, impulse, *, period_s):
     """Convolve a piecewise-linear current and impulse. Supply the full lookback for each block."""
     _analog(wave)
-    dt = real64(period_s)
-    _uniform(wave.time_s, dt)
+    dt = uniform_step(wave.time_s, period=real64(period_s))
     lag, y = impulse.lag_s, wave.values
     if wave.unit != "A" or lag[-1] > (len(y)-1)*dt:
         raise ValueError("Require current and at least one complete impulse duration")
@@ -172,6 +167,9 @@ def noise(seed, *, source, sample_group, first, count, rms):
 
 class FilterState(NamedTuple):
     channel: tuple[str, str]
+    unit: str
+    scope: str
+    paths: tuple
     last_s: float
     value: float
     period_s: float
@@ -183,17 +181,20 @@ def lowpass(wave, *, period_s, tau_s, state, stage=None):
     _analog(wave)
     dt, tau = real64(period_s), real64(tau_s)
     t, y = wave.time_s, wave.values
+    paths = wave.through(stage)
     if isinstance(state, FilterState):
-        if (state.channel, state.period_s, state.tau_s) != (wave.channel, dt, tau):
-            raise ValueError("Filter state belongs to another device or setting")
+        if ((state.channel, state.unit, state.scope, state.paths) != (wave.channel, wave.unit, wave.scope, paths)
+                or (state.period_s, state.tau_s) != (dt, tau)):
+            raise ValueError("Filter history requires the same physical signal and settings")
         t = np.r_[state.last_s, t]
         state = state.value
-    _uniform(t, dt)
+    uniform_step(t, period=dt)
     if tau <= 0 or np.isnan(y).any():
         raise ValueError("Need a continuous uniform sample clock and known history")
     b = -np.expm1(-dt/tau)
     out, _ = lfilter([b], [1., b-1.], y, zi=[(1-b)*real64(state)])
-    return replace(wave, values=out, paths=wave.through(stage)), FilterState(wave.channel, t[-1], out[-1], dt, tau)
+    history = FilterState(wave.channel, wave.unit, wave.scope, paths, t[-1], out[-1], dt, tau)
+    return replace(wave, values=out, paths=paths), history
 
 
 def amplifier(wave, *, gain, baseline_v, limits_v=None, noise_v=None, stage=None):
@@ -212,4 +213,4 @@ def amplifier(wave, *, gain, baseline_v, limits_v=None, noise_v=None, stage=None
     lo, hi = vector(limits_v, 2)
     if lo >= hi:
         raise ValueError("Reversed clipping limits")
-    return replace(ideal, values=raw.clip(lo, hi)), ideal
+    return replace(ideal, values=raw.clip(lo, hi)), replace(ideal, scope="diagnostic")

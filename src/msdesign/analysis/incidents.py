@@ -6,7 +6,7 @@ from functools import cached_property
 import numpy as np
 
 from ..particles.release import ids
-from ..physics.quantities import boolean, immutable, real64, vector
+from ..physics.quantities import boolean, immutable, real_fields, vector
 from ..tracing.observations import Observation, resolve_plane_index
 from ..tracing.terminal import Loss, State, boundary_key
 from .acceptance import Outcomes
@@ -52,7 +52,8 @@ class Incidents:
             object.__setattr__(self, "gate_s", (start, stop))
         if boolean(self.absorbed) and self.target is None:
             raise ValueError("Absorption requires a physical target")
-        if min(real64(self.offset_m), real64(self.depth_atol_m)) < 0:
+        real_fields(self, "offset_m", "depth_atol_m")
+        if min(self.offset_m, self.depth_atol_m) < 0:
             raise ValueError("Require nonnegative depth and tolerance")
         if self.plane is None and (self.crossing is not None or self.direction != -1):
             raise ValueError("Direction and visit number require a plane")
