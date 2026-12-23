@@ -20,6 +20,8 @@ from ...physics.quantities import real64
 from ..desktop import BoundFiles, file_stamp
 
 _EDGE_INTERVALS = 128
+# getArea uses a rendering mesh, which can change when finalizing a union.
+GRID_RENDER_RTOL = 0.005
 
 
 def _numbers(values):
@@ -367,7 +369,7 @@ def verify_geometry(path: Path, projected, *, atol_m=1e-8):
         render_errors[name] = (volume-expected)/expected
     for i in range(settings["grids"]):
         item, ids = selection(f"grid{i}", f"g{i}.")
-        if not math.isclose(real64(item["area_m2"]), settings[f"g{i}.area"], rel_tol=0.005):
+        if not math.isclose(real64(item["area_m2"]), settings[f"g{i}.area"], rel_tol=GRID_RENDER_RTOL):
             raise ValueError(f"grid{i} area differs from aperture")
         boundaries["grid/"+item["name"]] = ids
     if any(groups[group] != ids for group, ids in selections):

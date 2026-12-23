@@ -11,7 +11,9 @@ from ...fields.electric import UniformField
 from ...fields.accuracy import FieldAccuracy
 from ...fields.query import Readings
 from ...geometry.extent import Extent
-from ...geometry.electrodes import definition_signature, members, physical_name, potential_groups, require_axial_half_turn
+from ...geometry.electrodes import (
+    definition_signature, grid_members, members, physical_name, potential_groups, require_axial_half_turn,
+)
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, immutable, integer, real64
 from ...physics.species import AVOGADRO_MOL_INV, ELEMENTARY_CHARGE_C
@@ -20,6 +22,7 @@ from ...tracing.snapshots import Snapshots
 from ...tracing.terminal import TrackEnd
 from ..gas import ElasticBath
 from .batch import _batch, _run_model, _settings
+from .geometry import GRID_RENDER_RTOL, _ids
 from .voltages import voltage_settings
 from .terminal import WallBinding, _check_birth, _end
 
@@ -56,6 +59,7 @@ class ElectrodeResult:
     collisions: tuple[CollisionSamples, ...] | None = None
     mesh_edges_m: tuple[tuple[int, float], ...] = ()
     origin: MotionOrigin | None = None
+    grid_faces: tuple[tuple[int, ...], ...] = ()  # Installed grid order, never terminal wall numbers.
 
     def readings(self, frame, *, quantity, condition, source):
         """One stored field frame, never a particle frame or an integration callback."""
@@ -217,8 +221,13 @@ def _read_arrays(data, cfg, npoints):
             raise ValueError(f"{label} clock first differs at index {i} ({clock[i]} s vs {expected[i]} s) "
                              f"({len(changed)} differing frames)")
     if (field.shape != (columns, len(times), npoints)
-            or not np.isfinite(field).all() or ("bodies" not in cfg and not np.isfinite(track).all())):
+            or ("bodies" not in cfg and not np.isfinite(track).all())):
         raise ValueError("Transient field or particle mismatch")
+    invalid = ~np.isfinite(field)
+    if invalid.any():
+        component, frame, index = np.unravel_index(invalid.argmax(), field.shape)
+        point = cfg["probes"].split(";")[index] if "probes" in cfg else index
+        raise ValueError(f"Missing field column {component} at probe {point}, model time {times[frame]} s")
     return t, field, track
 
 
@@ -286,12 +295,16 @@ def _probe_list(probes_m, lo, hi):
 
 
 def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
-            accuracy=None,
+            accuracy=None, ideal_grids=(),
             shape=None, elastic: ElasticBath | None = None, collision_argument=None,
             record_collision_times=False, max_particle_step_s=None, axial_half_turn=False,
             recover_field=False, magnetic_field=None, particle_times_s=()):
     bodies = members(geometry)
-    groups = potential_groups(bodies)
+    grids = grid_members(ideal_grids)
+    definition = definition_signature((geometry, grids))
+    if shape is not None and (shape["definition"] != definition or int(shape["grids"]) != len(grids)):
+        raise ValueError("Built solids or ideal grids differ from the installed geometry")
+    groups = potential_groups(bodies, grids)
     nodes = {k: f"group{i}" for i, k in enumerate(groups)}
     bounds = array64(bounds_m)
     if ((mesh_level is None) == (accuracy is None)
@@ -316,6 +329,8 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
             raise ValueError("Clock precision cannot resolve releases, particle and field frames")
         settings["particle_times"] = " ".join(map(str, merged.tolist()))
     recover = boolean(recover_field)
+    if grids and (recover or axial_half_turn):
+        raise ValueError("Field recovery across an ideal grid can smooth a physical jump")
     if boolean(axial_half_turn):
         require_axial_half_turn(geometry, center_xy_m=lo[:2]+(hi[:2]-lo[:2])/2)
         settings["half_turn"] = "z"
@@ -345,9 +360,6 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
                         flow=",".join(f"{v}[m/s]" for v in gas.velocity_m_s))
         if len(elastic.states) > 1:
             _gas_profile(settings, elastic.gas)
-    definition = definition_signature((geometry, ()))
-    if shape is not None and (shape["definition"] != definition or int(shape["grids"])):
-        raise ValueError("Built solids differ from requested electrodes")
     # Use the verified build reference for non-analytic solids, never the kernel's display box.
     boxes = []
     for i, (_, e) in enumerate(bodies):
@@ -372,6 +384,17 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     for i, (inst, e) in enumerate(bodies):
         settings[f"body{i}"] = nodes[inst, e.group]
         settings[f"wall{i}"] = inst+"/"+e.body.name
+    if grids:
+        settings["grids"] = len(grids)
+        settings["grid_render_rtol"] = GRID_RENDER_RTOL
+    for i, surface in enumerate(grids):
+        low, high = surface.bounds_m
+        if not np.all((lo < low) & (high < hi)):
+            raise ValueError("Ideal grid must be strictly inside the vacuum box")
+        settings[f"grid{i}"] = nodes[surface.plane.instance, surface.group]
+        settings[f"label.grid{i}"] = surface.plane.key
+        if shape is not None:
+            settings[f"area.grid{i}"] = real64(float(shape[f"g{i}.area"]))
     return settings
 
 
@@ -379,11 +402,12 @@ def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, s
                      bounds_m, mesh_level=None, accuracy=None, probes_m, times_s, max_step_s, elastic: ElasticBath | None = None,
                      collision_argument: int | None = None, record_collision_times=False,
                      max_particle_step_s=None, particle_times_s=(), axial_half_turn=False, recover_field=False,
-                     magnetic_field=None, trial=None):
+                     magnetic_field=None, ideal_grids=(), trial=None):
     """Extra particle output times are relative to first birth. Half-turn projection includes PPR."""
     work = Path(geometry_work)
     cfg = _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s,
-                  shape=_settings(work, "geometry-build"), accuracy=accuracy, elastic=elastic, collision_argument=collision_argument,
+                  shape=_settings(work, "geometry-build"), ideal_grids=ideal_grids,
+                  accuracy=accuracy, elastic=elastic, collision_argument=collision_argument,
                   record_collision_times=record_collision_times,
                   max_particle_step_s=max_particle_step_s, axial_half_turn=axial_half_turn,
                   recover_field=recover_field, magnetic_field=magnetic_field, particle_times_s=particle_times_s)
@@ -434,10 +458,13 @@ def _result(work, cfg, source, *, trial=None):
     walls = tuple(WallBinding(f"impact{i}", tuple(faces), "Freeze",
                               "electrode" if i < count else "outer",
                               tuple(cfg[f"wall{i}"].rsplit("/", 1)) if i < count else ("vacuum", "outer"))
-                  for i, faces in enumerate(data["faces"]))
+                  for i, faces in enumerate(data["faces"][:count+1]))
+    grids = tuple(map(_ids, data["faces"][count+1:]))
+    if len(grids) != int(cfg.get("grids", 0)):
+        raise ValueError("Missing or invalid ideal grid selection")
     gas = "density" in cfg
     clock = "collision_clock" in cfg
-    faces = [f for wall in walls for f in wall.faces]
+    faces = [f for wall in walls for f in wall.faces] + [f for ids in grids for f in ids]
     if (len(walls) != count+1 or len(walls[-1].faces) != 6 or len(faces) != len(set(faces))
             or (clock and not gas) or rows.shape != (14 + gas + clock, len(source.particle_id), len(t))):
         raise ValueError("Solid walls, particles or time count mismatch")
@@ -454,10 +481,10 @@ def _result(work, cfg, source, *, trial=None):
     slots = np.arange(len(order))
     born = rows[:, slots, first].T
     _check_birth(born[np.argsort(order)], source)
-    # This operation assigns Freeze to every wall. Disappearance cannot prove a hit.
+    # Only the solid and outer walls freeze particles. Pass-through faces leave no terminal record.
     lost = order[rows[7, :, -1] == 4]
     if lost.size:
-        raise ValueError(f"Unexpected disappearance in Freeze-only model (cpt.fs=4), "
+        raise ValueError(f"Unexpected disappearance without a Disappear wall (cpt.fs=4), "
                          f"particle IDs {source.particle_id[lost].tolist()}. Check solver and wall evidence.")
     tracks = [None]*len(order)
     origin = MotionOrigin(source, trial)
@@ -519,4 +546,4 @@ def _result(work, cfg, source, *, trial=None):
         raise ValueError("Particle clock must include every field frame")
     return ElectrodeResult(source, immutable(absolute[np.searchsorted(t, field_times)]), immutable(absolute),
                            immutable(probes), field[0], raw, force, recovered, walls,
-                           None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh, origin)
+                           None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh, origin, grids)

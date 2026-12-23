@@ -721,6 +721,10 @@ def test_drive_grid_resolves_steps_and_does_not_merge_physical_events(tmp_path):
         label = "Field" if key == "field_time_s" else "Particle"
         with pytest.raises(ValueError, match=f"{label} clock first differs at index"):
             _read_arrays(data, settings, 3)
+    data["time_s"] = data["field_time_s"] = grid
+    data["field"][0,0,1] = np.nan
+    with pytest.raises(ValueError, match="probe 1, model time 0.0 s"):
+        _read_arrays(data, settings, 3)
 
     # Reuse the retained output on its own. No model or executable present.
     settings["operation"] = "drive-read"
@@ -748,10 +752,12 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     import json
     import numpy as np
     from msdesign.adapters.comsol.drive import _inputs, electrode_result, solve_electrodes
+    from msdesign.adapters.comsol.geometry import projection
     from msdesign.fields.drive import StaticDrive
     from msdesign.fields.wiring import DriveTable
-    from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
+    from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet, IdealGrid
     from msdesign.geometry.placement import Placement
+    from msdesign.geometry.shapes import ObservationPlane
     from msdesign.geometry.solids import Box
     from msdesign.particles import ParticleRelease
     from msdesign.physics import ion
@@ -765,9 +771,25 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     cfg = _inputs(geo, drives, src, **args)
     assert cfg["body0"] == cfg["body1"] and cfg["count"] == 1
     assert cfg["label.group0"] == ("stage/pair", "u") and cfg["wall0"] != cfg["wall1"]
+
+    grids = (IdealGrid(ObservationPlane("entrance", (0,0,0), instance="stage/pair", radius_m=.2), "u"),
+             IdealGrid(ObservationPlane("exit", (0,0,.4), instance="stage/pair", radius_m=.2), "v"))
+    shape, _ = projection(geo, ideal_grids=grids)
+    two = DriveTable({("stage/pair", k): StaticDrive(10) for k in ("u", "v")})
+    held = _inputs(geo, two, src, **args, shape=shape, ideal_grids=grids)
+    assert held["grid0"] == held["body0"] != held["grid1"] and held["count"] == 2
+    assert held["label.grid0"] == grids[0].plane.key and held["area.grid1"] == shape["g1.area"]
+    for changed in ((), grids[::-1]):
+        with pytest.raises(ValueError, match="grids"):
+            _inputs(geo, two, src, **args, shape=shape, ideal_grids=changed)
+    for mode in (dict(recover_field=True), dict(axial_half_turn=True)):
+        with pytest.raises(ValueError, match="jump"):
+            _inputs(geo, two, src, **args, ideal_grids=grids, **mode)
     # A full-depth section leaves two insulating ends. A one-sided contact is not a section.
     section = dict(args, bounds_m=[[-1, -.1, -1], [1, .1, 1]])
     assert _inputs(geo, drives, src, **section)["size"] == "2.0,0.2,2.0"
+    with pytest.raises(ValueError, match="strictly inside"):
+        _inputs(geo, two, src, **section, shape=shape, ideal_grids=grids)
     with pytest.raises(ValueError, match="domain"):
         _inputs(geo, drives, src, **dict(section, bounds_m=[[-1, -.1, -1], [1, .2, 1]]))
     for frames in ([-.01], [1.01], [.6,.5], [.2,.2], [np.nextafter(.25, 1.)]):
@@ -843,12 +865,12 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     rows[0], rows[3], rows[4,0] = [[1],[2]], .2, 1.
     rows[1,0], rows[7], rows[9], rows[10] = np.minimum(t, .5), [[2],[1]], src.species.mass_kg, 1.
     rows[8,0], rows[11,0], rows[12,0] = .5, 2, .5
-    def read(nfield=4):
+    def read(nfield=4, grids=()):
         field = np.zeros((nfield, len(t), 1))
         field[1] = 50.
         if nfield == 10:
             field[3], field[4], field[6], field[9] = -1882., -23., -1791., -1791.
-        data = dict(time_s=t.tolist(), field_time_s=t.tolist(), faces=[[7],[8],[1,2,3,4,5,6]],
+        data = dict(time_s=t.tolist(), field_time_s=t.tolist(), faces=[[7],[8],[1,2,3,4,5,6],*grids],
                     field=field.tolist(), track=rows.tolist())
         (tmp_path/"drive.json").write_text(json.dumps(data))
         return electrode_result(tmp_path, src)
@@ -864,6 +886,12 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     assert result.force_field_v_m is result.field_v_m
     assert result.recovered_field_v_m is None
     raw = settings.read_bytes()
+    settings.write_bytes(raw + b"grids=2\n")
+    transparent = read(grids=[[9], [10,11]])
+    assert transparent.grid_faces == ((9,), (10,11)) and transparent.walls == result.walls
+    for invalid in ([[9]], [[9],[7]], [[9],[]]):
+        with pytest.raises(ValueError, match="wall|grid|native IDs"):
+            read(grids=invalid)
     settings.write_bytes(raw + b"recover=ppr\n")
     with pytest.raises(ValueError, match="(?i)transient field"):
         read()

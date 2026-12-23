@@ -47,7 +47,6 @@ public class DriveRun {
     // At an ideal transparent grid the potential is continuous but its gradient can jump.
     // Force the particle integrator to locate each crossing, including the return leg.
     private static void interfaces(ModelNode c, int count, boolean build) {
-        var pt = c.physics("cpt");
         if (!build) {
             var g = c.geom("geom1");
             double width = number("width");
@@ -61,21 +60,25 @@ public class DriveRun {
                     throw new IllegalStateException("Reference gap differs: "+i);
             }
         }
-        for (int i=1; i<count-1; i++) {
-            String tag="through"+i, selection="plate"+i;
-            if (build) {
-                var wall=pt.create(tag,"Wall",2);
-                wall.label("Pass through "+get("label."+selection));
-                wall.selection().named(selection);
-                wall.set("StudyStep","std1/time");
-                wall.set("WallCondition","Pass");
-            }
-            var wall=pt.feature(tag);
-            if (!wall.isActive() || !"std1/time".equals(wall.getString("StudyStep"))
-                    || !"Pass".equals(wall.getString("WallCondition"))
-                    || !Arrays.equals(c.selection(selection).entities(2),wall.selection().entities()))
-                throw new IllegalStateException("Transparent interface differs: "+selection);
+        for (int i=1; i<count-1; i++)
+            through(c,i,"plate"+i,get("label.plate"+i),build);
+    }
+
+    private static void through(ModelNode c, int i, String selection, String name, boolean build) {
+        var pt = c.physics("cpt");
+        String tag="through"+i, label="Pass through "+name;
+        if (build) {
+            var wall=pt.create(tag,"Wall",2);
+            wall.label(label);
+            wall.selection().named(selection);
+            wall.set("StudyStep","std1/time");
+            wall.set("WallCondition","Pass");
         }
+        var wall=pt.feature(tag);
+        if (!wall.isActive() || !label.equals(wall.label()) || !"std1/time".equals(wall.getString("StudyStep"))
+                || !"Pass".equals(wall.getString("WallCondition"))
+                || !Arrays.equals(c.selection(selection).entities(2),wall.selection().entities()))
+            throw new IllegalStateException("Transparent interface differs: "+selection);
     }
 
     private static double[] numbers(String s) {
@@ -102,12 +105,14 @@ public class DriveRun {
 
     private static int[][] surfaces(ModelNode c, int n) {
         var g = c.geom("geom1");
-        if (!get("definition").equals(g.comments()) || g.getNDomains()!=1)
-            throw new IllegalStateException("Expected one connected vacuum");
+        int grids = Integer.parseInt(p.getProperty("grids","0"));
+        if (!get("definition").equals(g.comments()) || g.getNDomains()<1)
+            throw new IllegalStateException("Vacuum geometry differs");
         if (!Arrays.equals(numbers(get("origin")),g.feature("space").getDoubleArray("pos"))
                 || !Arrays.equals(numbers(get("size")),g.feature("space").getDoubleArray("size")))
             throw new IllegalStateException("Vacuum bounds differ");
-        int[][] faces = new int[n+1][];
+        // Keep the terminal slots (solids, then outer) independent of all pass-through faces.
+        int[][] faces = new int[n+1+grids][];
         var outer = new java.util.TreeSet<Integer>();
         for (int j=1; j<=g.getNBoundaries(); j++) outer.add(j);
         for (int i=0; i<n; i++) {
@@ -116,14 +121,38 @@ public class DriveRun {
             for (int j : faces[i]) if (!outer.remove(j))
                 throw new IllegalStateException("Shared electrode face "+j);
         }
+        int[][] sides = grids==0 ? null : g.getUpDown();
+        int[] region = java.util.stream.IntStream.rangeClosed(0,g.getNDomains()).toArray();
+        for (int i=0; i<grids; i++) {
+            int[] ids = c.selection("geom1_grid"+i+"_bnd").entities(2);
+            if (ids.length==0) throw new IllegalStateException("Missing grid "+i);
+            for (int j : ids) {
+                int a=region[sides[0][j-1]], b=region[sides[1][j-1]];
+                if (!outer.remove(j) || a==0 || b==0)
+                    throw new IllegalStateException("Grid must have vacuum on both sides: "+j);
+                // A finite sheet can have the same vacuum domain on both sides.
+                if (a!=b) for (int k=1; k<region.length; k++) if (region[k]==b) region[k]=a;
+            }
+            var measure = c.measure();
+            measure.selection().geom(2).set(ids);
+            double rendered = measure.getArea(), area = number("area.grid"+i);
+            System.out.println("MSDESIGN_COMSOL_GRID_AREA_M2="+i+","+rendered);
+            if (!(Math.abs(rendered-area)<=number("grid_render_rtol")*Math.max(area,rendered)))
+                throw new IllegalStateException("Grid aperture differs in vacuum: "+i);
+            faces[n+1+i] = ids;
+        }
+        for (int k=2; k<region.length; k++) if (region[k]!=region[1])
+            throw new IllegalStateException("Expected one connected vacuum");
         faces[n] = outer.stream().mapToInt(Integer::intValue).toArray();
         if (faces[n].length!=6) throw new IllegalStateException("Unexpected outer faces "+outer);
         return faces;
     }
 
     private static int[] groupFaces(int[][] faces, String tag) {
-        return java.util.stream.IntStream.range(0,faces.length-1)
-            .filter(i->tag.equals(get("body"+i))).flatMap(i->Arrays.stream(faces[i])).sorted().toArray();
+        int n = Integer.parseInt(get("bodies"));
+        return java.util.stream.IntStream.range(0,faces.length)
+            .filter(i->i!=n && tag.equals(get(i<n ? "body"+i : "grid"+(i-n-1))))
+            .flatMap(i->Arrays.stream(faces[i])).sorted().toArray();
     }
 
     private static void walls(ModelNode c, int[][] faces, boolean build) {
@@ -147,8 +176,9 @@ public class DriveRun {
                     || !"0".equals(aux.getString("R")) || !"std1/time".equals(aux.getString("StudyStep")))
                 throw new IllegalStateException("Wall recorder differs: "+name);
         }
-        for (int i=0;i<faces.length;i++) {
-            String tag = "impact"+i, label = i==faces.length-1 ? "Outer boundary" : get("wall"+i);
+        int n = Integer.parseInt(get("bodies"));
+        for (int i=0;i<=n;i++) {
+            String tag = "impact"+i, label = i==n ? "Outer boundary" : get("wall"+i);
             if (build) {
                 var wall = pt.create(tag,"Wall",2);
                 wall.selection().set(faces[i]);
@@ -169,6 +199,8 @@ public class DriveRun {
                     || !"t/1[s]".equals(wall.getString("daux_msclock")))
                 throw new IllegalStateException("Wall differs: "+label);
         }
+        for (int i=0; i<faces.length-n-1; i++)
+            through(c,i+1,"geom1_grid"+i+"_bnd",get("label.grid"+i),build);
     }
 
     private static void bath(ModelNode c, boolean build) {
