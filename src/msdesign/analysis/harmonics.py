@@ -132,6 +132,6 @@ def temporal_harmonics(time_s, phase_rad, values, *, orders, weights=None):
     fit = fit_response(terms, y.reshape(len(t), -1), weights=w)
     if fit.scaled_condition >= 1/np.sqrt(np.finfo(float).eps):
         raise ValueError("Unresolved temporal modes")
-    c = fit.coefficients.reshape((-1, *y.shape[1:]))
+    c = fit.coefficients.T.reshape((-1, *y.shape[1:]))
     return TemporalSpectrum(k, c[0], c[1:1+len(k)], c[1+len(k):], fit.residuals.reshape(y.shape),
                             fit.scaled_condition)

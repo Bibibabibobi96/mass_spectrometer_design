@@ -8,7 +8,7 @@ from ..physics.quantities import array64, immutable, real64
 from ..tracing.motion import SampledTrack, checked_tracks, gap_exceeded
 from .comparison import same_contact
 from .field_quality import lorentz_force_n
-from .sensitivity import factor_effects
+from .sensitivity import factor_effects, implicit_slope
 
 
 def _pair(reference, candidate):
@@ -231,8 +231,49 @@ def force_effects(reference, candidate, *, aa, ba, ab, bb, time_s=None, max_gap_
     return factor_effects(baseline=baseline, first=first, second=second, both=both)
 
 
+class EventResponse(NamedTuple):
+    time_s: np.ndarray
+    at_event: np.ndarray
+
+    def after_switch(self, outgoing_rate):
+        """Return to the reference clock after an identity reset only."""
+        rate = array64(outgoing_rate)
+        if rate.shape != (len(self.at_event),):
+            raise ValueError("Align outgoing rates with the continuous state")
+        return self.at_event - rate[:, None]*self.time_s
+
+
+def event_response(simultaneous, incoming_rate, *, event_change, event_rate, rate_error=0.):
+    """Linearize one transverse zero. event_change includes boundary motion at fixed time.
+
+    For a turn use the signed velocity and acceleration, for a crossing use
+    signed distance and relative normal speed. Never re-correct measured visits.
+    """
+    a, f, g = map(array64, (simultaneous, incoming_rate, event_change))
+    if a.ndim != 2 or not a.size or a.shape != (f.size, g.size) or f.ndim != 1 or g.ndim != 1:
+        raise ValueError("One event variation per input and one rate per state")
+    dt = implicit_slope(derivative_x=event_rate, derivative_p=g, derivative_x_error=rate_error)
+    return EventResponse(immutable(dt), immutable(a+f[:, None]*dt))
+
+
 def _sum_steps(increments):
-    return immutable(np.vstack((np.zeros(3), np.cumsum(increments, axis=0))))
+    return immutable(np.vstack((np.zeros(increments.shape[1]), np.cumsum(increments, axis=0))))
+
+
+def propagated_force(time_s, direct_force_n, velocity_response, *, mass_kg, max_gap_s):
+    """Cumulative contribution to fixed target outputs from same-state force differences.
+
+    Each kernel maps a local velocity impulse to the same final observable.
+    Split at jumps and unresolved gaps. Do not feed back actual trajectory force differences.
+    """
+    t, f, kernel = map(array64, (time_s, direct_force_n, velocity_response))
+    mass = real64(mass_kg)
+    if (mass <= 0 or t.ndim != 1 or len(t) < 2 or f.shape != (len(t), 3)
+            or kernel.ndim != 3 or kernel.shape[::2] != f.shape or not kernel.size
+            or np.any(np.diff(t) <= 0) or np.any(gap_exceeded(t[:-1], t[1:], max_gap_s))):
+        raise ValueError("Align continuous force samples and downstream response at each time")
+    integrand = np.einsum("toi,ti->to", kernel, f/mass)
+    return _sum_steps(np.diff(t)[:, None]*(integrand[:-1]+integrand[1:])*.5)
 
 
 def integrate_impulse(time_s, force_n, *, max_gap_s):

@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ...analysis.sensitivity import fit_response
+from ...analysis.sensitivity import fit_response, power_terms
 from ...physics.quantities import real64
 
 
@@ -28,5 +28,5 @@ def parallel_fan(passage, *, axis, reference_energy_j, slope_atol, transverse_at
     if not (np.any(h[support] < 0) and np.any(h[support] > 0)
             and np.ptp(delta[support]) > 32*np.finfo(float).eps*max(1., np.max(abs(delta[support])))):
         raise ValueError("Resolve both signs of height and distinct kinetic energies")
-    basis = np.column_stack((np.ones_like(h), h, h*h, h**3, delta, h*delta))
+    basis = power_terms(np.column_stack((h, delta)), ((0, 0), (1, 0), (2, 0), (3, 0), (0, 1), (1, 1)))
     return fit_response(basis, np.column_stack((passage.exit[:, i], passage.duration_s)), weights=m.weights)

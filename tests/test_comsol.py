@@ -950,7 +950,10 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
         _inputs(geo, drives, replace(src, time_s=[1.e-19, -0.1]), **args)
     # Even though (.41 - .1) + .1 differs by one ulp, every record must share one birth frame.
     shifted = replace(src, time_s=[.41, .1])
-    assert _inputs(geo, drives, shifted, **args)["release_times"] == f"0.0,{.41-.1}"
+    delayed = _inputs(geo, drives, shifted, **args)
+    assert delayed["release_times"] == f"0.0,{.41-.1}"
+    assert delayed["times"] == _inputs(geo, drives, replace(shifted, time_s=[.1, .1]), **args)["times"]
+    assert .41-.1 in np.fromstring(delayed["particle_times"], sep=" ")
     # Native pre-release pidx and final status may already be visible. Motion may not.
     rows[0,1,t<.5] = 2.
     rows[7,1,t<.5] = 1.

@@ -69,23 +69,26 @@ class RayPassage(NamedTuple):
         return self.exit - predicted
 
 
+def section_coordinates(events, frame, *, min_axial_speed_m_s, rows=slice(None)):
+    """Local x, dx/ds, y, dy/ds, experiment time, kinetic energy in event row order."""
+    plane, direction, visit = events.event_scope()
+    center = frame.local_position(plane.center_m)
+    if (visit is None or abs(center[2]) > frame.local_roundoff_m(plane.center_m)[2]
+            or not np.allclose(frame.rotation[:, 2], plane.normal, rtol=0., atol=1e-12)):
+        raise ValueError("Select one visit and a section frame in and following the observed plane")
+    velocity = events.velocity_m_s[rows]
+    rays = ray_coordinates(frame.local_position(events.position_m[rows]), frame.local_vector(velocity),
+                           direction=direction, min_axial_speed_m_s=min_axial_speed_m_s)
+    energy = kinetic_energy_j(events.source.species, velocity)
+    return immutable(np.column_stack((rays, events.time_s[rows], energy)))
+
+
 def ray_passage(observation, *, entrance, exit, min_axial_speed_m_s):
     """Each endpoint is a (plane key, frame) pair. Use full passive observations."""
     obs = observation
     if not obs.covers(obs.planes) or not obs.planes:
         raise ValueError("Require complete observations in both directions")
-
-    def station(endpoint):
-        key, frame = endpoint
-        selected = obs.select(plane=key, direction=1, crossing=1)
-        plane = selected.event_scope()[0]
-        center = frame.local_position(plane.center_m)
-        if (abs(center[2]) > frame.local_roundoff_m(plane.center_m)[2]
-                or not np.allclose(frame.rotation[:, 2], plane.normal, rtol=0., atol=1e-12)):
-            raise ValueError("Section frame must lie in and follow the observed plane")
-        return selected
-
-    a, b = station(entrance), station(exit)
+    a, b = (obs.select(plane=key, direction=1, crossing=1) for key, _ in (entrance, exit))
     m = compare_members(obs.source, left_ids=a.particle_id, right_ids=b.particle_id)
     dt = m.difference(a.time_s, b.time_s)
     other = ((obs.direction < 0) | (obs.crossing > 1)) & np.isin(obs.plane_index, [a.selected_plane, b.selected_plane])
@@ -93,14 +96,9 @@ def ray_passage(observation, *, entrance, exit, min_axial_speed_m_s):
             or np.any(np.isin(obs.particle_id[other], m.common_ids))):
         raise ValueError("Separate reversed or repeated passes before comparing rays")
 
-    def rays(events, frame, rows):
-        return ray_coordinates(frame.local_position(events.position_m[rows]),
-                               frame.local_vector(events.velocity_m_s[rows]),
-                               direction=1, min_axial_speed_m_s=min_axial_speed_m_s)
-
-    energy = kinetic_energy_j(obs.source.species, a.velocity_m_s[m.left_rows])
-    return RayPassage(m, rays(a, entrance[1], m.left_rows), rays(b, exit[1], m.right_rows),
-                      immutable(energy), immutable(dt))
+    start = section_coordinates(a, entrance[1], rows=m.left_rows, min_axial_speed_m_s=min_axial_speed_m_s)
+    stop = section_coordinates(b, exit[1], rows=m.right_rows, min_axial_speed_m_s=min_axial_speed_m_s)
+    return RayPassage(m, immutable(start[:, :4]), immutable(stop[:, :4]), immutable(start[:, 5]), immutable(dt))
 
 
 class SpreadComparison(NamedTuple):

@@ -99,18 +99,18 @@ class ElectrodeResult:
                          origin=self.origin, velocity_m_s=speed, velocity_side="recorded" if velocity else None)
 
 
-def _time_grid(times, events, epoch, step, *, births=()):
+def _time_grid(times, events, epoch, step):
     # Integration resolves both sides of each switch. Never merge distinct waveform edges.
     end = times[-1]
     switches = {t for t in events if 0 <= t <= end}
-    grid = np.unique([0., *switches, *births, end])
+    grid = np.unique([0., *switches, end])
     eps = 4*np.spacing(max(abs(epoch), abs(epoch+end), end))
     # The same experiment instant may appear as 5.3-5 or as 0.3. Keep the
-    # native edge in that case, never collapse distinct releases or observations.
+    # native edge in that case, never collapse distinct observations.
     required = np.union1d(grid, times[~np.isin(epoch+times, epoch+grid)])
     if (np.any(np.diff(required) <= eps) or np.any(np.diff(epoch+times) <= 0)
             or step <= eps):
-        raise ValueError("Clock precision cannot resolve drive edges, births, samples or steps")
+        raise ValueError("Clock precision cannot resolve drive edges, samples or steps")
     # The particle study interpolates stored fields. A step spanning a jump
     # advances its impulse by half that interval, regardless of the particle step.
     guard = max(step*1e-4, 2*eps)
@@ -163,7 +163,7 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
     plan = voltage_settings(drives, nodes, epoch_s=epoch, window_s=(epoch, epoch+times[-1]))
     if np.any((epoch+offsets != source.time_s[order]) & np.isin(offsets, tuple(plan.events_s))):
         raise ValueError("Clock precision cannot distinguish release from drive edge")
-    times = _time_grid(times, plan.events_s, epoch, step, births=starts)
+    times = _time_grid(times, plan.events_s, epoch, step)
     if max_particle_step_s is not None:
         particle_step = real64(max_particle_step_s)
         if not 0 < particle_step <= step:
@@ -303,16 +303,17 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     lo, hi = bounds
     settings = _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field,
                              max_particle_step_s=max_particle_step_s)
-    # Keep every release, switch and field frame. Extra trajectory frames never resample the drive.
+    # Passive probes must not change the stored field that drives other particles.
     frames = array64(particle_times_s)
     grid = np.fromstring(settings["times"], sep=" ")
     if frames.ndim != 1 or np.any(np.diff(frames) <= 0) or np.any((frames < 0) | (frames > grid[-1])):
         raise ValueError("Particle observations must increase within the study interval")
-    if frames.size:
-        merged = np.union1d(grid, frames)
+    starts = np.fromstring(settings["release_times"], sep=",")
+    merged = np.union1d(grid, np.union1d(starts, frames))
+    if len(merged) > len(grid):
         epoch = float(source.time_s.min())
         if np.any(np.diff(merged) <= 4*np.spacing(max(abs(epoch), abs(epoch+grid[-1]), grid[-1]))):
-            raise ValueError("Clock precision cannot resolve particle and field frames")
+            raise ValueError("Clock precision cannot resolve releases, particle and field frames")
         settings["particle_times"] = " ".join(map(str, merged.tolist()))
     recover = boolean(recover_field)
     if boolean(axial_half_turn):

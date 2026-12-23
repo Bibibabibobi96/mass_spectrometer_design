@@ -541,6 +541,7 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path, monke
 
 
 def test_angular_sector_and_contact_grid_keep_shared_rod_identity():
+    from msdesign.adapters.simion.geometry import native_gem
     from msdesign.adapters.simion.grid import owners, project_grid
     from msdesign.components.multipole import AlongPath, Multipole, Segment, Round
     from msdesign.geometry.electrodes import ElectrodeSet
@@ -556,6 +557,11 @@ def test_angular_sector_and_contact_grid_keep_shared_rod_identity():
         project_grid(geometry, surface="fractional", **args)
     physical = project_grid(geometry, surface="fractional", deflection_m=1e-6, **args)
     assert masks.problem == physical.problem and "revolve_zx" in physical.gem
+    origin = np.array(args["domain"].low_m)
+    span = args["domain"].high_m - origin
+    gem = dict(origin_m=origin, pitch_m=.000125, surface="fractional", ideal_grids=(), deflection_m=1e-6)
+    assert native_gem(geometry, extent_m=span, **gem).problem == masks.problem
+    assert native_gem(geometry, extent_m=span + [0., .000125, 0.], **gem).problem != masks.problem
     assert any(len(row) == 7 for row in owners(masks.gem))
     assert all(len(row) == 6 for row in owners(physical.gem))
     from msdesign.adapters.simion.ownership import _unanimous, body_gems

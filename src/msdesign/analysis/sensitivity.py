@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, real64, vector
+from ..physics.quantities import array64, immutable, integer, real64, vector
 
 
 def implicit_slope(*, derivative_x, derivative_p, derivative_x_error=0.):
@@ -21,6 +21,14 @@ def implicit_slope(*, derivative_x, derivative_p, derivative_x_error=0.):
 class Slopes(NamedTuple):
     coarse: np.ndarray
     fine: np.ndarray
+
+    def odd_terms(self, steps):
+        """One- and three-power coefficients if higher odd terms and noise are negligible."""
+        h = array64(steps)
+        if h.shape != (self.fine.shape[1],) or np.any(h <= 0):
+            raise ValueError("One positive physical step per input")
+        with np.errstate(over="raise", divide="raise", invalid="raise"):
+            return (4*self.fine-self.coarse)/3, 4*(self.coarse-self.fine)/(3*h**2)
 
 
 def central_slopes(*, steps, minus, plus, half_minus, half_plus):
@@ -53,7 +61,7 @@ class ResponseFit(NamedTuple):
 
 
 def fit_response(terms, values, *, weights):
-    """Explicit basis columns and response columns on identical rows. Keep zero-weight residuals."""
+    """Samples by row. Coefficients are output by term. Keep zero-weight residuals."""
     x, y, w = map(array64, (terms, values, weights))
     if (x.ndim != 2 or y.ndim != 2 or not x.size or not y.size or len(x) != len(y)
             or w.shape != (len(x),) or np.any(w < 0) or not w.any()):
@@ -67,7 +75,22 @@ def fit_response(terms, values, *, weights):
     if rank != x.shape[1]:
         raise ValueError("Response terms are not independently resolved")
     beta /= scale[:, None]
-    return ResponseFit(immutable(beta), immutable(y-x@beta), float(singular[0]/singular[-1]))
+    return ResponseFit(immutable(beta.T), immutable(y-x@beta), float(singular[0]/singular[-1]))
+
+
+def power_terms(offsets, powers):
+    """Evaluate the requested monomials, including an explicit intercept if wanted.
+
+    Every row in powers holds one exponent per input. Coefficients already
+    contain inverse factorials. Basis selection belongs to the physical model.
+    """
+    x = array64(offsets)
+    terms = tuple(tuple(map(integer, row)) for row in powers)
+    if (x.ndim != 2 or not x.size or not terms or len(set(terms)) != len(terms)
+            or any(len(row) != x.shape[1] or min(row) < 0 for row in terms)):
+        raise ValueError("Require distinct nonnegative powers aligned with input columns")
+    with np.errstate(over="raise", invalid="raise"):
+        return np.column_stack([np.prod(x**row, axis=1) for row in terms])
 
 
 class FactorEffects(NamedTuple):

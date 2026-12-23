@@ -166,6 +166,21 @@ def constrained_fit(response, residual, *, lower, upper, scales, rank_tolerance,
                      real64(np.linalg.norm(r + a @ step)), vector(step*scales, len(lo)))
 
 
+def local_correction(response, residual, *, output_scales, lower, upper, scales, rank_tolerance,
+                     preserve=None):
+    """Compare heterogeneous objectives using explicit physical scales.
+
+    Return an illustrative common step and signed residuals in original units.
+    Compare free and resolved dimensions across designs with the same objectives.
+    """
+    a, r, units = map(array64, (response, residual, output_scales))
+    if (a.ndim != 2 or not r.shape == units.shape == (len(a),) or np.any(units <= 0)):
+        raise ValueError("One positive physical comparison scale per target")
+    fit = constrained_fit(a/units[:, None], r/units, lower=lower, upper=upper, scales=scales,
+                          rank_tolerance=rank_tolerance, preserve=preserve)
+    return fit, r + a @ fit.step
+
+
 def bounded_correction(response, residual, *, lower, upper, scales, rank_tolerance):
     """Only propose an update on identifiable independent axes."""
     try:

@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 
 from msdesign.analysis.beam import dynamic_aperture
-from msdesign.analysis.periodic import section_maps, stability
+from msdesign.analysis.periodic import stability
+from msdesign.analysis.transfer import Axis, probe_offsets, probe_response, section_maps
 from msdesign.assemblies.models import isochronous_drift as drift, mirror_period as mirror
 from msdesign.assemblies.models.return_phase import passes_from_track, measure_stripe_phase
 from msdesign.assemblies.models.prism_injection import time_front
@@ -123,7 +124,7 @@ def test_finite_amplitude_survival_changes_between_directed_returns():
     species = ion(100., 1)
     speed = speed_scale(species)*np.sqrt(80.)
     steps = np.array([1e-8, speed*species.mass_kg*1e-7])
-    probes = np.vstack(([0., 0.], np.eye(2), -np.eye(2), .5*np.eye(2), -.5*np.eye(2)))*steps
+    probes = probe_offsets(steps)
     x, px = probes.T
     vx = px/species.mass_kg
     zero = np.zeros_like(x)
@@ -143,14 +144,13 @@ def test_finite_amplitude_survival_changes_between_directed_returns():
     first = obs.select(plane=center, direction=1, crossing=1)
     rows = first.event_rows_in_birth_order()
     measured = np.column_stack((first.position_m[rows, 0], first.velocity_m_s[rows, 0]*species.mass_kg))
-    r = np.stack((probes, measured)).transpose(0, 2, 1)
     paths = [tuple(obs.direction[obs.particle_id == pid][:2]) for pid in source.particle_id]
-    coarse, fine = section_maps(steps=steps, scales=[.015, speed*species.mass_kg], branches=paths,
-                                minus=r[:, :, 3:5], plus=r[:, :, 1:3], half_minus=r[:, :, 7:9],
-                                half_plus=r[:, :, 5:7], rank_tolerance=1e-9)
-    for result in (coarse, fine):
-        assert stability(result.local[0], error=5e-5).status == "unstable"
-    np.testing.assert_allclose(coarse.local, fine.local, rtol=1e-7)
+    axes = Axis("x", "m"), Axis("px", "kg m/s")
+    response = probe_response(axes, axes, settings=probes, measured=measured,
+                              branches=paths, evidence=source.particle_id)
+    for matrix in response.slopes:
+        assert stability(matrix, error=5e-5).status == "unstable"
+    np.testing.assert_allclose(*response.slopes, rtol=1e-7)
 
 
 def test_inverse_curve_fit_controls_width_everywhere_and_exposes_infeasibility():
@@ -185,15 +185,20 @@ def test_chronological_maps_reject_mixed_paths_and_do_not_repeat_the_first_matri
     a = np.array([[0., 2.], [-.5, 0.]])
     b = np.array([[0., 1.], [-1., 0.]])
     data = np.array([np.eye(2), a, b@a])
-    options = dict(steps=[1., 1.], scales=[1., 1.], minus=-data, plus=data,
-                   half_minus=-data/2, half_plus=data/2, rank_tolerance=1e-9)
-    coarse, fine = section_maps(branches=[(1, 5)]*9, **options)
-    np.testing.assert_equal(coarse.local, fine.local)
-    np.testing.assert_equal(fine.cumulative[-1], b@a)
-    assert all(stability(m, error=1e-10).status == "stable" for m in fine.local)
-    assert stability(fine.cumulative[-1], error=1e-10).status == "unstable"
+    settings = probe_offsets([1., 1.])
+    axes = Axis("x", "m"), Axis("slope", "1")
+    def station(m, paths):
+        return probe_response(axes, axes, settings=settings, measured=settings @ m.T,
+                              branches=paths, evidence=range(9))
+    stations = [station(m, [(1, 5)]*9) for m in data]
+    for first, last in zip(stations, stations[1:]):
+        coarse, fine = section_maps(first, last, input_scales=[1, 1], state_scales=[1, 1],
+                                    rank_tolerance=1e-9, output_atol=[1e-12]*2)
+        np.testing.assert_equal(coarse.matrix, fine.matrix)
+        assert stability(fine.matrix, error=1e-10).status == "stable"
+    assert stability(stations[-1].slopes.fine, error=1e-10).status == "unstable"
     with pytest.raises(ValueError, match="path"):
-        section_maps(branches=[1]*8+[2], **options)
+        station(a, [1]*8+[2])
 
 
 def test_reentry_requires_a_new_directed_crossing_and_does_not_skip_reversals():
@@ -232,5 +237,5 @@ def test_position_time_front_is_independent_of_parallel_velocity_and_birth_clock
     obs = Observation.from_crossings(source, (plane,), rows, ends, method="test")
     selected = obs.select(plane=plane, direction=1, crossing=1)
     tangent = [(0., 1., 0.)]
-    assert time_front(selected, tangent=tangent, origin_s=0.).coefficients[1, 0] == pytest.approx(.001)
-    assert time_front(selected, tangent=tangent, origin_s="birth").coefficients[1, 0] == pytest.approx(0.)
+    assert time_front(selected, tangent=tangent, origin_s=0.).coefficients[0, 1] == pytest.approx(.001)
+    assert time_front(selected, tangent=tangent, origin_s="birth").coefficients[0, 1] == pytest.approx(0.)

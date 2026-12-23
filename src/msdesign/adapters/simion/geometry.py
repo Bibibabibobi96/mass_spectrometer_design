@@ -292,7 +292,10 @@ class GemProjection:
 
 
 def grid_problem(geometry, domain, *, ideal_grids):
-    return definition_signature((geometry, grid_members(ideal_grids), domain))
+    # GEM accepts origin and span. Form the same upper corner for endpoint callers.
+    origin = np.asarray(domain.low_m)
+    installed = Extent(origin, origin + (domain.high_m - origin))
+    return definition_signature((geometry, grid_members(ideal_grids), installed))
 
 
 def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,

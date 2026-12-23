@@ -2,9 +2,11 @@ import numpy as np
 import pytest
 
 from msdesign.analysis.beam import transmission
-from msdesign.analysis.comparison import ray_passage
+from msdesign.analysis.comparison import ray_passage, section_coordinates
+from msdesign.analysis.motion import event_response, propagated_force
 from msdesign.analysis.optics import drift
-from msdesign.analysis.sensitivity import fit_response
+from msdesign.analysis.sensitivity import fit_response, power_terms
+from msdesign.analysis.transfer import Axis, local_transfer, probe_offsets, probe_response, propagate
 from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.components.electrostatic_lens.aberrations import parallel_fan
 from msdesign.components.electrostatic_lens.electrodes import Ring, RoundLens
@@ -14,8 +16,8 @@ from msdesign.fields.electric import UniformField
 from msdesign.fields.query import FieldSample, FieldStatus
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.particles.release import ParticleRelease
-from msdesign.physics.kinematics import speed_m_s
+from msdesign.particles.release import ParticleRelease, reference_probes
+from msdesign.physics.kinematics import kinetic_energy_j, speed_m_s
 from msdesign.physics.species import ion
 from msdesign.tracing import trace_field
 from msdesign.tracing.boundaries import electrode_walls
@@ -26,6 +28,126 @@ P = ion(100, 1)
 
 def _screen(plane):
     return plane.key, Placement(translation_m=plane.center_m)
+
+
+def test_directed_fan_identifies_drift_then_predicts_a_held_out_ray():
+    v = 3000.
+    energy = kinetic_energy_j(P, v)
+    center = ParticleRelease(P, [53], [1.], [1e-6], [[0., 0., 0.]], [[0., 0., -v]])
+    dx = np.vstack((probe_offsets([5e-6, .003, 1e-9, energy*.01]), [8e-7, -.002, 2e-10, 0.]))
+    x, slope, t, k = dx.T
+    z = x*0
+    probes = reference_probes(center, cohort="reverse", particle_ids=np.arange(len(dx))+2**53,
+                              offsets_m=np.c_[x, z, z], energy_changes_j=k, time_offsets_s=t,
+                              directions=np.c_[slope, z, z-1])
+    assert probes.role == "reference" and center.velocity_m_s[0, 0] == 0
+    np.testing.assert_allclose(kinetic_energy_j(P, probes.velocity_m_s), energy+k, rtol=2e-15, atol=0.)
+    plane = ObservationPlane.axial("exit", -.01)
+    field = UniformField(FieldSample(FieldStatus.VALID, [0.]*3, [0.]*3))
+    obs = trace_field(probes, field, duration_s=5e-6, max_step_s=20e-9, planes=(plane,)).observation
+    selected = obs.select(plane=plane.key, direction=-1, crossing=1)
+    coords = section_coordinates(selected, _screen(plane)[1], min_axial_speed_m_s=100.)
+    y = coords[selected.event_rows_in_birth_order()][:, [0, 1, 4, 5]]
+    np.testing.assert_allclose(y[:, 1], slope)
+    axes = Axis("x", "m"), Axis("slope", "1"), Axis("time", "s"), Axis("energy", "J")
+    settings = dx + [0., 0., 1e-6, energy]
+    args = dict(measured=y[:-1], evidence=probes.particle_id[:-1], branches=[("exit", -1, 1)]*17)
+    result = probe_response(axes, axes, settings=settings[:-1], **args)
+    np.testing.assert_allclose(result.predict(dx[-1]).fine[:2], y[-1, :2], atol=1e-17)
+    assert result.slopes.fine[2, 2] == pytest.approx(1.)
+    assert result.slopes.fine[2, 3]*energy == pytest.approx(-.005/v, rel=2e-5)
+    with pytest.raises(ValueError, match="axis"):
+        probe_response((*axes[:3], Axis("time", "ns")), axes, settings=settings[:-1], **args)
+    with pytest.raises(ValueError, match="evidence"):
+        probe_response(axes, axes, settings=settings[:-1], **dict(args, evidence=[53]*17))
+    settings[2, 3] = np.nextafter(energy, np.inf)
+    with pytest.raises(ValueError, match="symmetric"):
+        probe_response(axes, axes, settings=settings[:-1], **args)
+    # At a large epoch the nominal half step rounds from 1.5 to 2 ulps.
+    # Even the identity would then have a false fine slope of 4/3.
+    clock = probe_offsets([3*np.spacing(1e6)]) + 1e6
+    with pytest.raises(ValueError, match="symmetric"):
+        probe_response(axes[2:3], axes[2:3], settings=clock, measured=clock,
+                       evidence=range(5), branches=["clock"]*5)
+
+
+def test_partial_local_optics_rejects_lost_clock_and_unseen_directions():
+    options = dict(input_scales=[1e-3, 1e-9], state_scales=[1e-3, 1e-3],
+                   rank_tolerance=1e-10, output_atol=[1e-12])
+    # Incident observations only constrain the diagonal x=y.
+    observed = [[1., 0.], [1., 0.]]
+    hidden = local_transfer(observed, [[2., 1e6]], **options)
+    assert not hidden.consistent and hidden.matrix is None
+    partial = local_transfer(observed, [[2., 0.]], **options)
+    assert partial.consistent and partial.matrix is None
+    assert partial.apply([.001, .001], span_atol=1e-14) == pytest.approx([.002])
+    with pytest.raises(ValueError, match="span"):
+        partial.apply([.001, 0.], span_atol=1e-14)
+    full = local_transfer([[1., 0.], [0., 1e6]], [[2., 1e6]], **options)
+    np.testing.assert_allclose(full.matrix, [[2., 1.]])
+
+
+def test_moving_event_switch_and_direct_force_are_distinct():
+    # A surface moves 3 mm while the ion moves 1 mm at a common clock.
+    crossing = event_response([[.001], [0.]], [2., 0.], event_change=[-.002], event_rate=2.)
+    np.testing.assert_allclose(crossing.at_event[:, 0], [.003, 0.])
+    np.testing.assert_allclose(crossing.after_switch([2., 4.])[:, 0], [.001, -.004])
+    turn = event_response([[.002], [.01]], [0., -10.], event_change=[.01], event_rate=-10.)
+    np.testing.assert_allclose(turn.at_event[:, 0], [.002, 0.])
+    with pytest.raises(ArithmeticError):
+        event_response([[1.]], [0.], event_change=[1.], event_rate=1e-9, rate_error=1e-8)
+    t = np.linspace(0., 2., 9)
+    kernel = np.zeros((len(t), 1, 3))
+    kernel[:, 0, 0] = 2.-t
+    f = np.tile([4., 0., 0.], (len(t), 1))
+    assert propagated_force(t, f, kernel, mass_kg=2., max_gap_s=.25)[-1, 0] == pytest.approx(4.)
+    effects = propagate([drift(1.).matrix, [[1., 1.]]], [1., 2.], [[0., -1.], [.25]])
+    np.testing.assert_allclose(effects[:, 0], [5., -1., .25])
+
+
+def test_cubic_cancellation_does_not_certify_an_achromat():
+    x = probe_offsets([1.])
+    axes = (Axis("energy_per_charge", "V"),)
+    result = probe_response(axes, (Axis("period", "s"),), settings=x, measured=x**3-x,
+                            evidence=range(5), branches=["return"]*5)
+    assert result.slopes.coarse[0, 0] == 0
+    np.testing.assert_allclose(result.slopes.odd_terms(result.steps), [[[-1.]], [[1.]]])
+    np.testing.assert_allclose(result.slope_errors([[0.], [.1], [.3], [.2], [.2]]), [[[.2]], [[.4]]])
+    with pytest.raises(ValueError, match="symmetric"):
+        probe_response(axes, axes, settings=[[0.], [-1.], [1.], [-1.], [1.]], measured=x,
+                       evidence=range(5), branches=["return"]*5)
+    with pytest.raises(ValueError, match="distinct"):
+        power_terms(x, [(1,), (1,)])
+    with pytest.raises(ValueError):
+        power_terms(x, [(-1,)])
+
+
+def test_width_and_shift_have_distinct_responses_to_one_shared_control():
+    from msdesign.analysis.search import local_correction
+    points = np.array([[x, y] for x in (-1., 0., 1.) for y in (-2., 0., 2.)] + [[.25, -.3]])
+    x, y = points.T
+    terms = power_terms(points, [(0, 0), (1, 0), (0, 1), (2, 0), (1, 1)])
+    signals = np.c_[2+x*x+3*x*y, 4*y-x]
+    fit = fit_response(terms[:-1], signals[:-1], weights=np.ones(len(x)-1))
+    np.testing.assert_allclose(fit.coefficients[:, 3:], [[1., 3.], [0., 0.]], atol=1e-14)
+    np.testing.assert_allclose(fit.coefficients @ terms[-1], signals[-1])
+    # A common offset can align the mean of two arrivals, never their separation.
+    _, rs = local_correction([[1.], [1.]], [3., 1.], output_scales=[1., 1.],
+                             scales=[1.], lower=[-5.], upper=[5.], rank_tolerance=1e-8)
+    np.testing.assert_allclose(rs, [1., -1.])
+
+
+def test_new_supply_can_extend_range_without_adding_a_direction():
+    from msdesign.analysis.search import local_correction
+    r = [1e-6, 2e-10]
+    def correct(response):
+        return local_correction(response, r, output_scales=[1e-6, 1e-10], lower=[-.5, -.5],
+                                upper=[.5, .5], scales=[1., 1.], rank_tolerance=1e-9)
+    fit, remainder = correct([[1e-6, 2e-6], [2e-10, 4e-10]])
+    assert fit.rank == 1 and fit.free == 2 and fit.bounded_norm < 1e-13
+    np.testing.assert_allclose(remainder, [0., 0.], atol=1e-20)
+    independent, _ = correct([[1e-6, 1e-6], [2e-10, -1e-10]])
+    assert independent.rank == 2 and independent.bounded_norm > 0
 
 
 def test_off_channel_doublet_tail_is_outside_the_rod_and_the_model():
@@ -117,11 +239,11 @@ def test_symmetric_cubic_vacuum_fan_converges_to_independent_paraxial_derivative
         return paraxial(axis, P, entrance_energy_j=k*(1+d)).a
 
     coarse, fine = scan(1.), scan(.5)
-    linear, cubic, chromatic = fine.coefficients[[1, 3, 5], 0]
+    linear, cubic, chromatic = fine.coefficients[0, [1, 3, 5]]
     assert linear == pytest.approx(height_response(0.), rel=1e-6)
     assert chromatic == pytest.approx((height_response(1e-5)-height_response(-1e-5))/2e-5, rel=.002)
-    assert cubic < 0 and cubic == pytest.approx(coarse.coefficients[3, 0], rel=.005)
-    assert fine.coefficients[2, 1] < 0
+    assert cubic < 0 and cubic == pytest.approx(coarse.coefficients[0, 3], rel=.005)
+    assert fine.coefficients[1, 2] < 0
     assert np.all(abs(fine.residuals).max(axis=0) < .25*abs(coarse.residuals).max(axis=0))
     with pytest.raises(ValueError, match="resolved"):
         fit_response([[1, 1], [1, 1], [1, 2]], [[1], [2], [3]], weights=[1, 1, 0])

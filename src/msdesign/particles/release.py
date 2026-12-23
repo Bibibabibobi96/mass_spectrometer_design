@@ -199,8 +199,13 @@ def named_groups(releases):
     return groups
 
 
-def reference_probes(center, *, cohort, particle_ids, offsets_m, energy_changes_j):
-    """Local position and kinetic energy probes with the central direction and clock."""
+def reference_probes(center, *, cohort, particle_ids, offsets_m, energy_changes_j,
+                     directions=None, time_offsets_s=None):
+    """Independent diagnostics in the center's frame. Directions fix heading, never speed.
+
+    Supply actual direction vectors, not velocity increments. Preserve the exact
+    center velocity on unperturbed rows, including a stationary central particle.
+    """
     from ..physics.kinematics import kinetic_energy_j, velocity_m_s
 
     p = ids(particle_ids)
@@ -210,10 +215,21 @@ def reference_probes(center, *, cohort, particle_ids, offsets_m, energy_changes_
     if offsets.shape != (len(p), 3) or changes.shape != p.shape:
         raise ValueError("Align probe position and energy perturbations")
     v = center.velocity_m_s[0]
-    energy = kinetic_energy_j(center.species, v) + changes
+    initial = kinetic_energy_j(center.species, v)
+    energy = initial + changes
     velocity = np.tile(v, (len(p), 1))
-    changed = changes != 0
+    axes = velocity if directions is None else array64(directions)
+    delays = np.zeros(len(p)) if time_offsets_s is None else array64(time_offsets_s)
+    if axes.shape != offsets.shape or delays.shape != changes.shape:
+        raise ValueError("Align each probe with a direction and clock offset")
+    times = center.time_s[0] + delays
+    positions = center.position_m + offsets
+    if (np.any((delays != 0) & (times == center.time_s[0]))
+            or np.any((offsets != 0) & (positions == center.position_m))
+            or np.any((changes != 0) & (energy == initial))):
+        raise ValueError("The reference scale cannot resolve the requested offset")
+    changed = (changes != 0) | np.any(axes != v, axis=1)
     if np.any(changed):
-        velocity[changed] = velocity_m_s(center.species, energy[changed], v)
-    return ParticleRelease(center.species, p, np.ones(len(p)), np.full(len(p), center.time_s[0]),
-                           center.position_m + offsets, velocity, role="reference", cohort=cohort)
+        velocity[changed] = velocity_m_s(center.species, energy[changed], axes[changed])
+    return ParticleRelease(center.species, p, np.ones(len(p)), times, positions, velocity,
+                           role="reference", cohort=cohort, state_kind=center.state_kind)
