@@ -10,7 +10,8 @@ from msdesign import particles, physics, tracing
 from msdesign.analysis.beam import arrival_outcomes, arrival_totals, final_transmission, transmission
 from msdesign.analysis.comparison import event_sequence, paired_arrivals
 from msdesign.analysis.peaks import gaussian_fwhm, half_height, histogram, square_law_resolution
-from msdesign.analysis.population import event_totals, moments, tally, weighted_quantiles
+from msdesign.analysis.population import event_totals
+from msdesign.analysis.statistics import moments, tally, weighted_quantiles
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store.codecs.observations import read_observations, write_observations
@@ -387,6 +388,8 @@ def test_population_moments_keep_small_clock_spreads_and_correlations():
     assert weighted_quantiles([8, 1, 4, 9], weights=[2, 1, 1, 0],
                               probabilities=[0, .5, .51, 1]).tolist() == [1, 4, 8, 8]
     assert weighted_quantiles([3, 5], weights=[1, 1], probabilities=[.5]).tolist() == [3]
+    assert weighted_quantiles(np.arange(1, 101), weights=[.1]*100, probabilities=[.07, .55]).tolist() == [7, 55]
+    assert weighted_quantiles([1, 2], weights=[7, 93], probabilities=[.07, 1]).tolist() == [1, 2]
     with pytest.raises(ValueError):
         weighted_quantiles([1], weights=[1], probabilities=[1.1])
 
@@ -467,7 +470,7 @@ from msdesign.particles.streams import particle_rng
 assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
 sys.modules['msdesign.store'] = None
 sys.modules['msdesign.tracing'] = None
-from msdesign.analysis.population import moments
+from msdesign.analysis.statistics import moments
 from msdesign.analysis.peaks import half_height
 assert half_height([-1, 0, 1], [0, 1, 0], background=0).fwhm == 1
 del sys.modules['msdesign.tracing']

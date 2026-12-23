@@ -1,5 +1,6 @@
 """Numerical proposals only. No model evaluation, mutable solver state or external actions."""
 
+from math import fsum
 from typing import NamedTuple
 
 import numpy as np
@@ -107,7 +108,22 @@ def _scaled_problem(response, values, lower, upper, scales, preserve):
         if np.any(magnitude == 0):
             raise ValueError("A zero gradient cannot establish a regular equality")
         equality = c/magnitude[:, None]
-    return a*scales, r, lo/scales, hi/scales, scales, equality
+    left, right = lo/scales, hi/scales
+    if not np.all(left < right):
+        raise ValueError("Control limits collapse at the requested scale")
+
+    def physical_step(step):
+        # Multiplying a scaled endpoint back can miss the physical limit by one ulp.
+        if np.any(step < left-1e-12) or np.any(step > right+1e-12):
+            raise ArithmeticError("Infeasible control limits")
+        delta = np.where(step <= left, lo, np.where(step >= right, hi, step*scales))
+        if equality is not None:
+            actual = delta/scales
+            if np.max(abs(equality @ actual)) > 1e-12*max(1., np.linalg.norm(actual)):
+                raise ArithmeticError("Could not preserve the specified equalities")
+        return delta, a @ delta
+
+    return a*scales, r, left, right, equality, physical_step
 
 
 class JointLimits(NamedTuple):
@@ -129,7 +145,7 @@ def joint_limits(response, values, *, directions, limits, output_scales, lower, 
     """
     from scipy.optimize import linprog
 
-    a, y, lo, hi, scales, c = _scaled_problem(response, values, lower, upper, scales, preserve)
+    a, y, lo, hi, c, physical_step = _scaled_problem(response, values, lower, upper, scales, preserve)
     limit, units = map(array64, (limits, output_scales))
     directions = tuple(directions)
     if (not limit.shape == units.shape == y.shape or np.any(units <= 0)
@@ -144,14 +160,12 @@ def joint_limits(response, values, *, directions, limits, output_scales, lower, 
                      bounds=[*zip(lo, hi), (None, None)], method="highs")
     if not result.success:
         raise ArithmeticError("Local feasibility was not resolved")
-    step = np.clip(result.x[:-1], lo, hi)
-    if c is not None and np.max(abs(c @ step)) > 1e-12*max(1., np.linalg.norm(step)):
-        raise ArithmeticError("Could not preserve the specified equalities")
-    predicted = y + a @ step
-    margins = signs*(predicted-limit)
+    step, change = physical_step(result.x[:-1])
+    # Keep a small change or limit even when the two larger terms cancel.
+    margins = signs*np.array([fsum(row) for row in zip(y, -limit, change, strict=True)])
     violation = real64(max(0., -np.min(margins/units)))
     feasible = True
-    if violation:
+    if np.any(margins < 0):
         # A nonnegative combination of the inequalities must also hold. Bound
         # its maximum over the box, retaining any residual dual gradient.
         weights = np.maximum(0., -result.ineqlin.marginals)
@@ -160,9 +174,9 @@ def joint_limits(response, values, *, directions, limits, output_scales, lower, 
             gradient += result.eqlin.marginals @ c
         terms = np.r_[weights*factor*(y-limit), np.maximum(gradient*lo, gradient*hi)]
         feasible = False if terms.sum() < -32*np.finfo(float).eps*abs(terms).sum() else None
-    return JointLimits(feasible, vector(step*scales, len(lo)), vector(predicted, len(y)),
+    return JointLimits(feasible, vector(step, len(lo)), vector(y+change, len(y)),
                        vector(margins, len(y)), violation,
-                       tuple(np.flatnonzero(step == lo).tolist()), tuple(np.flatnonzero(step == hi).tolist()))
+                       tuple(np.flatnonzero(step == lower).tolist()), tuple(np.flatnonzero(step == upper).tolist()))
 
 
 class LinearFit(NamedTuple):
@@ -184,7 +198,7 @@ def constrained_fit(response, residual, *, lower, upper, scales, rank_tolerance,
     from scipy.linalg import null_space
     from scipy.optimize import LinearConstraint, lsq_linear, minimize
 
-    a, r, lo, hi, scales, c = _scaled_problem(response, residual, lower, upper, scales, preserve)
+    a, r, lo, hi, c, physical_step = _scaled_problem(response, residual, lower, upper, scales, preserve)
     tol = real64(rank_tolerance)
     if not 0 < tol < 1:
         raise ValueError("Invalid rank tolerance")
@@ -218,13 +232,9 @@ def constrained_fit(response, residual, *, lower, upper, scales, rank_tolerance,
         if not solution.success:
             raise ArithmeticError("Bounded linear correction did not converge")
         step = basis @ solution.x
-    if np.any(step < lo-1e-12) or np.any(step > hi+1e-12):
-        raise ArithmeticError("Infeasible control limits")
-    step = np.clip(step, lo, hi)
-    if c is not None and np.any(abs(c @ step) > 1e-12*max(1., np.linalg.norm(step))):
-        raise ArithmeticError("Could not preserve the specified equalities")
+    step, change = physical_step(step)
     return LinearFit(free, rank, tuple(singular.tolist()), initial, optimistic,
-                     real64(np.linalg.norm(r + a @ step)), vector(step*scales, len(lo)))
+                     real64(np.linalg.norm(r + change)), vector(step, len(lo)))
 
 
 def local_correction(response, residual, *, output_scales, lower, upper, scales, rank_tolerance,

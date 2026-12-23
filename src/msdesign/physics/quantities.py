@@ -2,8 +2,27 @@
 
 from math import isfinite
 from numbers import Integral, Real
+from typing import NamedTuple
 
 import numpy as np
+
+
+class Axis(NamedTuple):
+    """Physical coordinate, unit and optional instance or observation path."""
+    quantity: str
+    unit: str
+    target: tuple[str, ...] = ()
+
+
+def physical_axes(group):
+    axes = tuple(group)
+    if not axes or any(not isinstance(a, Axis) or not isinstance(a.target, tuple)
+                       or not all(isinstance(s, str) and s.strip() for s in (a.quantity, a.unit, *a.target))
+                       for a in axes):
+        raise ValueError("Specify physical quantities, units and optional target paths")
+    if len({(a.quantity, a.target) for a in axes}) != len(axes):
+        raise ValueError("Repeating a physical axis in different units adds no independent direction")
+    return axes
 
 
 def real64(value) -> float:

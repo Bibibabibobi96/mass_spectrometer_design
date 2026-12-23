@@ -105,7 +105,7 @@ class SampledTrack:
             raise ValueError("Require one selection flag per original state")
         return lo + np.flatnonzero(selected[lo:hi])
 
-    def _samples(self, times, columns, side, max_gap_s, method="linear"):
+    def _samples(self, times, columns, side, max_gap_s, method="linear", *, with_rows=False):
         if side not in (None, "before", "after"):
             raise ValueError("Specify before or after for simultaneous states")
         if method not in ("linear", "hermite"):
@@ -133,15 +133,20 @@ class SampledTrack:
             h, u = (t[b]-t[a])[:, None], fraction
             slope = (p[b]-p[a])/h
             c, d = 3*slope-2*v[a]-v[b], v[a]+v[b]-2*slope
+        source = left if side == "after" else right
         for values in columns:
             result = np.full((len(times), 3), np.nan)
-            result[exact] = values[(left if side == "after" else right)[exact]]
+            result[exact] = values[source[exact]]
             if method == "linear":
                 result[rows] = (1-fraction)*values[a]+fraction*values[b]
             elif len(rows):
                 result[rows] = (p[a]+h*u*(v[a]+u*(c+u*d)) if values is self.position_m
                                 else v[a]+u*(2*c+3*u*d))
             yield result
+        if with_rows:
+            source[~exact] = -2
+            source[rows] = -1
+            yield immutable(source)
 
     def state_at(self, time_s, *, side=None, max_gap_s=None, method="linear"):
         """Exact by default. Use Hermite only on independently established smooth spans."""
@@ -157,12 +162,13 @@ class SampledTrack:
         points, = self._samples(times, (self.position_m,), "before", max_gap_s, method)
         return points
 
-    def states_at(self, time_s, *, side, max_gap_s=None, method="linear"):
-        """One lookup for positions and velocities, preserving instantaneous jumps."""
+    def states_at(self, time_s, *, side, max_gap_s=None, method="linear", with_rows=False):
+        """Position and velocity. Optional original rows use -1 for interpolation and -2 for gaps."""
         times = array64(time_s)
         if times.ndim != 1 or side not in ("before", "after"):
             raise ValueError("Specify one time column and before or after")
-        return tuple(self._samples(times, (self.position_m, self.velocity_m_s), side, max_gap_s, method))
+        return tuple(self._samples(times, (self.position_m, self.velocity_m_s), side, max_gap_s, method,
+                                   with_rows=with_rows))
 
     def breaks(self, max_gap_s):
         """None certifies individual samples only, including when a gap limit was supplied."""

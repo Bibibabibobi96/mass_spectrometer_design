@@ -98,24 +98,28 @@ def _check(source, target, families, where):
             assert first == group and local.split(".")[1:2] == item.split(".")[1:2], where
     if source == "assemblies.measurements":
         assert other in {"physics", "geometry"} or name == "assemblies.assembly", where
-    if source in {"analysis.field_quality", "analysis.harmonics", "analysis.motion"}:
-        assert other in {"physics", "analysis"} or (source == "analysis.motion" and name == "tracing.motion"), where
     if other == "particles" and group in {"sampling", "distributions"}:
         # Storage, backends, analysis and solvers receive realized births.
         assert owner in DESIGN | {"particles", "compute"}, where
-    if owner == "analysis" and other == "tracing":
-        # Consume motion records only. Event extraction and propagation stay in tracing.
-        assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
+    if owner == "analysis":
+        if other == "tracing":
+            # Consume records only. Event extraction and propagation stay in tracing.
+            assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
+        if first == "motion":
+            assert other in {"physics", "analysis"} or name == "tracing.motion", where
+        if first == "acceptance" and other == owner:
+            assert group == "statistics", where
+        # Numerical fits must stay independent of particle, event and task records.
+        if first in {"search", "selection", "sensitivity", "periodic", "statistics", "transfer", "harmonics"}:
+            assert name == "physics.quantities" or (
+                first in {"transfer", "harmonics"} and name == "analysis.sensitivity"), where
+        if first in {"focus", "phase_space", "peaks", "calibration", "optics", "field_quality"}:
+            assert name in {"physics.quantities", "analysis.statistics"} or (first, name) in {
+                ("focus", "analysis.search"), ("optics", "analysis.phase_space"),
+                ("field_quality", "physics.kinematics"), ("field_quality", "analysis.periodic")}, where
     if owner == "visualization" and other != owner:
         assert name in {"physics.quantities", "geometry.placement", "particles.release",
                         "tracing.motion", "tracing.snapshots"}, where
-    if source in {"analysis.search", "analysis.selection", "analysis.sensitivity", "analysis.periodic", "analysis.transfer"}:
-        assert name == "physics.quantities" or (source, name) == ("analysis.transfer", "analysis.sensitivity"), where
-    if source in {"analysis.focus", "analysis.phase_space", "analysis.peaks", "analysis.calibration", "analysis.optics"}:
-        # These fits take aligned numbers, never tracks, apparatus or hidden truth labels.
-        assert name in {"physics.quantities", "analysis.population"} or (
-            source == "analysis.focus" and name == "analysis.search") or (
-            source == "analysis.optics" and name == "analysis.phase_space"), where
     if source in {"compute.iteration", "compute.scan"}:
         assert name in {"physics.quantities", "analysis.search", "analysis.selection"}, where
     if source in {"compute.refinement", "compute.replay"}:

@@ -5,10 +5,10 @@ from typing import NamedTuple
 import numpy as np
 
 from ..physics.kinematics import kinetic_energy_j
-from ..physics.quantities import array64, immutable, vector
+from ..physics.quantities import array64, immutable, real64, vector
 from ..tracing.terminal import StopReason, TrackEnd
 from .phase_space import ray_coordinates
-from .population import Tally, moments, tally
+from .statistics import Tally, moments, tally
 
 
 class Membership(NamedTuple):
@@ -89,7 +89,7 @@ def ray_passage(observation, *, entrance, exit, min_axial_speed_m_s):
     if not obs.covers(obs.planes) or not obs.planes:
         raise ValueError("Require complete observations in both directions")
     a, b = (obs.select(plane=key, direction=1, crossing=1) for key, _ in (entrance, exit))
-    m = compare_members(obs.source, left_ids=a.particle_id, right_ids=b.particle_id)
+    m = _membership(obs.source, a.parent_rows, b.parent_rows)
     dt = m.difference(a.time_s, b.time_s)
     other = ((obs.direction < 0) | (obs.crossing > 1)) & np.isin(obs.plane_index, [a.selected_plane, b.selected_plane])
     if (a.selected_plane == b.selected_plane or np.any(dt <= 0)
@@ -143,16 +143,11 @@ def paired_arrivals(left, right) -> ArrivalPairs:
     right.require_recorded_window()
     if left.event_scope() != right.event_scope():
         raise ValueError("Pairing requires identical plane, direction and crossing")
-    source = left.source
-    ids = source.particle_id
-    if len(ids) != len(right.source.particle_id):
-        raise ValueError("Pairing requires same complete population")
-    same_order = source is right.source or np.array_equal(ids, right.source.particle_id)
-    source.require_same_births(right.source if same_order else right.source.batch(ids))
+    rows = left.source.matching_rows(right.source)
     for obs in (left, right):
         if obs.selected_crossing is None and np.any(obs.crossing > 1):
             raise ValueError("Repeated crossings require a common crossing number")
-    members = compare_members(source, left_ids=left.particle_id, right_ids=right.particle_id)
+    members = _membership(left.source, left.parent_rows, rows[right.parent_rows])
     return ArrivalPairs(members, immutable(members.difference(left.time_s, right.time_s)))
 
 
@@ -190,8 +185,10 @@ def visit_changes(reference, candidate, *, reference_keys, candidate_keys):
 
 def require_same_path(observations):
     """Check complete observable branches. Return the matching event rows for each recording."""
-    orders = []
+    return [order for order, _ in _aligned_paths(observations)]
 
+
+def _aligned_paths(observations):
     def path(obs):
         if not obs.covers(obs.planes) or not obs.complete:
             raise ValueError("Branch comparison requires full observations before filtering")
@@ -210,22 +207,20 @@ def require_same_path(observations):
             cutoff = end.stop_s if reason is StopReason.DURATION else None
             ends[end.particle_id] = (reason, end.status, end.loss, cutoff,
                                      None if hit is None else (hit.kind, hit.target, hit.reflected))
-        orders.append(order)
         # A tie in one run and a strict order in another are different observations.
         ties = [obs.time_s[i] == obs.time_s[j] and obs.particle_id[i] == obs.particle_id[j]
                 for i, j in zip(order, order[1:])]
-        return ({p.key: p for p in obs.planes}, set(obs.directions), events, ties, ends)
+        return order, ({p.key: p for p in obs.planes}, set(obs.directions), events, ties, ends)
 
     first, *others = observations
-    expected = path(first)
+    order, expected = path(first)
+    yield order, None
     for other in others:
-        if first.source is not other.source:
-            if len(first.source.particle_id) != len(other.source.particle_id):
-                raise ValueError("Branch comparison requires complete population")
-            first.source.require_same_births(other.source.batch(first.source.particle_id))
-        if path(other) != expected:
+        rows = other.source.matching_rows(first.source)
+        order, observed = path(other)
+        if observed != expected:
             raise ValueError("Coverage, membership, event order or branch changed")
-    return orders
+        yield order, rows
 
 
 class FlightChanges(NamedTuple):
@@ -236,14 +231,13 @@ class FlightChanges(NamedTuple):
 
 def flight_changes(left, right):
     """Right minus left in left event and birth order. Compare only observed stops."""
-    a, b = require_same_path((left, right))
+    (a, _), (b, rows) = _aligned_paths((left, right))
     if not a:
         raise ValueError("No common crossing for time difference")
     if any(e.last is None or e.last.time_s != e.stop_s for obs in (left, right) for e in obs.ends):
         raise ValueError("Expected state at actual stop time")
     dt = np.empty(len(a))
     dt[a] = right.time_s[b] - left.time_s[a]
-    rows = right.source.rows_for(left.source.particle_id, coverage="complete")
     other = [right.ends[i] for i in rows]
     stops = [y.stop_s-x.stop_s for x, y in zip(left.ends, other, strict=True)]
     delta = np.subtract([e.last.position_m for e in other], [e.last.position_m for e in left.ends])
@@ -269,8 +263,7 @@ def same_contact(x, y):
 
 def compare_stops(left, right):
     """Keep the original denominator. Only compare co-identified contacts at observed stops."""
-    rows = right.source.rows_for(left.source.particle_id, coverage="complete")
-    left.source.require_same_births(right.source.batch(left.source.particle_id))
+    rows = right.source.matching_rows(left.source)
     pairs = []
     for x, row in zip(left.ends, rows, strict=True):
         y = right.ends[row]
@@ -280,6 +273,39 @@ def compare_stops(left, right):
             distance = float(np.linalg.norm(np.subtract(y.last.position_m, x.last.position_m)))
         pairs.append(StopPair(x.particle_id, x, y, dt, distance))
     return tuple(pairs)
+
+
+def ordered_crossings(obs, selections, *, by_s=None):
+    """Nested visits in original rows, with previous and current times in birth order.
+
+    Only complete histories contribute. Callers reporting exact totals must require
+    a recorded window first. Missing records cannot establish a traversal.
+    """
+    deadline = None if by_s is None else real64(by_s)
+    complete = None if obs.complete else np.array([end.complete for end in obs.ends], dtype=bool)
+    last = obs.source.time_s
+    seen = set()
+    for selection in selections:
+        (index, direction, crossing), events = obs.crossing_rows(**selection)
+        key = obs.planes[index], direction, crossing
+        if crossing is None or key in seen:
+            raise ValueError("Specify unique crossing events for passage statistics")
+        seen.add(key)
+        if deadline is not None:
+            events = events[obs.time_s[events] <= deadline]
+        if complete is not None:
+            events = events[complete[obs.parent_rows[events]]]
+        rows, times = obs.parent_rows[events], obs.time_s[events]
+        if not np.all(times >= last[rows]):
+            raise ValueError("Missing upstream event or reversed chronology")
+        if len(seen) > 1 and np.any(times == last[rows]):
+            raise ValueError("Simultaneous crossings cannot establish ordered passage")
+        current = np.full_like(last, np.nan)
+        current[rows] = times
+        yield key, events, last, current
+        last = current
+    if not seen:
+        raise ValueError("Specify at least one crossing")
 
 
 class Difference(NamedTuple):
@@ -292,20 +318,22 @@ class Difference(NamedTuple):
 
 def first_difference(left, right, selections, *, time_atol_s, position_atol_m, velocity_atol_m_s):
     """First observed discrepancy on an ordered path. Never extrapolate between surfaces."""
-    from .beam import _path
-
     limits = vector((time_atol_s, position_atol_m, velocity_atol_m_s), 3)
     if min(limits) < 0:
         raise ValueError("Comparison tolerance must be nonnegative")
     selections = tuple(selections)
-    a, b = (_path(obs.source, obs, selections) for obs in (left, right))
-    for (key, x, _, _), (_, y, _, _) in zip(a, b, strict=True):
-        pair = paired_arrivals(x, y)
-        m = pair.members
-        errors = (abs(pair.delta_time_s),
-                  np.max(abs(m.difference(x.position_m, y.position_m)), axis=1),
-                  np.max(abs(m.difference(x.velocity_m_s, y.velocity_m_s)), axis=1))
+    left.require_recorded_window()
+    right.require_recorded_window()
+    rows = left.source.matching_rows(right.source)
+    a, b = (ordered_crossings(obs, selections) for obs in (left, right))
+    for (key, x, _, _), (other, y, _, _) in zip(a, b, strict=True):
+        if key != other:
+            raise ValueError("Pairing requires identical plane, direction and crossing")
+        m = _membership(left.source, left.parent_rows[x], rows[right.parent_rows[y]])
+        errors = (abs(m.difference(left.time_s[x], right.time_s[y])),
+                  np.max(abs(m.difference(left.position_m[x], right.position_m[y])), axis=1),
+                  np.max(abs(m.difference(left.velocity_m_s[x], right.velocity_m_s[y])), axis=1))
         changed = tuple(immutable(m.common_ids[error > limit]) for error, limit in zip(errors, limits))
         if m.only_left_ids.size or m.only_right_ids.size or any(g.size for g in changed):
-            return Difference(key, m, *changed)
+            return Difference((key[0].key, *key[1:]), m, *changed)
     return None

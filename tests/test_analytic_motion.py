@@ -64,6 +64,8 @@ def test_motion_windows_event_clock_and_first_temporary_departure():
     assert first_departure([0, -.1, 2, 0], limit=1) == (1, None, 2, None, 1, None, (0, 4), ((2, 3),))
     assert first_departure([0, np.nan, 2], limit=1).previous_within is None
     assert b.state_at(1, side="before").velocity_m_s[0] == 2
+    _, speed, rows = b.states_at([1., 3., 6.5], side="before", max_gap_s=1., with_rows=True)
+    assert speed[0, 0] == 2. and rows.tolist() == [2, -2, -2]
     shift = event_shift(a, b, reference_s=1.5, candidate_s=2, max_gap_s=1, method="hermite")
     assert (shift.time_s, shift.simultaneous_m[0], shift.timing_m[0]) == (.5, -.75, .5)
     assert shift.total_m[0] == -.25

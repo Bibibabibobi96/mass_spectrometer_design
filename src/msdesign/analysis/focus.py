@@ -5,7 +5,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..physics.quantities import array64, integer, real64
-from .population import _centered_moments, moments, tally
+from .statistics import centered_moments, moments, tally
 from .search import constrained_fit
 
 
@@ -101,7 +101,7 @@ def fit_spread(values, response, *, weights, lower, upper, scales, rank_toleranc
         raise ValueError("Expected one value and one response row per member")
     values = np.column_stack((y, a))
     if mode_ids is None:
-        _, centered = _centered_moments(values, weights)
+        _, centered = centered_moments(values, weights)
     else:
         # Only independent acquisition modes have separate time centers.
         w = array64(weights)
@@ -110,7 +110,7 @@ def fit_spread(values, response, *, weights, lower, upper, scales, rank_toleranc
             raise ValueError("Require one mode and weight per observation")
         _, counts = np.unique(mode, return_counts=True)
         groups = np.split(mode.argsort(), counts.cumsum()[:-1])
-        blocks = [_centered_moments(values[i], w[i]) for i in groups]
+        blocks = [centered_moments(values[i], w[i]) for i in groups]
         total = tally(w).weight
         centered = np.vstack([rows*np.sqrt(stats.sample.weight/total) for stats, rows in blocks])
     return constrained_fit(centered[:, 1:], centered[:, 0], lower=lower, upper=upper,

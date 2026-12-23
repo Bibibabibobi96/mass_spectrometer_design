@@ -110,6 +110,12 @@ def test_design_path_keeps_bend_basis_and_does_not_infer_flight(tmp_path):
     model = MultipoleField(2, .001, 0., .006, StaticDrive(10.), exit_radius_m=.0008)
     data = measure(model, [r.positions_m for r in rings], 0., quantity="potential_v", condition="taper")
     rows = ring_spectra(rings, data, max_order=10)
+    clocks = data.values*0.
+    same = ring_spectra(rings, replace(data, time_s=clocks), max_order=10)
+    assert same[0].cosine_v.tolist() == rows[0].cosine_v.tolist()
+    clocks[-1, -1] = 1e-15
+    with pytest.raises(ValueError, match="common time"):
+        ring_spectra(rings, replace(data, time_s=clocks), max_order=10)
     assert rows[0].cosine_v[1] < rows[2].cosine_v[1]
     assert rows[1].cosine_v[1] == pytest.approx(rows[3].cosine_v[1])
     def at(i):

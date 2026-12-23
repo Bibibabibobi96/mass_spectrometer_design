@@ -6,7 +6,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..physics.quantities import array64, immutable, integer, real64
-from .population import Moments, _centered_moments, bin_indices, moments, tally
+from .statistics import Moments, centered_moments, bin_indices, moments, tally
 
 
 class Twiss(NamedTuple):
@@ -108,7 +108,7 @@ def ray_coordinates(local_position_m, local_velocity_m_s, *, direction, min_axia
 def transverse(local_position_m, local_velocity_m_s, *, weights, direction, min_axial_speed_m_s):
     x = ray_coordinates(local_position_m, local_velocity_m_s, direction=direction,
                         min_axial_speed_m_s=min_axial_speed_m_s)
-    stats, deviations = _centered_moments(x, weights)
+    stats, deviations = centered_moments(x, weights)
     return Transverse(x, stats, _projection(deviations, stats, 0), _projection(deviations, stats, 2))
 
 
@@ -137,7 +137,7 @@ def linear_trend(coordinate, values, *, weights):
     x, y = map(array64, (coordinate, values))
     if x.ndim != 1 or y.shape != x.shape:
         raise ValueError("Align two scalar observables")
-    stats, deviations = _centered_moments(np.column_stack((x, y)), weights)
+    stats, deviations = centered_moments(np.column_stack((x, y)), weights)
     if not stats.covariance[0, 0]:
         raise ValueError("No variation in the conditioning coordinate")
     k = real64(stats.covariance[0, 1]/stats.covariance[0, 0])

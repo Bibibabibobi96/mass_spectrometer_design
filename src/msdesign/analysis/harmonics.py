@@ -93,11 +93,11 @@ def interleaved_spectra(ring, potential_v, *, count, max_order, condition, time_
 def ring_spectra(rings, potential, *, max_order):
     """One row per ring. No assumption of equal radii, parallel axes or a radial law."""
     rings = tuple(rings)
-    if (potential.quantity != "potential_v" or np.ndim(potential.time_s) or not rings
+    if (potential.quantity != "potential_v" or not rings
             or not np.array_equal(potential.positions_m, [r.positions_m for r in rings])):
         raise ValueError("Require the same ordered rings at one instant")
-    return tuple(angular_harmonics(r, v, max_order=max_order, condition=potential.condition,
-                                  time_s=potential.time_s)
+    time_s = potential.snapshot_time_s()
+    return tuple(angular_harmonics(r, v, max_order=max_order, condition=potential.condition, time_s=time_s)
                  for r, v in zip(rings, potential.values, strict=True))
 
 

@@ -9,7 +9,7 @@ import numpy as np
 from ..physics.quantities import integer, real64, vector
 from ..tracing.motion import checked_tracks
 from ..tracing.terminal import StopReason
-from .population import Tally, tally
+from .statistics import Tally, tally
 
 
 class Footprint(NamedTuple):

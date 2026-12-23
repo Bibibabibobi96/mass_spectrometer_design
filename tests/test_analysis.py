@@ -8,7 +8,8 @@ import pytest
 from msdesign.analysis.acceptance import Outcomes, acceptance_map
 from msdesign.analysis.comparison import compare_members
 from msdesign.analysis.phase_space import circular_mean, transverse
-from msdesign.analysis.population import mean_current_a, moments, transported_charge_c
+from msdesign.analysis.population import mean_current_a, transported_charge_c
+from msdesign.analysis.statistics import moments
 from msdesign.geometry.placement import Placement
 from msdesign.particles.release import ParticleRelease
 from msdesign.physics.species import ion
@@ -92,6 +93,8 @@ def test_scoped_path_tied_events_and_continuous_residence():
     early = arrival_outcomes(original.select(plane=planes[1], direction=1), by_s=2.)
     late = assess_path(original, path=path, accepted=accepted, by_s=4).outcomes
     assert early.combine(late, require="all").passed_ids.tolist() == [a]
+    with pytest.raises(ValueError, match="population"):
+        early.combine(replace(late, source=src.shifted(time_s=1e-12), origin=None), require="any", basis="births")
     with pytest.raises(ValueError, match="trials"):
         early.combine(replace(late, origin=MotionOrigin(src, "second")), require="any")
 
@@ -193,7 +196,7 @@ def test_conditional_acceptance_distinguishes_measure_beam_and_unresolved_outcom
 
 
 def test_conditional_transfer_counts_holes_missing_support_and_original_weights():
-    from msdesign.analysis.transfer import Axis
+    from msdesign.physics.quantities import Axis
 
     source = beam()
     a, b, c, d = source.particle_id
@@ -253,6 +256,31 @@ def test_identical_second_moments_and_phase_projections_can_hide_different_accep
         assert x.combine(y, basis="births", require="all").totals().bounds == (expected, expected)
 
 
+def test_dynamic_aperture_closes_before_later_events_and_keeps_missing_births():
+    from msdesign.analysis.beam import directed_crossings, dynamic_aperture, ordered_arrivals
+    from msdesign.geometry.shapes import ObservationPlane
+    from msdesign.tracing.observations import Observation
+    from msdesign.tracing.terminal import StopReason, TrackEnd
+
+    src = beam().batch([42, 2**53])
+    planes = tuple(ObservationPlane.axial("gate", z, name) for name, z in (("a", 1.), ("b", 2.)))
+    path = [(p.key, 1) for p in planes]
+    rows = [(pid, t, [0, 0, i+1], [0, 0, 1], i, 1, 1) for pid, t, i in
+            ((42, 1., 0), (42, 2., 1), (2**53, 3., 1))]
+    ends = [TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=4.) for pid in src.particle_id]
+    obs = Observation.from_crossings(src, planes, rows, ends, method="plane")
+    args = dict(path=path, coordinates=[0, 0], particle_ids=src.particle_id, edges=[[-1, 1]], sample_weights=[1, 2])
+    known, cells = dynamic_aperture(obs, by_s=2., **args)
+    assert known.failed_ids.tolist() == [2**53] and cells.lower[0] == cells.upper[0] == 1/3
+    with pytest.raises(ValueError, match="upstream"):
+        dynamic_aperture(obs, by_s=3., **args)
+    partial = replace(obs, ends=(ends[0], replace(ends[1], complete=False)))
+    result, cells = dynamic_aperture(partial, by_s=3., **args)
+    assert result.missing_ids.tolist() == [2**53] and (cells.lower[0], cells.upper[0]) == (1/3, 1.)
+    with pytest.raises(ValueError, match="incomplete"):
+        ordered_arrivals(src, partial, directed_crossings(path))
+
+
 def test_ordered_clock_matching_and_compensating_segment_errors():
     from msdesign.analysis.beam import segment_times
     from msdesign.analysis.comparison import first_difference, flight_changes
@@ -272,7 +300,7 @@ def test_ordered_clock_matching_and_compensating_segment_errors():
         return Observation.from_crossings(src, planes, rows, ends, method="test")
     obs = observe(0.)
     from msdesign.analysis.uncertainty import refinement
-    coarse, fine = observe(.04), observe(.01)
+    coarse, fine = observe(.04), replace(observe(.01), directions=(1, -1))
     assert refinement([4,2,1], [.04,.01,.0025], observations=(coarse, fine, obs)).observed_order == pytest.approx(2)
     for reason in (StopReason.UNKNOWN, StopReason.CONTACT, StopReason.DOMAIN_EXIT, StopReason.DURATION,
                    StopReason.PLANE):

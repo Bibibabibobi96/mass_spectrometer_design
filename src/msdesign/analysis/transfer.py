@@ -4,25 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, real64
+from ..physics.quantities import Axis, array64, immutable, physical_axes, real64
 from .sensitivity import Slopes, central_slopes
-
-
-class Axis(NamedTuple):
-    quantity: str
-    unit: str
-    target: tuple[str, ...] = ()
-
-
-def physical_axes(group):
-    axes = tuple(group)
-    if not axes or any(not isinstance(a, Axis) or not isinstance(a.target, tuple)
-                       or not all(isinstance(s, str) and s.strip() for s in (a.quantity, a.unit, *a.target))
-                       for a in axes):
-        raise ValueError("Specify physical quantities, units and optional target paths")
-    if len({(a.quantity, a.target) for a in axes}) != len(axes):
-        raise ValueError("Repeating a physical axis in different units adds no independent direction")
-    return axes
 
 
 def probe_offsets(steps):

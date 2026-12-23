@@ -121,6 +121,13 @@ class Readings:
     def valid(self):
         return self.status == "valid"
 
+    def snapshot_time_s(self):
+        """One experiment instant, whether recorded once or repeated at every site."""
+        times = np.ravel(self.time_s)
+        if np.any(times != times[0]):
+            raise ValueError("A frozen field requires a common time")
+        return float(times[0])
+
 
 def measure(field: Field, positions_m, time_s, *, quantity, condition):
     """Query one requested quantity on one block. Never infer potential from a vector map."""

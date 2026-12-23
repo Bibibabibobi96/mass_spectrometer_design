@@ -14,14 +14,12 @@ from .sensitivity import factor_effects, implicit_slope
 def _pair(reference, candidate):
     if reference.particle_id != candidate.particle_id:
         raise ValueError("Compare the same particle")
-    births = []
     for track in (reference, candidate):
         if track.origin is None:
             raise ValueError("Missing motion origin")
-        source = track.origin.source
-        checked_tracks(source, (track,), subset=True)
-        births.append(source.batch([track.particle_id]))
-    births[0].require_same_births(births[1])
+        checked_tracks(track.origin.source, (track,), subset=True)
+    if reference.origin.source is not candidate.origin.source:
+        reference.origin.source.matching_rows(candidate.origin.source, particle_ids=[reference.particle_id])
 
 
 def common_intervals(reference, candidate, *, max_gap_s):
@@ -70,15 +68,8 @@ def compare_motion(reference, candidate, *, time_s, side, max_gap_s=None, method
     _pair(reference, candidate)
     t = _clock(time_s)
 
-    def sample(track):
-        p, v = track.states_at(t, side=side, max_gap_s=max_gap_s, method=method)
-        times = track.time_s
-        rows = times.searchsorted(t) if side == "before" else times.searchsorted(t, "right")-1
-        exact = times[np.clip(rows, 0, len(times)-1)] == t
-        return p, v, immutable(np.where(exact, rows, np.where(np.isnan(p[:, 0]), -2, -1)))
-
-    x, u, a = sample(reference)
-    y, v, b = sample(candidate)
+    (x, u, a), (y, v, b) = (track.states_at(t, side=side, max_gap_s=max_gap_s, method=method,
+                                             with_rows=True) for track in (reference, candidate))
     return MotionDifference(reference, candidate, immutable(t), side,
                             "recorded" if max_gap_s is None else method, max_gap_s,
                             immutable(y-x), immutable(v-u), a, b)

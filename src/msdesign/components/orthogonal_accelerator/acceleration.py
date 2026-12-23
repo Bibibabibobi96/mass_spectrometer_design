@@ -5,7 +5,7 @@ from functools import cached_property
 
 import numpy as np
 
-from ...analysis.population import moments
+from ...analysis.statistics import moments
 from ...fields.timing import Trigger
 from ...fields.wiring import Wiring
 from ...fields.accuracy import Refinement, Resolution

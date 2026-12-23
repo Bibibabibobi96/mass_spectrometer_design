@@ -13,7 +13,9 @@ from ..tracing.observations import resolve_plane_index
 from ..tracing.snapshots import SampleStatus
 from ..tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason, boundary_key
 from .acceptance import Outcomes, acceptance_map
-from .population import EventTotals, Tally, event_totals, tally
+from .comparison import ordered_crossings
+from .population import EventTotals, event_totals
+from .statistics import Tally, tally
 
 
 class TerminalCount(NamedTuple):
@@ -77,14 +79,22 @@ def arrival_outcomes(obs, *, by_s=None, end_on=()) -> Outcomes:
     deadline, stops = _limits(by_s, end_on)
     seen = np.zeros(len(obs.ends), dtype=bool)
     seen[obs.parent_rows if deadline is None else obs.parent_rows[obs.time_s <= deadline]] = True
+    return _passage_outcomes(obs, seen, deadline, stops)
+
+
+def _passage_outcomes(obs, seen, deadline, stops, *, strict_conflicts=None):
+    """A missing history or indeterminate order stays unknown even at a deadline."""
     passed, failed, pending, missing = [], [], [], []
-    for hit, end in zip(seen, obs.ends, strict=True):
-        if not end.complete:
+    for row, end in enumerate(obs.ends):
+        closed = (end.loss is not None or end.reason in stops
+                  or deadline is not None and end.stop_s is not None and end.stop_s >= deadline)
+        if not end.complete or seen[row] is None:
             group = missing
-        elif hit:
+        elif strict_conflicts is not None and strict_conflicts[row] is not None:
+            group = failed
+        elif seen[row] and (strict_conflicts is None or deadline is None or closed):
             group = passed
-        elif (end.loss is not None or end.reason in stops
-              or deadline is not None and end.stop_s is not None and end.stop_s >= deadline):
+        elif closed:
             group = failed
         elif end.reason in (StopReason.DURATION, StopReason.PLANE):
             group = pending
@@ -177,8 +187,7 @@ def assess_path(observation, *, path, strict=False, accepted=None, by_s=None, en
     expected = tuple((resolve_plane_index(obs.planes, key), integer(d)) for key, d in path)
     if not expected or any(d not in (-1, 1) for _, d in expected) or type(strict) is not bool:
         raise ValueError("Specify a directed path and an explicit ordering rule")
-    if (set(obs.directions) != {-1, 1} or any(v is not None for v in (
-            obs.selected_plane, obs.selected_direction, obs.selected_crossing))):
+    if not obs.unfiltered_two_way:
         raise ValueError("Use original two-way observations before filtering")
     mask = np.ones(len(obs.time_s), bool) if accepted is None else np.asarray(accepted)
     if mask.dtype != bool or mask.shape != obs.time_s.shape:
@@ -192,9 +201,8 @@ def assess_path(observation, *, path, strict=False, accepted=None, by_s=None, en
         if obs.plane_index[i] in scope:
             visits[obs.parent_rows[i]].append(i)
 
-    passed, failed, pending, missing = [], [], [], []
-    matched, conflicts = [], []
-    for row, end in enumerate(obs.ends):
+    matched, conflicts, seen = [], [], []
+    for row in range(len(obs.ends)):
         history = visits[row]
         hits, conflict, ambiguous = [], None, False
         for _, group in groupby(history, key=obs.time_s.__getitem__):
@@ -213,22 +221,9 @@ def assess_path(observation, *, path, strict=False, accepted=None, by_s=None, en
                 break
         matched.append(tuple(hits))
         conflicts.append(conflict)
-        reached = end.reason in stops or (deadline is not None and end.stop_s is not None and end.stop_s >= deadline)
-        if not end.complete or ambiguous and (strict or len(hits) < len(expected)):
-            group = missing
-        elif conflict is not None:
-            group = failed
-        elif len(hits) == len(expected) and (not strict or deadline is None or reached or end.loss):
-            group = passed
-        elif reached or end.loss is not None:
-            group = failed
-        elif end.reason in (StopReason.DURATION, StopReason.PLANE):
-            group = pending
-        else:
-            group = missing
-        group.append(end.particle_id)
-    result = Outcomes(source=obs.source, origin=obs.origin, passed_ids=passed, failed_ids=failed,
-                      pending_ids=pending, missing_ids=missing)
+        hit = len(hits) == len(expected)
+        seen.append(None if ambiguous and (strict or not hit) else hit)
+    result = _passage_outcomes(obs, seen, deadline, stops, strict_conflicts=conflicts if strict else None)
     return Passage(result, tuple(matched), tuple(conflicts))
 
 
@@ -258,53 +253,29 @@ def dynamic_aperture(observation, *, path, coordinates, particle_ids, edges, sam
     """Finite-horizon survival on a declared path. The path ends at the tested section."""
     source = observation.source
     source.require_population()
-    if set(observation.directions) != {-1, 1} or any(v is not None for v in (
-            observation.selected_plane, observation.selected_direction, observation.selected_crossing)):
+    if not observation.unfiltered_two_way:
         raise ValueError("Aperture requires complete two-way crossing coverage")
-    for _, arrival, last, _ in _path(source, observation, directed_crossings(path)):
-        if np.any(arrival.time_s == last[arrival.parent_rows]):
+    deadline, stops = _limits(by_s, end_on)
+    for _, _, last, current in ordered_crossings(observation, directed_crossings(path), by_s=deadline):
+        if np.any(current == last):
             raise ValueError("Distinct return sections must advance the clock")
-    outcomes = arrival_outcomes(arrival, by_s=by_s, end_on=end_on)
+    outcomes = _passage_outcomes(observation, np.isfinite(current), deadline, stops)
     cells = acceptance_map(outcomes, coordinates, particle_ids=particle_ids,
                            edges=edges, sample_weights=sample_weights, axes=axes)
     return outcomes, cells
 
 
-def _path(source, observation, selections):
-    """Stream ordered rows. Reject downstream-only IDs even for same-time surfaces."""
-    observation.require_recorded_window()
-    observation.source.require_same_births(source)
-    last = source.time_s
-    seen = set()
-    for selection in selections:
-        selected = observation.select(**selection)
-        plane, direction, crossing = selected.event_scope()
-        key = plane.key, direction, crossing
-        if crossing is None or key in seen:
-            raise ValueError("Specify unique crossing events for passage statistics")
-        seen.add(key)
-        rows = selected.parent_rows
-        if not np.all(selected.time_s >= last[rows]):
-            raise ValueError("Missing upstream event or reversed chronology")
-        if len(seen) > 1 and np.any(selected.time_s == last[rows]):
-            raise ValueError("Simultaneous crossings cannot establish ordered passage")
-        current = np.full_like(last, np.nan)
-        current[rows] = selected.time_s
-        yield key, selected, last, current
-        last = current
-    if not seen:
-        raise ValueError("Specify at least one crossing")
-
-
 def ordered_arrivals(source, observation, selections) -> tuple[Stage, ...]:
     """First unobserved stage is not a physical cause of loss."""
     source.require_population()
+    observation.require_recorded_window()
+    observation.source.require_same_births(source)
     population = entered = tally(source.weight)
     stages = []
-    for key, selected, last, current in _path(source, observation, selections):
-        arrived = tally(source.weight[selected.parent_rows])
+    for (plane, direction, crossing), _, last, current in ordered_crossings(observation, selections):
+        arrived = tally(source.weight[np.isfinite(current)])
         missed = source.particle_id[np.isfinite(last) & np.isnan(current)]
-        stages.append(Stage(*key, population, entered, arrived, tuple(missed.tolist())))
+        stages.append(Stage(plane.key, direction, crossing, population, entered, arrived, tuple(missed.tolist())))
         entered = arrived
     return tuple(stages)
 
@@ -342,10 +313,11 @@ def segment_times(observation, selections, *, origin_s):
     """Only final arrivals, one row per ID. Origin follows event_delays."""
     source = observation.source
     source.require_population()
+    observation.require_recorded_window()
     origin = _origins(source, origin_s)
     endpoints, times = [], [origin]
-    for key, _, _, current in _path(source, observation, selections):
-        endpoints.append(key)
+    for (plane, direction, crossing), _, _, current in ordered_crossings(observation, selections):
+        endpoints.append((plane.key, direction, crossing))
         times.append(current)
     rows = np.flatnonzero(np.isfinite(times[-1]))
     intervals = np.diff(np.column_stack([t[rows] for t in times]), axis=1)

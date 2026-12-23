@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from msdesign.analysis.population import moments
+from msdesign.analysis.statistics import moments
 from msdesign.components.ion_processor import Extraction, dual_pressure
 from msdesign.fields.drive import RFDrive
 from msdesign.components.ion_processor.source import thermal_cloud

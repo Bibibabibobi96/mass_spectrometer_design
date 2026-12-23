@@ -539,7 +539,7 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
 
 def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     from msdesign.analysis.beam import contact_outcomes
-    from msdesign.analysis.transfer import Axis
+    from msdesign.physics.quantities import Axis
     from msdesign.assemblies.models.return_detection import detector_outcomes
     from msdesign.particles.release import ParticleRelease
     from msdesign.tracing.motion import MotionOrigin

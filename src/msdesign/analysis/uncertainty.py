@@ -8,7 +8,7 @@ import numpy as np
 
 from ..particles.release import ids
 from ..physics.quantities import array64, boolean, immutable, integer, real64
-from .population import _centered_moments, moments, tally
+from .statistics import centered_moments, moments, tally
 
 
 class ErrorBudget(NamedTuple):
@@ -22,7 +22,7 @@ def error_budget(values, *, weights, coefficients):
     x, c = array64(values), array64(coefficients)
     if x.ndim != 2 or c.shape != (x.shape[1],):
         raise ValueError("Specify linear coefficient per observable")
-    stats, deviations = _centered_moments(x, weights)
+    stats, deviations = centered_moments(x, weights)
     covariance = stats.covariance * np.outer(c, c)
     # Sum on each matched row before taking the norm, even when segments cancel.
     sigma = real64(np.linalg.norm(deviations @ c))
@@ -150,6 +150,7 @@ def refinement(step_sizes, values, *, observations=None, resolution=0.):
         raise ValueError("Provide two decreasing positive steps and corresponding results")
     if observations is not None:
         from .comparison import require_same_path
+
         records = tuple(observations)
         if len(records) != len(h):
             raise ValueError("Each resolution requires complete observations")

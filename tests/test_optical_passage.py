@@ -6,7 +6,7 @@ from msdesign.analysis.comparison import ray_passage, section_coordinates
 from msdesign.analysis.motion import event_response, propagated_force
 from msdesign.analysis.optics import drift
 from msdesign.analysis.sensitivity import fit_response, power_terms
-from msdesign.analysis.transfer import Axis, local_transfer, probe_offsets, probe_response, propagate
+from msdesign.analysis.transfer import local_transfer, probe_offsets, probe_response, propagate
 from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.components.electrostatic_lens.aberrations import parallel_fan
 from msdesign.components.electrostatic_lens.electrodes import Ring, RoundLens
@@ -18,6 +18,7 @@ from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles.release import ParticleRelease, reference_probes
 from msdesign.physics.kinematics import kinetic_energy_j, speed_m_s
+from msdesign.physics.quantities import Axis
 from msdesign.physics.species import ion
 from msdesign.tracing import trace_field
 from msdesign.tracing.boundaries import electrode_walls
@@ -251,6 +252,15 @@ def test_joint_hard_requirements_can_be_met_when_least_squares_violates_one():
     fixed = joint_limits(np.tile(a*2, (1, 2)), lower=[-1.,-1.], upper=[1.,1.], scales=[1.,.1],
                          preserve=[[1.,1.]], **needs)
     assert fixed.feasible is False and fixed.worst_violation == pytest.approx(1.8)
+
+    # A scaled upper stop must still be the original stop, including when 0.1/11*11 > 0.1.
+    box = dict(lower=[0.], upper=[.1], scales=[11.])
+    fit, _ = local_correction([[1]], [-.2], output_scales=[1.], rank_tolerance=1e-10, **box)
+    edge = joint_limits([[1]], [0.], directions=["min"], limits=[.1], output_scales=[.1], **box)
+    assert fit.step == edge.step == (.1,) and edge.margins == (0.,) and edge.at_upper == (0,)
+    tiny = joint_limits([[1]], [1e6], directions=["max"], limits=[1e6], output_scales=[1.],
+                        lower=[1e-12], upper=[2e-12], scales=[1e-12])
+    assert tiny.predicted == (1e6,) and tiny.margins[0] < 0 and tiny.feasible is not True
 
 
 def test_returning_probe_cannot_supply_a_single_pass_fit():

@@ -3,12 +3,11 @@
 from typing import NamedTuple
 
 import numpy as np
-from scipy.ndimage import minimum_filter
 
 from ..physics.kinematics import lorentz_per_charge
 from ..physics.quantities import array64, immutable, real64
 from .periodic import electric_work_j
-from .population import weighted_quantiles
+from .statistics import weighted_quantiles
 
 
 def _aligned(a, b):
@@ -73,6 +72,8 @@ class Minima(NamedTuple):
 
 def sampled_minima(residual, *, tolerance):
     """All local minima on an ordered line or section. No interpolation across missing neighbors."""
+    from scipy.ndimage import minimum_filter
+
     x = array64(residual, allow_missing=True)
     tol = real64(tolerance)
     if x.ndim not in (1, 2) or not x.size or np.any(x < 0) or tol < 0:
@@ -84,25 +85,24 @@ def sampled_minima(residual, *, tolerance):
     return Minima(immutable(np.argwhere(rows)), immutable(x[rows]), interior[rows], x[rows] <= tol)
 
 
-def _complete(samples, quantity, *, snapshot=False):
+def _complete(samples, quantity):
     if samples.quantity != quantity or not samples.valid.all():
         raise ValueError(f"Require uninterrupted {quantity} coverage")
-    if snapshot and np.any(samples.time_s != np.ravel(samples.time_s)[0]):
-        raise ValueError("A frozen field requires a common time")
     return samples.values
 
 
 def potential_change_v(electric):
     """For a conservative field. Along a moving particle use electric_work_j instead."""
-    e = _complete(electric, "electric_v_m", snapshot=True)
+    electric.snapshot_time_s()
+    e = _complete(electric, "electric_v_m")
     return -electric_work_j(1., electric.positions_m, e)
 
 
 def directional_field_v_m(first, second, direction):
     """Mean electrostatic field along each parallel chord, with a signed unit direction."""
-    a, b = (_complete(x, "potential_v", snapshot=True) for x in (first, second))
+    a, b = (_complete(x, "potential_v") for x in (first, second))
     if (a.shape != b.shape or first.condition != second.condition or first.source != second.source
-            or first.side != second.side or np.ravel(first.time_s)[0] != np.ravel(second.time_s)[0]):
+            or first.side != second.side or first.snapshot_time_s() != second.snapshot_time_s()):
         raise ValueError("Require one potential snapshot, stage and side")
     n = array64(direction)
     if n.shape != (3,) or abs(np.linalg.norm(n)-1.) > 1e-12:
@@ -120,7 +120,8 @@ def flux(samples, oriented_areas_m2):
     """Outward area vectors include quadrature weights. Surface closure is a caller hypothesis."""
     if samples.quantity not in ("electric_v_m", "magnetic_t"):
         raise ValueError("Flux requires vector samples")
-    v = _complete(samples, samples.quantity, snapshot=True)
+    samples.snapshot_time_s()
+    v = _complete(samples, samples.quantity)
     areas = array64(oriented_areas_m2)
     if areas.shape != v.shape:
         raise ValueError("One oriented area per vector")

@@ -6,7 +6,7 @@ import pytest
 
 from msdesign.analysis.beam import dynamic_aperture
 from msdesign.analysis.periodic import stability
-from msdesign.analysis.transfer import Axis, probe_offsets, probe_response, section_maps
+from msdesign.analysis.transfer import probe_offsets, probe_response, section_maps
 from msdesign.assemblies.models import isochronous_drift as drift, mirror_period as mirror
 from msdesign.assemblies.models.return_phase import passes_from_track, measure_stripe_phase
 from msdesign.assemblies.models.prism_injection import time_front
@@ -16,6 +16,7 @@ from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.physics.axial import speed_scale
 from msdesign.physics.kinematics import electrostatic_scale
+from msdesign.physics.quantities import Axis
 from msdesign.physics.turning import turning_leg
 from msdesign.tracing import trace_field
 from msdesign.tracing.boundaries import Wall

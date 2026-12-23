@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..physics.quantities import array64, immutable, real64, vector
-from .population import moments
+from .statistics import moments
 
 
 def equivalent_resolution(*, value, slope, width):

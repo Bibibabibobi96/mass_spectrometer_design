@@ -7,7 +7,7 @@ import numpy as np
 
 from ..physics.quantities import array64, circle_direction, real64
 from .phase_space import linear_trend
-from .population import moments
+from .statistics import moments
 
 
 def double_aperture(first_m, second_m, *, separation_m, shape):

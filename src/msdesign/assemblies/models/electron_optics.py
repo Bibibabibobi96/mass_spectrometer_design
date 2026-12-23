@@ -1,7 +1,7 @@
 """Measured gun outcomes on the complete intended population."""
 import numpy as np
 
-from ...analysis.population import tally
+from ...analysis.statistics import tally
 from ...physics.quantities import array64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 from ...tracing.terminal import boundary_key, checked_ends

@@ -5,7 +5,8 @@ from typing import NamedTuple
 import numpy as np
 
 from ...analysis.comparison import compare_members
-from ...analysis.population import Tally, occupancy, tally
+from ...analysis.population import occupancy
+from ...analysis.statistics import Tally, tally
 from ...fields.timing import Action, Control, Trigger
 from ...physics.quantities import array64, immutable, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C

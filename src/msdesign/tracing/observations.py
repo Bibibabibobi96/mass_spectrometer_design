@@ -1,6 +1,7 @@
 """Select plane, direction and crossing number within one observation."""
 
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 
 import numpy as np
 
@@ -135,15 +136,19 @@ class Observation:
                 raise ValueError("Number valid crossings consecutively in increasing time per particle, plane and direction")
             previous[key] = n, t
 
-    @property
+    @cached_property
     def complete(self):
         return all(end.complete for end in self.ends)
 
+    @property
+    def unfiltered_two_way(self):
+        """Recorded scope only. Individual histories may still be incomplete."""
+        return (len(self.directions) == 2
+                and self.selected_plane is self.selected_direction is self.selected_crossing is None)
+
     def covers(self, planes):
         """A passive extraction must retain both directions and all crossings."""
-        return (self.planes == tuple(planes)
-                and (not self.planes or self.directions == (-1, 1) and self.complete)
-                and self.selected_plane is self.selected_direction is self.selected_crossing is None)
+        return self.planes == tuple(planes) and (not self.planes or self.unfiltered_two_way and self.complete)
 
     def end_for(self, particle_id):
         """Find a terminal record even if this particle has no selected event."""
@@ -168,19 +173,28 @@ class Observation:
         if not self.planes or not self.complete:
             raise ValueError("Insufficient observation coverage, incomplete or missing records")
 
-    def select(self, *, plane, direction, crossing=None):
+    def crossing_rows(self, *, plane, direction, crossing=None):
+        """Resolve the scope and original record indices without rebuilding observations."""
         index = resolve_plane_index(self.planes, plane)
+        direction = integer(direction)
+        crossing = None if crossing is None else integer(crossing)
+        if direction not in self.directions or crossing is not None and crossing < 1:
+            raise ValueError("Specify a recorded direction and a positive crossing number")
         if (self.selected_plane is not None and index != self.selected_plane
                 or self.selected_direction is not None and direction != self.selected_direction
                 or self.selected_crossing is not None and crossing != self.selected_crossing):
             raise ValueError("Reselect from original data to change observation conditions")
-        direction = integer(direction)
-        crossing = None if crossing is None else integer(crossing)
-        mask = self._mask(index, direction, crossing)
+        mask = (self.plane_index == index) & (self.direction == direction)
+        if crossing is not None:
+            mask &= self.crossing == crossing
+        return (index, direction, crossing), np.flatnonzero(mask)
+
+    def select(self, *, plane, direction, crossing=None):
+        (index, direction, crossing), rows = self.crossing_rows(plane=plane, direction=direction, crossing=crossing)
         columns = ("particle_id", "time_s", "position_m", "velocity_m_s",
                    "plane_index", "direction", "crossing")
         return replace(self, selected_plane=index, selected_direction=direction, selected_crossing=crossing,
-                       **{column: getattr(self, column)[mask] for column in columns})
+                       **{column: getattr(self, column)[rows] for column in columns})
 
     def event_scope(self):
         """Return the definition shared by every row, including an empty selection."""
@@ -193,12 +207,6 @@ class Observation:
         if plane is None or direction is None:
             raise ValueError("Select unique active plane and direction")
         return self.planes[plane], direction, self.selected_crossing
-
-    def _mask(self, plane, direction, crossing):
-        mask = (self.plane_index == plane) & (self.direction == direction)
-        if crossing is not None:
-            mask &= self.crossing == crossing
-        return mask
 
     def event_rows_in_birth_order(self):
         """Invert the event mapping only for a one-to-one measurement."""

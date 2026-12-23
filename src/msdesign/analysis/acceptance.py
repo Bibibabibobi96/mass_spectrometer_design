@@ -7,10 +7,9 @@ from typing import NamedTuple
 import numpy as np
 
 from ..particles.release import ParticleRelease, ids
-from ..physics.quantities import array64, immutable
+from ..physics.quantities import Axis, array64, immutable, physical_axes
 from ..tracing.motion import MotionOrigin
-from .population import Tally, bin_indices, tally
-from .transfer import Axis, physical_axes
+from .statistics import Tally, bin_indices, tally
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -55,9 +54,8 @@ class Outcomes:
                 if self.origin is None:
                     raise ValueError("Joint flight requires motion evidence")
                 self.origin.require_same(task.origin)
-            if task.source is not self.source:
-                task.source.rows_for(self.source.particle_id, coverage="complete")
-                self.source.require_same_births(task.source.batch(self.source.particle_id))
+            elif task.source is not self.source:
+                task.source.matching_rows(self.source)
             for seen, group in zip(flags, task.groups, strict=True):
                 seen[self.source.rows_for(group, coverage="events")] = True
         success, failure, pending, missing = flags

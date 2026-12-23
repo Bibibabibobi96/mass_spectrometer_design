@@ -6,7 +6,7 @@ from typing import NamedTuple
 import numpy as np
 from scipy.optimize import brentq, minimize_scalar
 
-from ...analysis.population import moments
+from ...analysis.statistics import moments
 from ...fields.cylindrical import SteppedTube
 from ...physics.quantities import array64, real64, vector
 from .paraxial import TurningPoint, paraxial

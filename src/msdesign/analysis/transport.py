@@ -9,7 +9,7 @@ from ..physics.quantities import array64, immutable, real64, vector
 from ..tracing.snapshots import SampleStatus
 from .periodic import electric_work_j
 from .phase_space import linear_trend
-from .population import Moments, moments
+from .statistics import Moments, moments
 
 
 class ThermalSpread(NamedTuple):

@@ -1,4 +1,4 @@
-"""Weighted populations, repeated events and distributions. No instrument or file conventions."""
+"""Births, repeated events, residence and collection windows. No instrument or file conventions."""
 
 from math import fsum
 from typing import NamedTuple
@@ -7,6 +7,7 @@ import numpy as np
 
 from ..particles.release import ids, named_groups
 from ..physics.quantities import array64, immutable, real64, vector
+from .statistics import Tally, tally, weight_units
 
 
 def mixture_weights(releases, *, fractions):
@@ -25,27 +26,6 @@ def mixture_weights(releases, *, fractions):
             raise ValueError("Mixed abundances require positive total weights per population")
         result[name] = immutable(group.weight/total * shares[name])
     return result
-
-
-class Tally(NamedTuple):
-    count: int
-    weight: float
-
-    def weight_ratio_to(self, denominator):
-        return self.weight / denominator.weight if denominator.weight else None
-
-    def count_ratio_to(self, denominator):
-        return self.count / denominator.count if denominator.count else None
-
-
-def tally(weights):
-    w = array64(weights)
-    if w.ndim != 1 or np.any(w < 0):
-        raise ValueError("Expected 1D nonnegative weights")
-    try:
-        return Tally(len(w), fsum(w))
-    except OverflowError as error:
-        raise ValueError("Total weight exceeds float64 range") from error
 
 
 class EventTotals(NamedTuple):
@@ -252,13 +232,11 @@ def coverage_window(source, values, *, particle_ids, minimum_fraction=None, widt
     if not len(x):
         return None
     points, inverse = np.unique(x, return_inverse=True)
-    # Binary denominators are powers of two. Exact running sums avoid losing a
-    # small tail when adding then removing a much larger weight (including q=1).
-    scale = max(value.as_integer_ratio()[1] for value in source.weight)
+    # Keep a small tail after adding and removing a much larger weight.
+    scale, units = weight_units(source.weight[rows])
     weights = [0]*len(points)
-    for cell, value in zip(inverse.ravel(), source.weight[rows], strict=True):
-        n, d = value.as_integer_ratio()
-        weights[cell] += n*(scale//d)
+    for cell, value in zip(inverse.ravel(), units, strict=True):
+        weights[cell] += value
     if shortest and limit == 1 and np.count_nonzero(source.weight[rows]) < np.count_nonzero(source.weight):
         return None
     best, score, left, mass = None, float("inf"), 0, 0
@@ -284,72 +262,3 @@ def coverage_window(source, values, *, particle_ids, minimum_fraction=None, widt
     a, b = best
     selected = np.flatnonzero((x >= a) & (x <= b))
     return CoverageWindow(float(a), float(b), immutable(selected), fsum(source.weight[rows[selected]])/total)
-
-
-def bin_indices(x, edges):
-    """Array inputs. Left closed except for the inclusive final right endpoint."""
-    if edges.ndim != 1 or len(edges) < 2 or np.any(edges[1:] <= edges[:-1]):
-        raise ValueError("Specify strictly increasing bin edges")
-    if x.min() < edges[0] or x.max() > edges[-1]:
-        raise ValueError("Bins do not cover all samples")
-    return np.searchsorted(edges[1:-1], x, side="right")
-
-
-class Moments(NamedTuple):
-    sample: Tally
-    effective_count: float
-    mean: np.ndarray
-    covariance: np.ndarray
-
-    @property
-    def sigma(self):
-        return np.sqrt(self.covariance.diagonal())
-
-    @property
-    def rms(self):
-        """About the supplied origin, including the displacement of the mean."""
-        return np.hypot(self.mean, self.sigma)
-
-
-def moments(values, *, weights):
-    """Population moments. Rows are samples, columns are observables, even for one column."""
-    return _centered_moments(values, weights)[0]
-
-
-def _centered_moments(values, weights):
-    """Retain the weighted deviations for rank/area before rounding the absolute mean."""
-    x, w = array64(values), array64(weights)
-    sample = tally(w)
-    if x.ndim == 1:
-        x = x[:, None]
-    if x.ndim != 2 or not x.shape[1] or len(x) != sample.count or not sample.weight:
-        raise ValueError("Distribution requires aligned weights with positive total")
-    # Center before averaging to retain small spreads on a large clock offset.
-    positive = w > 0
-    if not positive.all():
-        x, w = x[positive], w[positive]
-    p = w / sample.weight
-    with np.errstate(over="raise", invalid="raise"):
-        offset = x[np.argmax(p)]
-        delta = x - offset
-        center = p @ delta
-        delta -= center
-        delta *= np.sqrt(p)[:, None]
-        covariance = delta.T @ delta
-        return Moments(sample, 1. / float(p @ p), immutable(offset + center), immutable(covariance)), delta
-
-
-def weighted_quantiles(values, *, weights, probabilities):
-    """Left inverse of the empirical CDF, including for equal weights."""
-    x, w, q = array64(values), array64(weights), array64(probabilities)
-    sample = tally(w)
-    if x.shape != w.shape or not sample.weight:
-        raise ValueError("Quantiles require aligned weights with positive total")
-    if q.ndim != 1 or np.any((q < 0) | (q > 1)):
-        raise ValueError("Expected 1D probabilities in [0, 1]")
-    order = np.argsort(x, kind="stable")
-    order = order[w[order] > 0]
-    cumulative = np.cumsum(w[order])
-    index = np.searchsorted(cumulative, q * cumulative[-1])
-    index[q == 1] = len(order)-1
-    return x[order[index]]

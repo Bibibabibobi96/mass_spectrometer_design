@@ -16,7 +16,7 @@ from msdesign.geometry.placement import Placement
 from msdesign.physics.quantities import real64
 from msdesign.analysis.beam import arrival_totals, terminal_counts
 from msdesign.analysis.comparison import paired_arrivals
-from msdesign.analysis.population import moments
+from msdesign.analysis.statistics import moments
 from msdesign.components.multipole import Round, round_rods
 from msdesign.fields.multipole import MultipoleField
 from msdesign.components.multipole.transport import exit_statistics

@@ -6,7 +6,7 @@ from typing import NamedTuple
 import numpy as np
 
 from ..physics.quantities import array64, immutable, real64
-from .population import Tally, bin_indices, tally
+from .statistics import Tally, bin_indices, tally
 
 
 class Profile(NamedTuple):

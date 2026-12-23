@@ -6,7 +6,7 @@ import pytest
 from msdesign.analysis.beam import directed_crossings, event_delays, segment_times
 from msdesign.analysis.focus import fit_spread, rms_distance
 from msdesign.analysis.phase_space import conditional_moments, linear_trend
-from msdesign.analysis.population import moments
+from msdesign.analysis.statistics import moments
 from msdesign.analysis.sensitivity import mixed_curvature
 from msdesign.analysis.uncertainty import error_budget
 from msdesign.assemblies.models.reflection_path import reflection_path

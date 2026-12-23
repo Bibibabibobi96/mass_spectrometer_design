@@ -6,7 +6,7 @@ import numpy as np
 
 from ...analysis.acceptance import Outcomes
 from ...analysis.beam import contact_outcomes, event_delays
-from ...analysis.population import Moments, moments
+from ...analysis.statistics import Moments, moments
 from ...fields.timing import Action, Control, Timing, Trigger
 from ...geometry.placement import unit_vector
 from ...physics.quantities import immutable, integer, real64, vector

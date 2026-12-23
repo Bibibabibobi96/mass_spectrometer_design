@@ -180,12 +180,28 @@ class ParticleRelease:
 
     def require_same_births(self, other):
         """Check the ordered birth rows used by per-particle results."""
-        if self is other:
-            return
+        if self is not other:
+            self._check_births(other, slice(None), slice(None))
+
+    def matching_rows(self, other, *, particle_ids=None):
+        """Rows here in the other release's order, or for explicitly paired individual IDs."""
+        if particle_ids is None:
+            if self is other or np.array_equal(self.particle_id, other.particle_id):
+                self.require_same_births(other)
+                return np.arange(len(self.particle_id))
+            rows = self.rows_for(other.particle_id, coverage="complete")
+            theirs = slice(None)
+        else:
+            rows = self.rows_for(particle_ids, coverage="subset")
+            theirs = other.rows_for(self.particle_id[rows], coverage="subset")
+        self._check_births(other, rows, theirs)
+        return rows
+
+    def _check_births(self, other, rows, theirs):
         columns = ("particle_id", "weight", "time_s", "position_m", "velocity_m_s")
         if (not isinstance(other, ParticleRelease) or self.description != other.description
                 or self.species != other.species
-                or any(not np.array_equal(getattr(self, k), getattr(other, k)) for k in columns)):
+                or any(not np.array_equal(getattr(self, k)[rows], getattr(other, k)[theirs]) for k in columns)):
             raise ValueError("Observation birth population or row order mismatch")
 
 

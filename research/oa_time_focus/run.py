@@ -6,7 +6,7 @@ import json
 
 import numpy as np
 from msdesign.analysis.beam import arrival_outcomes, arrival_totals, event_delays
-from msdesign.analysis.population import moments
+from msdesign.analysis.statistics import moments
 from msdesign.analysis.search import local_search
 from msdesign.analysis.selection import Assessment, select
 from msdesign.analysis.uncertainty import error_budget

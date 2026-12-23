@@ -55,6 +55,8 @@
 | 每个入选粒子一行，允许缺席，不允许重复 | `"subset"` | 捕获者、收集能量、某一批的粒子 |
 | 每个母粒子恰好一行，允许换序 | `"complete"` | 占据矩阵列、完整去向、所有独立批次合并后的粒子 |
 
+跨工况比较时，`left.matching_rows(right)` 返回右侧出生顺序对应的左侧行号。按 ID 核对完整母群和每项出生条件，不能只比较共同到达者。只对照指定单粒子轨迹时可传 `particle_ids`，结论限于这些 ID。绑定原生行号、运动或存储结果时仍用 `require_same_births` 严格核对原行序。出生相同不能证明同一次运动。
+
 拆批用 `source.batch([83, 17])` 同步取出所有出生列，保留原 `source` 作全程分母。对独立返回的批次，用 `source.batch(part.particle_id).require_same_births(part)` 核对母群名、来源、用途、权重口径、物种和全部有序出生列。汇总时对拼接的逐粒子 ID 检查 `complete`，按返回行号回填终态等逐粒子量。事件另按 `events` 对应，零事件粒子仍有出生行。只有粒子相互独立且不受共同反馈影响时，拆批追踪才可替代整批。
 
 [旧仓 IP–MR 的出生记录修正](https://github.com/Bibibabibobi96/mass_spectrometry/commit/0840126131d8dc5547f3cbd3553e6b69855abf6b)和[轨迹编号精度修正](https://github.com/Bibibabibobi96/mass_spectrometry/commit/9e6e9bc5395a20b7db2c695085b303ba2a55f5c7)对应下列边界。
