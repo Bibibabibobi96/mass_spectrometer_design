@@ -5,7 +5,8 @@ from pathlib import Path
 import json
 
 import numpy as np
-from msdesign.analysis.beam import arrival_outcomes, arrival_totals, event_delays
+from msdesign.analysis.beam import arrival_totals, event_delays
+from msdesign.analysis.incidents import Incidents
 from msdesign.analysis.statistics import moments
 from msdesign.analysis.search import local_search
 from msdesign.analysis.selection import Assessment, select
@@ -150,8 +151,9 @@ def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, lim
         def measure(point):
             instrument = coaxial_example(drift_m=drift_m, potentials_v=(100., 70., point[0], 0.))
             flight = instrument.trace(source, tracer=trace_axial, stop_s=stop_s)
-            arrivals = flight.observation.select(plane=("detector", "incident"), direction=-1, crossing=1)
-            totals = arrival_totals(source, arrivals)
+            arrivals = Incidents(observation=flight.observation, plane=("detector", "incident"), crossing=1)
+            source.require_same_births(arrivals.source)
+            totals = arrivals.totals
             if totals.parents.count != totals.population.count:
                 return Assessment("incomplete", reason="missing arrivals in the observation window")
             delays = instrument.extraction_intervals(flight).duration_s.sum(axis=1)
@@ -186,9 +188,10 @@ def operating_scan(sources, *, candidates, stop_s, minimum_transmission, max_tub
         for source in groups.values():
             source.require_population()
             flight = instrument.trace(source, tracer=tracer, stop_s=stop_s)
-            arrival = flight.observation.select(plane=("detector", "incident"), direction=-1, crossing=1)
+            arrival = Incidents(observation=flight.observation, plane=("detector", "incident"),
+                                crossing=1, gate_s=(float(min(source.time_s)), stop_s), end_on=("domain_exit",))
             source.require_same_births(arrival.source)
-            outcomes = arrival_outcomes(arrival, by_s=stop_s, end_on=("domain_exit",))
+            outcomes = arrival.outcomes
             totals = outcomes.totals()
             if totals.bounds is None:
                 raise ValueError("Each population requires positive total weight")

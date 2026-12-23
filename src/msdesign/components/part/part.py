@@ -1,9 +1,9 @@
-"""Freely shaped stock or a single equipotential made of distinct conductors."""
+"""Stock, a common equipotential, or one body with a prescribed axial potential."""
 
 from dataclasses import dataclass
 
 from ...fields.wiring import Connection, Wiring
-from ...geometry.electrodes import Body, Electrode
+from ...geometry.electrodes import AxialPotential, Body, Electrode
 from ...geometry.placement import Placement
 from ...physics.quantities import real64
 
@@ -12,7 +12,7 @@ from ...physics.quantities import real64
 class Part:
     bodies: tuple[Body, ...]
     mechanical: bool = False
-    group: str | None = None
+    group: str | AxialPotential | None = None
     gains: tuple[tuple[str, float], ...] | None = None
     offset_v: float = 0.
 
@@ -31,6 +31,10 @@ class Part:
         if self.group is None:
             if self.gains is not None or self.offset_v:
                 raise ValueError("Specify a group before connecting it")
+        elif isinstance(self.group, AxialPotential):
+            if self.mechanical or len(bodies) != 1 or self.gains is not None or self.offset_v:
+                raise ValueError("Connect both terminals of one graded body directly")
+            self.group.depth(bodies[0])
         elif self.mechanical or not self.group.strip():
             raise ValueError("Only a conductor can have a named potential")
         else:
@@ -53,6 +57,8 @@ class Part:
             return ()
         if self.group is None:
             raise ValueError("Missing potential group")
+        if isinstance(self.group, AxialPotential):
+            return Wiring.direct(instance, (self.group.front, self.group.back))
         gains = ((self.group, 1.),) if self.gains is None else self.gains
         row = Connection(self.offset_v, {(instance, k): gain for k, gain in gains})
         return Wiring({(instance, self.group): row})

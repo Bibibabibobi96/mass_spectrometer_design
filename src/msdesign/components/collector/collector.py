@@ -1,12 +1,12 @@
-"""Flat collector. The sensitive face is at local z=0 with normal +z."""
+"""Planar and recessed collectors. The sensitive face is at local z=0 with normal +z."""
 from dataclasses import dataclass
 
 from ...fields.wiring import Connection, Wiring
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane
-from ...geometry.solids import Box, Cylinder, half_widths
-from ...physics.quantities import real64
+from ...geometry.solids import Boolean, Box, Cylinder, Frustum, Moved, half_widths
+from ...physics.quantities import real64, vector
 
 
 @dataclass(frozen=True)
@@ -20,8 +20,7 @@ class PlanarCollector:
     grounded: bool | None = True
 
     def __post_init__(self):
-        if self.grounded is not None and type(self.grounded) is not bool:
-            raise ValueError("Specify a grounded or independently driven collector")
+        _ground(self.grounded)
         if type(self.plate) not in (Box, Cylinder):
             raise TypeError("Expected a circular or rectangular collector")
         offset = real64(self.offset_m)
@@ -45,8 +44,64 @@ class PlanarCollector:
         return (Electrode(Body("plate", self.plate, pose), "collector"),)
 
     def wiring(self, instance):
-        if self.grounded is None:
-            raise ValueError("Missing collector wiring")
-        if not self.grounded:
-            return Wiring.direct(instance, ("collector",))
-        return Wiring({(instance, "collector"): Connection(0., {})})
+        return _wiring(instance, self.grounded)
+
+
+def _ground(grounded):
+    if grounded is not None and type(grounded) is not bool:
+        raise ValueError("Specify a grounded or independently driven collector")
+
+
+def _wiring(instance, grounded):
+    if grounded is None:
+        raise ValueError("Missing collector wiring")
+    if not grounded:
+        return Wiring.direct(instance, ("collector",))
+    return Wiring({(instance, "collector"): Connection(0., {})})
+
+
+@dataclass(frozen=True)
+class FaradayCup:
+    """Blind cavity. Each (depth, radius) pair defines a station from the mouth in -z."""
+    outer_radius_m: float
+    length_m: float
+    cavity_m: tuple[tuple[float, float], ...]
+    grounded: bool | None = False
+
+    @classmethod
+    def cylindrical(cls, radius_m, depth_m, *, wall_m, floor_m, grounded=False):
+        return cls(real64(radius_m)+real64(wall_m), real64(depth_m)+real64(floor_m),
+                   ((0., radius_m), (depth_m, radius_m)), grounded)
+
+    def __post_init__(self):
+        _ground(self.grounded)
+        rows = tuple(vector(p, 2) for p in self.cavity_m)
+        if (len(rows) < 2 or rows[0][0] != 0 or rows[-1][0] >= real64(self.length_m)
+                or any(not 0 < r < real64(self.outer_radius_m) for _, r in rows)
+                or any(a > b or (a == b and (r == s or not 0 < a < rows[-1][0]))
+                       for (a, r), (b, s) in zip(rows, rows[1:]))
+                or any(a[0] == c[0] for a, c in zip(rows, rows[2:]))):
+            raise ValueError("Cup needs an ordered open mouth, positive cavity, wall and closed floor")
+        object.__setattr__(self, "cavity_m", rows)
+
+    @property
+    def frames(self):
+        return {"mouth": Placement(), "floor": Placement(translation_m=(0., 0., -self.cavity_m[-1][0]))}
+
+    @property
+    def planes(self):
+        return (ObservationPlane.axial("mouth", 0., "collector", radius_m=self.cavity_m[0][1]),)
+
+    @property
+    def electrodes(self):
+        cuts = []
+        for (a, r), (b, s) in zip(self.cavity_m, self.cavity_m[1:]):
+            if b > a:
+                piece = Cylinder(r, b-a) if r == s else Frustum(s, r, b-a)
+                cuts.append(Moved(piece, Placement(translation_m=(0., 0., self.length_m-b))))
+        shape = Boolean("difference", Cylinder(self.outer_radius_m, self.length_m), tuple(cuts))
+        body = Body("cup", shape, Placement(translation_m=(0., 0., -self.length_m)))
+        return (Electrode(body, "collector"),)
+
+    def wiring(self, instance):
+        return _wiring(instance, self.grounded)

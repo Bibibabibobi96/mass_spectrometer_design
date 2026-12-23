@@ -5,7 +5,8 @@ from msdesign.assemblies.assembly import Assembly, Mount, Alignment
 from msdesign.assemblies.designs.coaxial_oa_tof.coaxial import coaxial_design, coaxial_example
 from msdesign.assemblies.designs.dual_stripe_mr_tof.geometry import AnalyzerDesign, DualStripeAnalyzer, StripeCut
 from msdesign.assemblies.designs.wehnelt_gun.design import example_gun
-from msdesign.components.collector.collector import PlanarCollector
+from msdesign.components.collector.collector import PlanarCollector, FaradayCup
+from msdesign.components.microchannel_plate.plate import MicrochannelPlate
 from msdesign.components.electrostatic_deflector.plates import ParallelPlates
 from msdesign.components.electrostatic_deflector.sector import ElectricSector
 from msdesign.components.electrostatic_lens.electrodes import RoundLens, Ring
@@ -20,7 +21,8 @@ from msdesign.components.part.part import Part
 from msdesign.components.stripe_corrector.profile import StripeProfile
 from msdesign.fields.drive import StaticDrive, RFDrive
 from msdesign.geometry.curves import Path, Line, Arc, BSplineCurve, Polynomial
-from msdesign.geometry.electrodes import Body
+from msdesign.geometry.electrodes import AxialPotential, Body
+from msdesign.geometry.shapes import ObservationPlane
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.sector import SectorWindow
 from msdesign.geometry.solids import (
@@ -154,6 +156,10 @@ COMPONENTS = {
     "Straight filament": lambda: StraightFilament(.00005, .003, None), "Coil": HelicalFilament,
     "Wehnelt gun": lambda: example_gun().design, "Ionization cell": lambda: CrossedCell(.005, .01, .001, .002),
     "Collector": lambda: PlanarCollector(Cylinder(.005, .001)), "MR analyzer": analyzer,
+    "Faraday cup": lambda: FaradayCup.cylindrical(.003, .01, wall_m=.001, floor_m=.001),
+    "Microchannel plate": lambda: MicrochannelPlate(
+        Cylinder(.012, .001), ObservationPlane.axial("active", 0., radius_m=.01), 0., 0.,
+        boundary=AxialPotential("input", "output", ((0., 0.), (1., 1.))), basis="Linear rim closure"),
     "OA reflectron": coaxial_design,
 }
 EXAMPLES = {"Tandem quadrupoles": tandem, "Three electrodes": split, "OA reflectron": reflectron,

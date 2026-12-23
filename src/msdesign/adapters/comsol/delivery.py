@@ -5,7 +5,7 @@ from importlib.resources import files
 from ...geometry.electrodes import physical_name, potential_groups
 from .geometry import projection
 from .properties import write_settings
-from .voltages import voltage_settings
+from .voltages import boundary_expression, voltage_settings
 
 
 def write_inputs(directory, electrodes, grids, drives=None, *, epoch_s=0., window_s=None, java=False):
@@ -33,7 +33,14 @@ def write_inputs(directory, electrodes, grids, drives=None, *, epoch_s=0., windo
                     f"(not in STEP). Center (m) {tuple(p.center_m)}, "
                     f"local axes as columns {g.placement.rotation.tolist()}, "
                     f"radius (m) {p.radius_m}, half widths (m) {p.half_widths_m}")
-    if drives is not None:
+    for instance, e in electrodes.members:
+        if len(e.terminals) > 1:
+            expression = boundary_expression(e, *(nodes[instance, k] for k in e.terminals))
+            rows.append(f"- {physical_name((instance, e.body.name))} all exterior faces, including bores. "
+                        f"Use the full spatial potential {expression}")
+    if drives is None:
+        rows.extend(f"- Supply {name} for {physical_name(key)}" for key, name in nodes.items())
+    else:
         plan = voltage_settings(drives, nodes, epoch_s=epoch_s, window_s=window_s)
 
         def table(name, items):

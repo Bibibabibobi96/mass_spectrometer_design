@@ -11,7 +11,47 @@ local fractional = has_surface(cfg.raw)
 local pa = assert(simion.pas:open(cfg.raw))
 print('MSDESIGN_REFINE_STARTED '..cfg.raw)
 io.stdout:flush()
-if cfg.parent then
+if cfg.profiles then
+  -- PA# remains an ownership mask. Weight the two native responses on one continuous body.
+  pa:refine{convergence=cfg.convergence,resume=false}
+  pa:close()
+  pa=assert(simion.pas:open(cfg.raw))
+  for _,p in ipairs(cfg.profiles) do
+    local a,b,step,base,curve,lo,hi=unpack(p)
+    for _,id in ipairs({a,b}) do
+      local path=cfg.out:gsub("0$",tostring(id))
+      local part=assert(simion.pas:open(path))
+      part.refinable=true
+      part.refined=false
+      local function visit(set)
+        local scale
+        for x=lo[1],hi[1] do for y=lo[2],hi[2] do for z=lo[3],hi[3] do
+          local tag=pa:potential(x,y,z)
+          if pa:electrode(x,y,z) and (tag==a or tag==b) then
+            local t=math.min(1,math.max(0,base+x*step[1]+y*step[2]+z*step[3]))
+            if not set and tag==id then scale=part:potential(x,y,z) end
+            if set then
+              local k=2
+              while curve[k][1]<t do k=k+1 end
+              local l,r=curve[k-1],curve[k]
+              local fraction=l[2]+(r[2]-l[2])*(t-l[1])/(r[1]-l[1])
+              part:point(x,y,z,set*(id==a and (1-fraction) or fraction),true)
+            end
+          end
+        end end end
+        return scale
+      end
+      local scale=visit()
+      assert(scale and scale>0,'absent graded response')
+      visit(scale)
+      part:refine{convergence=cfg.convergence,resume=false}
+      part:save(path)
+      part:close()
+      print('MSDESIGN_GRADED_RESPONSE',id,scale)
+    end
+  end
+  pa:close()
+elseif cfg.parent then
   local function faces(p, visit)
     local n={p.nx,p.ny,p.nz}
     for k=1,3 do

@@ -194,11 +194,24 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
     node_counts, bore_lines = {}, {}
     origin = np.asarray(origin)
     tol = min(pitch_m) * 1e-9
-    occupied = {}
+    occupied, profiles = {}, []
     for name, electrode, low, high in bodies:
         body = electrode.body
         key = name, body.name
-        label = groups[name, electrode.group]
+        label = groups[name, electrode.terminals[0]]
+        graded = len(electrode.terminals) == 2
+        if graded:
+            if surface != "none" or window is not None:
+                raise ValueError("Graded boundaries require a complete nodal field")
+            if any((k in ideal_groups or sum(n == name and k[1] in e.terminals
+                                            for n, e, *_ in bodies) != 1)
+                   for k in ((name, t) for t in electrode.terminals)):
+                raise ValueError("Use distinct terminal groups and share supplies through wiring")
+            other_label = groups[name, electrode.group.back]
+            axis, offset = electrode.group.depth(body)
+            step = axis * pitch_m
+            base = float(offset + axis @ origin)
+            refs = {}
         # Only same-number solids whose bounding boxes overlap need the finer attribution.
         shared = surface == "none" and any(
             other == name and obj is not electrode and obj.group == electrode.group
@@ -226,7 +239,30 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
             cells += np.count_nonzero(mask)
             if shared:
                 _extend_boxes(runs, mask, (lower[0], lower[1], start))
-            target[mask] = label
+            if graded and mask.any():
+                depth = (base + sum(h*a for h, a in zip(step, np.ogrid[slices])))[mask]
+                # Fast Adjust takes the first node in PA order for each ID as its
+                # reference on reopen. Only pure terminal weights can anchor an ID.
+                if not refs:
+                    first = np.unravel_index(mask.T.argmax(), mask.T.shape)[::-1]
+                    point = np.add(first, (lower[0], lower[1], start))
+                    anchor = base + step @ point
+                    if min(abs(anchor), abs(anchor-1)) > 1e-9:
+                        raise ValueError("Align the first graded PA node with a terminal")
+                    front_first = anchor < .5
+                front = depth < 1-1e-9 if front_first else depth <= 1e-9
+                target[mask] = np.where(front, label, other_label)
+                for tag, end in ((label, 0.), (other_label, 1.)):
+                    if tag not in refs and np.any(abs(depth-end) <= 1e-9):
+                        local = np.unravel_index((target == tag).T.argmax(), target.T.shape)[::-1]
+                        refs[tag] = np.add(local, (lower[0], lower[1], start)).tolist()
+            else:
+                target[mask] = label
+        if graded:
+            if len(refs) != 2:
+                raise ValueError("Grid misses a graded terminal, align the end faces or refine")
+            profiles.append([label, other_label, step.tolist(), base, electrode.group.fractions,
+                             lower.tolist(), upper.tolist(), refs[label], refs[other_label]])
         if runs:
             occupied[key] = [[x, y, z, u, v, w] for (x, y, u, v), spans in runs.items() for z, w in spans]
         if not cells:
@@ -264,6 +300,8 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         gem = "\n".join(lines)+"\n"
     else:
         gem = _node_gem(nodes, pitch_m)
+    if profiles:
+        gem += "; msdesign profiles " + json.dumps(profiles, allow_nan=False) + "\n"
     gem += owner_map(bodies, groups, origin, grids, occupied=occupied)
     if not drives:
         gem = f"{_GEOMETRY_ONLY_PREFIX}missing drives\n{gem}"
@@ -323,6 +361,12 @@ def verify_geometry(path, projection):
                           or isinstance(projection, GridProjection) and projection.local and not projection.drives):
             raise ValueError(f"Missing potential group {key} in native grid")
     return result
+
+
+def profiles(gem):
+    """The numbered GEM only identifies terminals. Refine also needs the spatial weights."""
+    marker = "; msdesign profiles "
+    return json.loads(gem.split(marker, 1)[1].splitlines()[0]) if marker in gem else ()
 
 
 def owners(gem):

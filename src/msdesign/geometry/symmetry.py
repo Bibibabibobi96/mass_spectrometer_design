@@ -57,6 +57,8 @@ def box_correspondence(geometry, domain: Extent, transform: Isometry):
         return ()
     original, mapped = defaultdict(dict), defaultdict(dict)
     for name, electrode in members(geometry):
+        if len(electrode.terminals) != 1:
+            return None  # Matching the solid alone cannot prove the axial profile.
         body = electrode.body
         source = _signature(body, np.eye(3))
         target = _signature(body, r)

@@ -56,13 +56,52 @@ class Body:
 
 
 @dataclass(frozen=True)
-class Electrode:
-    body: Body
-    group: str
+class AxialPotential:
+    """Two terminals on one solid. Normalized depth runs from local +z end to z=0.
+
+    One continuous Dirichlet condition on the full exterior, including bore walls.
+    Fractions are explicitly supplied, never inferred from material or terminal names.
+    """
+    front: str
+    back: str
+    fractions: tuple[tuple[float, float], ...]
 
     def __post_init__(self):
-        if type(self.body) is not Body or type(self.group) is not str or not self.group.strip():
+        rows = tuple(vector(row, 2) for row in self.fractions)
+        if (not all(type(k) is str and k.strip() for k in (self.front, self.back))
+                or self.front == self.back or len(rows) < 2 or rows[0] != (0., 0.) or rows[-1] != (1., 1.)
+                or any(x >= y or a > b for (x, a), (y, b) in zip(rows, rows[1:]))):
+            raise ValueError("Specify distinct terminals and an increasing normalized voltage profile")
+        object.__setattr__(self, "fractions", rows)
+
+    def depth(self, body):
+        """Affine coefficients of normalized depth in world coordinates."""
+        shape = body.shape.base if bore(body.shape) is not None else body.shape
+        if not isinstance(shape, (Box, Cylinder, Frustum, EllipticCylinder)):
+            raise ValueError("Axial profile requires known planar ends")
+        axis = -body.placement.rotation[:, 2] / shape.length_m
+        return axis, float(1-axis @ body.placement.translation_m)
+
+    def potential_v(self, body, points_m, *, front_v, back_v):
+        axis, offset = self.depth(body)
+        depth = np.asarray(points_m) @ axis + offset
+        return real64(front_v) + np.interp(depth, *zip(*self.fractions)) * (real64(back_v)-front_v)
+
+
+@dataclass(frozen=True)
+class Electrode:
+    body: Body
+    group: str | AxialPotential
+
+    def __post_init__(self):
+        if type(self.body) is Body and type(self.group) is AxialPotential:
+            self.group.depth(self.body)
+        elif type(self.body) is not Body or type(self.group) is not str or not self.group.strip():
             raise ValueError("Electrode requires solid and named potential group")
+
+    @property
+    def terminals(self):
+        return (self.group,) if isinstance(self.group, str) else (self.group.front, self.group.back)
 
 
 def facing_plates(outline_yz, *, gap_m, thickness_m, group):
@@ -120,7 +159,8 @@ class ElectrodeSet:
 
     @property
     def groups(self):
-        return {(name, e.body.name): e.group for name, e in self.members}
+        return {(name, e.body.name): e.group if isinstance(e.group, str) else list(e.terminals)
+                for name, e in self.members}
 
 
 def physical_name(key):
@@ -131,7 +171,7 @@ def physical_name(key):
 
 def potential_groups(bodies, grids=()):
     """First occurrence in the installed geometry, including grid-only groups."""
-    keys = [(instance, e.group) for instance, e, *_ in bodies]
+    keys = [(instance, group) for instance, e, *_ in bodies for group in e.terminals]
     return tuple(dict.fromkeys(keys + [(g.plane.instance, g.group) for g in grids]))
 
 

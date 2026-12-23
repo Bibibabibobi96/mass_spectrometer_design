@@ -9,7 +9,8 @@ from ..assemblies.designs.coaxial_oa_tof.housing import FlightTube
 from ..assemblies.designs.coaxial_oa_tof.instrument import Instrument, OperatingPoint
 from ..assemblies.designs.dual_stripe_mr_tof.geometry import DualStripeAnalyzer, AnalyzerDesign, StripeCut
 from ..assemblies.designs.wehnelt_gun.design import GunBias, GunDomain, GunSetup, TransverseGun
-from ..components.collector.collector import PlanarCollector
+from ..components.collector.collector import FaradayCup, PlanarCollector
+from ..components.microchannel_plate.plate import Channels, MicrochannelPlate
 from ..components.electron_emitter.emission import Emission
 from ..components.electron_emitter.geometry import HelicalFilament, StraightFilament, PlanarCathode
 from ..components.electrostatic_deflector.plates import ParallelPlates
@@ -41,7 +42,7 @@ from ..fields.wiring import Connection, PhaseLock, Wiring, DriveTable
 from ..geometry.stack import AffineLength
 from ..geometry.centerline import Centerline
 from ..geometry.curves import BSplineCurve, Line, Arc, Helix, Polynomial, Path
-from ..geometry.electrodes import Body, Electrode, IdealGrid
+from ..geometry.electrodes import AxialPotential, Body, Electrode, IdealGrid
 from ..geometry.extent import Extent
 from ..geometry.placement import Placement
 from ..geometry.measurement import Section
@@ -50,6 +51,7 @@ from ..geometry.shapes import ObservationPlane, RoundSide, RadialSurface, Ellipt
 from ..geometry.solids import Box, Cylinder, EllipticCylinder, Frustum, ConvexPolyhedron, Extrude, Revolve, Sweep, ExactSolid, Moved, Boolean
 from ..particles.release import ParticleRelease
 from ..physics.gas import Gas
+from ..physics.response import JointResponse, Output, ResponseScope, ResponseTable
 from ..physics.species import Species
 from ..physics.collisions.rates import CrossSection, Channel
 from ..fields.drive import Sweep as FrequencySweep
@@ -119,6 +121,10 @@ TYPES = {
     "coaxial_operating_point": OperatingPoint, "dual_stripe_analyzer": DualStripeAnalyzer,
     "dual_stripe_mr_tof": AnalyzerDesign, "stripe_cut": StripeCut, "gun_bias": GunBias,
     "gun_domain": GunDomain, "gun_setup": GunSetup, "transverse_gun": TransverseGun,
+    "response_scope": ResponseScope, "response_table": ResponseTable,
+    "joint_response": JointResponse, "response_output": Output,
+    "faraday_cup": FaradayCup, "microchannel_plate": MicrochannelPlate,
+    "pores": Channels, "axial_potential": AxialPotential,
     "planar_collector": PlanarCollector, "emission": Emission, "helical_filament": HelicalFilament,
     "straight_filament": StraightFilament, "planar_cathode": PlanarCathode,
     "parallel_plates": ParallelPlates, "electric_sector": ElectricSector, "ring": Ring,
@@ -180,7 +186,9 @@ def geometry_only(design):
             return replace(p, detector=project(p.detector), accelerator=project(p.accelerator))
         if isinstance(p, Accelerator):
             return replace(p, assignments=None)
-        if isinstance(p, PlanarCollector):
+        if isinstance(p, MicrochannelPlate):
+            return replace(p, boundary=None, basis=None)
+        if isinstance(p, (PlanarCollector, FaradayCup)):
             return replace(p, grounded=None)
         if isinstance(p, Multipole):
             return replace(p, connections=None)

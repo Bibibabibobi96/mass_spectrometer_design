@@ -11,13 +11,13 @@ from types import MappingProxyType
 import numpy as np
 
 from ...fields.wiring import Channel, channel_key
-from ...geometry.curves import Line, polyline_m
+from ...geometry.curves import Line, Path as Profile, polyline_m
 from ...geometry.electrodes import definition_signature, grid_members, members, potential_groups
 from ...geometry.extent import Extent
 from ...geometry.placement import Placement
 from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Extrude,
-    Frustum, Moved, Revolve, Sweep, bore, bounds_m, half_widths,
+    Frustum, Moved, Revolve, Sweep, bore, bounds_m, half_widths, recess_meridian,
 )
 from ...physics.quantities import array64, boolean, integer, real64, vector
 from ..desktop import file_stamp
@@ -167,6 +167,8 @@ def _terms(shape, pose, tol, negative=False):
     if isinstance(shape, Moved):
         return _terms(shape.shape, pose.compose(shape.placement), tol, negative)
     if isinstance(shape, Boolean):
+        if profile := recess_meridian(shape):
+            return _terms(Revolve(Profile.polygon(*profile)), pose, tol, negative)
         parts = [_terms(shape.base, pose, tol, negative)]
         for tool in shape.tools:
             if tool is bore(shape):
@@ -231,9 +233,10 @@ def owner_map(bodies, groups, origin, grids=(), *, pa_bounds=None, occupied=None
         box = pa_bounds.get(key) if pa_bounds else None
         if box is None:
             box = np.asarray(e.body.bounds_m)-origin
-        rows.append([groups[instance, e.group], *key, "electrode", *box.tolist()])
-        if occupied and key in occupied:
-            rows[-1].append(occupied[key])
+        for group in e.terminals:
+            rows.append([groups[instance, group], *key, "electrode", *box.tolist()])
+            if occupied and key in occupied:
+                rows[-1].append(occupied[key])
     rows.extend([groups[g.plane.instance, g.group], *g.plane.key, "wall",
                  *(np.asarray(g.bounds_m)-origin).tolist()] for g in grids)
     return "; msdesign owners " + json.dumps(rows, allow_nan=False, separators=(",", ":")) + "\n"
@@ -253,6 +256,8 @@ def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, d
     elif grid_members(ideal_grids):
         raise ValueError("Ideal grids require single-layer project_grid without fractional surfaces")
     bodies = members(geometry)
+    if any(len(e.terminals) > 1 for _, e in bodies):
+        raise ValueError("Graded electrodes require project_grid with explicit nodal resolution")
     groups = group_numbers(bodies)
     frame = Placement(translation_m=-origin)
     for instance, electrode in bodies:
@@ -306,6 +311,8 @@ def stl_gem(geometry, directory, *, pitch_m, extent_m, origin_m, surface,
     root = Path(directory).resolve(strict=True) if portable else _absolute(directory)
     index = json.loads((root/"geometry.json").read_text(encoding="utf-8"))
     bodies = members(geometry)
+    if any(len(e.terminals) > 1 for _, e in bodies):
+        raise ValueError("Graded electrodes require project_grid with explicit nodal resolution")
     groups = group_numbers(bodies)
     if (index["unit"] != "mm" or index["coordinates"] != "as_placed"
             or index["scope"] != "solid_electrodes_only" or index["model"] != geometry.name

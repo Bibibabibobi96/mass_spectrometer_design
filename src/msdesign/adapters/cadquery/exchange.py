@@ -157,6 +157,7 @@ def write_meshes(directory, geometry, solids, *, deflection_m, angle_rad):
     distance, angle = _mesh_limits(deflection_m, angle_rad)
     members = []
     bodies = {(instance, e.body.name): e for instance, e in geometry.members}
+    groups = geometry.groups
     with TemporaryDirectory(dir=directory.parent) as tmp:
         target = Path(tmp) / "meshes"
         target.mkdir()
@@ -167,7 +168,7 @@ def write_meshes(directory, geometry, solids, *, deflection_m, angle_rad):
                 raise ValueError(f"STL export failed {key}")
             box = bounds_m(shape)
             digest = verify_stl(part, expected_bounds_m=box, deflection_m=distance)
-            members.append(dict(instance=key[0], body=key[1], group=bodies[key].group,
+            members.append(dict(instance=key[0], body=key[1], group=groups[key],
                                 definition=definition_signature(bodies[key].body), bounds_m=box.tolist(),
                                 file=part.name, number=i, sha256=digest))
         index = dict(model=geometry.name, unit="mm", coordinates="as_placed", scope="solid_electrodes_only", members=members,

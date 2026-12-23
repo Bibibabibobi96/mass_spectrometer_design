@@ -247,12 +247,36 @@ def bore(shape):
     return None
 
 
+def recess_meridian(shape):
+    """Boundary of a concentric blind cut from the +z end, including steps and tapers."""
+    if not (isinstance(shape, Boolean) and shape.operation == "difference"
+            and isinstance(shape.base, Cylinder)):
+        return None
+    r, h = shape.base.radius_m, shape.base.length_m
+    wall = [(0., 0.), (r, 0.), (r, h)]
+    for cut in shape.tools:
+        if not isinstance(cut, Moved) or not isinstance(cut.shape, (Cylinder, Frustum)):
+            return None
+        p, s = cut.placement, cut.shape
+        x, y, z = p.translation_m
+        a, b = (s.bottom_m, s.top_m) if isinstance(s, Frustum) else (s.radius_m, s.radius_m)
+        if (x or y or p.rotation[2, 2] != 1 or max(a, b) >= r or z <= 0
+                or abs(z+s.length_m-wall[-1][1]) > 8*np.spacing(h)):
+            return None
+        if wall[-1][0] != b:
+            wall.append((b, wall[-1][1]))
+        wall.append((a, z))
+    return (*wall, (0., wall[-1][1]))
+
+
 def straight_meridian(shape):
-    """Closed straight-sided profile separated from the rotation axis."""
+    """Closed straight-sided profile in (radius, z)."""
     if isinstance(bore(shape), Cylinder) and len(shape.tools) == 1:
         a, b, h = shape.tools[0].radius_m, shape.base.radius_m, shape.base.length_m
         return ((a, 0.), (b, 0.), (b, h), (a, h))
-    if isinstance(shape, Revolve) and all(isinstance(s, Line) and s.start_m[0] > 0
+    if isinstance(shape, Boolean):
+        return recess_meridian(shape)
+    if isinstance(shape, Revolve) and all(isinstance(s, Line) and s.start_m[0] >= 0
                                           for s in shape.profile.segments):
         return tuple(s.start_m for s in shape.profile.segments)
     return None
@@ -263,6 +287,9 @@ def profile_distance(profile, r, z):
     distance, inside = np.inf, False
     a, b = profile[-1]
     for c, d in profile:
+        if a == c == 0:  # The rotation axis inside a solid is not a physical surface.
+            a, b = c, d
+            continue
         dr, dz = c-a, d-b
         u = np.clip(((r-a)*dr+(z-b)*dz)/(dr*dr+dz*dz), 0., 1.)
         distance = np.minimum(distance, np.hypot(r-a-u*dr, z-b-u*dz))
@@ -334,6 +361,10 @@ def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
             error_m = error_m @ np.abs(pose.rotation) + pose.local_roundoff_m(np.stack((x, y, z), axis=-1))
         return inside(shape.shape, *local_xyz(pose, x, y, z), tolerance_m=tolerance_m, error_m=error_m)
     if isinstance(shape, Boolean):
+        if profile := recess_meridian(shape):
+            distance = profile_distance(profile, np.hypot(x, y), z)
+            err = 0. if error_m is None else np.sum(error_m, axis=-1)
+            return distance < -err if tolerance_m is None else distance <= tolerance_m + err
         result = inside(shape.base, x, y, z, tolerance_m=tolerance_m, error_m=error_m)
         for tool in shape.tools:
             if shape.operation == "difference":

@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign_gui.application import Window
 from msdesign_gui.editors import ControlPoints, Inputs, numbers
-from msdesign_gui.examples import analyzer, return_guide, split, tandem
+from msdesign_gui.examples import COMPONENTS, analyzer, return_guide, split, tandem
 from msdesign_gui.document import Document
 from msdesign_gui.inspection import input_changes
 
@@ -93,6 +93,14 @@ def test_editor(tmp_path):
         ready()
         assert win.scene.actors["rear", "rod_1"] is rear
         assert win.doc.design.extract("rear").aperture_m == pytest.approx(.0035)
+        win.load(Document(COMPONENTS["Microchannel plate"]()), None)
+        ready()
+        body, = win.scene.solids
+        groups, feeds = win.circuit.scope({body})
+        assert groups == feeds == [(body[0], "input"), (body[0], "output")]
+        win.commit("Bias", win.doc.assign(dict(zip(feeds, (StaticDrive(-800.), StaticDrive(0.))))))
+        win.mode.setCurrentText("Potential")
+        assert win.circuit.groups[body] is None
         win.load(split(), None)
         ready()
         cad = win.scene.solids

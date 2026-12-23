@@ -202,6 +202,8 @@ def step_part(parent, source_id, digest, labels):
 def terminals(parent, part):
     if not isinstance(part, Part):
         raise ValueError("Select a free part. For a named component edit its design inputs.")
+    if part.group is not None and not isinstance(part.group, str):
+        raise ValueError("Edit both graded terminals in the design and assign their supplies separately.")
     modes = ["Mechanical", "Unassigned", "Direct", "Fixed voltage", "Linear combination"]
     mode = choice(modes)
     mode.setCurrentIndex(0 if part.mechanical else 1 if not part.group else

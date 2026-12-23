@@ -5,11 +5,12 @@ from math import isfinite
 import numpy as np
 
 from ...analysis.acceptance import Outcomes
-from ...analysis.beam import contact_outcomes, event_delays
+from ...analysis.beam import time_origins
+from ...analysis.incidents import Incidents, on_face
 from ...analysis.statistics import Moments, moments
 from ...fields.timing import Action, Control, Timing, Trigger
 from ...geometry.placement import unit_vector
-from ...physics.quantities import immutable, integer, real64, vector
+from ...physics.quantities import immutable, real64
 from ...tracing.terminal import StopReason
 
 
@@ -39,49 +40,6 @@ class DetectorMeasurement:
     status: str
 
 
-def _on_face(end, plane, offset_m, tolerance_m):
-    return (end.last is not None and end.last.time_s == end.stop_s
-            and plane.in_aperture(end.last.position_m)
-            and abs(plane.signed_distance_m(end.last.position_m)+offset_m) <= tolerance_m)
-
-
-def detector_outcomes(observation, *, plane, crossing, target, offset_m, depth_atol_m, gate_s):
-    """An inward return followed by a resolved contact on the active face during a closed gate."""
-    if observation.selected_crossing is not None or set(observation.directions) != {-1, 1}:
-        raise ValueError("Return branch requires complete two-way observations")
-    observation.require_recorded_window()
-    inward = observation.select(plane=plane, direction=-1, crossing=integer(crossing))
-    face, _, _ = inward.event_scope()
-    offset, tolerance = real64(offset_m), real64(depth_atol_m)
-    start, stop = vector(gate_s, 2)
-    if (face.radius_m is None and face.half_widths_m is None or min(tolerance, offset) < 0
-            or stop < start):
-        raise ValueError("Specify finite aperture, active depth, tolerance and detection window")
-    contact = contact_outcomes(observation, target=target)
-    last = np.full(len(observation.ends), -np.inf)
-    on_plane = observation.plane_index == inward.selected_plane
-    np.maximum.at(last, observation.parent_rows[on_plane], observation.time_s[on_plane])
-    times = np.full_like(last, np.nan)
-    times[inward.parent_rows] = inward.time_s
-    passed, failed, missing = [], contact.failed_ids.tolist(), contact.missing_ids.tolist()
-    for i in observation.source.rows_for(contact.passed_ids, coverage="subset"):
-        end = observation.ends[i]
-        if times[i] != last[i] or not start <= end.stop_s <= stop:
-            group = failed
-        elif end.last is None or end.last.time_s != end.stop_s:
-            group = missing
-        else:
-            group = passed if _on_face(end, face, offset, tolerance) else failed
-        group.append(end.particle_id)
-    pending = []
-    for i in observation.source.rows_for(contact.pending_ids, coverage="subset"):
-        end = observation.ends[i]
-        group = failed if end.stop_s is not None and end.stop_s > stop else pending
-        group.append(end.particle_id)
-    return Outcomes(source=observation.source, origin=observation.origin, passed_ids=passed, failed_ids=failed,
-                    missing_ids=missing, pending_ids=pending)
-
-
 @dataclass(frozen=True, eq=False)
 class ReturnBeam:
     outcomes: Outcomes
@@ -92,20 +50,19 @@ class ReturnBeam:
     timing: Moments | None
 
 
-def return_beam(observation, *, origin_s, plane, crossing, target, offset_m, depth_atol_m, gate_s):
-    """One branch. Preserve the denominator and distinguish entrance from actual impact."""
-    observation.source.require_population()
-    outcomes = detector_outcomes(observation, plane=plane, crossing=crossing, target=target,
-                                 offset_m=offset_m, depth_atol_m=depth_atol_m, gate_s=gate_s)
-    inward = observation.select(plane=plane, direction=-1, crossing=crossing)
-    selected = np.isin(inward.particle_id, outcomes.passed_ids)
-    rows = inward.parent_rows[selected]
-    weights = immutable(observation.source.weight[rows])
-    entrance = event_delays(inward, origin_s=origin_s)[selected]
-    end = np.array([observation.ends[i].stop_s for i in rows])
-    impact = entrance+(end-inward.time_s[selected])
+def return_beam(events: Incidents, *, origin_s):
+    """One physical return, with both delays derived from the same motion."""
+    if events.entrance_rows is None or events.crossing is None:
+        raise ValueError("Specify a contact after a numbered return")
+    rows = events.parent_rows
+    weights = immutable(events.source.weight[rows])
+    origins = time_origins(events.source, origin_s)[rows]
+    entrance = events.observation.time_s[events.entrance_rows] - origins
+    if np.any(entrance < 0):
+        raise ValueError("Return predates origin")
+    impact = events.time_s - origins
     timing = moments(np.column_stack((entrance, impact)), weights=weights) if weights.any() else None
-    return ReturnBeam(outcomes, immutable(inward.particle_id[selected]), weights,
+    return ReturnBeam(events.outcomes, immutable(events.particle_id), weights,
                       immutable(entrance), immutable(impact), timing)
 
 
@@ -132,7 +89,7 @@ def detector_focus(arrivals, *, offset_m, reference_ids,
         event = found[0]
         end = arrivals.ends[row]
         if (direction != -1 or end.reason is not StopReason.CONTACT
-                or not _on_face(end, plane, offset_m, 1e-8) or end.last.time_s < arrivals.time_s[event]):
+                or not on_face(end, plane, offset_m, 1e-8) or end.last.time_s < arrivals.time_s[event]):
             raise ValueError("Detector entrance differs from same-trial solid contact")
         events.append(event)
     axis = unit_vector(birth_axis)

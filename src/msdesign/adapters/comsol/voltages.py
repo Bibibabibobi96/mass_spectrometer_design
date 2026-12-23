@@ -59,3 +59,15 @@ def voltage_settings(table, nodes, *, epoch_s, window_s=None):
         raise ValueError("Model clock cannot resolve switch edges")
     return VoltageSettings(MappingProxyType(names), MappingProxyType(parameters), MappingProxyType(variables),
                            MappingProxyType(potentials), MappingProxyType(tables), events)
+
+
+def boundary_expression(electrode, front, back):
+    """One boundary expression in lab metres, including the outer rim and bore."""
+    profile = electrode.group
+    axis, offset = profile.depth(electrode.body)
+    depth = "(" + str(offset) + "".join(
+        f"+({v})*{k}/1[m]" for k, v in zip("xyz", axis) if v) + ")"
+    # Each normalized interval contributes a clamped linear ramp.
+    f = "+".join(f"({b-a})*min(1,max(0,({depth}-({x}))/({y-x})))"
+                 for (x, a), (y, b) in zip(profile.fractions, profile.fractions[1:]) if b > a)
+    return f"({front})+(({back})-({front}))*({f})"

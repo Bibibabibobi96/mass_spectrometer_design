@@ -1014,7 +1014,7 @@ class Window(W.QMainWindow):
         self.volts, issue = self.circuit.update_time(self.doc, scaled(self.cursor.value(), 1e-6))
         self.paint()
         self.status()
-        groups = [g for g in self.circuit.feeds if any(self.circuit.groups.get(k) == g for k in self.selected)]
+        groups, _ = self.circuit.scope(self.selected)
         if issue:
             self.statusBar().showMessage(issue)
         elif len(groups) == 2 and set(groups) <= self.volts.keys():

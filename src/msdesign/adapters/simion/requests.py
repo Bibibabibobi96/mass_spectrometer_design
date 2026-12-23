@@ -28,7 +28,7 @@ from ...tracing.solvers.intersections import ballistic_entries
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy, file_stamp
 from .evidence import observe, pa_files
 from .geometry import GemProjection, numbered_voltages
-from .grid import GridProjection, array_spec, grid_problem, owners
+from .grid import GridProjection, array_spec, grid_problem, owners, profiles
 from .gas import HS1
 from .regional import region_paths, stage_regions
 from .terminal import voltage_nodes
@@ -281,6 +281,8 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
                convergence=convergence)
     _write(work / "geometry.gem", gem_text)
     metadata = dict(groups=keys, owners=owners(gem_text))
+    if gradients := profiles(gem_text):
+        cfg["profiles"] = metadata["profiles"] = gradients
     if grid is not None:
         _, _, shape, pitch = array_spec(grid)
         metadata.update(problem=grid.problem, origin_m=grid.origin_m, pitch_m=pitch,
@@ -360,6 +362,11 @@ def flight_command(executable, work, *, inputs: InputFiles, seed_iob, carrier_pa
     family = _family(carrier)
     if adjustable:
         meta, groups = _mapping or _electrodes(carrier, family)
+        if meta.get("profiles"):
+            if voltages_v is None and program is None:
+                raise ValueError("Graded arrays require explicit terminal voltages")
+            domain["terminals"] = {tag: ref for p in meta["profiles"]
+                                   for tag, ref in zip(p[:2], p[7:9], strict=True)}
         if meta.get("mirror_x"):
             domain["mirror_x"] = evidence["mirror_x"] = True
         if "parent" in meta and not windows:

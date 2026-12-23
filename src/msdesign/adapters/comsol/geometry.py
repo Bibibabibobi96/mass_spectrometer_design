@@ -116,6 +116,11 @@ def _ruled_volume(s):
 
 
 def _names(instance, name, group):
+    if not isinstance(group, str):
+        # The geometric selection represents the whole graded body.
+        values = _names(instance, name, name)
+        values.update(group="profile_"+values["name"], group_label=values["label"]+" (graded)")
+        return values
     path = instance.split("/")
     if not all(re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (*path, name, group)):
         raise ValueError("Native geometry requires ASCII identifiers.")

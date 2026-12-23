@@ -23,7 +23,7 @@ from ...tracing.terminal import TrackEnd
 from ..gas import ElasticBath
 from .batch import _batch, _run_model, _settings
 from .geometry import GRID_RENDER_RTOL, _ids
-from .voltages import voltage_settings
+from .voltages import boundary_expression, voltage_settings
 from .terminal import WallBinding, _check_birth, _end
 
 
@@ -381,8 +381,29 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     settings.update(definition=definition, bodies=len(bodies),
                     probes=_probe_list(probes_m, lo, hi),
                     origin=",".join(map(str, lo.tolist())), size=",".join(map(str, (hi-lo).tolist())))
+    if any(len(e.terminals) > 1 for _, e in bodies):
+        # Distinct driven terminals can share a single spatial boundary.
+        values = {key: settings.pop(tag) for key, tag in nodes.items()}
+        for tag in nodes.values():
+            del settings["label."+tag]
+        nodes = {}
+        for inst, e in bodies:
+            if len(e.terminals) == 1:
+                nodes.setdefault((inst, e.group), f"group{len(nodes)}")
+            else:
+                tag = f"group{len(nodes)}"
+                nodes[inst, e.group, e.body.name] = tag
+                settings[tag] = boundary_expression(e, *(values[inst, k] for k in e.terminals))
+                settings["label."+tag] = physical_name((inst, e.body.name))+" ("+" to ".join(e.terminals)+")"
+        for g in grids:
+            nodes.setdefault((g.plane.instance, g.group), f"group{len(nodes)}")
+        for key, tag in nodes.items():
+            if len(key) == 2:
+                settings[tag], settings["label."+tag] = values[key], key
+        settings["count"] = len(nodes)
     for i, (inst, e) in enumerate(bodies):
-        settings[f"body{i}"] = nodes[inst, e.group]
+        key = (inst, e.group) if len(e.terminals) == 1 else (inst, e.group, e.body.name)
+        settings[f"body{i}"] = nodes[key]
         settings[f"wall{i}"] = inst+"/"+e.body.name
     if grids:
         settings["grids"] = len(grids)

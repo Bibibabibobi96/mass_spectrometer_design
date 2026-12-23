@@ -287,7 +287,7 @@ class SegmentTimes(NamedTuple):
     duration_s: np.ndarray
 
 
-def _origins(source, origin_s):
+def time_origins(source, origin_s):
     if isinstance(origin_s, Mapping):
         rows = source.rows_for(ids(origin_s), coverage="complete")
         origin = np.empty_like(source.time_s)
@@ -302,7 +302,7 @@ def event_delays(observation, *, origin_s):
     """One delay per recorded crossing relative to birth, a common trigger or verified origins by ID."""
     observation.require_recorded_window()
     observation.event_scope()
-    origins = _origins(observation.source, origin_s)
+    origins = time_origins(observation.source, origin_s)
     delay = observation.time_s - origins[observation.parent_rows]
     if np.any(delay < 0):
         raise ValueError("Event predates the specified origin")
@@ -314,7 +314,7 @@ def segment_times(observation, selections, *, origin_s):
     source = observation.source
     source.require_population()
     observation.require_recorded_window()
-    origin = _origins(source, origin_s)
+    origin = time_origins(source, origin_s)
     endpoints, times = [], [origin]
     for (plane, direction, crossing), _, _, current in ordered_crossings(observation, selections):
         endpoints.append((plane.key, direction, crossing))

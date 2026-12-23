@@ -460,7 +460,10 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
         measure_prism_handoff(track, **(options | {"second_entry_y_m": (-.004, 0.)}))
 
 def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity():
-    from msdesign.components.collector.response import incident_crossing
+    from msdesign.analysis.incidents import Incidents
+    from msdesign.particles.release import ParticleRelease
+    from msdesign.tracing.crossings import observe_tracks
+    from msdesign.tracing.motion import MotionOrigin
 
     time = np.arange(6.)
     pos = np.column_stack((np.zeros(6), [7, 7, 7, 0, 0, 0], [1, -1, 0, 1, -1, -2]))
@@ -469,8 +472,11 @@ def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity
     plane, = detector.planes
     assert replace(detector, offset_m=.001).planes[0].center_m == (0., 0., .001)
     assert detector.electrodes[0].body.bounds_m[1][2] == 0.
-    track = SampledTrack(time, pos, velocity, TrackEnd(1, StopReason.DURATION, complete=True))
-    hit = incident_crossing(track, plane=plane)
+    source = ParticleRelease(ion(100, 1), [1], [1.], [0.], pos[:1], velocity[:1])
+    track = SampledTrack(time, pos, velocity, TrackEnd(1, StopReason.DURATION, complete=True),
+                         origin=MotionOrigin(source, "return"))
+    obs = observe_tracks(source, (track,), (plane,), method="linear")
+    hit = Incidents(observation=obs, plane=plane, crossing=1).entrance(0)
     assert hit.time_s == pytest.approx(3.5)
     assert hit.velocity_m_s[2] < 0
 
@@ -540,7 +546,7 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
 def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     from msdesign.analysis.beam import contact_outcomes
     from msdesign.physics.quantities import Axis
-    from msdesign.assemblies.models.return_detection import detector_outcomes
+    from msdesign.analysis.incidents import Incidents
     from msdesign.particles.release import ParticleRelease
     from msdesign.tracing.motion import MotionOrigin
     from msdesign.tracing.observations import Observation
@@ -561,10 +567,11 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
                                      origin=MotionOrigin(source, "return"))
     assert contact_outcomes(obs, target=target).passed_ids.tolist() == [1, 4]
     opts = dict(plane=plane, target=target, offset_m=.001, depth_atol_m=1e-8, gate_s=(3., 4.))
-    detected = detector_outcomes(obs, crossing=1, **opts)
+    events = Incidents(observation=obs, crossing=1, **opts)
+    detected = events.outcomes
     from msdesign.assemblies.models.return_detection import return_beam
     from msdesign.analysis.beam import dynamic_aperture
-    report = return_beam(obs, crossing=2, origin_s=.5, **opts)
+    report = return_beam(Incidents(observation=obs, crossing=2, **opts), origin_s=.5)
     assert report.particle_ids.tolist() == [4]
     assert report.outcomes.totals().population.count == 4
     np.testing.assert_allclose(report.timing.mean, [2.5, 3.5])
@@ -578,24 +585,26 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     np.testing.assert_allclose(cell.lower, [0., .75])
     assert detected.passed_ids.tolist() == [1] and detected.missing_ids.tolist() == [3]
     assert set(detected.failed_ids) == {2, 4}
-    assert detector_outcomes(obs, crossing=2, **opts).passed_ids.tolist() == [4]
-    assert not detector_outcomes(obs, crossing=1, **dict(opts, gate_s=(0., 3.))).passed_ids.size
+    assert report.outcomes.passed_ids.tolist() == [4]
+    assert not Incidents(observation=obs, crossing=1, **dict(opts, gate_s=(0., 3.))).outcomes.passed_ids.size
     # The return gate uses physical contact time. Electronics use delayed timestamps.
-    from msdesign.components.collector.response import contact_response
+    from msdesign.analysis.response import linear_response
+    from msdesign.physics.response import ResponseScope
     from msdesign.analysis.peaks import pulse_train
 
-    settings = dict(target=target, hits=detected, efficiency={1: .6}, delay_s=1., jitter_s={1: -.25},
+    response = ResponseScope("impact", "record", (("mr", "readout"),), "fixed", "synthetic")
+    settings = dict(response=response, efficiency={1: .6}, delay_s=1., jitter_s={1: -.25},
                     window_s=(4., 7.), gates_s=[(4.75, 5.), (5.5, 6.)])
-    result = contact_response(obs, **settings)
-    assert result.contacts.missing_ids.tolist() == [3]
+    result = linear_response(events, **settings)
+    assert result.events.outcomes.missing_ids.tolist() == [3]
     assert result.hit_s.tolist() == [4.] and result.registered_s.tolist() == [4.75]
     assert result.expected_weight.tolist() == [.6] and result.live_fraction == .25
     signal = pulse_train([4.75, 5., 5.25], hit_times_s=result.registered_s,
                          amplitudes=result.expected_weight, lag_s=[0., .25, .5], response=[0., 2., 0.])
     assert signal.tolist() == [0., 1.2, 0.]
-    closed = contact_response(obs, **dict(settings, gates_s=[(4., 4.75)]))
+    closed = linear_response(events, **dict(settings, gates_s=[(4., 4.75)]))
     assert closed.expected_weight.tolist() == [0.] and not closed.in_gate[0]
     for changes in (dict(efficiency=1.1), dict(jitter_s={4: 0.}), dict(delay_s=.1),
-                    dict(target=("other", "sensor")), dict(gates_s=[(4., 5.), (4.5, 6.)])):
+                    dict(gates_s=[(4., 5.), (4.5, 6.)])):
         with pytest.raises(ValueError):
-            contact_response(obs, **dict(settings, **changes))
+            linear_response(events, **dict(settings, **changes))

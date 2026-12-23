@@ -71,6 +71,11 @@ for slot, domain in ipairs(cfg.domains) do
   elseif domain.voltages then
     local p = instance.pa
     p:fast_adjust(domain.voltages)
+    for id,ref in pairs(domain.terminals or {}) do
+      local v=p:potential(unpack(ref))
+      assert(math.abs(v-domain.voltages[id])<1e-7,'graded terminal changed on reopen')
+      print('MSDESIGN_TERMINAL_V',id,v)
+    end
     if domain.through_mm then
       clear_interfaces(p,domain,domain.voltages)
       -- Fast Adjust reads the electrode bit from PA0 when decoding ALL response arrays.

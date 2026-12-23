@@ -203,9 +203,11 @@ class Circuit(W.QTabWidget):
         geo, wiring, groups, self.keys = doc.electrical()
         self.wiring = wiring
         self.feeds = {g: tuple(sorted(wiring.rows[g].gains)) for g in groups}
-        self.groups = {k: (k[0], g) for k, g in geo.groups.items()}
+        terminals = {(n, e.body.name): tuple((n, t) for t in e.terminals) for n, e in geo.members}
         for grid in doc.assembly.ideal_grids:
-            self.groups[grid.plane.key] = (grid.plane.instance, grid.group)
+            terminals[grid.plane.key] = ((grid.plane.instance, grid.group),)
+        # A spatial potential cannot be represented by one solid color.
+        self.groups = {k: v[0] if len(v) == 1 else None for k, v in terminals.items()}
 
         def add(i, labels, members, inputs, key=None, slot=None):
             item = W.QTreeWidgetItem(self.tables[i], labels)
@@ -215,12 +217,12 @@ class Circuit(W.QTabWidget):
             self.rows.append((item, members, inputs, key, slot))
 
         by_group = self.members = {g: set() for g in groups}
-        for k, g in self.groups.items():
-            by_group[g].add(k)
         physical = geo.groups.keys()
-        for k, g in self.groups.items():
-            label = name(k) + ("  [ideal]" if k not in physical else "")
-            add(0, [label, name(g), "", wiring.describe(g)], {k}, set(wiring.rows[g].gains), g, 2)
+        for k, linked in terminals.items():
+            label = name(k) + ("  [ideal]" if k not in physical else "  [graded]" if len(linked) > 1 else "")
+            for g in linked:
+                by_group[g].add(k)
+                add(0, [label, name(g), "", wiring.describe(g)], {k}, set(wiring.rows[g].gains), g, 2)
         for g in groups:
             add(1, [name(g), "", wiring.describe(g)], by_group[g], set(wiring.rows[g].gains), g, 1)
         for k in self.keys:
