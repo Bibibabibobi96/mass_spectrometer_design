@@ -90,6 +90,81 @@ def local_search(measured, *, start, bounds, steps, resolution, direction):
         h = np.maximum(h/2, tol)
 
 
+def _scaled_problem(response, values, lower, upper, scales, preserve):
+    a, r = array64(response), array64(values)
+    lo, hi, scales = map(array64, (lower, upper, scales))
+    if (a.ndim != 2 or r.shape != (len(a),) or not a.size
+            or not lo.shape == hi.shape == scales.shape == (a.shape[1],)
+            or np.any(lo >= hi) or np.any(scales <= 0)):
+        raise ValueError("Inconsistent response, residual, limits or positive scales")
+    equality = None
+    if preserve is not None:
+        c = array64(preserve)
+        if c.ndim != 2 or c.shape[1] != len(lo) or not len(c) or np.any(lo > 0) or np.any(hi < 0):
+            raise ValueError("Require equality rows and a feasible initial point")
+        c = c*scales
+        magnitude = abs(c).max(axis=1)
+        if np.any(magnitude == 0):
+            raise ValueError("A zero gradient cannot establish a regular equality")
+        equality = c/magnitude[:, None]
+    return a*scales, r, lo/scales, hi/scales, scales, equality
+
+
+class JointLimits(NamedTuple):
+    feasible: bool | None
+    step: tuple[float, ...]
+    predicted: tuple[float, ...]
+    margins: tuple[float, ...]
+    worst_violation: float
+    at_lower: tuple[int, ...]
+    at_upper: tuple[int, ...]
+
+
+def joint_limits(response, values, *, directions, limits, output_scales, lower, upper, scales,
+                 preserve=None):
+    """Maximize the least scaled margin over one locally valid control box.
+
+    One min or max per physical requirement. Repeat a row for a two-sided bound.
+    No objective weighting and no inference about the nonlinear instrument.
+    """
+    from scipy.optimize import linprog
+
+    a, y, lo, hi, scales, c = _scaled_problem(response, values, lower, upper, scales, preserve)
+    limit, units = map(array64, (limits, output_scales))
+    directions = tuple(directions)
+    if (not limit.shape == units.shape == y.shape or np.any(units <= 0)
+            or len(directions) != len(y) or any(d not in ("min", "max") for d in directions)):
+        raise ValueError("Give each requirement a direction, physical limit and positive scale")
+    signs = np.array([1. if d == "min" else -1. for d in directions])
+    factor = signs/units
+    # t <= signed margin for every row, including conflicting requirements.
+    result = linprog(np.r_[np.zeros(len(lo)), -1.], A_ub=np.c_[-a*factor[:, None], np.ones(len(y))],
+                     b_ub=(y-limit)*factor, A_eq=None if c is None else np.c_[c, np.zeros(len(c))],
+                     b_eq=None if c is None else np.zeros(len(c)),
+                     bounds=[*zip(lo, hi), (None, None)], method="highs")
+    if not result.success:
+        raise ArithmeticError("Local feasibility was not resolved")
+    step = np.clip(result.x[:-1], lo, hi)
+    if c is not None and np.max(abs(c @ step)) > 1e-12*max(1., np.linalg.norm(step)):
+        raise ArithmeticError("Could not preserve the specified equalities")
+    predicted = y + a @ step
+    margins = signs*(predicted-limit)
+    violation = real64(max(0., -np.min(margins/units)))
+    feasible = True
+    if violation:
+        # A nonnegative combination of the inequalities must also hold. Bound
+        # its maximum over the box, retaining any residual dual gradient.
+        weights = np.maximum(0., -result.ineqlin.marginals)
+        gradient = (weights*factor) @ a
+        if c is not None:
+            gradient += result.eqlin.marginals @ c
+        terms = np.r_[weights*factor*(y-limit), np.maximum(gradient*lo, gradient*hi)]
+        feasible = False if terms.sum() < -32*np.finfo(float).eps*abs(terms).sum() else None
+    return JointLimits(feasible, vector(step*scales, len(lo)), vector(predicted, len(y)),
+                       vector(margins, len(y)), violation,
+                       tuple(np.flatnonzero(step == lo).tolist()), tuple(np.flatnonzero(step == hi).tolist()))
+
+
 class LinearFit(NamedTuple):
     free: int
     rank: int
@@ -109,25 +184,11 @@ def constrained_fit(response, residual, *, lower, upper, scales, rank_tolerance,
     from scipy.linalg import null_space
     from scipy.optimize import LinearConstraint, lsq_linear, minimize
 
-    a, r = array64(response), array64(residual)
-    lo, hi, scales = map(array64, (lower, upper, scales))
+    a, r, lo, hi, scales, c = _scaled_problem(response, residual, lower, upper, scales, preserve)
     tol = real64(rank_tolerance)
-    if (a.ndim != 2 or r.shape != (len(a),) or not a.size or not 0 < tol < 1
-            or not lo.shape == hi.shape == scales.shape == (a.shape[1],)
-            or np.any(lo >= hi) or np.any(scales <= 0)):
-        raise ValueError("Inconsistent response, residual, limits or positive scales")
-    a = a * scales
-    lo, hi = lo/scales, hi/scales
-    basis = np.eye(len(lo))
-    if preserve is not None:
-        c = array64(preserve)
-        if c.ndim != 2 or c.shape[1] != len(lo) or not len(c) or np.any(lo > 0) or np.any(hi < 0):
-            raise ValueError("Require equality rows and a feasible initial point")
-        c = c*scales
-        magnitude = abs(c).max(axis=1)
-        if np.any(magnitude == 0):
-            raise ValueError("A zero gradient cannot establish a regular equality")
-        basis = null_space(c/magnitude[:, None])
+    if not 0 < tol < 1:
+        raise ValueError("Invalid rank tolerance")
+    basis = np.eye(len(lo)) if c is None else null_space(c)
 
     # Work in units of the objective, even for picosecond or smaller residuals.
     initial = float(np.linalg.norm(r))
@@ -160,7 +221,7 @@ def constrained_fit(response, residual, *, lower, upper, scales, rank_tolerance,
     if np.any(step < lo-1e-12) or np.any(step > hi+1e-12):
         raise ArithmeticError("Infeasible control limits")
     step = np.clip(step, lo, hi)
-    if preserve is not None and np.any(abs(c @ step) > 1e-12*magnitude*max(1., np.linalg.norm(step))):
+    if c is not None and np.any(abs(c @ step) > 1e-12*max(1., np.linalg.norm(step))):
         raise ArithmeticError("Could not preserve the specified equalities")
     return LinearFit(free, rank, tuple(singular.tolist()), initial, optimistic,
                      real64(np.linalg.norm(r + a @ step)), vector(step*scales, len(lo)))

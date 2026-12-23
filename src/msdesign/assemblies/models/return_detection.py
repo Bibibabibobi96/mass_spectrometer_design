@@ -78,7 +78,7 @@ def detector_outcomes(observation, *, plane, crossing, target, offset_m, depth_a
         end = observation.ends[i]
         group = failed if end.stop_s is not None and end.stop_s > stop else pending
         group.append(end.particle_id)
-    return Outcomes(source=observation.source, passed_ids=passed, failed_ids=failed,
+    return Outcomes(source=observation.source, origin=observation.origin, passed_ids=passed, failed_ids=failed,
                     missing_ids=missing, pending_ids=pending)
 
 

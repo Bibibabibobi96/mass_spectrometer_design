@@ -19,6 +19,28 @@ def beam():
                            np.zeros((4, 3)), np.tile([0, 0, 1], (4, 1)))
 
 
+def test_radius_and_energy_must_coincide_on_one_visit():
+    from msdesign.analysis.beam import assess_path
+    from msdesign.geometry.shapes import ObservationPlane
+    from msdesign.physics.kinematics import kinetic_energy_j, speed_m_s
+    from msdesign.physics.species import ELEMENTARY_CHARGE_C
+    from msdesign.tracing.observations import Observation
+    from msdesign.tracing.terminal import StopReason, TrackEnd
+
+    src = beam().batch([42])
+    plane = ObservationPlane.axial("gate", 1.)
+    visits = [(1., .0005, 120., 1, 1), (2., .002, 110., -1, 1), (3., .002, 100., 1, 2)]
+    rows = [(42, t, [r, 0., 1.], [0., 0., d*speed_m_s(src.species, e*ELEMENTARY_CHARGE_C)], 0, d, n)
+            for t, r, e, d, n in visits]
+    end = TrackEnd(42, StopReason.DURATION, complete=True, stop_s=4.)
+    obs = Observation.from_crossings(src, (plane,), rows, [end], method="plane")
+    inside = abs(obs.position_m[:, 0]) <= .001
+    tuned = abs(kinetic_energy_j(src.species, obs.velocity_m_s)/ELEMENTARY_CHARGE_C-100.) <= 5.
+    for mask, expected in ((inside, [42]), (tuned, [42]), (inside & tuned, [])):
+        result = assess_path(obs, path=[(plane.key, 1)], accepted=mask, by_s=4.)
+        assert result.outcomes.passed_ids.tolist() == expected
+
+
 def test_scoped_path_tied_events_and_continuous_residence():
     from msdesign.analysis.beam import assess_path, directed_crossings, hold_outcomes, ordered_arrivals
     from msdesign.geometry.shapes import ObservationPlane
@@ -57,9 +79,21 @@ def test_scoped_path_tied_events_and_continuous_residence():
     mask = np.ones((2, 4), bool)
     assert len(hold_outcomes(snap, inside=mask).missing_ids) == 4
     held = hold_outcomes(snap, inside=mask, covered=[[True, False, True, True]], exited_ids=[c])
-    assert [g.tolist() for g in ordered.outcomes.combine(held, require="all").groups] == [
+    with pytest.raises(ValueError, match="motion"):
+        ordered.outcomes.combine(held, require="all")
+    assert [g.tolist() for g in ordered.outcomes.combine(held, require="all", basis="births").groups] == [
         [], [c, d], [], [a, b]]
-    assert ordered.outcomes.combine(held, require="any").passed_ids.tolist() == [a, b, c, d]
+    assert ordered.outcomes.combine(held, require="any", basis="births").passed_ids.tolist() == [a, b, c, d]
+    from msdesign.tracing.motion import MotionOrigin
+    from msdesign.analysis.beam import arrival_outcomes
+    original = replace(obs, origin=MotionOrigin(src, "first"))
+    with pytest.raises(ValueError, match="terminal"):
+        assess_path(original, path=path, end_on=("solver_failure",))
+    early = arrival_outcomes(original.select(plane=planes[1], direction=1), by_s=2.)
+    late = assess_path(original, path=path, accepted=accepted, by_s=4).outcomes
+    assert early.combine(late, require="all").passed_ids.tolist() == [a]
+    with pytest.raises(ValueError, match="trials"):
+        early.combine(replace(late, origin=MotionOrigin(src, "second")), require="any")
 
 
 def test_ordered_visits_stop_at_first_branch_and_report_cancellation():
@@ -156,6 +190,67 @@ def test_conditional_acceptance_distinguishes_measure_beam_and_unresolved_outcom
     assert certain.lower[0] == certain.upper[0] == 1.
     with pytest.raises(ValueError, match="(?i)full grid"):
         sparse.integral(cell_measures=[1, 1])
+
+
+def test_conditional_transfer_counts_holes_missing_support_and_original_weights():
+    from msdesign.analysis.transfer import Axis
+
+    source = beam()
+    a, b, c, d = source.particle_id
+    axes = [Axis("x", "m", ("guide", "entry"))]
+    task = Outcomes(source=source, passed_ids=[a, c], failed_ids=[b, d], missing_ids=[], pending_ids=[])
+    grid = acceptance_map(task, [0., .2, 2., 3.], particle_ids=[a, b, c, d],
+                          edges=[[0, 1, 2, 3]], sample_weights=[19, 1, 2, 3], axes=axes)
+    target = replace(source, weight=[7, 2, .5, .5])
+    options = dict(particle_ids=[b, d, a, c], supported=[True]*4, axes=axes)
+    result = grid.coverage(target, [3., 1., 0., -1.], **options)
+    assert grid.sample_weights[grid.sample_cells == 0].sum() == grid.weight[0]
+    assert result.target_cells.tolist() == [0, 1, -1, -1]
+    assert result.cell_weight.tolist() == [7, 2] and result.unsupported == (2, 1.)
+    assert result.bounds == pytest.approx((.745, .845))
+    with pytest.raises(ValueError, match="axes"):
+        grid.coverage(target, [3., 1., 0., -1.], **dict(options, axes=[Axis("x", "mm")]))
+    changed = grid.coverage(target, [2., 2., .5, 0.], **dict(options, supported=[False]*4))
+    assert changed.bounds == (0., 1.) and not changed.cell_weight.any()
+    assert task.reweighted_totals([a, b, c, d], [7, 1, 1, 1/7], basis="incident").bounds == (.7, .7)
+
+
+def test_windows_use_full_incident_weight_and_shared_elapsed_clock():
+    from msdesign.analysis.population import coverage_window, time_utilization
+
+    source = beam()
+    ids = source.particle_id[[1, 0, 3]]
+    for objective in (dict(minimum_fraction=.8), dict(width=0.)):
+        gate = coverage_window(source, [4., 1., 1.], particle_ids=ids, **objective)
+        assert gate.lower == gate.upper == 1 and gate.fraction == .8 and gate.rows.tolist() == [1, 2]
+    assert coverage_window(source, [4., 1.], particle_ids=ids[:2], minimum_fraction=.4) is None
+    boundary = replace(source, weight=[93., 7., 0., 0.])
+    assert coverage_window(boundary, [4.], particle_ids=ids[:1], minimum_fraction=.07).fraction == .07
+    for weights in ([.3, .6, 0., .1], [1e16, 1., 0., 1.]):
+        trial = replace(source, weight=weights)
+        full = coverage_window(trial, [1., 2., 3.], particle_ids=ids, minimum_fraction=1.)
+        assert full.fraction == 1 and len(full.rows) == 3
+    with pytest.raises(ValueError):
+        coverage_window(source, [4., 1.], particle_ids=[ids[0]]*2, width=3.)
+    assert time_utilization(window_s=(0.,10.), intervals_s=[(5,8),(-1,2),(4,7),(9,12)]) == .7
+
+
+def test_identical_second_moments_and_phase_projections_can_hide_different_acceptance():
+    a = np.array([-1., -1., 1., 1.])
+    b = np.array([-np.sqrt(2.), 0., 0., np.sqrt(2.)])
+    w = np.ones(4)
+    np.testing.assert_allclose(moments(a, weights=w).covariance, moments(b, weights=w).covariance)
+    assert a.mean() == b.mean() and (abs(a) < 1.1).sum() == 4 and (abs(b) < 1.1).sum() == 2
+    src = replace(beam(), weight=w)
+    ids = src.particle_id
+    # Both planes transmit half. Their common phase selects the same or disjoint halves.
+    def plane(mask):
+        return Outcomes(source=src, passed_ids=ids[mask], failed_ids=ids[~mask], pending_ids=[], missing_ids=[])
+
+    x = plane(a > 0)
+    for y, expected in ((plane(a > 0), .5), (plane(a < 0), 0.)):
+        assert x.totals().bounds == y.totals().bounds == (.5, .5)
+        assert x.combine(y, basis="births", require="all").totals().bounds == (expected, expected)
 
 
 def test_ordered_clock_matching_and_compensating_segment_errors():

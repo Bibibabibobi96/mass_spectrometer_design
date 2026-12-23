@@ -539,8 +539,10 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
 
 def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     from msdesign.analysis.beam import contact_outcomes
+    from msdesign.analysis.transfer import Axis
     from msdesign.assemblies.models.return_detection import detector_outcomes
     from msdesign.particles.release import ParticleRelease
+    from msdesign.tracing.motion import MotionOrigin
     from msdesign.tracing.observations import Observation
     from msdesign.tracing.terminal import BoundaryEvent
 
@@ -555,7 +557,8 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     ends = [contact(1, target), contact(2, ("other", "sensor")), contact(3, None), contact(4, target)]
     rows = [(pid, 1., plane.center_m, [0, 0, -1], 0, -1, 1) for pid in source.particle_id]
     rows.extend([(4, 2., plane.center_m, [0, 0, 1], 0, 1, 1), (4, 3., plane.center_m, [0, 0, -1], 0, -1, 2)])
-    obs = Observation.from_crossings(source, (plane,), rows, ends, method="test")
+    obs = Observation.from_crossings(source, (plane,), rows, ends, method="test",
+                                     origin=MotionOrigin(source, "return"))
     assert contact_outcomes(obs, target=target).passed_ids.tolist() == [1, 4]
     opts = dict(plane=plane, target=target, offset_m=.001, depth_atol_m=1e-8, gate_s=(3., 4.))
     detected = detector_outcomes(obs, crossing=1, **opts)
@@ -567,7 +570,10 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     np.testing.assert_allclose(report.timing.mean, [2.5, 3.5])
     outcomes, cell = dynamic_aperture(obs, path=[(plane.key, d) for d in (-1, 1, -1)],
                                       coordinates=[.1, .2, 1.1, 1.2], edges=[[0., 1., 2.]],
-                                      particle_ids=[1, 2, 3, 4], sample_weights=[1, 2, 1, 3])
+                                      particle_ids=[1, 2, 3, 4], sample_weights=[1, 2, 1, 3],
+                                      axes=[Axis("amplitude", "m")], end_on=("contact",))
+    assert cell.axes[0].quantity == "amplitude"
+    assert outcomes.combine(detected, require="all").failed_ids.tolist() == [1, 2, 3, 4]
     assert outcomes.passed_ids.tolist() == [4]
     np.testing.assert_allclose(cell.lower, [0., .75])
     assert detected.passed_ids.tolist() == [1] and detected.missing_ids.tolist() == [3]

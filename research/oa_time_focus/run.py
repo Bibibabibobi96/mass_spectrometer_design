@@ -182,15 +182,15 @@ def operating_scan(sources, *, candidates, stop_s, minimum_transmission, max_tub
         instrument = coaxial_example(drift_m=drift, potentials_v=(100., 70., voltage, 0.))
         if instrument.design.tube.length_m > length:
             return Assessment("invalid_design", reason="tube length exceeds limit"), ()
-        records, sigmas, fractions = [], [], []
+        records, sigmas, fractions, requirements = [], [], [], []
         for source in groups.values():
             source.require_population()
             flight = instrument.trace(source, tracer=tracer, stop_s=stop_s)
             arrival = flight.observation.select(plane=("detector", "incident"), direction=-1, crossing=1)
             source.require_same_births(arrival.source)
-            outcomes = arrival_outcomes(arrival)
+            outcomes = arrival_outcomes(arrival, by_s=stop_s, end_on=("domain_exit",))
             totals = outcomes.totals()
-            if not totals.population.weight:
+            if totals.bounds is None:
                 raise ValueError("Each population requires positive total weight")
             intervals = instrument.extraction_intervals(flight)
             sigma = None
@@ -198,10 +198,15 @@ def operating_scan(sources, *, candidates, stop_s, minimum_transmission, max_tub
                 delays = intervals.duration_s.sum(axis=1)
                 sigma = float(moments(delays, weights=intervals.weights).sigma[0])
                 sigmas.append(sigma)
-            fractions.append(totals.passed.weight_ratio_to(totals.population))
+            low, high = totals.bounds
+            requirements.append(True if low >= minimum else False if high < minimum else None)
+            if not (totals.pending.weight or totals.missing.weight):
+                fractions.append(low)
             records.append((outcomes, intervals, sigma))
         worst = max(sigmas) if len(sigmas) == len(groups) else None
-        return Assessment("measured", (min(fractions), worst), (min(fractions) >= minimum,)), tuple(records)
+        complete = len(fractions) == len(groups)
+        values = (min(fractions), worst) if complete else (None, None)
+        return Assessment("measured", values, tuple(requirements)), tuple(records)
 
     trials = tuple(scan((vector(point, 2) for point in candidates), measure))
     choice = select((trial.result[0] for trial in trials), mode="pareto", directions=("max", "min"))

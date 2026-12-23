@@ -200,6 +200,59 @@ def test_combined_guide_and_lens_keep_bypass_contact_and_geometric_acceptance_se
     assert shifted.end_for(53).boundary is None
 
 
+def test_accepted_slopes_and_pullback_do_not_require_a_square_map():
+    from msdesign.analysis.optics import double_aperture
+    from msdesign.analysis.transfer import pullback
+
+    a, b, length = .001, .002, .1
+    assert double_aperture(a, b, separation_m=length, shape="slit") == pytest.approx(8e-5)
+    assert double_aperture(a, b, separation_m=length, shape="disk") == pytest.approx(
+        np.pi**2*a**2*b**2/length**2, abs=1e-22)
+    matrix = [[1., length, 0.]]
+    rays = [[0., 0., 1.], [a, .02, 2.], [a, .02, 4.]]
+    stages = [pullback(matrix, offset=[0], center=[c], normalizer=[[1/b]]) for c in (0., .003)]
+    assert (stages[0].score(rays) <= 1).tolist() == [True, False, False]
+    assert (stages[1].score(rays) <= 1).tolist() == [False, True, True]
+
+
+def test_ellipse_shape_offset_and_area_separate_from_canonical_coupling():
+    from msdesign.analysis.phase_space import eigenemittances, ellipse_match
+
+    ref = np.diag([1e-6, 1e-4])
+    match = ellipse_match([.002, 0.], ref*4., target_mean=[0.,0.], target_covariance=ref)
+    assert match == pytest.approx((4., 4., 1.))
+    changed = ellipse_match([0.,0.], np.diag([4e-6, 2.5e-5]), target_mean=[0.,0.], target_covariance=ref)
+    assert changed == pytest.approx((0., 1., 2.125))
+    sigma = np.diag([1e-6, 1e-48, 9e-6, 1e-48])
+    mix = np.kron([[1., 1.], [-1., 1.]], np.eye(2))/np.sqrt(2)
+    coupled = mix @ sigma @ mix.T
+    assert coupled[0, 0] != sigma[0, 0]
+    for cov in (sigma, coupled):
+        np.testing.assert_allclose(eigenemittances(canonical_covariance=cov), [1e-27, 3e-27], rtol=1e-12)
+    with pytest.raises(ValueError):
+        eigenemittances(canonical_covariance=np.ones((4, 4)))
+
+
+def test_joint_hard_requirements_can_be_met_when_least_squares_violates_one():
+    from msdesign.analysis.search import joint_limits, local_correction
+
+    # |x| <= 1, |2(x-1.4)| <= 1, in different physical units.
+    a, r = [[1e-3], [2e-9]], [0., -2.8e-9]
+    controls = dict(lower=[0.], upper=[2.], scales=[.2])
+    fit, _ = local_correction(a, r, output_scales=[1e-3, 1e-9], rank_tolerance=1e-10, **controls)
+    assert fit.step == pytest.approx((1.12,))
+    units = [1e-3, 1e-9]*2
+    needs = dict(values=r*2, directions=["min"]*2+["max"]*2, limits=[-1e-3, -1e-9, 1e-3, 1e-9],
+                 output_scales=units)
+    result = joint_limits(a*2, **controls, **needs)
+    assert result.feasible and min(result.margins) > 0 and result.step == pytest.approx([2.8/3])
+    blocked = joint_limits(a*2, **dict(controls, upper=[.8]), **needs)
+    assert not blocked.feasible and blocked.at_upper == (0,) and blocked.worst_violation == pytest.approx(.2)
+    fixed = joint_limits(np.tile(a*2, (1, 2)), lower=[-1.,-1.], upper=[1.,1.], scales=[1.,.1],
+                         preserve=[[1.,1.]], **needs)
+    assert fixed.feasible is False and fixed.worst_violation == pytest.approx(1.8)
+
+
 def test_returning_probe_cannot_supply_a_single_pass_fit():
     start, end = ObservationPlane.axial("start", .0002), ObservationPlane.axial("end", .0008)
     source = ParticleRelease(P, [7], [1.], [0.], [[0., 0., 0.]], [[0., 0., 2000.]])

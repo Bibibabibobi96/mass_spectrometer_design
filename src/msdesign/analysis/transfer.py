@@ -14,7 +14,7 @@ class Axis(NamedTuple):
     target: tuple[str, ...] = ()
 
 
-def _axes(group):
+def physical_axes(group):
     axes = tuple(group)
     if not axes or any(not isinstance(a, Axis) or not isinstance(a.target, tuple)
                        or not all(isinstance(s, str) and s.strip() for s in (a.quantity, a.unit, *a.target))
@@ -66,7 +66,7 @@ def probe_response(inputs, outputs, *, settings, measured, branches, evidence):
     Select each station separately so a loss cannot invalidate an earlier visit.
     Evidence keys identify actual trial and probe rows in the calling experiment.
     """
-    axes = _axes(inputs), _axes(outputs)
+    axes = physical_axes(inputs), physical_axes(outputs)
     x, y = array64(settings), array64(measured)
     n = len(axes[0])
     rows = 4*n+1
@@ -148,6 +148,31 @@ def section_maps(start, stop, *, input_scales, state_scales, rank_tolerance, out
     return tuple(local_transfer(a, b, input_scales=input_scales, state_scales=state_scales,
                                 rank_tolerance=rank_tolerance, output_atol=output_atol)
                  for a, b in zip(start.slopes, stop.slopes, strict=True))
+
+
+class AcceptanceCondition(NamedTuple):
+    """Unit ball after an affine transformation. Scores <= 1 are inside."""
+    matrix: np.ndarray
+    offset: np.ndarray
+
+    def score(self, coordinates):
+        x = array64(coordinates)
+        if x.shape[-1:] != (self.matrix.shape[1],):
+            raise ValueError("Use the incident axes of the accepted branch")
+        return np.sum((x @ self.matrix.T + self.offset)**2, axis=-1)
+
+
+def pullback(matrix, *, offset, center, normalizer):
+    """Substitute y=M x+b into ||N(y-c)|| <= 1, only on the verified domain of M.
+
+    N may select just a few outputs. On a partial transfer use gains and measured
+    span coordinates, never a zero-filled map of the full incident space.
+    """
+    m, b, c, n = map(array64, (matrix, offset, center, normalizer))
+    if (m.ndim != 2 or not m.size or not b.shape == c.shape == (len(m),)
+            or n.ndim != 2 or n.shape[1] != len(m) or not n.any()):
+        raise ValueError("Align downstream center, offset and nonzero acceptance axes")
+    return AcceptanceCondition(immutable(n @ m), immutable(n @ (b-c)))
 
 
 def propagate(matrices, initial, injections):

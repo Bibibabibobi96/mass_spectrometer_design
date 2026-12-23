@@ -64,25 +64,34 @@ def passage(obs, *, plane, direction, crossing):
     return arrival_outcomes(obs.select(plane=plane, direction=direction, crossing=crossing))
 
 
-def arrival_outcomes(obs) -> Outcomes:
-    """Eventual passage of a selected plane. Preserve gaps and known unfinished flights."""
+def _limits(by_s, end_on):
+    stops = frozenset(end_on)
+    if not stops <= {StopReason.CONTACT, StopReason.DOMAIN_EXIT}:
+        raise ValueError("Only a recorded terminal contact or domain exit can close this passage task")
+    return None if by_s is None else real64(by_s), stops
+
+
+def arrival_outcomes(obs, *, by_s=None, end_on=()) -> Outcomes:
+    """Selected passage through an optional inclusive deadline or declared terminal boundary."""
     obs.event_scope()
+    deadline, stops = _limits(by_s, end_on)
     seen = np.zeros(len(obs.ends), dtype=bool)
-    seen[obs.parent_rows] = True
+    seen[obs.parent_rows if deadline is None else obs.parent_rows[obs.time_s <= deadline]] = True
     passed, failed, pending, missing = [], [], [], []
     for hit, end in zip(seen, obs.ends, strict=True):
         if not end.complete:
             group = missing
         elif hit:
             group = passed
-        elif end.loss is not None:
+        elif (end.loss is not None or end.reason in stops
+              or deadline is not None and end.stop_s is not None and end.stop_s >= deadline):
             group = failed
         elif end.reason in (StopReason.DURATION, StopReason.PLANE):
             group = pending
         else:
             group = missing
         group.append(end.particle_id)
-    return Outcomes(source=obs.source, passed_ids=passed, failed_ids=failed,
+    return Outcomes(source=obs.source, origin=obs.origin, passed_ids=passed, failed_ids=failed,
                     pending_ids=pending, missing_ids=missing)
 
 
@@ -103,7 +112,7 @@ def contact_outcomes(obs, *, target):
         else:
             group = missing
         group.append(end.particle_id)
-    return Outcomes(source=obs.source, passed_ids=passed, failed_ids=failed,
+    return Outcomes(source=obs.source, origin=obs.origin, passed_ids=passed, failed_ids=failed,
                     pending_ids=pending, missing_ids=missing)
 
 
@@ -158,7 +167,7 @@ class Passage(NamedTuple):
     conflict_rows: tuple[int | None, ...]
 
 
-def assess_path(observation, *, path, strict=False, accepted=None, by_s=None):
+def assess_path(observation, *, path, strict=False, accepted=None, by_s=None, end_on=()):
     """Ordered subsequence or exact sequence on the named planes only. Never renumber visits.
 
     The optional aperture mask qualifies original observation rows. A deadline is inclusive.
@@ -174,7 +183,7 @@ def assess_path(observation, *, path, strict=False, accepted=None, by_s=None):
     mask = np.ones(len(obs.time_s), bool) if accepted is None else np.asarray(accepted)
     if mask.dtype != bool or mask.shape != obs.time_s.shape:
         raise ValueError("Qualify original event rows")
-    deadline = None if by_s is None else real64(by_s)
+    deadline, stops = _limits(by_s, end_on)
     scope = {plane for plane, _ in expected}
     visits = defaultdict(list)
     for i in np.argsort(obs.time_s, kind="stable"):
@@ -204,7 +213,7 @@ def assess_path(observation, *, path, strict=False, accepted=None, by_s=None):
                 break
         matched.append(tuple(hits))
         conflicts.append(conflict)
-        reached = deadline is not None and end.stop_s is not None and end.stop_s >= deadline
+        reached = end.reason in stops or (deadline is not None and end.stop_s is not None and end.stop_s >= deadline)
         if not end.complete or ambiguous and (strict or len(hits) < len(expected)):
             group = missing
         elif conflict is not None:
@@ -218,7 +227,7 @@ def assess_path(observation, *, path, strict=False, accepted=None, by_s=None):
         else:
             group = missing
         group.append(end.particle_id)
-    result = Outcomes(source=obs.source, passed_ids=passed, failed_ids=failed,
+    result = Outcomes(source=obs.source, origin=obs.origin, passed_ids=passed, failed_ids=failed,
                       pending_ids=pending, missing_ids=missing)
     return Passage(result, tuple(matched), tuple(conflicts))
 
@@ -240,11 +249,12 @@ def hold_outcomes(snapshots, *, inside, covered=None, exited_ids=()):
     pending = (~failed & future.any(axis=0) & ~(snapshots.unresolved & ~future).any(axis=0)
                & (proof | future[1:]).all(axis=0))
     ids = snapshots.particle_ids
-    return Outcomes(source=snapshots.source, passed_ids=ids[passed], failed_ids=ids[failed],
+    return Outcomes(source=snapshots.source, origin=snapshots.origin, passed_ids=ids[passed], failed_ids=ids[failed],
                     pending_ids=ids[pending], missing_ids=ids[~(passed | failed | pending)])
 
 
-def dynamic_aperture(observation, *, path, coordinates, particle_ids, edges, sample_weights):
+def dynamic_aperture(observation, *, path, coordinates, particle_ids, edges, sample_weights,
+                     axes=None, by_s=None, end_on=()):
     """Finite-horizon survival on a declared path. The path ends at the tested section."""
     source = observation.source
     source.require_population()
@@ -254,9 +264,9 @@ def dynamic_aperture(observation, *, path, coordinates, particle_ids, edges, sam
     for _, arrival, last, _ in _path(source, observation, directed_crossings(path)):
         if np.any(arrival.time_s == last[arrival.parent_rows]):
             raise ValueError("Distinct return sections must advance the clock")
-    outcomes = arrival_outcomes(arrival)
+    outcomes = arrival_outcomes(arrival, by_s=by_s, end_on=end_on)
     cells = acceptance_map(outcomes, coordinates, particle_ids=particle_ids,
-                           edges=edges, sample_weights=sample_weights)
+                           edges=edges, sample_weights=sample_weights, axes=axes)
     return outcomes, cells
 
 

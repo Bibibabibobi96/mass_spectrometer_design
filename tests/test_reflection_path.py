@@ -339,7 +339,8 @@ def test_one_working_point_per_mass_set_and_no_false_rejection_of_an_oa_turn():
     assert rows[0].result[0].values[0] == 21/24
     outcomes, intervals, sigma = rows[2].result[1][0]
     assert not len(intervals.particle_ids) and sigma is None
-    assert len(outcomes.missing_ids) == 24 and not len(outcomes.failed_ids)
+    assert len(outcomes.failed_ids) == 24 and not len(outcomes.missing_ids)
+    assert rows[2].result[0].requirements[0] is False and len(rows[2].result[0].requirements) == 3
     assert rows[3].result[0].evidence == "invalid_design"
     assert np.any(source.velocity_m_s[:, 2] < 0.)
     trials, _ = focus_scan(source, drifts_m=[.1], start_v=30., bounds_v=[10., 70.],

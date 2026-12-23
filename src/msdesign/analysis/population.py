@@ -211,6 +211,81 @@ def residence(*, window_s, initially_inside, times_s, entering):
     return Residence(tuple(intervals), fsum(b-a for a, b in intervals), since is not None)
 
 
+def time_utilization(*, window_s, intervals_s):
+    """Union of active intervals clipped to the actual elapsed clock, including idle time."""
+    start, stop = vector(window_s, 2)
+    if start >= stop:
+        raise ValueError("Positive elapsed time required")
+    right, durations = start, []
+    for a, b in sorted(vector(interval, 2) for interval in intervals_s):
+        if a > b:
+            raise ValueError("Reversed operating interval")
+        end = min(stop, b)
+        if end > max(a, right):
+            durations.append(end-max(a, right))
+            right = end
+    return fsum(durations)/(stop-start)
+
+
+class CoverageWindow(NamedTuple):
+    lower: float
+    upper: float
+    rows: np.ndarray
+    fraction: float
+
+
+def coverage_window(source, values, *, particle_ids, minimum_fraction=None, width=None):
+    """Shortest closed interval or greatest weight in a given width. Ties go to the left.
+
+    One observed value per contributing birth. Rows address the supplied observations.
+    Endpoints describe the actual occupied span, even for a fixed gate width.
+    """
+    source.require_population()
+    rows = source.rows_for(particle_ids, coverage="subset")
+    x, total = array64(values), tally(source.weight).weight
+    if x.shape != rows.shape or not total or (width is None) == (minimum_fraction is None):
+        raise ValueError("Align observations and specify one window objective on a positive population")
+    shortest = width is None
+    limit = real64(minimum_fraction if shortest else width)
+    if limit < 0 or shortest and not 0 < limit <= 1:
+        raise ValueError("Specify a nonnegative width or original fraction in (0, 1]")
+    if not len(x):
+        return None
+    points, inverse = np.unique(x, return_inverse=True)
+    # Binary denominators are powers of two. Exact running sums avoid losing a
+    # small tail when adding then removing a much larger weight (including q=1).
+    scale = max(value.as_integer_ratio()[1] for value in source.weight)
+    weights = [0]*len(points)
+    for cell, value in zip(inverse.ravel(), source.weight[rows], strict=True):
+        n, d = value.as_integer_ratio()
+        weights[cell] += n*(scale//d)
+    if shortest and limit == 1 and np.count_nonzero(source.weight[rows]) < np.count_nonzero(source.weight):
+        return None
+    best, score, left, mass = None, float("inf"), 0, 0
+    all_mass = sum(weights)
+    for right, value in enumerate(points):
+        mass += weights[right]
+        while left <= right:
+            span = value-points[left]
+            # Compare the reported fraction itself. Multiplying 0.07 by 100
+            # would incorrectly reject exactly seven out of a hundred.
+            if shortest and (mass < all_mass if limit == 1 else mass/scale/total < limit):
+                break
+            if shortest or span <= limit:
+                objective = span if shortest else -mass
+                if objective < score:
+                    best, score = (points[left], value), objective
+                if not shortest:
+                    break
+            mass -= weights[left]
+            left += 1
+    if best is None:
+        return None
+    a, b = best
+    selected = np.flatnonzero((x >= a) & (x <= b))
+    return CoverageWindow(float(a), float(b), immutable(selected), fsum(source.weight[rows[selected]])/total)
+
+
 def bin_indices(x, edges):
     """Array inputs. Left closed except for the inclusive final right endpoint."""
     if edges.ndim != 1 or len(edges) < 2 or np.any(edges[1:] <= edges[:-1]):

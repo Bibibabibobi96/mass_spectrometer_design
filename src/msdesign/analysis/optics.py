@@ -10,6 +10,15 @@ from .phase_space import linear_trend
 from .population import moments
 
 
+def double_aperture(first_m, second_m, *, separation_m, shape):
+    """Field-free measure in position and slope. Slit half-widths or disk radii."""
+    a, b, length = map(real64, (first_m, second_m, separation_m))
+    if min(a, b, length) <= 0 or shape not in ("slit", "disk"):
+        raise ValueError("Specify positive opening sizes, separation and slit or disk")
+    # (x, slope) -> (x, x + length*slope) has Jacobian length per plane.
+    return real64(4*a*b/length if shape == "slit" else (np.pi*a*b/length)**2)
+
+
 class Image(NamedTuple):
     distance_m: float | None
     magnification: float | None

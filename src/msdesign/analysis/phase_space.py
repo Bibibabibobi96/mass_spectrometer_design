@@ -35,6 +35,49 @@ def _projection(deviations, stats, i):
     return Projection(float(area), Twiss(float(-cross/area), float(xx/area), float(ss/area)))
 
 
+def _factor(covariance, size):
+    cov = array64(covariance)
+    if cov.shape != (size, size) or np.any(cov.diagonal() <= 0):
+        raise ValueError("Require a positive definite covariance on the stated axes")
+    scales = np.sqrt(cov.diagonal())
+    corr = cov/scales[:, None]/scales
+    if not np.allclose(corr, corr.T, rtol=0., atol=32*np.finfo(float).eps):
+        raise ValueError("Asymmetric covariance")
+    corr = (corr+corr.T)/2
+    if np.linalg.eigvalsh(corr)[0] <= size*np.finfo(float).eps:
+        raise ValueError("Unresolved or degenerate covariance")
+    return scales[:, None]*np.linalg.cholesky(corr)
+
+
+class EllipseMatch(NamedTuple):
+    center_distance_squared: float
+    area_ratio: float
+    bmag: float
+
+
+def ellipse_match(mean, covariance, *, target_mean, target_covariance):
+    """Compare two RMS ellipses on identical axes. No Gaussian or acceptance assumption."""
+    x, y = map(array64, (mean, target_mean))
+    if x.shape != (2,) or y.shape != (2,):
+        raise ValueError("Two coordinates per center")
+    ref = _factor(target_covariance, 2)
+    delta = np.linalg.solve(ref, x-y)
+    relative = np.linalg.solve(ref, _factor(covariance, 2))
+    area = real64(relative[0, 0]*relative[1, 1])
+    return EllipseMatch(real64(delta @ delta), area, real64(np.sum(relative**2)/(2*area)))
+
+
+def eigenemittances(*, canonical_covariance):
+    """RMS actions in ascending order for canonical (x, p_x, y, p_y) in SI."""
+    lower = _factor(canonical_covariance, 4)
+    # L^T J L is real skew symmetric, with each singular value repeated twice.
+    cross = lower[::2].T @ lower[1::2]
+    singular = np.linalg.svd(cross-cross.T, compute_uv=False)
+    if singular[-1] <= 4*np.finfo(float).eps*singular[0]:
+        raise ValueError("Unresolved canonical mode")
+    return tuple(map(real64, singular.reshape(2, 2).mean(axis=1)[::-1]))
+
+
 class Transverse(NamedTuple):
     """Columns x, dx/ds, y, dy/ds. Axes x and y remain fixed on reversal."""
     coordinates: np.ndarray
