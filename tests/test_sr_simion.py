@@ -150,7 +150,7 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
         path.write_bytes(struct.pack("<iidiiiiddd", -2,1,100000,3,3,3,1600,.5,.5,.25)+data.tobytes())
     request = geometry_request(Inputs(), (header, groups), executable=sys.executable)
     assert request.kind == "prepare"
-    assert request.prepare(tmp_path)[1:5] == ["--quiet", "--nogui", "--noprompt", "gem2pa"]
+    assert request.prepare(tmp_path)[1:6] == ["--quiet", "--nogui", "--noprompt", "--num-threads=1", "gem2pa"]
     write(2)
     assert request.collect(tmp_path).products == ("geometry.gem", "geometry.pa#")
     surface = tmp_path/"geometry.pa-surf"
@@ -179,6 +179,11 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
         basis_request(Inputs(), thin, dict.fromkeys(groups, 0.), 1e-7, executable=sys.executable, namespace="test")
     refine, _ = basis_request(Inputs(), projection, dict.fromkeys(groups, 0.), 1e-7,
                               executable=sys.executable, namespace="test")
+    from msdesign.geometry.electrodes import physical_name
+    outputs = refine.collect(tmp_path).outputs
+    assert {m: files[-1] for k, m, files in outputs if k == "response"} == {
+        physical_name(key): f"field.pa{i}" for key, i in groups.items()}
+    assert outputs[-1][-1][-1] == "field.pa0"
     mesh.write_bytes(b"changed")
     for op in (convert, refine):
         with pytest.raises(ValueError, match="(?i)changed"):

@@ -51,3 +51,9 @@ class BoundFiles:
     def check(self):
         for path in self._stamps:
             self.watch(path)
+
+    @property
+    def identities(self):
+        """Keep stamp-only inputs (e.g. electrode labels) and observed absences without reading them."""
+        return tuple((str(path), self._ids.get(path, tuple(stamp) if stamp else None))
+                     for path, stamp in self._stamps.items())

@@ -136,7 +136,8 @@ def _saved(op, work, names):
     if not names:
         return {}
     op.check_inputs()
-    return {"products": seal(work, names)["products"]}
+    saved = seal(work, names, outputs=(("saved", None, names),))
+    return {key: saved[key] for key in ("products", "outputs")}
 
 
 def _collect(op, work):
@@ -144,7 +145,7 @@ def _collect(op, work):
     files = op.collect(work)
     if not isinstance(files, Files):
         raise TypeError("Missing native artifact declaration")
-    return seal(work, files.products, files.copies)
+    return seal(work, files.products, files.copies, files.outputs)
 
 
 def space_preview(space, *, reserved=None, keep_free=None):
@@ -399,7 +400,7 @@ class Run:
         op = job.operation
         op.check_inputs()
         ident, status = reserve(self.root, op.method, op.kind, op.key, job.upstream, active=self._running,
-                                reuse_only=reuse_only,
+                                reuse_only=reuse_only, inputs=op.inputs,
                                 fresh=job.fresh, retry_of=job.retry_of, admit=_admit, candidate=job.candidate)
         if ident is None:
             return None
@@ -413,6 +414,9 @@ class Run:
         proc = None
         try:
             self.check_space(self._space(job))
+            work.parent.mkdir(exist_ok=True)
+            if work.parent.resolve() != work.parent:
+                raise ValueError("Linked work directory")
             work.mkdir()
             argv = list(map(str, op.prepare(work)))
             self._idle(op)

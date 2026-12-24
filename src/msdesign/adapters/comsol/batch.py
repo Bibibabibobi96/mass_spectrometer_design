@@ -49,7 +49,7 @@ def compile_request(bin_dir, *, version, source_name, identify):
 
     return Operation(method=f"comsol.compile.{source_name}.v1", kind="compile", key=signature.hexdigest(),
                      prepare=prepare, observe=partial(_observe, operation="compile"),
-                     collect=collect, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check)
+                     collect=collect, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check, inputs=bound.identities)
 
 
 def compiled_class(scope: Submission, bin_dir, version, source_name):
@@ -183,13 +183,23 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
                              len(settings.get("left_sweep_v", "").split()))
         if readback:
             readback(work)
-        return Files(("input.properties", "process.log", "batch.log", *names), ("input.mph",) if stamp else ())
+        settings_file = "input.properties"
+        outputs = [("model", None, (settings_file, n)) for n in names if n.endswith(".mph")]
+        tables = tuple(n for n in names if not n.endswith(".mph"))
+        if tables:
+            outputs.append(("readback", None, (settings_file, *tables)))
+        if source == "DriveRun":
+            outputs.append(("field", None, (settings_file, *names)))
+            if not operation.startswith("static-"):
+                outputs.append(("motion", None, (settings_file, *names)))
+        return Files((settings_file, "process.log", "batch.log", *names), ("input.mph",) if stamp else (), outputs)
 
     # Earlier model consumers did not bind the staged MPH to its producer.
     revision = "v3" if input_model is not None else "v2"
     return Operation(method=f"comsol.{source}.{operation}.{revision}", kind=kind, key=key, prepare=prepare,
                      observe=partial(_observe, operation=operation), collect=collect,
-                     peak_bytes=space_bytes or 0, cores=cores, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check)
+                     peak_bytes=space_bytes or 0, cores=cores, exclusive=EXCLUSIVE_PROCESSES,
+                     check_inputs=bound.check, inputs=bound.identities)
 
 
 def _solver_settings(path, cores, particle_only, sweep_points=0):

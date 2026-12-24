@@ -36,7 +36,7 @@ class LocalResults:
                 _require_study(db, study, contract)
             return
         self.root.mkdir(parents=True, exist_ok=True)
-        with transaction(self.root) as db:
+        with transaction(self.root, create=True) as db:
             db.execute("CREATE TABLE IF NOT EXISTS local_studies(study TEXT PRIMARY KEY, inputs TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS local_calls(
                 study TEXT, position INTEGER, item TEXT, token TEXT, status TEXT, value TEXT, needs_check INTEGER,

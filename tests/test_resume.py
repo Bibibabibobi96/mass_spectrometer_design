@@ -10,11 +10,12 @@ from msdesign.execution import Run
 from msdesign.execution.runner import _admit, native_cost
 from msdesign.invocations.operation import Evidence, Files, Operation
 from msdesign.store.assets import asset
-from msdesign.store.index import attempt, encode, read_index, reserve, transaction
+from msdesign.store.index import attempt, batch_id, encode, read_index, reserve, transaction
 
 
 def test_old_index_stays_readable_without_resetting_candidate_history(tmp_path):
-    with transaction(tmp_path) as db:
+    from contextlib import closing
+    with closing(sqlite3.connect(tmp_path/"index.sqlite")) as db, db:
         db.execute("CREATE TABLE attempts(id,kind,status,charged_kind,starts,charge,process_s)")
         db.execute("INSERT INTO attempts VALUES('old','fly','published','fly',1,1,2.5)")
     costs = native_cost(tmp_path, ["old"])
@@ -217,6 +218,132 @@ def _op(kind="read", key="fixed"):
 
 def _reserve(root, op):
     return reserve(root, op.method, op.kind, op.key, None, fresh=False, admit=_admit)[0]
+
+
+def test_registered_scope_and_copy_do_not_transfer_authority(tmp_path):
+    import shutil
+    from msdesign.store.locations import DataRoot
+    from msdesign.store.results import Reference, inventory, access, usage, record_result
+
+    data = DataRoot.create(tmp_path/"lab")
+    root = data.location("simulations", "source")
+    assert not root.exists() and DataRoot.open(data.path) == data
+    with pytest.raises(ValueError):
+        data.location("designs", "../outside")
+    run = Run(root)
+    assert usage(inventory(root, ["unknown"])).unaccounted == ((batch_id(root), "unknown"),)
+    first = run.submit(_op())
+    again = run.submit(_op(), fresh=True)
+    ref = Reference(batch_id(root), first.name)
+    repeat = ref._replace(producer=again.name)
+    assert first != again and usage(inventory(root, [ref, repeat, ref], verify=True)).verified_bytes == 10
+    other = data.location("simulations", "other")
+    Run(other)
+    equal = other/"same.dat"
+    equal.write_bytes((first/"signal.dat").read_bytes())
+    local, = record_result(other, first.name, (("signal", None, (equal,)),), basis="external/v1", sources=())
+    assert local.producer == ref.producer and local.batch != ref.batch
+    assert usage(inventory(other, [local], verify=True)).verified_bytes == 5
+    with pytest.raises(ValueError, match="Foreign"):
+        inventory(other, [ref])
+    cold = shutil.copytree(root, tmp_path/"snapshot")
+    assert batch_id(cold) == ref.batch
+    snapshot, = inventory(cold, [ref], verify=True)
+    assert not snapshot.authoritative and snapshot.files[0].status == "unverified"
+    assert usage([snapshot]).verified_bytes == 0 and usage([snapshot]).unresolved == (snapshot.files[0].path,)
+    with pytest.raises(ValueError, match="authority"):
+        Run(cold)
+    with pytest.raises(ValueError, match="unverified"):
+        with access(cold, ref):
+            pytest.fail("A copy was signed without a handoff")
+    data.path.rename(tmp_path/"offline")
+    assert data.status == "offline"
+    assert DataRoot.open(tmp_path/"offline").id == data.id
+    DataRoot.create(data.path)
+    assert data.status == "conflict"
+
+
+def test_shared_support_and_missing_member_only_affect_actual_requirements(tmp_path):
+    import os
+    from msdesign.store.results import Protection, access, end_protection, inventory, protect, record_result, usage
+
+    model = tmp_path/"drive.mph"
+    model.write_bytes(b"owner")
+    os.link(model, tmp_path/"alias")
+    for i in range(6):
+        (tmp_path/f"pa{i+1}").write_bytes(b"unit")
+    field, motion, *members = record_result(tmp_path, "source-v1", (
+        ("field", None, ("drive.mph",)), ("motion", None, ("alias", "drive.mph")),
+        *(("response", str(i), ("drive.mph", f"pa{i}")) for i in range(1, 7))),
+        basis="calibration/v1", sources=())
+    size = usage(inventory(tmp_path, [field, motion, *members], verify=True))
+    assert (size.referenced_bytes, size.verified_bytes, size.unresolved) == (69, 29, ())
+    whole = members[0]._replace(member=None)
+    first = Protection(members[0], "EI", "repeat", "electrode-1/v1", "reuse")
+    all_six = Protection(whole, "alignment", "continue", "stage-3")
+    lock = Protection(motion, "operator", "archive", "release-v1", "lock")
+    for requirement in (first, first, all_six, lock):
+        protect(tmp_path, requirement)
+    with pytest.raises(ValueError):
+        end_protection(tmp_path, first, stopped=False)
+    assert end_protection(tmp_path, first, stopped=True)
+    assert not end_protection(tmp_path, first, stopped=True)
+    (tmp_path/"pa6").unlink()
+    with access(tmp_path, members[0]) as files:
+        assert files == (model, tmp_path/"pa1")
+    selected, = inventory(tmp_path, [whole], verify=True)
+    assert selected.affected == (all_six,) and usage([selected]).unresolved == (tmp_path/"pa6",)
+    assert set(selected.files[0].protections) == {all_six, lock}
+    with pytest.raises(KeyError):
+        inventory(tmp_path, [whole._replace(member="particle-53")])
+    with pytest.raises(KeyError):
+        record_result(tmp_path, "loop", (("x", None, ("alias",)),), basis="v2",
+                      sources=(whole._replace(producer="loop"),))
+    with pytest.raises(ValueError):
+        protect(tmp_path, all_six)
+    with pytest.raises(ValueError):
+        record_result(tmp_path, "bad", (("x", None, ("../other",)),), basis="v1", sources=())
+
+
+def test_interrupted_binding_and_active_input_remain_visible(tmp_path, monkeypatch):
+    from msdesign.store.results import bind_published, end_protection, inventory
+    source, target = Run(tmp_path/"basis"), Run(tmp_path/"consumer")
+    work = source.submit(_op("prepare"))
+    with pytest.raises(ValueError, match="protected"):
+        target.inputs.identify(work/"signal.dat")
+    before = (target.root/"index.sqlite").read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr("msdesign.store.results._register", lambda *a, **kw: sys.exit(1))
+        with pytest.raises(SystemExit):
+            bind_published(target.root, source.root, work.name, kind="prepare")
+    assert (target.root/"index.sqlite").read_bytes() == before
+    receipt = source.inputs.identify(work/"signal.dat")
+    inputs = ((str(work/"signal.dat"), receipt),)
+    ident, _ = reserve(source.root, "fixture", "read", "probe", None, fresh=False,
+                       inputs=inputs, admit=_admit)
+    ledger = source.root/"index.sqlite"
+    before = ledger.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr("msdesign.store.results.identity", lambda _: pytest.fail("Unexpected stat"))
+        item, = inventory(source.root, [work.name])
+    assert before == ledger.read_bytes() and item.files[0].users == (ident,)
+    assert item.files[0].protections[0].owner == batch_id(target.root)
+    claim, = item.files[0].protections
+    bind_published(target.root, source.root, work.name, kind="prepare")
+    field = work/"signal.dat"
+    assert target.inputs.identify(field) == receipt
+    trial, _ = reserve(target.root, "fixture", "read", "scan", None, fresh=False,
+                       inputs=inputs, admit=_admit)
+    with pytest.raises(ValueError, match="still in use"):
+        end_protection(source.root, claim, stopped=True, consumer=target.root)
+    from msdesign.store.index import update_attempt
+    update_attempt(target.root, trial, "reserved", "not_started")
+    assert end_protection(source.root, claim, stopped=True, consumer=target.root)
+    assert inventory(target.root, [trial])[0].sources == inputs
+    with pytest.raises(ValueError, match="Retired"):
+        target.inputs.identify(field)
+    with pytest.raises(ValueError, match="Retired"):
+        target.submit(replace(_op(), inputs=inputs))
 
 
 def test_fresh_first_is_never_an_ordinary_hit(tmp_path):
@@ -676,8 +803,9 @@ def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="(?i)completion evidence"):
         run.publish_finished(ident, kind="solve")
     assert attempt(tmp_path, ident)["status"] == "finished"
-    work = tmp_path / ("tmp-"+ident)
-    published = tmp_path / work.name[4:]
+    work = tmp_path / "work" / ident
+    published = tmp_path / "results" / ident
+    published.parent.mkdir(exist_ok=True)
     work.rename(published)
     assert Run(tmp_path).submit(pending) == published
 
@@ -695,7 +823,7 @@ def test_changed_input_cannot_be_published_or_erase_a_launch(tmp_path, when, exp
     def prepare(work):
         if when == "prepare":
             source.write_bytes(b"replaced")
-        return [sys.executable, "-c", "open('../seed','wb').write(b'changed'); open('signal.dat','wb').write(b'ok')"]
+        return [sys.executable, "-c", "open('../../seed','wb').write(b'changed'); open('signal.dat','wb').write(b'ok')"]
 
     with pytest.raises(ValueError, match="(?i)input changed"):
         run.submit(replace(_op("fly", key), prepare=prepare, check_inputs=files.check))
@@ -706,15 +834,21 @@ def test_changed_input_cannot_be_published_or_erase_a_launch(tmp_path, when, exp
 
 def test_saved_model_survives_failed_extraction_without_republishing_or_resigning(tmp_path):
     from msdesign.store.assets import saved_output
+    from msdesign.store.results import Reference, access
     run = Run(tmp_path, limits={"fly": 0, "solve": 1})
     op = replace(_op("solve"), observe=lambda *_: Evidence(True, "solve", 1, ("signal.dat",)),
                  collect=lambda _: Files(("missing.dat",)))
     with pytest.raises(FileNotFoundError):
         run.submit(op)
-    work, = tmp_path.glob("tmp-*")
-    ident = work.name[4:]
+    work, = tmp_path.glob("work/*")
+    ident = work.name
     assert saved_output(tmp_path, ident, kind="solve") == work
-    assert run.inputs.identify(work/"signal.dat") == f"managed:tmp-{ident}/signal.dat"
+    with access(tmp_path, Reference(batch_id(tmp_path), ident, "saved")) as files:
+        assert files == (work/"signal.dat",)
+    with pytest.raises(ValueError, match="published"):
+        with access(tmp_path, Reference(batch_id(tmp_path), ident)):
+            pytest.fail("Failed extraction published")
+    assert run.inputs.identify(work/"signal.dat") == f"managed:{batch_id(tmp_path)}/{ident}/signal.dat"
     with pytest.raises(FileNotFoundError):
         asset(tmp_path, ident)
     with pytest.raises(RuntimeError, match="(?i)failed trials"):
@@ -754,8 +888,8 @@ p.write_bytes(b'final')
                  observe=lambda w, _: Evidence((w/"signal.dat").exists()))
     with pytest.raises(subprocess.TimeoutExpired):
         run.submit(op)
-    work, = tmp_path.glob("tmp-*")
-    ident = work.name[4:]
+    work, = tmp_path.glob("work/*")
+    ident = work.name
     row = attempt(tmp_path, ident)
     assert row["status"] == "unknown" and '"coverage":"partial"' in row["usage"]
     cost = native_cost(tmp_path, [ident])
@@ -780,8 +914,8 @@ def test_reconcile_requires_matching_request_and_keeps_completion_evidence(tmp_p
     op = replace(_op("solve"), observe=partial(_observe_solve, operation="plate-solve"))
     ident = _reserve(tmp_path, op)
     update_attempt(tmp_path, ident, "reserved", "running")
-    work = tmp_path/("tmp-"+ident)
-    work.mkdir()
+    work = tmp_path / "work" / ident
+    work.mkdir(parents=True)
     (work/"signal.dat").write_bytes(b"value")
     log = work/"process.log"
     log.write_bytes(b"MSDESIGN_COMSOL_SOLVE_START\n")
@@ -805,11 +939,11 @@ def test_recovery_never_signs_a_substituted_result(tmp_path, monkeypatch):
         m.setattr("msdesign.execution.runner.publish", lambda *_: sys.exit(1))
         with pytest.raises(SystemExit):
             run.submit(_op())
-    work, = tmp_path.glob("tmp-*")
+    work, = tmp_path.glob("work/*")
     (work/"signal.dat").write_bytes(b"substituted")
     with pytest.raises(ValueError, match="(?i)changed"):
         run.submit(_op())
-    assert attempt(tmp_path, work.name[4:])["status"] == "failed"
+    assert attempt(tmp_path, work.name)["status"] == "failed"
     with pytest.raises(RuntimeError, match="(?i)failed trials"):
         run.submit(_op())
 
@@ -855,7 +989,8 @@ def test_no_implicit_new_budget(tmp_path):
 
 
 def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypatch):
-    from msdesign.store.assets import bind_inputs, bind_published, fingerprint, verify_copy
+    from msdesign.store.assets import bind_inputs, fingerprint, verify_copy
+    from msdesign.store.results import bind_published, inventory
     root = tmp_path/"run"
     a, b = tmp_path/"a", tmp_path/"b"
     a.write_bytes(b"one")
@@ -881,6 +1016,9 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
             bind_published(root, producer.root, work.name, kind=kind)
     original = bind_published(root, producer.root, work.name, kind="prepare")/"signal.dat"
     assert bind_published(root, producer.root, work.name, kind="prepare") == work
+    record, = inventory(producer.root, [work.name])
+    claim, = record.files[0].protections
+    assert claim.owner == batch_id(root) and claim.result.batch == batch_id(producer.root)
     receipt = new.inputs.identify(original)
 
     def stage(work):
@@ -903,6 +1041,8 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     adjusted = new.submit(replace(read, key="adjusted", prepare=swapped,
                                   collect=lambda _: Files(("input.dat",), ("input.dat",))))/"input.dat"
     assert adjusted.read_bytes() == b"unrelated"
+    record, = inventory(root, [adjusted.parent.name])
+    assert record.files[0].adjusted_from == receipt and record.files[0].receipt is None
     with pytest.raises(ValueError, match="(?i)copy"):
         verify_copy(original, adjusted, receipt, producer="prepare", consumer="read")
     removed = new.submit(replace(read, key="independent"))/"input.dat"
@@ -938,7 +1078,7 @@ assert not any(n.startswith(("msdesign.store.codecs", "msdesign.tracing", "msdes
 
 
 def test_only_registered_copies_are_visible_and_required_ones_stay_protected(tmp_path):
-    from msdesign.store.assets import preview_copies
+    from msdesign.store.results import preview_copies
 
     def prepare(work):
         for name in ("left", "right", "unlisted"):

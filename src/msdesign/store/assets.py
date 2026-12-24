@@ -6,7 +6,8 @@ import shutil
 import stat
 from pathlib import Path
 from time import perf_counter
-from .index import attempt, has_index, read_index, transaction
+from .index import attempt, encode, has_index, origin, read_index, transaction
+from .locations import batch_of, directory, _component
 
 
 def fingerprint(path):
@@ -37,11 +38,17 @@ def input_reader(identify):
     return lookup
 
 
+def _require_external(path):
+    if path.parent.parent.name in ("work", "results") and has_index(path.parents[2]):
+        raise ValueError("Use a protected batch binding for a managed input")
+
+
 def bind_inputs(root, expected):
     pending = {}
     with read_index(root) as db:
         for file, digest in expected.items():
             path = Path(file).resolve(strict=True)
+            _require_external(path)
             stamp = identity(path)
             row = db.execute("SELECT digest,stamp FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
             if row:
@@ -55,16 +62,20 @@ def bind_inputs(root, expected):
         _register(root, pending)
 
 
-def _register(root, pending):
+def _register(root, pending, *, owner=None):
     with transaction(root) as db:
+        if owner is not None and owner != origin(db):
+            raise ValueError("Consuming batch changed during handoff")
         for path, (reference, stamp) in pending.items():
             if identity(path) != stamp:
                 raise ValueError(f"Original changed during handoff {path}")
             row = db.execute("SELECT digest,stamp FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
             if row is None:
-                db.execute("INSERT INTO frozen_inputs VALUES(?,?,?)", (str(path), reference, json.dumps(stamp)))
+                db.execute("INSERT INTO frozen_inputs(path,digest,stamp) VALUES(?,?,?)", (str(path), reference, json.dumps(stamp)))
             elif row["digest"] != reference or json.loads(row["stamp"]) != stamp:
                 raise ValueError(f"Frozen input changed {path}")
+            else:
+                db.execute("UPDATE frozen_inputs SET retired=0 WHERE path=? AND retired", (str(path),))
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,28 +89,35 @@ class Inputs:
 
     def _bound(self, path):
         if self._root is None:
+            _require_external(path)
             return None
         with read_index(self._root) as db:
-            if path.parent.parent == self._root:
-                directory = path.parent.name
-                ident = directory.removeprefix("tmp-")
-                row = db.execute("SELECT products,status,starts FROM attempts WHERE id=?", (ident,)).fetchone()
+            historical = path.parent.parent == self._root and origin(db) is None
+            if historical or path.parent.parent in (self._root/"work", self._root/"results"):
+                ident = path.parent.name.removeprefix("tmp-") if historical else path.parent.name
+                row = db.execute("SELECT * FROM attempts WHERE id=?", (ident,)).fetchone()
                 if row:
-                    expected = "failed" if directory != ident else "published"
+                    expected = "failed" if path.parent == directory(self._root, ident, published=False,
+                                                                   historical=historical) else "published"
                     if row["status"] != expected or not row["products"]:
                         raise ValueError(f"Unpublished or unbound revision {ident}")
                     if expected == "failed":
-                        if row["starts"] != 1 or path.name not in json.loads(row["products"]):
+                        if not _saved(row) or path.name not in json.loads(row["products"]):
                             raise ValueError(f"Missing independent save evidence {path}")
                         _verify(path.parent, row["products"])
                     elif json.loads(row["products"]).get(path.name) != identity(path):
                         raise ValueError(f"Original result changed or role mismatch {path}")
-                    return f"managed:{directory}/{path.name}"
-            frozen = db.execute("SELECT digest,stamp FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
+                    if historical:
+                        return f"managed:{path.parent.name}/{path.name}"
+                    return receipt(origin(db), ident, path.name)
+            frozen = db.execute("SELECT * FROM frozen_inputs WHERE path=?", (str(path),)).fetchone()
         if frozen:
+            if "retired" in frozen.keys() and frozen["retired"]:
+                raise ValueError("Retired prerequisite")
             if json.loads(frozen["stamp"]) != identity(path):
                 raise ValueError(f"Frozen input changed {path}")
             return frozen["digest"]
+        _require_external(path)
         return None
 
     def stage_copy(self, source, target, *, expected=None):
@@ -125,8 +143,8 @@ class Inputs:
             raise ValueError("Original changed while copying")
         # Record origin at the copy, before the native process can change its workspace.
         work = target.parent
-        if self._root == work.parent and work.name.startswith("tmp-") and expected is not None:
-            ident = work.name.removeprefix("tmp-")
+        if self._root and work.parent == self._root/"work" and expected is not None:
+            ident = work.name
             with transaction(self._root) as db:
                 row = db.execute("SELECT copies FROM attempts WHERE id=? AND status='reserved'", (ident,)).fetchone()
                 if not row:
@@ -138,22 +156,28 @@ class Inputs:
                 db.execute("UPDATE attempts SET copies=? WHERE id=?", (json.dumps(records), ident))
 
 
+def receipt(batch, ident, name):
+    return f"managed:{batch}/{ident}/{name}"
+
+
 def verify_copy(source, copy, receipt, *, producer, consumer):
     """Verify two exact generations or independently check an external digest."""
     source, copy = Path(source).absolute(), Path(copy).absolute()
-    root = copy.parent.parent
+    root = batch_of(copy.parent)
     if has_index(root):
-        _, row = _published(root, copy.parent.name, consumer)
+        directory, row = _published(root, copy.parent.name, consumer)
         record = json.loads(row["copies"] or "{}").get(copy.name)
-        if (not isinstance(record, dict) or record.get("source") != str(source)
+        if (copy.parent != directory or not isinstance(record, dict) or record.get("source") != str(source)
                 or not isinstance(receipt, str) or not receipt or record.get("receipt") != receipt
                 or copy.parent.resolve() != copy.parent or copy.is_symlink()
                 or copy.exists() and identity(copy) != record["stamp"]):
             raise ValueError(f"Copy unbound or changed {copy}")
-        if receipt.startswith("managed:tmp-"):
-            saved_output(root, source.parent.name.removeprefix("tmp-"), kind=producer)
-        elif receipt.startswith("managed:"):
-            asset(source.parent.parent, source.parent.name, kind=producer)
+        if receipt.startswith("managed:"):
+            owner = batch_of(source.parent)
+            if source.parent.parent == owner/"work" or source.parent.name.startswith("tmp-"):
+                saved_output(owner, source.parent.name.removeprefix("tmp-"), kind=producer)
+            else:
+                asset(owner, source.parent.name, kind=producer)
         expected = Inputs(root).identify(source)
     else:
         if receipt and receipt.startswith("managed:"):
@@ -171,25 +195,37 @@ def verify_copy(source, copy, receipt, *, producer, consumer):
     return expected
 
 
-def seal(work, products, copies=()):
+def seal(work, products, copies=(), outputs=()):
     """Bind all required outputs before marking a process result finished."""
     if not products or len(set(products)) != len(products) or len(set(copies)) != len(copies):
         raise ValueError("Empty or duplicate artifact")
     names = dict.fromkeys((*products, *copies))
-    if any(not name or Path(name).name != name or name == ".." or ":" in name or "\\" in name for name in names):
-        raise ValueError("Artifact must be a filename inside trial directory")
-    stamps = {name: identity(work/name) for name in names}
+    stamps = {name: identity(work/_component(name)) for name in names}
+    check_outputs(products, outputs)
     records = {}
     if copies:
-        staged = json.loads(attempt(work.parent, work.name.removeprefix("tmp-"))["copies"] or "{}")
+        staged = json.loads(attempt(batch_of(work), work.name)["copies"] or "{}")
         for name in copies:
             record = staged.get(name)
             if record and record["stamp"] != stamps[name]:
                 if name not in products:
                     raise ValueError(f"Exact copy changed before publication {name}")
-                record = None  # An adjusted output is no longer an exact copy.
+                record = dict(stamp=stamps[name], adjusted_from=record["receipt"])
             records[name] = record or dict(stamp=stamps[name])
-    return dict(products=json.dumps({n: stamps[n] for n in products}), copies=json.dumps(records))
+    return dict(products=encode({n: stamps[n] for n in products}), copies=encode(records), outputs=encode(outputs))
+
+
+def check_outputs(products, outputs):
+    seen = set()
+    grouped = {}
+    available = set(products)
+    for output, member, files in outputs:
+        if (not isinstance(output, str) or not output.strip() or output == "native"
+                or member is not None and (not isinstance(member, str) or not member.strip())
+                or (output, member) in seen or grouped.setdefault(output, member is not None) != (member is not None)
+                or not files or not set(files) <= available or len(set(files)) != len(files)):
+            raise ValueError("Invalid output or unbound result member")
+        seen.add((output, member))
 
 
 def _verify(path, products):
@@ -200,7 +236,7 @@ def _verify(path, products):
     if path.resolve() != path.absolute():
         raise ValueError(f"Invalid trial directory {path}")
     for name, expected in stamps.items():
-        if identity(path/name) != expected:
+        if identity(path/_component(name)) != expected:
             raise ValueError(f"Original result changed for {path.name} at {name}")
 
 
@@ -208,12 +244,21 @@ def asset(root, ident, *, kind=None):
     return published_asset(root, ident, kind=kind)[0]
 
 
+def _saved(row):
+    if row["status"] != "failed" or row["starts"] != 1 or not row["products"]:
+        return False
+    if "outputs" not in row.keys():
+        return True
+    return any(k == "saved" and m is None and set(files) == set(json.loads(row["products"]))
+               for k, m, files in json.loads(row["outputs"] or "[]"))
+
+
 def saved_output(root, ident, *, kind):
     """Verify only the independent files bound before a failed extraction."""
     row = attempt(root, ident)
-    if row["kind"] != kind or row["status"] != "failed" or row["starts"] != 1:
+    if row["kind"] != kind or not _saved(row):
         raise ValueError("Missing independent save evidence")
-    work = staging_directory(Path(root), ident)
+    work = directory(root, ident, published=False, historical="outputs" not in row.keys())
     _verify(work, row["products"])
     return work
 
@@ -230,20 +275,9 @@ def _published(root, ident, kind):
         raise FileNotFoundError(ident)
     if kind and kind != row["kind"]:
         raise ValueError("Actual action differs from prerequisite")
-    path = root / ident
+    path = directory(root, ident, published=True, historical="outputs" not in row.keys())
     _verify(path, row["products"] if "products" in row.keys() else None)
     return path, row
-
-
-def bind_published(root, source_root, ident, *, kind):
-    """Use a published generation from another batch. Never inherit its scratch copies or grant."""
-    if not kind:
-        raise ValueError("Cross-batch reuse requires prerequisite action")
-    path, row = _published(Path(source_root).resolve(), ident, kind)
-    if path.parent != Path(root).resolve():
-        _register(root, {path/name: ("managed:" + (path/name).as_uri(), stamp)
-                         for name, stamp in json.loads(row["products"]).items()})
-    return path
 
 
 def reconciled_inputs(evidence):
@@ -264,7 +298,7 @@ def verify_inputs(expected, *, identify):
 
 
 def staging_directory(root, ident):
-    return root / ("tmp-" + ident)
+    return directory(root, ident, published=False)
 
 
 def publish(root, ident, kind):
@@ -273,8 +307,11 @@ def publish(root, ident, kind):
         row = db.execute("SELECT status,products FROM attempts WHERE id=? AND kind=?", (ident, kind)).fetchone()
         if not row or row["status"] != "finished":
             raise ValueError("Missing completion evidence")
-        path, work = root / ident, staging_directory(root, ident)
+        path, work = directory(root, ident, published=True), staging_directory(root, ident)
         try:
+            path.parent.mkdir(exist_ok=True)
+            if path.parent.resolve() != path.parent:
+                raise ValueError("Linked results directory")
             if work.exists() and path.exists():
                 raise FileExistsError(path)
             _verify(work if work.exists() else path, row["products"])
@@ -287,32 +324,3 @@ def publish(root, ident, kind):
             db.execute("UPDATE attempts SET status='published', publish_s=? WHERE id=?", (perf_counter()-start, ident))
             return path
     raise failure
-
-
-def preview_copies(root, attempts, *, cache_bytes=None, added_bytes=0, limit_bytes=None, target_bytes=None):
-    """List working copies read-only and protect any without reference evidence."""
-    root = Path(root).resolve()
-    entries = []
-    with read_index(root) as db:
-        for ident in attempts:
-            row = db.execute("SELECT * FROM attempts WHERE id=?", (ident,)).fetchone()
-            if not row or row["status"] != "published" or "copies" not in row.keys() or not row["copies"]:
-                entries.append((ident, 0, "Protected unregistered or unpublished copy"))
-                continue
-            work = root / ident
-            products = json.loads(row["products"])
-            for name, record in json.loads(row["copies"]).items():
-                stamp = record["stamp"] if isinstance(record, dict) else record
-                path = work / name
-                if work.resolve().parent != root or not path.is_file() or path.resolve() != path:
-                    continue
-                protected = name in products or not path.stat().st_size or identity(path) != stamp
-                reason = "Protected original or identity changed" if protected else "Working copy requires source, usage and reference checks before cleanup"
-                entries.append((str(path), path.stat().st_size, reason))
-    excess = 0
-    if limit_bytes is not None:
-        if cache_bytes is None or target_bytes is None or not (0 <= target_bytes < limit_bytes) or min(cache_bytes, added_bytes) < 0:
-            raise ValueError("Specify cache usage, growth and target below limit")
-        if cache_bytes + added_bytes > limit_bytes:
-            excess = cache_bytes + added_bytes - target_bytes
-    return {"copies": entries, "soft_shortfall_bytes": excess}

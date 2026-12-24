@@ -15,6 +15,26 @@ def has_index(root):
     return (Path(root) / _INDEX).is_file()
 
 
+def _writer(root):
+    file = Path(root).resolve() / _INDEX
+    stat = file.stat()
+    if file.is_symlink() or not stat.st_ino or stat.st_nlink != 1:
+        raise ValueError("Batch index must be an independent local file")
+    return encode((str(file), stat.st_dev, stat.st_ino))
+
+
+def origin(db):
+    """Stable scope, independent of drive, display name and the local attempt number."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='batch'").fetchone():
+        return db.execute("SELECT id FROM batch").fetchone()[0]
+    return None  # Historical indexes have no transferable batch identity.
+
+
+def batch_id(root):
+    with read_index(root) as db:
+        return origin(db)
+
+
 def encode(value):
     def plain(item):
         if isinstance(item, MappingProxyType):
@@ -68,12 +88,30 @@ def read_index(root):
 
 
 @contextmanager
-def transaction(root):
-    db = sqlite3.connect(root / _INDEX, timeout=10)
+def transaction(root, *, create=False):
+    root = Path(root).resolve()
+    if not has_index(root) and (not create or any((root / name).exists() for name in ("work", "results"))):
+        raise ValueError("Missing batch index, do not recreate execution history")
+    mode = "rwc" if create else "rw"
+    db = sqlite3.connect((root / _INDEX).as_uri() + "?mode=" + mode, uri=True, timeout=10)
     db.row_factory = sqlite3.Row
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
+            writer = _writer(root)
+            if create and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                if any((root / name).exists() for name in ("work", "results")):
+                    raise ValueError("Empty index cannot replace execution history")
+                db.execute("CREATE TABLE batch(id TEXT PRIMARY KEY, writer TEXT NOT NULL)")
+                db.execute("INSERT INTO batch VALUES(?,?)", (uuid4().hex, writer))
+                db.execute("""CREATE TABLE protections(
+                    producer TEXT, requirement TEXT, PRIMARY KEY(producer,requirement))""")
+                db.execute("""CREATE TABLE records(
+                    id TEXT PRIMARY KEY, products TEXT, outputs TEXT, sources TEXT, basis TEXT)""")
+            elif origin(db) is None:
+                raise ValueError("Historical batch is read-only")
+            elif db.execute("SELECT writer FROM batch").fetchone()[0] != writer:
+                raise ValueError("Batch copy has no write authority")
             yield db
     finally:
         db.close()
@@ -81,24 +119,21 @@ def transaction(root):
 
 def initialize(root, limits=None):
     root.mkdir(exist_ok=True, parents=True)
-    with transaction(root) as db:
+    with transaction(root, create=True) as db:
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "attempts" in tables and ("analyses" not in tables or
-                "reused" not in {row[1] for row in db.execute("PRAGMA table_info(candidates)")}):
-            raise ValueError("Historical batch lacks per-case candidate binding, preserve index and use new batch")
+        if "attempts" in tables and "analyses" not in tables:
+            raise ValueError("Historical batch is read-only")
         db.execute("""CREATE TABLE IF NOT EXISTS attempts(
             id TEXT PRIMARY KEY, kind TEXT, key TEXT, status TEXT, charge INTEGER,
             created TEXT DEFAULT CURRENT_TIMESTAMP, pid INTEGER, exit_code INTEGER,
             prepare_s REAL, process_s REAL, command TEXT, upstream TEXT, evidence TEXT,
             method TEXT, products TEXT, copies TEXT, charged_kind TEXT, starts INTEGER, completed INTEGER,
-            retry_of TEXT, fresh INTEGER, collect_s REAL, publish_s REAL, usage TEXT)""")
-        if "attempts" in tables:
-            columns = {row[1] for row in db.execute("PRAGMA table_info(attempts)")}
-            for field in ("retry_of TEXT", "fresh INTEGER", "collect_s REAL", "publish_s REAL", "usage TEXT"):
-                if field.split()[0] not in columns:
-                    db.execute(f"ALTER TABLE attempts ADD COLUMN {field}")
+            retry_of TEXT, fresh INTEGER, collect_s REAL, publish_s REAL, usage TEXT,
+            outputs TEXT, inputs TEXT)""")
         db.execute("CREATE INDEX IF NOT EXISTS lookup ON attempts(kind,key,status)")
-        db.execute("CREATE TABLE IF NOT EXISTS frozen_inputs(path TEXT PRIMARY KEY,digest TEXT,stamp TEXT)")
+        db.execute("CREATE INDEX IF NOT EXISTS states ON attempts(status)")
+        db.execute("""CREATE TABLE IF NOT EXISTS frozen_inputs(
+            path TEXT PRIMARY KEY, digest TEXT, stamp TEXT, retired INTEGER NOT NULL DEFAULT 0)""")
         db.execute("""CREATE TABLE IF NOT EXISTS points(
             ref TEXT PRIMARY KEY, contract TEXT, stage TEXT, parent TEXT,
             inputs TEXT, result TEXT, UNIQUE(contract,stage))""")
@@ -147,7 +182,7 @@ def outstanding(root):
 
 
 def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, candidate: Candidate | None = None,
-            active=(), reuse_only=False):
+            active=(), reuse_only=False, inputs=()):
     """Match, check admission against one consistent ledger and bind a candidate atomically."""
     with transaction(root) as db:
         new_trial = fresh or retry_of is not None
@@ -173,6 +208,9 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, c
         elif reuse_only:
             return None, None
         else:
+            paths = {Path(p) for p, _ in inputs}
+            if paths and any(Path(p) in paths for p, in db.execute("SELECT path FROM frozen_inputs WHERE retired")):
+                raise ValueError("Retired prerequisite, bind its source before submitting")
             busy = any(status != "running" or ident not in active for ident, status in db.execute(
                 "SELECT id,status FROM attempts WHERE status IN ('reserved','running','unknown','finished')"))
             latest = db.execute(f"SELECT id,status,fresh FROM attempts WHERE {where} ORDER BY rowid DESC LIMIT 1",
@@ -185,8 +223,8 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, c
                            grant=dict(grant) if grant else None, spent=spent)
             ident, status = uuid4().hex[:12], "reserved"
             repeat = latest["fresh"] if retry_of else fresh
-            db.execute("""INSERT INTO attempts(id,method,kind,key,upstream,status,charge,retry_of,fresh)
-                       VALUES(?,?,?,?,?,?,?,?,?)""", (ident, *match, status, charge, retry_of, repeat))
+            db.execute("""INSERT INTO attempts(id,method,kind,key,upstream,status,charge,retry_of,fresh,inputs)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""", (ident, *match, status, charge, retry_of, repeat, encode(inputs)))
         if candidate is not None:
             db.execute("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?)", (*slot, ident, *match, hit is not None))
         return ident, status
@@ -196,7 +234,7 @@ def update_attempt(root, ident, previous, status, **facts):
     """Record one state transition without overwriting a concurrent reconciliation."""
     if facts.keys() - {"command", "prepare_s", "pid", "exit_code", "process_s", "charge",
                        "charged_kind", "starts", "completed", "products", "copies", "evidence",
-                       "collect_s", "usage"}:
+                       "collect_s", "usage", "outputs"}:
         raise ValueError("Unknown trial field")
     with transaction(root) as db:
         fields = "".join(f", {name}=?" for name in facts)

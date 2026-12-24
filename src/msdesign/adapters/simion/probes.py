@@ -43,7 +43,7 @@ def sample_pa(scope, executable, field, points_m):
 
     op = Operation(method="simion.sample.v1", kind="read", key=key, prepare=prepare, collect=collect,
                    observe=partial(observe, action="sample"), exclusive=EXCLUSIVE_PROCESSES,
-                   check_inputs=bound.check, peak_bytes=512*len(points))
+                   check_inputs=bound.check, peak_bytes=512*len(points), inputs=bound.identities)
     work = scope.send(op)
     return samples if samples is not None else read_field_samples(work, points)
 

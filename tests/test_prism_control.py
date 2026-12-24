@@ -119,7 +119,9 @@ Path('trajectory.jsonl').write_bytes(b'test data')
     monkeypatch.setattr(run, "submit", submit)
     decision, result = control()
     assert (decision.action, decision.flights, decision.fit_points) == ("qualified", 2, 2)
-    assert (run.root / result["attempt"] / "trajectory.jsonl").is_file()
+    from msdesign.store.assets import asset
+    trajectory = asset(run.root, result["attempt"], kind="fly") / "trajectory.jsonl"
+    assert trajectory.is_file()
     assert [action for action, _ in calls] == ["fly", "analyze", "fly", "analyze"]
     policy = replace(policy, max_flights=7)
     assert control() == (decision, result)
@@ -144,7 +146,7 @@ Path('trajectory.jsonl').write_bytes(b'test data')
     with transaction(tmp_path) as db:
         db.execute("UPDATE candidates SET request_key=? WHERE attempt=?",
                    (key(decision.voltages_v), result["attempt"]))
-    (run.root / result["attempt"] / "trajectory.jsonl").write_bytes(b"changed")
+    trajectory.write_bytes(b"changed")
     with pytest.raises(ValueError, match="(?i)Original result changed"):
         control()
     assert len(calls) == 5

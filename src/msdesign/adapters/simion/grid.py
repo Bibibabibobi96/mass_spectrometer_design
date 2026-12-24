@@ -439,4 +439,4 @@ def _convert(inputs, projection, executable, collision, cores=1):
     return Operation(method="simion.gem2pa.v1", kind="prepare", key=key, prepare=prepare,
                      observe=lambda work, code: observe(work, code, action="gem2pa"),
                      collect=collect, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check,
-                     cores=cores, peak_bytes=56 + 8*prod(shape) + len(gem))
+                     cores=cores, peak_bytes=56 + 8*prod(shape) + len(gem), inputs=bound.identities)

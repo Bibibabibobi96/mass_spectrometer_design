@@ -10,7 +10,7 @@ DESIGN = {"components", "assemblies"}
 EXECUTION_ONLY = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
                   "msdesign.store.assets.staging_directory", "msdesign.store.index.initialize",
                   "msdesign.store.index.reserve", "msdesign.store.index.update_attempt"}
-STATE_MODULES = {"msdesign.store.index", "msdesign.store.assets", "msdesign.store.workpoints"}
+STATE_MODULES = {"msdesign.store.index", "msdesign.store.assets", "msdesign.store.workpoints", "msdesign.store.results"}
 COORDINATION = {"concurrent.futures.CancelledError", "threading.Condition", "threading.get_ident", "threading.Event"}
 ALLOWED = {
     "physics": set(),

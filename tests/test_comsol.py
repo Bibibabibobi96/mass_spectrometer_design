@@ -456,7 +456,7 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
             calls.append((op.kind, op.key, (work / "input.properties").read_text()))
             if op.kind == "solve":
                 (work/"batch.log").write_text(f"Using 1 socket with {op.cores} cores in total\n")
-                op.collect(work)
+                assert ("model", None, ("input.properties", "plate.mph")) in op.collect(work).outputs
                 if len(calls) == 1:
                     (work/"input.properties").write_text(calls[-1][2].replace("left_v=87.0", "left_v=99.0"))
                     with pytest.raises(ValueError, match="settings changed"):

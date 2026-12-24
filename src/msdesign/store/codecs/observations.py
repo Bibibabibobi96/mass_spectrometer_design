@@ -32,18 +32,24 @@ def _location(work, planes, method):
 def find_observations(work, source, planes, method):
     path = _location(work, planes, method)
     if path.exists():
-        return read_observations(path, attempt=work.name, source=source, planes=planes, method=method)[1]
+        version, _, obs = read_observations(path, attempt=work.name, source=source,
+                                             planes=planes, method=method, with_version=True)
+        return version, path, obs
     return None
 
 
-def publish_observations(work, source, obs):
+def publish_observations(work, source, obs, *, replace=True):
     """Stage both tables before moving any previous, incomplete observation aside."""
     path = _location(work, obs.planes, obs.method)
+    if path.parent.resolve() != path.parent.absolute():
+        raise ValueError("Linked observation directory")
+    if not replace and path.exists():
+        raise ValueError("Preserve registered observations, use a distinct extraction")
     path.parent.mkdir(exist_ok=True)
     tmp = path.with_name(uuid4().hex)
-    write_observations(tmp, source, obs, attempt=work.name)
+    version = write_observations(tmp, source, obs, attempt=work.name)
     prior = path.with_name(path.name + ".invalid-" + tmp.name)
-    if path.exists():
+    if replace and path.exists():
         path.rename(prior)
     try:
         tmp.rename(path)
@@ -51,6 +57,7 @@ def publish_observations(work, source, obs):
         if prior.exists() and not path.exists():
             prior.rename(path)
         raise
+    return version, (path/"particles.parquet", path/"events.parquet")
 
 
 def _table(pa, role, meta, columns, types):
@@ -121,6 +128,7 @@ def write_observations(path, source, obs, *, attempt=None):
             (directory / name).unlink(missing_ok=True)
         directory.rmdir()
         raise
+    return metadata["result_id"]
 
 
 def _read(pq, file, role, *, plane_index=None):
@@ -138,7 +146,7 @@ def _read(pq, file, role, *, plane_index=None):
         return metadata, particle_columns(data)
 
 
-def read_observations(path, *, attempt=None, source=None, planes=None, method=None, plane=None):
+def read_observations(path, *, attempt=None, source=None, planes=None, method=None, plane=None, with_version=False):
     """Optionally project one plane. Preserve all births, stops and any recorded selection."""
     import pyarrow.parquet as pq
 
@@ -177,4 +185,4 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
         raise ValueError("Event extraction method mismatch")
     if planes is not None and not obs.covers(planes):
         raise ObservationCoverageMismatch("Plane or coverage mismatch")
-    return source, obs
+    return (particle_meta["result_id"], source, obs) if with_version else (source, obs)

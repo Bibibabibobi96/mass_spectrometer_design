@@ -34,15 +34,17 @@ class Evidence:
 
 @dataclass(frozen=True)
 class Files:
-    """Names relative to one attempt. A required copy remains protected."""
+    """Required files, working copies and (output, optional member, supporting files)."""
     products: tuple[str, ...]
     copies: tuple[str, ...] = ()
+    outputs: tuple[tuple[str, str | None, tuple[str, ...]], ...] = ()
 
     def __post_init__(self):
         if isinstance(self.products, str) or isinstance(self.copies, str):
             raise TypeError("List artifacts and working copies individually")
         object.__setattr__(self, "products", tuple(self.products))
         object.__setattr__(self, "copies", tuple(self.copies))
+        object.__setattr__(self, "outputs", tuple((k, m, tuple(files)) for k, m, files in self.outputs))
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -58,6 +60,7 @@ class Operation:
     check_inputs: Callable[[], None]
     peak_bytes: int = 0
     cores: int = 1
+    inputs: tuple[tuple[str, str | tuple[int, ...] | None], ...] = ()
 
     def __post_init__(self):
         if (type(self.cores) is not int or self.cores < 1 or self.kind not in KINDS
@@ -69,6 +72,7 @@ class Operation:
         if isinstance(self.exclusive, str) or any(type(name) is not str or not name.strip() for name in names):
             raise ValueError("List mutually exclusive programs individually")
         object.__setattr__(self, "exclusive", names)
+        object.__setattr__(self, "inputs", tuple(dict.fromkeys(self.inputs)))
 
     @property
     def program(self):

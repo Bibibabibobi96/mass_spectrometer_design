@@ -37,6 +37,41 @@ def write_raw(work, rows):
             row([kind, ion, t, x, 0, 0, vx, 0, 0, 1, *(splat or [0])])
 
 
+def test_managed_extraction_is_one_independent_pair_not_a_second_flight(tmp_path):
+    from msdesign.adapters.simion import trajectories
+    from msdesign.compute.flight import extract
+    from msdesign.execution import Run
+    from msdesign.invocations.operation import Evidence, Files, Operation
+    from msdesign.store.index import batch_id
+    from msdesign.store.results import Reference, derived, inventory
+
+    run = Run(tmp_path)
+    def prepare(work):
+        write_raw(work, [("birth", 1, 0, 1, 1), ("duration", 1, 2, 3, 1),
+                         ("birth", 2, 0, 0, 0), ("duration", 2, 2, 0, 0)])
+        return [sys.executable, "-c", "pass"]
+
+    names = ("config.lua", "trajectory.jsonl", "fly_started", "fly_completed")
+    work = run.submit(Operation(method="fixture", kind="read", key="fixture", exclusive=(),
+                                check_inputs=lambda: None, prepare=prepare, observe=lambda *_: Evidence(True),
+                                collect=lambda _: Files(names, outputs=(("motion", None, names),))))
+    plane = ObservationPlane("x", (.002, 0, 0), normal=(1, 0, 0))
+    for bracket in (None, None, 3e-6):
+        observed = extract(work, source(), [plane], reader=trajectories, max_bracket_s=bracket)
+        assert observed.particle_id.tolist() == [17] and len(observed.ends) == 2
+    parent = Reference(batch_id(tmp_path), work.name, "motion")
+    records = inventory(tmp_path, derived(tmp_path, parent), verify=True)
+    assert run.reservations == (work.name,) and len(records) == len({r.method for r in records}) == 2
+    assert all(r.sources == (parent,) and len(r.files) == 2
+               and all(f.status == "verified" for f in r.files) for r in records)
+    # A syntactically valid pair copied over the current version still loses its physical binding.
+    original = next(r.files[0].path for r in records if r.method == trajectories.EXTRACTION_METHOD)
+    previous = original.rename(original.with_suffix(".previous"))
+    original.write_bytes(previous.read_bytes())
+    with pytest.raises(ValueError, match="unverified"):
+        extract(work, source(), [plane], reader=trajectories)
+
+
 def test_native_track_projection_counts_crossings_and_excludes_touch(tmp_path):
     write_raw(tmp_path, [
         ("birth", 1, 0, 1, 1),  # born on the plane
@@ -792,7 +827,12 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
         simion.flight_request(inputs, executable=sys.executable, namespace="test", interface_step_s=1e-10, **settings)
     settings["voltages_v"]["A","g"] = 99.
     assert op.prepare(work)[0] == sys.executable
-    assert set(op.collect(work).copies) == {"carrier.pa0", "carrier.pa1", "carrier.pa2", "carrier.pa-surf"}
+    artifacts = op.collect(work)
+    labels = pa.with_suffix(".pa#")
+    assert dict(op.inputs)[str(labels)][2] == labels.stat().st_size
+    assert set(artifacts.copies) == {"carrier.pa0", "carrier.pa1", "carrier.pa2", "carrier.pa-surf"}
+    assert dict((k, files) for k, _, files in artifacts.outputs)["motion"] == (
+        "config.lua", "run.fly2", "fly_started", "fly_completed", "terminal.json", "trajectory.jsonl")
     settings["voltages_v"]["A","g"] = 40.
     assert '["voltages"]={[1]=40,[2]=0}' in (work/"config.lua").read_text()
     launch = (work/"launch.lua").read_text()

@@ -6,6 +6,7 @@ from time import perf_counter
 from ..invocations.operation import Submission
 from ..physics.quantities import boolean, real64
 from ..store.codecs.observations import ObservationCoverageMismatch, find_observations, publish_observations
+from ..store.results import extraction_source, record_result, verify_extraction
 from ..tracing.crossings import observe_tracks
 from ..tracing.observations import Observation, recording_planes
 
@@ -56,9 +57,15 @@ def _observe(work, source, reader, tracks, planes, max_bracket_s):
     if tracks is not None:
         reader.require_tracks(work, source, tracks, trial=work.name)
     if existing is not None:
-        return existing
+        version, folder, obs = existing
+        verify_extraction(work, version, folder, "observations")
+        return obs
     obs = observe_tracks(source, tracks.tracks, planes, method=method, max_bracket_s=max_bracket_s)
     if obs.method != method or not obs.covers(planes):
         raise ValueError("New observations differ in method, plane or coverage")
-    publish_observations(work, source, obs)
+    root, parent = extraction_source(work, "motion")
+    version, tables = publish_observations(work, source, obs, replace=parent is None)
+    if parent:
+        record_result(root, version, (("observations", None, tables),),
+                      sources=(parent,), basis=method)
     return obs

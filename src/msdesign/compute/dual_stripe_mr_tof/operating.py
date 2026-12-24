@@ -166,7 +166,7 @@ def tune_prism(target, policy, *, run, field_id, upstream, fly, analyze):
 
         if submitted is not None:
             pair, work = submitted
-            if work.parent != run.root or attempts.get(pair) != (work.name, "published"):
+            if attempts.get(pair) != (work.name, "published") or work != asset(run.root, work.name, kind="fly"):
                 raise ValueError("Motion result does not match the submitted candidate")
             verified[work.name] = work
             submitted = None

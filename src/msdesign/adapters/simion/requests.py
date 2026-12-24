@@ -606,12 +606,18 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
             side = work/"field.pa-surf"
             meta["surface_bytes"] = side.stat().st_size if side.exists() else 0
             path.write_text(json.dumps(meta, allow_nan=False), encoding="ascii")
-        return products
+        shared = tuple(n for n in products.products if n in (
+            "field.json", "geometry.gem", "field.pa#", "field.pa-surf", "field.pa+"))
+        directions = [k for k, _ in combined[0]] if combined else keys
+        outputs = [("response", physical_name(k) if k else "offset", (*shared, f"field.pa{i}"))
+                   for i, k in enumerate(directions, 1)]
+        outputs.append(("field", None, (*shared, "field.pa0")))
+        return Files(products.products, outputs=outputs)
 
     return Operation(method="simion.refine.v2", kind="prepare", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="refine"),
                      collect=collect, peak_bytes=size, cores=cores,
-                     exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check), "field.pa0"
+                     exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check, inputs=bound.identities), "field.pa0"
 
 
 def _bind_arrays(options, bound, regions, coverage, collision_pas, dependencies):
@@ -804,8 +810,16 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
             names += ("drive.jsonl",)
         if regions:
             names += ("regions.lua", "regional.lua")
-        return Files(names + copied + adjusted, copied + adjusted)
+        births = ("config.lua", "run.fly2")
+        proof = (*births, "fly_started", "fly_completed", "terminal.json")
+        outputs = (("births", None, births),
+                   ("motion", None, (*proof, "trajectory.jsonl")),
+                   ("terminals", None, proof),
+                   ("samples", None, ("config.lua", "field_samples.json")))
+        if drive_record:
+            outputs += (("drive", None, ("config.lua", "drive.jsonl")),)
+        return Files(names + copied + adjusted, copied + adjusted, outputs)
 
     return Operation(method="simion.driven.v4" if drives is not None else "simion.fly.v4", kind="fly", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="fly"), collect=collect,
-                     peak_bytes=peak, exclusive=EXCLUSIVE_PROCESSES, check_inputs=check_inputs)
+                     peak_bytes=peak, exclusive=EXCLUSIVE_PROCESSES, check_inputs=check_inputs, inputs=bound.identities)
