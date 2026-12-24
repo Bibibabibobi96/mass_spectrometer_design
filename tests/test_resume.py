@@ -265,7 +265,9 @@ def test_native_workstation_keeps_pending_root_and_observes_lifetimes(tmp_path, 
             ownership.check_idle((), work=Path.cwd())
 
 
-def test_native_dispatch_preserves_work_and_separates_reuse_from_capacity(tmp_path):
+def test_native_dispatch_preserves_work_and_separates_reuse_from_capacity(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import patch
     from msdesign.execution import NativeJob
     from msdesign.execution.resources import Resources
 
@@ -298,6 +300,20 @@ def test_native_dispatch_preserves_work_and_separates_reuse_from_capacity(tmp_pa
     assert native_cost(tmp_path, run.reservations).fly_charged == 3
     with pytest.raises(RuntimeError, match="explicit retry"):
         run.independent([refused], **options)
+
+    submit = ThreadPoolExecutor.submit
+
+    def no_waiter(pool, *args):
+        submit(pool, *args)  # A sibling can pick up the task despite a failed submit.
+        raise RuntimeError("No waiting thread")
+
+    monkeypatch.setattr(ThreadPoolExecutor, "submit", no_waiter)
+    with patch.object(run, "_wait", wraps=run._wait) as observer, pytest.raises(RuntimeError, match="waiting thread"):
+        run.independent([replace(job, fresh=True), replace(other, fresh=True)], **options)
+    observer.assert_called_once()
+    assert not run.progress().active and len(run.reservations) == 5
+    assert attempt(tmp_path, run.reservations[-1])["status"] == "published"
+    assert native_cost(tmp_path, run.reservations).fly_starts == 4
     run.pause()
     assert run.progress().state == "paused"
     run.resume()
@@ -330,7 +346,10 @@ def test_process_observation_is_optional_and_outside_the_request(tmp_path, monke
 
 def test_resources_bound_new_work_without_subtracting_resident_memory_twice():
     from msdesign.execution.resources import Resources, Timing, capacity
-    from msdesign.execution.local import Local
+    from msdesign.execution.local import Local, _credit
+    # An idle sibling's resident pages cannot pay for growth in the next worker.
+    assert _credit([50, 50], 100, 1) == (50, 50)
+    assert _credit([120, 50], 100, 2) == (150, 20)
     inputs = dict(available=Resources(12, 65, 110), each=Resources(2, 20, 30),
                   active=Resources(4, 40, 60), pending=Resources(0, 5, 20), running=2)
     assert capacity(10, **inputs).additional == 0
@@ -440,7 +459,8 @@ def test_local_control_drains_and_stops_at_a_safe_boundary():
         return key
 
     with Local() as local, ThreadPoolExecutor(1) as gui:
-        tasks = local.run(slow, enumerate(range(4)))
+        items = enumerate(range(4))
+        tasks = local.run(slow, items)
         first = gui.submit(next, tasks)
         assert running.wait(5)
         local.pause()
@@ -452,12 +472,29 @@ def test_local_control_drains_and_stops_at_a_safe_boundary():
         assert next(tasks).key == 1
         local.stop()
         assert list(tasks) == []
+        assert next(items) == (2, 2)
     assert local.progress().submitted == local.progress().completed == 2
     with Local() as local:
         local.stop()
         with pytest.raises(RuntimeError):
             list(local.run(abs, [(1, -1)]))
         assert local.progress().submitted == 0
+
+
+def test_dispatch_cannot_multiply_resources_in_the_controller(tmp_path):
+    from msdesign.execution.local import Local
+    run = Run(tmp_path)
+    with Local() as outer, Local() as inner:
+        def mixed(value):
+            return run.submit(_op()) if value else next(inner.run(abs, [(0, -1)]))
+
+        rows = list(outer.run(mixed, enumerate([0, 1])))
+        assert len(rows) == 2
+        for row in rows:
+            with pytest.raises(RuntimeError, match="already dispatching"):
+                row.result()
+        assert not run.reservations and inner.progress().submitted == 0
+    assert run.submit(_op()).is_dir()
 
 
 def test_capacity_drop_stops_new_dispatch_and_early_exit_keeps_ready_work(tmp_path):
@@ -475,6 +512,12 @@ def test_capacity_drop_stops_new_dispatch_and_early_exit_keeps_ready_work(tmp_pa
         next(stream)
         with pytest.raises(RuntimeError, match="capacity"):
             next(stream)
+    assert len(local_results(*spec)) == 2
+    with Local(journal=LocalResults(*spec, continue_existing=True), **settings) as local:
+        assert next(local.run(abs, [(0, -5)])).recovered
+    with Local(journal=LocalResults(*spec, continue_existing=True), each=settings["each"],
+               verified=2, available=lambda: room) as local, pytest.raises(RuntimeError, match="capacity"):
+        list(local.run(abs, [(2, -3)], count=1))
     assert len(local_results(*spec)) == 2
     room = Resources(2, 2**30, 2**31)
     with Local(journal=LocalResults(*spec, continue_existing=True), **settings) as local:

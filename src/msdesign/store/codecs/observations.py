@@ -124,7 +124,7 @@ def write_observations(path, source, obs, *, attempt=None):
 
 
 def _read(pq, file, role, *, plane_index=None):
-    with pq.ParquetFile(file) as reader:
+    with pq.ParquetFile(file, pre_buffer=False) as reader:
         metadata = json.loads((reader.schema_arrow.metadata or {}).get(_METADATA, "{}"))
         release = metadata.get("release", {})
         if (metadata.pop("role", None) != role or metadata.get("version") != _FORMAT_VERSION
@@ -133,7 +133,7 @@ def _read(pq, file, role, *, plane_index=None):
                 or metadata.get("clock") != "experiment"
                 or not metadata.get("result_id")):
             raise ValueError(f"Unknown table role, version, units or clock in {file.name}")
-        data = reader.read() if plane_index is None else read_matching(
+        data = reader.read(use_threads=False) if plane_index is None else read_matching(
             reader, lambda batch: batch["plane_index"].to_numpy() == plane_index)
         return metadata, particle_columns(data)
 

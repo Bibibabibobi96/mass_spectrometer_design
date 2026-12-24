@@ -44,7 +44,7 @@ class Prescribed:
 
         def run(item):
             source, times = item
-            result = self.flight(replace(source), options, times)
+            result = self.flight(source, options, times)
             parts = []
             for trace in result if self.cascade else (result,):
                 log = trace.collisions

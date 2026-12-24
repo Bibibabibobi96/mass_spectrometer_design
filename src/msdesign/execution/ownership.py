@@ -3,9 +3,20 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 import os
 import subprocess
+from threading import Lock
 from time import perf_counter, sleep
 
 from ..store.index import outstanding
+
+
+_dispatch = Lock()
+
+
+def claim_dispatch():
+    """Local and native batches in this controller draw from the same headroom."""
+    if not _dispatch.acquire(blocking=False):
+        raise RuntimeError("Process already dispatching work, use one execution layer")
+    return _dispatch
 
 
 def _directory():

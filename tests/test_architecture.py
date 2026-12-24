@@ -11,6 +11,7 @@ EXECUTION_ONLY = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
                   "msdesign.store.assets.staging_directory", "msdesign.store.index.initialize",
                   "msdesign.store.index.reserve", "msdesign.store.index.update_attempt"}
 STATE_MODULES = {"msdesign.store.index", "msdesign.store.assets", "msdesign.store.workpoints"}
+COORDINATION = {"concurrent.futures.CancelledError", "threading.Condition", "threading.get_ident", "threading.Event"}
 ALLOWED = {
     "physics": set(),
     "geometry": {"physics"},
@@ -64,7 +65,7 @@ def _check(source, target, families, where):
     first = local.split(".")[0]
     external, _, name = target.partition(".")
     if external in {"subprocess", "psutil", "multiprocessing", "threadpoolctl", "win32api", "win32job", "win32con"} or (
-            external == "concurrent" and target != "concurrent.futures.CancelledError"):
+            external in {"concurrent", "threading"} and target not in COORDINATION):
         assert owner == "execution", where
     if owner == "msdesign_gui":
         assert external not in {"src", "apps", "research", "tests", "sqlite3"}, where
@@ -211,7 +212,7 @@ def test_module_dependencies():
     files.update(modules_in(project / "research"))
     names = {".".join(name.split(".")[:i]) for name in files for i in range(1, name.count(".")+2)}
     names.update({"msdesign.adapters.desktop.file_stamp", "msdesign.invocations.operation.Submission"})
-    names.add("concurrent.futures.CancelledError")
+    names.update(COORDINATION)
     families = {owner: {p.name for p in (root / owner).iterdir() if p.is_dir() and p.name != "__pycache__"}
                 for owner in DESIGN | {"adapters"}}
     families["assemblies"].update(p.name for p in (root/"assemblies/designs").iterdir()

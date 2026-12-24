@@ -1,5 +1,5 @@
 """One native owner. Only waiting and measurement may leave the dispatch thread."""
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from dataclasses import dataclass
 from math import isfinite
@@ -15,7 +15,7 @@ from ..invocations.operation import KINDS, Evidence, Files, Operation, Submissio
 from ..store.assets import Inputs, asset, publish, seal, staging_directory
 from ..store.index import attempt, attempt_costs, decode, encode, initialize, reserve, update_attempt
 from .monitoring import observed_wait
-from .ownership import check_idle, drain, launch, workstation
+from .ownership import check_idle, claim_dispatch, drain, launch, workstation
 from .resources import Resources, capacity, local_budget
 
 
@@ -305,11 +305,9 @@ class Run:
         if parent_process() is not None:
             raise PermissionError("Only the main owner may submit native operations")
         with self._lock:
-            if self._busy:
-                raise RuntimeError("Native owner already dispatching")
             if self._stopped:
                 return ()
-            self._busy = True
+            self._busy = claim_dispatch()
             self._limiting = ()
         try:
             jobs = iter(jobs)
@@ -322,6 +320,7 @@ class Run:
                     return self._schedule(first, jobs, slots, budget, limit, available, pool, managed)
         finally:
             with self._lock:
+                self._busy.release()
                 self._busy = False
 
     def _schedule(self, job, jobs, slots, budget, limit, available, pool, managed):
@@ -369,7 +368,17 @@ class Run:
                 elif pool is None:
                     results.append(self._finish(launched))
                 else:
-                    pending[pool.submit(self._wait, launched)] = len(results), launched
+                    # submit can enqueue work before a new thread fails to start.
+                    # Hand off observation only after the pool confirms submission.
+                    handoff = Future()
+                    try:
+                        future = pool.submit(lambda task=handoff: self._wait(task.result()))
+                    except BaseException:
+                        handoff.cancel()
+                        self._finish(launched)
+                        raise
+                    pending[future] = len(results), launched
+                    handoff.set_result(launched)
                     results.append(None)
                 job = None if self._stopped else next(jobs, None)
         finally:

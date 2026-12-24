@@ -4,11 +4,34 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context, parent_process
 import os
+import pickle
 from threading import Condition
 from time import perf_counter
 from typing import NamedTuple
 
+from .ownership import claim_dispatch
 from .resources import Resources, capacity, local_budget
+
+
+def _pack(value):
+    """Keep array mutability across our own process pipe, even with protocol 4 transport."""
+    buffers = []
+
+    def separate(buffer):
+        view = buffer.raw()
+        buffers.append(bytes(view) if view.readonly else bytearray(view))
+
+    return pickle.dumps(value, protocol=5, buffer_callback=separate), buffers
+
+
+def _unpack(message):
+    return pickle.loads(message[0], buffers=message[1])
+
+
+def _credit(sizes, peak, slots):
+    # We cannot choose which worker takes the next call. Count only guaranteed reuse.
+    reusable = sum(min(size, peak) for size in sorted(sizes)[:slots])
+    return reusable, sum(sizes) - reusable
 
 
 def _start(method, threads, prepare, pids):
@@ -20,6 +43,7 @@ def _start(method, threads, prepare, pids):
     for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS"):
         os.environ[name] = str(threads)
     threadpool_limits(limits=threads)
+    method = _unpack(method)
     _call = method() if prepare else method
     threadpool_limits(limits=threads)
     if any((p["num_threads"] or 0) > threads for p in threadpool_info()):
@@ -27,9 +51,11 @@ def _start(method, threads, prepare, pids):
 
 
 def _perform(item):
+    item = _unpack(item)
     start = perf_counter()
     value = _call(item)
-    return value, perf_counter() - start
+    elapsed = perf_counter() - start
+    return _pack(value), elapsed
 
 
 class Completion(NamedTuple):
@@ -67,7 +93,7 @@ class Local:
         if workers is not None and (workers > verified and not probe or maximum and workers > maximum):
             raise ValueError("Exact worker count exceeds verified or requested limit")
         self.limit = workers or min(verified, maximum or verified)
-        if (workers or self.limit > 1) and (not each or not each.cores):
+        if (workers or self.limit > 1 or budget is not None or each is not None) and (not each or not each.cores):
             raise ValueError("Specify the full per-worker resource cost")
         self.each, self.exact, self.budget = each, workers, budget
         self.available, self.volumes = available, volumes
@@ -122,24 +148,22 @@ class Local:
 
     def _room(self, n, running):
         r = self.each
-        # Reusable worker memory is already excluded from system headroom. Restore it
-        # before budgeting full slots, including the ones occupied by running work.
-        rss = private = 0
+        resident, committed = [], []
         if self._pool is not None:
             import psutil
             for pid in self._pids.get_obj():
-                if not pid:
-                    continue
                 try:
-                    mem = psutil.Process(pid).memory_info()
-                    rss += min(mem.rss, r.memory_bytes)
-                    private += min(getattr(mem, "private", 0), r.commit_bytes)
+                    mem = psutil.Process(pid).memory_info() if pid else None
                 except psutil.Error:
-                    pass
+                    mem = None
+                resident.append(getattr(mem, "rss", 0))
+                committed.append(getattr(mem, "private", 0))
+        rss, other_rss = _credit(resident, r.memory_bytes, running+1)
+        private, other_commit = _credit(committed, r.commit_bytes, running+1)
         current = self.available()
         free = Resources(current.cores, None if current.memory_bytes is None else current.memory_bytes + rss,
                          None if current.commit_bytes is None else current.commit_bytes + private)
-        active = Resources(r.cores * running, 0, 0)
+        active = Resources(r.cores * running, other_rss, other_commit)
         pending = Resources(0, (r.memory_bytes or 0)*running, (r.commit_bytes or 0)*running)
         volumes = (dict(v, reserved=v["reserved"] + running*v["peak"]) for v in self.volumes())
         room = capacity(n-running, available=free, each=r, verified=n, running=running,
@@ -148,23 +172,25 @@ class Local:
         return room.additional
 
     def _width(self, method, prepare, count):
+        if self.each is None:
+            return 0  # Direct calls do not create a pool or change the caller's thread limits.
         n = self.limit
         if self.exact is None and count is not None:
             n = self.timing.workers(count, n) if self.timing else max(1, min(count, n))
-        if self._bound is not None and (method is not self._bound[0] or (prepare, n) != self._bound[1:]):
-            self._release()
-        if self.exact is None and n == 1:
+        if self._bound is not None:
+            current, factory, size = self._bound
+            if method is not current or prepare != factory or n > size:
+                self._release()
+        return n
+
+    def _admit_width(self, n):
+        if not n:
             return 0
-        room = self._room(n, 0)
-        if self.exact and room < n:
-            raise RuntimeError(f"Insufficient local capacity: {self._limiting}")
-        if not room and not all(k.endswith("_unknown") for k in self._limiting):
-            raise RuntimeError(f"No additional capacity: {self._limiting}")
-        if self.exact is None and self.timing is not None and count is not None and 1 < room < n:
-            room = self.timing.workers(count, room)
-        if self.exact is None and room <= 1:
-            self._release()
-            return 0
+        room = self._room(n, len(self._pending))
+        if not room or self.exact and self._pool is None and room < n:
+            return None
+        if self._pool is not None:
+            return n
         # Resolve optional dependencies before registering any attempted work.
         import psutil
         import threadpoolctl
@@ -181,16 +207,16 @@ class Local:
             context = get_context("spawn")
             self._pids = context.Array("i", n)
             self._pool = ProcessPoolExecutor(n, mp_context=context, initializer=_start,
-                initargs=(method, self.each.cores, prepare, self._pids))
+                initargs=(_pack(method), self.each.cores, prepare, self._pids))
             self._bound = method, prepare, n
-        return self._pool.submit(_perform, item)
+        return self._pool.submit(_perform, _pack(item))
 
     def run(self, method, items, *, prepare=False, count=None):
         """Stream (key, input) pairs. prepare calls a zero-argument factory once per worker."""
         with self._lock:
             if not self._open or self._busy or self._stop or parent_process() is not None:
                 raise RuntimeError("One active owner per open local scope, no nested dispatch")
-            self._busy = True
+            self._busy = claim_dispatch()
         try:
             n, call = self._width(method, prepare, count), None
             for key, item in items:
@@ -201,13 +227,17 @@ class Local:
                         stopped = self._stop
                         if stopped:
                             break
-                        if not self._pause and (not n or len(self._pending) < n and self._room(n, len(self._pending))):
+                        if not self._pause and (not n or len(self._pending) < n):
+                            width = self._admit_width(n)
                             old = None if self.journal is None else self.journal.claim(
-                                key, item, needs_check=self.verify is not None)
-                            if old is None:
+                                key, item, needs_check=self.verify is not None, reuse_only=width is None)
+                            if old is not None:
+                                break
+                            if width is not None:
+                                n = width
                                 self._sent += 1
                                 self._active += 1
-                            break
+                                break
                     if not self._pending:
                         raise RuntimeError(f"No additional capacity: {self._limiting}")
                     yield self._take()
@@ -233,19 +263,26 @@ class Local:
                     except Exception as error:
                         row = Completion(key, None, perf_counter()-start, error)
                     yield self._finish(row)
+                if self._stop:
+                    break
             while self._pending:
                 yield self._take()
         finally:
             self._drain()
-            self._busy = False
 
     def _drain(self):
-        while self._pending:
-            self._take()
+        try:
+            while self._pending:
+                self._take()
+        finally:
+            if self._busy:
+                self._busy.release()
+                self._busy = False
 
     def _collect(self, future, key):
         try:
-            value, seconds = future.result()
+            message, seconds = future.result()
+            value = _unpack(message)
         except Exception as error:
             broken = isinstance(error, BrokenProcessPool)
             if broken:

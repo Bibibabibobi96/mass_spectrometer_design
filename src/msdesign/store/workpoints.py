@@ -43,11 +43,11 @@ class LocalResults:
                 PRIMARY KEY(study,position))""")
             db.execute("INSERT INTO local_studies VALUES(?,?)", (study, encode(contract)))
 
-    def claim(self, key, item, *, needs_check=False):
+    def claim(self, key, item, *, needs_check=False, reuse_only=False):
         if type(key) is not int or key < 0:
             raise ValueError("Expected a stable nonnegative study position")
         inputs = encode(item)
-        with transaction(self.root) as db:
+        with (read_index(self.root) if reuse_only else transaction(self.root)) as db:
             row = db.execute("SELECT item,status,value,needs_check FROM local_calls WHERE study=? AND position=?",
                              (self.study, key)).fetchone()
             if row is not None:
@@ -56,6 +56,8 @@ class LocalResults:
                 if row[1] not in ("produced", "completed"):
                     raise RuntimeError(f"Local work {key} is {row[1]}, inspect before continuing")
                 return row[1], decode(row[2])
+            if reuse_only:
+                return None
             token = uuid4().hex
             db.execute("INSERT INTO local_calls VALUES(?,?,?,?,'unconfirmed','null',?)",
                        (self.study, key, inputs, token, needs_check))

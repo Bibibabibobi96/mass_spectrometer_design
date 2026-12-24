@@ -48,10 +48,10 @@ def read_archived_columns(path, columns):
     import pyarrow.parquet as pq
 
     columns = list(columns)
-    with pq.ParquetFile(path) as file:
+    with pq.ParquetFile(path, pre_buffer=False) as file:
         if not columns or not set(columns) <= set(file.schema_arrow.names):
             raise ValueError("Missing historical columns")
-        return file.read(columns=columns).to_pydict()
+        return file.read(columns=columns, use_threads=False).to_pydict()
 
 
 def motion_binding(source, ends, frame, basis):
@@ -88,17 +88,17 @@ def read_matching(reader, mask, *, groups=None, columns=None):
     import pyarrow as pa
 
     parts = []
-    for batch in reader.iter_batches(batch_size=MOTION_ROWS, row_groups=groups, columns=columns):
+    for batch in reader.iter_batches(batch_size=MOTION_ROWS, row_groups=groups, columns=columns, use_threads=False):
         keep = mask(batch)
         if keep.any():
             parts.append(batch if keep.all() else batch.filter(keep))
-    return pa.Table.from_batches(parts) if parts else reader.read_row_groups([], columns=columns)
+    return pa.Table.from_batches(parts) if parts else reader.read_row_groups([], columns=columns, use_threads=False)
 
 
 def read_particle_table(path, kind, *, version=1, columns=None, expected=None, select=None, window_s=None):
     import pyarrow.parquet as pq
 
-    with pq.ParquetFile(path, pre_buffer=select is None) as file:
+    with pq.ParquetFile(path, pre_buffer=False) as file:
         if columns is not None and not set(columns) <= set(file.schema_arrow.names):
             raise ValueError("Missing particle observation columns")
         m = json.loads((file.schema_arrow.metadata or {}).get(b"msdesign", "{}"))
@@ -109,7 +109,7 @@ def read_particle_table(path, kind, *, version=1, columns=None, expected=None, s
         if select is None:
             if window_s is not None:
                 raise ValueError("Time window requires particle selection")
-            return file.read(columns=columns), m
+            return file.read(columns=columns, use_threads=False), m
         # Both motion tables have a sorted, scalar first column. Statistics only prune groups.
         key, values = select
         if file.schema.column(0).path != key:

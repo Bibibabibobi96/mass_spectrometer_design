@@ -133,6 +133,28 @@ def _voltage(level, *, fresh):
     return (level, fresh)
 
 
+def _probe(source, field, *, fresh):
+    assert not source.weight.flags.writeable and not field.electric_v_m.flags.writeable
+    return source.weight, field.electric_v_m
+
+
+def test_shared_scan_arrays_stay_immutable_in_both_directions():
+    from msdesign.execution.local import Local
+    from msdesign.execution.resources import Resources
+    from msdesign.fields.samples import FieldSample, FieldStatus
+    from msdesign.particles import ParticleRelease
+    from msdesign.physics import ion
+    source = ParticleRelease(ion(100, 1), [2**53+1], [2.], [0.], [[0.]*3], [[0.]*3])
+    probe = FieldSample(FieldStatus.VALID, [10., 2., 0.])
+    with Local(workers=1, each=Resources(1, 256 << 20, 768 << 20),
+               available=lambda: Resources(2, 2**30, 2**31)) as local:
+        a, b = scan([probe, probe], partial(_probe, source), dispatch=local.run)
+    assert a.result is b.result
+    for arr in a.result:
+        with pytest.raises(ValueError):
+            arr.setflags(write=True)
+
+
 def test_effective_scan_order_durable_sharing_and_fresh_controls(tmp_path):
     from msdesign.execution.local import Local
     from msdesign.execution.resources import Resources
