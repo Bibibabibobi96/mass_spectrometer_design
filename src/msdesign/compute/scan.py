@@ -1,7 +1,10 @@
 """Finite, independent trials. Only the caller knows which conditions are fixed."""
 
 from collections.abc import Sized
+from concurrent.futures import CancelledError
+from dataclasses import dataclass
 from itertools import chain, islice, product
+from threading import Condition, get_ident
 from time import perf_counter
 from typing import NamedTuple
 
@@ -49,6 +52,135 @@ class Sample(NamedTuple):
     result: object
     reused_from: int | None
     wall_s: float
+    wait_s: float
+    elapsed_s: float
+
+
+class Progress(NamedTuple):
+    requested: int
+    completed: int
+    reused: int
+    measurements: int
+    fresh: int
+    waiting: int
+    failed: int
+    cancelled: int
+    first_result_s: float | None
+    elapsed_s: float
+
+
+@dataclass(slots=True)
+class _Work:
+    position: int
+    owner: int | None
+    value: object = None
+    failure: BaseException | None = None
+
+
+class Evaluations:
+    """One fixed method, output contract and baseline. No scheduler or global cache.
+
+    Callers may join an outstanding measurement. Only the original caller runs
+    it. Never pass an unrestricted native launcher to concurrent callers.
+    """
+
+    def __init__(self, measure, *, resolve=None, reuse=True, start=0):
+        self._measure, self._resolve = measure, resolve
+        self._start, self._reuse = integer(start), boolean(reuse)
+        if self._start < 0:
+            raise ValueError("Negative scan start")
+        self._lock, self._shared = Condition(), {}
+        self._count = self._completed = self._reused = self._waiting = 0
+        self._failed = self._cancelled = self._measurements = self._fresh = 0
+        self._first = None
+        self._begin = self._last = perf_counter()
+
+    def progress(self):
+        """Time to the last delivery while idle. An unknown total stays unknown."""
+        with self._lock:
+            active = self._count - self._completed - self._failed - self._cancelled
+            end = perf_counter() if active else self._last
+            return Progress(self._count, self._completed, self._reused,
+                            self._measurements, self._fresh, self._waiting,
+                            self._failed, self._cancelled, self._first, end - self._begin)
+
+    def _cancel(self):
+        self._cancelled += 1
+        self._last = perf_counter()
+        raise CancelledError
+
+    def _join(self, work, cancel):
+        if work.owner == get_ident():
+            self._failed += 1
+            raise RuntimeError("A measurement cannot wait on itself")
+        waited = 0.
+        if work.owner is not None:
+            start = perf_counter()
+            self._waiting += 1
+            try:
+                while work.owner is not None:
+                    if cancel is not None and cancel.is_set():
+                        self._cancel()
+                    self._lock.wait(None if cancel is None else .05)
+                waited = perf_counter() - start
+            finally:
+                self._waiting -= 1
+        if work.failure is not None:
+            self._failed += 1
+            self._last = perf_counter()
+            raise RuntimeError("Shared measurement failed") from work.failure
+        return waited
+
+    def evaluate(self, request, *, fresh=False, cancel=None):
+        """Withdraw interest without interrupting the producer or changing its result."""
+        begin = perf_counter()
+        fresh = boolean(fresh)
+        if cancel is not None and cancel.is_set():
+            with self._lock:
+                self._count += 1
+                self._cancel()
+        effective = request if self._resolve is None else self._resolve(request)
+        wall = waited = 0.
+        with self._lock:
+            i = self._start + self._count
+            work = _Work(i, get_ident())
+            if cancel is not None and cancel.is_set():
+                self._count += 1
+                self._cancel()
+            if self._reuse and not fresh:
+                work = self._shared.setdefault((type(effective), effective), work)
+            self._count += 1
+            if work.position != i:
+                waited = self._join(work, cancel)
+            else:
+                self._measurements += 1
+                self._fresh += fresh
+        if work.position == i:
+            start = perf_counter()
+            try:
+                work.value = self._measure(effective, fresh=fresh)
+                wall = perf_counter() - start
+            except BaseException as exc:
+                work.failure = exc
+                raise
+            finally:
+                with self._lock:
+                    work.owner = None
+                    if work.failure is not None:
+                        self._failed += 1
+                        self._last = perf_counter()
+                    if self._waiting:
+                        self._lock.notify_all()
+        with self._lock:
+            if cancel is not None and cancel.is_set():
+                self._cancel()
+            self._last = perf_counter()
+            if self._first is None:
+                self._first = self._last - self._begin
+            self._completed += 1
+            self._reused += work.position != i
+            return Sample(i, request, effective, work.value, None if work.position == i else work.position,
+                          wall, waited, self._last - begin)
 
 
 def scan(requests, measure, *, resolve=None, fresh_at=(), reuse=True, start=0):
@@ -75,19 +207,6 @@ def scan(requests, measure, *, resolve=None, fresh_at=(), reuse=True, start=0):
             available = len(prefix)
         if count > available:
             raise ValueError("Independent repeat outside current scan range")
-    reuse = boolean(reuse)
-    seen = {}
+    batch = Evaluations(measure, resolve=resolve, reuse=reuse, start=start)
     for i, requested in enumerate(requests, start=start):
-        effective = requested if resolve is None else resolve(requested)
-        fresh = i in fresh_at
-        key = type(effective), effective
-        if reuse and not fresh and key in seen:
-            first, value = seen[key]
-            yield Sample(i, requested, effective, value, first, 0.)
-            continue
-        started = perf_counter()
-        value = measure(effective, fresh=fresh)
-        elapsed = perf_counter() - started
-        if reuse and not fresh:
-            seen[key] = i, value
-        yield Sample(i, requested, effective, value, None, elapsed)
+        yield batch.evaluate(requested, fresh=i in fresh_at)

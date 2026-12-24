@@ -1,0 +1,93 @@
+"""Local budget arithmetic. No reservation, scheduling or native permission."""
+from dataclasses import dataclass
+import os
+from typing import NamedTuple
+
+
+def _count(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("Expected nonnegative integer resources")
+    return value
+
+
+@dataclass(frozen=True)
+class Resources:
+    """CPU slots, resident bytes and committed bytes. None means unmeasured."""
+    cores: int | None
+    memory_bytes: int | None
+    commit_bytes: int | None
+
+    def __post_init__(self):
+        for value in (self.cores, self.memory_bytes, self.commit_bytes):
+            if value is not None:
+                _count(value)
+
+
+def _commit_free():
+    if os.name != "nt":
+        return None
+    import ctypes as c
+    from ctypes.wintypes import DWORD
+
+    class PerformanceInfo(c.Structure):
+        _fields_ = ([("size", DWORD)] + [(name, c.c_size_t) for name in (
+            "committed", "limit", "peak", "total", "available", "cache", "kernel",
+            "paged", "nonpaged", "page_size")] + [("counts", DWORD * 3)])
+
+    info = PerformanceInfo()
+    if c.windll.psapi.GetPerformanceInfo(c.byref(info), c.sizeof(info)):
+        return max(0, info.limit - info.committed) * info.page_size
+
+
+def local_budget(*, dedicated=False, reserve_bytes=None):
+    """Current headroom before study commitments. Keep at least 4 GiB or 20% by default."""
+    import psutil
+    if type(dedicated) is not bool:
+        raise ValueError("Specify dedicated use explicitly")
+    physical = psutil.cpu_count(logical=False)
+    try:
+        allowed = len(psutil.Process().cpu_affinity())
+    except (AttributeError, psutil.Error):
+        allowed = None
+    cores = min(physical, allowed) if physical and allowed else None
+    if cores and not dedicated:
+        cores = max(1, cores * 3 // 4)
+    ram = psutil.virtual_memory()
+    margin = max(4 << 30, (ram.total + 4) // 5) if reserve_bytes is None else _count(reserve_bytes)
+    commit = _commit_free()
+    return Resources(cores, max(0, ram.available - margin),
+                     None if commit is None else max(0, commit - margin))
+
+
+class Capacity(NamedTuple):
+    additional: int
+    limiting: tuple[str, ...]
+
+
+def capacity(ready, *, available: Resources, each: Resources, active=Resources(0, 0, 0),
+             pending=Resources(0, 0, 0), budget=None, volumes=(), verified=1, running=0):
+    """Upper bound for additional identical jobs. Include internal threads in each.cores.
+
+    Active memory already reduced system availability. Pending growth has not.
+    Pass space_preview for one additional job with existing reservations included.
+    verified limits total concurrent work, including the first useful job.
+    """
+    limits = {"ready": _count(ready), "verified": max(0, _count(verified) - _count(running))}
+    if running and each.cores and active.cores is not None and active.cores < running * each.cores:
+        raise ValueError("Include all running jobs in active cores")
+    for field in ("cores", "memory_bytes", "commit_bytes"):
+        free, cost, used, owed = (getattr(r, field) for r in (available, each, active, pending))
+        cap = getattr(budget, field) if budget else None
+        if None in (free, used, owed, cost) or not cost:
+            limits[field + "_unknown"] = 0
+            continue
+        left = free - owed - (used if field == "cores" else 0)
+        if cap is not None:
+            left = min(left, cap - used - owed)
+        limits[field] = max(0, left) // cost
+    for v in volumes:
+        left = _count(v["free"]) - _count(v["reserved"]) - _count(v["keep_free"])
+        if _count(v["peak"]) or left < 0:
+            limits["disk"] = min(limits.get("disk", ready), max(0, left) // max(1, v["peak"]))
+    n = min(limits.values())
+    return Capacity(n, tuple(k for k, value in limits.items() if value == n))

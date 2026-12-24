@@ -69,12 +69,14 @@ def run_case(run, seed_iob, *, executable, namespace="static-aba", pitch_m=.0002
              max_step_s=STEP_S, duration_s=DURATION_S, fresh_a=False,
              compare_grid=False, compare_reference=False):
     """Run only the requested voltages. Independent A and comparisons are opt-in."""
+    start = perf_counter()
     voltages = tuple(map(real64, voltages_v))
     fresh_a = boolean(fresh_a)
     if not voltages:
         if fresh_a:
             raise ValueError("Specify first voltage for independent flight")
-        return dict(work=[], wall_s=[], source=source, voltages_v=(), observations=[], reused_from=[],
+        return dict(work=[], wall_s=[], extract_s=[], attempts=(), first_result_s=None, elapsed_s=perf_counter()-start,
+                    source=source, voltages_v=(), observations=[], reused_from=[],
                     basis_prepare_wall_s=0., basis=None, grid_check=None, reference=[] if compare_reference else None)
     planes = recording_planes(planes)
     if compare_reference and not planes:
@@ -83,6 +85,7 @@ def run_case(run, seed_iob, *, executable, namespace="static-aba", pitch_m=.0002
     if pitch_m <= 0:
         raise ValueError("Pitch must be finite and positive")
     duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
+    before = len(run.reservations)
     started = perf_counter()
     binary = run.inputs.identify(executable)
     basis = prepare(run, executable=executable, namespace=namespace, pitch_m=pitch_m, executable_identity=binary)
@@ -105,11 +108,16 @@ def run_case(run, seed_iob, *, executable, namespace="static-aba", pitch_m=.0002
         return flight, check
 
     scan_voltages = voltages + (voltages[:1] if fresh_a else ())
-    results = list(scan(scan_voltages, measure, fresh_at=(len(voltages),) if fresh_a else ()))
+    rows = scan(scan_voltages, measure, fresh_at=(len(voltages),) if fresh_a else ())
+    results = [next(rows)]
+    first = perf_counter() - start
+    results.extend(rows)
     changed = prepare(run, executable=executable, namespace=namespace, pitch_m=pitch_m/2, executable_identity=binary) if compare_grid else None
     return dict(work=[str(row.result[0].work) for row in results], wall_s=[row.wall_s for row in results],
                 reused_from=[row.reused_from for row in results],
                 source=source, voltages_v=scan_voltages, observations=[row.result[0].observation for row in results],
                 basis_prepare_wall_s=basis_elapsed, basis=str(basis),
                 grid_check=str(changed) if changed else None,
-                reference=[dict(row.result[1]) for row in results] if compare_reference else None)
+                reference=[dict(row.result[1]) for row in results] if compare_reference else None,
+                extract_s=[row.result[0].extract_s if row.reused_from is None else 0. for row in results],
+                attempts=run.reservations[before:], first_result_s=first, elapsed_s=perf_counter()-start)

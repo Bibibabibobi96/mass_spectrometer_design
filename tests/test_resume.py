@@ -7,7 +7,7 @@ import pytest
 from msdesign.assemblies.models.return_detection import detector_focus
 from msdesign.compute.dual_stripe_mr_tof import operating_point, read_point
 from msdesign.execution import Run
-from msdesign.execution.runner import _admit
+from msdesign.execution.runner import _admit, native_cost
 from msdesign.invocations.operation import Evidence, Files, Operation
 from msdesign.store.assets import asset
 from msdesign.store.index import attempt, encode, read_index, reserve, transaction
@@ -217,6 +217,62 @@ def _reserve(root, op):
     return reserve(root, op.method, op.kind, op.key, None, fresh=False, admit=_admit)[0]
 
 
+def test_fresh_first_is_never_an_ordinary_hit(tmp_path):
+    run = Run(tmp_path, limits={"fly": 2, "solve": 0})
+    request = _op("fly")
+    control = run.submit(request, fresh=True)
+    first = run.submit(request)
+    assert control != first == run.submit(request)
+    assert run.reservations == (control.name, first.name)
+    assert attempt(tmp_path, first.name)["usage"] is None
+    totals = native_cost(tmp_path, (*run.reservations, first.name))
+    assert totals[:6] == (2, 2, 0, 2, 0, ())
+    assert totals.process_s == sum(attempt(tmp_path, k)["process_s"] for k in run.reservations)
+    with transaction(tmp_path) as db:
+        db.execute("UPDATE attempts SET fresh=NULL WHERE id=?", (first.name,))
+    with pytest.raises(ValueError, match="Historical"):
+        run.submit(request)
+
+
+def test_process_observation_is_optional_and_outside_the_request(tmp_path, monkeypatch):
+    import psutil
+    from msdesign.store.index import decode
+    run = Run(tmp_path, sample_interval_s=.02)
+    child = "import time; time.sleep(.3)"
+    program = (f"import sys,subprocess; subprocess.run([sys.executable,'-c',{child!r}],check=True); "
+               "open('signal.dat','wb').write(b'value')")
+    op = replace(_op(), prepare=lambda _: [sys.executable, "-c", program])
+    work = run.submit(op)
+    row = attempt(tmp_path, work.name)
+    usage = decode(row["usage"])
+    # A Windows virtual environment may add a launcher for each interpreter.
+    assert usage["processes"] >= 2 and usage["peak_rss_bytes"] > 0 and usage["cpu_s"] >= 0
+    assert all(row[k] >= 0 for k in ("prepare_s", "process_s", "collect_s", "publish_s"))
+    assert Run(tmp_path).submit(op) == work
+    def deny(*_):
+        raise psutil.AccessDenied()
+    monkeypatch.setattr(psutil, "Process", deny)
+    second = run.submit(_op(key="unobservable"))
+    partial = decode(attempt(tmp_path, second.name)["usage"])
+    assert partial["coverage"] == "partial" and partial["peak_rss_bytes"] is None
+
+
+def test_resources_bound_new_work_without_subtracting_resident_memory_twice():
+    from msdesign.execution.resources import Resources, capacity
+    inputs = dict(available=Resources(12, 65, 110), each=Resources(2, 20, 30),
+                  active=Resources(4, 40, 60), pending=Resources(0, 5, 20), running=2)
+    assert capacity(10, **inputs).additional == 0
+    assert capacity(10, verified=8, **inputs).additional == 3
+    assert capacity(10, verified=8, **inputs, budget=Resources(6, 120, 170)).additional == 1
+    assert capacity(10, verified=8, **inputs, budget=Resources(12, 120, 109)).additional == 0
+    disks = [dict(free=120, reserved=10, keep_free=70, peak=21)]
+    assert capacity(10, verified=8, **inputs, volumes=disks).limiting == ("disk",)
+    inputs["each"] = Resources(2, 20, None)
+    assert capacity(10, verified=8, **inputs).additional == 0
+    with pytest.raises(ValueError):
+        Resources(True, 20, 30)
+
+
 def test_read_scope_rejects_other_actions_before_reservation_and_expires_on_failure(tmp_path):
     run = Run(tmp_path, limits={"fly": 2, "solve": 2})
     with pytest.raises(ValueError):
@@ -420,7 +476,7 @@ def test_wait_limit_keeps_live_writer_and_blocks_early_recovery(tmp_path, monkey
     import subprocess
     with pytest.raises(ValueError):
         Run(tmp_path, wait_s=float("nan"))
-    run = Run(tmp_path, wait_s=.02)
+    run = Run(tmp_path, wait_s=.02, sample_interval_s=.01)
     launched = []
     start = subprocess.Popen
     def launch(*args, **kwargs):
@@ -445,7 +501,10 @@ p.write_bytes(b'final')
         run.submit(op)
     work, = tmp_path.glob("tmp-*")
     ident = work.name[4:]
-    assert attempt(tmp_path, ident)["status"] == "unknown"
+    row = attempt(tmp_path, ident)
+    assert row["status"] == "unknown" and '"coverage":"partial"' in row["usage"]
+    cost = native_cost(tmp_path, [ident])
+    assert cost.unresolved == (ident,) and cost.process_s is None
     try:
         with pytest.raises(RuntimeError, match="(?i)Original process"):
             run.reconcile(ident, op, started=True, evidence="partial", complete=True)
@@ -512,6 +571,9 @@ def test_wrong_number_of_starts_is_quarantined(tmp_path, kind, n):
     with read_index(tmp_path) as db:
         row = db.execute("SELECT * FROM attempts").fetchone()
     assert (row["status"], row["charged_kind"], row["starts"], row["charge"]) == ("unknown", "solve", n or None, max(n, 1))
+    cost = native_cost(tmp_path, run.reservations)
+    assert cost.unresolved == run.reservations and cost.solve_starts == n
+    assert cost.solve_charged == max(1, n) and not cost.fly_charged
     with pytest.raises(ValueError):
         run.reconcile(row["id"], op, started=True, evidence="conflicting markers", complete=True)
     if n:

@@ -5,6 +5,7 @@ import json
 import shutil
 import stat
 from pathlib import Path
+from time import perf_counter
 from .index import attempt, has_index, read_index, transaction
 
 
@@ -267,6 +268,7 @@ def staging_directory(root, ident):
 
 
 def publish(root, ident, kind):
+    start = perf_counter()
     with transaction(root) as db:
         row = db.execute("SELECT status,products FROM attempts WHERE id=? AND kind=?", (ident, kind)).fetchone()
         if not row or row["status"] != "finished":
@@ -282,7 +284,7 @@ def publish(root, ident, kind):
         else:
             if work.exists():
                 work.rename(path)
-            db.execute("UPDATE attempts SET status='published' WHERE id=?", (ident,))
+            db.execute("UPDATE attempts SET status='published', publish_s=? WHERE id=?", (perf_counter()-start, ident))
             return path
     raise failure
 

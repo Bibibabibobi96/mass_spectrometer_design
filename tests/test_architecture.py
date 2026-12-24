@@ -64,7 +64,7 @@ def _check(source, target, families, where):
     first = local.split(".")[0]
     external, _, name = target.partition(".")
     if owner == "msdesign_gui":
-        assert external not in {"src", "apps", "research", "tests", "subprocess", "sqlite3", "multiprocessing"}, where
+        assert external not in {"src", "apps", "research", "tests", "subprocess", "sqlite3", "multiprocessing", "psutil"}, where
         if external == "msdesign":
             assert name.split(".")[0] in DESIGN | {"fields", "geometry", "visualization", "model_io"} or name in {
                 "physics.parameters", "adapters.cadquery.exchange", "adapters.cadquery.queries", "adapters.cadquery.solids",
@@ -76,7 +76,7 @@ def _check(source, target, families, where):
         assert name.split(".")[0] == first, where
         return
     assert external not in {"tests", "research", "msplatform", "src"} and target != "importlib", where
-    if external == "subprocess":
+    if external in {"subprocess", "psutil", "multiprocessing"}:
         assert owner == "execution", where
     if external in {"matplotlib", "pyvista", "vtk", "vtkmodules"}:
         assert owner == "visualization", where
@@ -96,9 +96,6 @@ def _check(source, target, families, where):
         assert owner == "store", where
     if owner in SCIENCE | DESIGN | {"visualization"}:
         assert external != "pathlib", where
-    if owner == "adapters":
-        # Native processes and managed assets stay behind the request boundary.
-        assert external not in {"multiprocessing", "psutil"}, where
     if target.startswith("msdesign.tracing.solvers"):
         assert source == "tracing" or source.startswith("tracing.solvers."), where
     if external != "msdesign" or owner == "research":

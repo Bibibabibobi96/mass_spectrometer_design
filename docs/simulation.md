@@ -334,7 +334,7 @@ rows, choice = operating_scan(groups, instrument_at=grid_setting, tracer=trace_a
 - [静电](../research/static_response/run.py)的 `run_case(run, seed_iob, voltages_v=(40., 80., 40.), planes=planes)` 在末次 40 V 默认复用首次测量。`fresh_a=True` 会另加第 4 项，独立复飞首个电压。返回的 `voltages_v`、`work` 和 `observations` 按项对应，筛选或排序时一起处理。
 - [RF](../research/rf_drive_scan/run.py)的 `run_case(run, seed_iob, drives=(RFDrive(70., 1.2e6, 0., .07e-6),), exit_plane=face)` 使用 `msdesign.fields.drive.RFDrive`。每项结果含 `waveform`。空驱动序列直接返回空 `results`、`field=None` 和传入的 `source`。两入口均可传 `pitch_m`、`source`、`max_step_s`、`duration_s`。对照积分需指定 `compare_reference=True`。
 
-扫描开始前一次确定观测面、基础响应和固定的原生输入。同一次调用中的重复电压或相同 RF 驱动共用只读观测和一次对照，输出保留各自的扫描位置。重复取用所花的时间不能当成独立求解耗时。
+扫描开始前一次确定观测面、基础响应和固定的原生输入。同一次调用中的重复电压或相同 RF 驱动共用只读观测和一次对照，输出保留各自的扫描位置。直流和射频研究入口给出整次调用的 `elapsed_s`、首份结果的 `first_result_s`（无结果为 `None`）及本次新增的 `attempts`。按[原生计数](../src/msdesign/execution/README.md#空间与耗时)核对，不能把位置或分析次数当 Fly 次数。
 
 ## IP 历史回放与联合控制重放
 

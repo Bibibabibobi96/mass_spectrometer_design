@@ -3,6 +3,7 @@
 from copy import deepcopy
 from itertools import product
 from math import ceil, pi
+from time import perf_counter
 
 import numpy as np
 
@@ -143,9 +144,11 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
              pitch_m=PITCH_M, drives=DRIVES, source=None, exit_plane=None,
              max_step_s=STEP_S, duration_s=DURATION_S, compare_reference=False):
     """Change one drive or scan several on the same unit response and experiment clock."""
+    start = perf_counter()
     drives = tuple(drives)
     if not drives:
-        return dict(source=source, field=None, results=[])
+        return dict(source=source, field=None, results=[], attempts=(), first_result_s=None,
+                    elapsed_s=perf_counter() - start)
     for rf in drives:
         if (type(rf) is not RFDrive or rf.stop_s is not None or type(rf.frequency_hz) is not float
                 or type(rf.amplitude_v) is not float):
@@ -175,6 +178,7 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
                                   position_m=[[center_m+.00004, center_m+.00003, z0],
                                               [center_m-.000035, center_m+.000045, z0]],
                                   velocity_m_s=[[0., 0., speed], [0., 0., speed]])
+    before = len(run.reservations)
     binary = run.inputs.identify(executable)
     field = simion.prepare_basis(run.scope("prepare"), gem, unit, executable=executable,
                           convergence=CONVERGENCE_V, namespace=f"{namespace}/basis", executable_identity=binary)
@@ -193,6 +197,7 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
                        drives=geometry.group_drives("rf_quad", rf), drive_record=compare_reference,
                        duration_s=duration_s, max_step_s=max_step_s,
                        with_tracks=compare_reference, **fixed)
+        analysis = perf_counter()
         result = dict(work=str(flight.work), amplitude_v=rf.amplitude_v, phase_rad=rf.phase_rad, polarity=rf.polarity,
                       frequency_hz=rf.frequency_hz, time_zero_s=rf.time_zero_s, waveform=rf.waveform)
         selected = flight.observation.select(plane=exit_plane, direction=1)
@@ -205,11 +210,16 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
             result.update(_check_case(flight.work, source, selected, rf, reference=reference, tracks=flight.tracks,
                           geometry=geometry, center_m=center_m, pitch_m=pitch_m,
                           max_step_s=max_step_s, duration_s=duration_s))
-        return flight.observation, result
+        return flight.observation, result, flight.extract_s, perf_counter() - analysis
 
     results = []
     for row in scan(drives, measure):
-        obs, summary = row.result
+        obs, summary, extract_s, analysis_s = row.result
         results.append(dict(deepcopy(summary) if row.reused_from is not None else summary,
+                            extract_s=extract_s if row.reused_from is None else 0.,
+                            analysis_s=analysis_s if row.reused_from is None else 0.,
                             observation=obs, wall_s=row.wall_s, reused_from=row.reused_from))
-    return dict(source=source, field=str(field), results=results)
+        if len(results) == 1:
+            first = perf_counter() - start
+    return dict(source=source, field=str(field), results=results, attempts=run.reservations[before:],
+                first_result_s=first, elapsed_s=perf_counter() - start)

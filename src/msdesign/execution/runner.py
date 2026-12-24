@@ -5,10 +5,45 @@ from pathlib import Path
 import shutil
 import subprocess
 from time import perf_counter
+from typing import NamedTuple
 
 from ..invocations.operation import KINDS, Evidence, Files, Operation, Submission
 from ..store.assets import Inputs, asset, publish, seal, staging_directory
-from ..store.index import attempt, initialize, reserve, update_attempt
+from ..store.index import attempt, attempt_costs, encode, initialize, reserve, update_attempt
+from .monitoring import observed_wait
+
+
+class NativeCost(NamedTuple):
+    attempts: int
+    fly_starts: int
+    solve_starts: int
+    fly_charged: int
+    solve_charged: int
+    unresolved: tuple[str, ...]
+    process_s: float | None
+
+
+def native_cost(root, idents):
+    """Known starts and cumulative process time, independent of position count."""
+    starts = {"fly": 0, "solve": 0}
+    charges = starts.copy()
+    pending = []
+    elapsed = 0.
+    count = 0
+    for row in attempt_costs(root, idents):
+        count += 1
+        if row["status"] == "not_started":
+            continue
+        meter = row["charged_kind"] or row["kind"]
+        if row["status"] in ("reserved", "running", "unknown") or row["starts"] is None:
+            pending.append(row["id"])
+        if meter in starts:
+            charges[meter] += row["charge"]
+            if row["starts"] is not None:
+                starts[meter] += row["starts"]
+        elapsed = None if elapsed is None or row["process_s"] is None else elapsed + row["process_s"]
+    return NativeCost(count, starts["fly"], starts["solve"], charges["fly"], charges["solve"],
+                      tuple(pending), elapsed)
 
 
 def check_idle(prefixes, *, pid=None):
@@ -107,17 +142,26 @@ def space_preview(space, *, reserved=None, keep_free=None):
 
 
 class Run:
-    def __init__(self, root, *, limits=None, reserved=None, keep_free=None, wait_s=None):
-        if wait_s is not None and (type(wait_s) not in (int, float) or not isfinite(wait_s) or wait_s <= 0):
-            raise ValueError("Wait time must be finite and positive")
-        self.wait_s = wait_s
+    def __init__(self, root, *, limits=None, reserved=None, keep_free=None, wait_s=None, sample_interval_s=None):
+        for seconds in (wait_s, sample_interval_s):
+            if seconds is not None and (type(seconds) not in (int, float) or not isfinite(seconds) or seconds <= 0):
+                raise ValueError("Wait time and sampling interval must be finite and positive")
+        if sample_interval_s is not None:
+            import psutil  # Resolve the optional dependency before any reservation.
+        self.wait_s, self.sample_interval_s = wait_s, sample_interval_s
         if limits is not None and (set(limits) != {"fly", "solve"} or any(
                 n is not None and (type(n) is not int or n < 0) for n in limits.values())):
             raise ValueError("Specify each limit as nonnegative integer or authorized unlimited None")
         self.root = Path(root).resolve()
         initialize(self.root, limits)
         self.inputs = Inputs(self.root)
+        self._reservations = []
         self.reserved, self.keep_free = reserved, keep_free
+
+    @property
+    def reservations(self):
+        """Newly reserved trial IDs in submission order. Reused work is excluded."""
+        return tuple(self._reservations)
 
     def check_space(self, space):
         for volume in space_preview(space, reserved=self.reserved, keep_free=self.keep_free):
@@ -161,9 +205,11 @@ class Run:
             return asset(self.root, ident)
         if status == "finished":
             return self.publish_finished(ident, kind=op.kind)
+        self._reservations.append(ident)
         work = staging_directory(self.root, ident)
         start = perf_counter()
         proc = None
+        usage = {}
         try:
             required = dict(space or {})
             required[work] = required.get(work, 0) + op.peak_bytes
@@ -180,14 +226,21 @@ class Run:
                 proc = subprocess.Popen(argv, cwd=work, stdout=stream, stderr=subprocess.STDOUT,
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             update_attempt(self.root, ident, status, status, pid=proc.pid)
-            code = proc.wait(timeout=self.wait_s)
+            if self.sample_interval_s is None:
+                code = proc.wait(timeout=self.wait_s)
+            else:
+                code = observed_wait(proc, usage, interval_s=self.sample_interval_s, timeout=self.wait_s)
         except BaseException:
             if proc is None:
                 update_attempt(self.root, ident, status, "not_started", charge=0)
             else:
-                update_attempt(self.root, ident, status, "unknown", pid=proc.pid)
+                partial = encode(dict(usage, coverage="partial")) if usage else None
+                update_attempt(self.root, ident, status, "unknown", pid=proc.pid, usage=partial)
             raise
         timing = dict(exit_code=code, process_s=perf_counter()-t)
+        if usage:
+            timing["usage"] = encode(usage)
+        collect_start = perf_counter()
         try:
             check_idle(op.exclusive)
             state, facts, saved = _outcome(op, work, code)
@@ -204,6 +257,7 @@ class Run:
                 facts.update(_saved(op, work, saved))
             raise
         finally:
+            timing["collect_s"] = perf_counter() - collect_start
             update_attempt(self.root, ident, status, state, **timing, **facts)
         return self.publish_finished(ident, kind=op.kind)
 

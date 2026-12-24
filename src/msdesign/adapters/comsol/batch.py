@@ -13,6 +13,8 @@ from ...invocations.operation import Evidence, Files, Operation, Submission
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy
 from .properties import write_settings
 
+_CORES = 2
+
 
 @dataclass(frozen=True)
 class Batch:
@@ -150,6 +152,9 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
     kind, names = _result_files(source, operation, input_model)
     if parameters is None:
         parameters = settings
+    cores = _CORES
+    if kind == "solve":
+        parameters = (parameters, {"-np": cores})
     key = batch_key(bin_dir, bytecode, version, operation, parameters, input_identity=stamp,
                     identify=bound.identify)
     if input_model is not None:
@@ -166,7 +171,7 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
     def prepare(work):
         bound.check()
         batch = _batch(bin_dir, bytecode, work, settings=settings, input_model=input_model,
-                       input_identity=stamp, inputs=inputs, names=names)
+                       input_identity=stamp, inputs=inputs, names=names, cores=cores)
         check_settings(work)
         return batch.argv
 
@@ -218,6 +223,7 @@ def _batch(
     input_identity: str | None = None,
     inputs=None,
     names=None,
+    cores=_CORES,
 ) -> Batch:
     executable = (Path(bin_dir) / "comsolbatch.exe").resolve(strict=True)
     bytecode = Path(bytecode).resolve(strict=True)
@@ -240,7 +246,7 @@ def _batch(
     (preferences / "comsol.prefs").write_text("security.external.filepermission=full\n", encoding="ascii")
     log = work / "batch.log"
     argv = (
-        str(executable), "-np", "2", "-autosave", "off", "-tmpdir", str(work),
+        str(executable), "-np", str(cores), "-autosave", "off", "-tmpdir", str(work),
         "-prefsdir", str(preferences), "-migrateprefs", "off", "-inputfile", str(bytecode),
         # Each one-shot Java process saves only the requested model and owns its lifetime.
         "-nosave",

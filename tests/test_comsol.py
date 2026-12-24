@@ -410,6 +410,7 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
 
 
 def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
+    from msdesign.adapters.comsol import batch
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from research.comsol_particles import run_plate as study
 
@@ -436,7 +437,8 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
             if op.kind == "compile":
                 return bytecode.parent
             work = tmp_path / str(len(calls))
-            op.prepare(work)
+            command = op.prepare(work)
+            assert command[command.index("-np")+1] == str(batch._CORES)
             calls.append((op.kind, op.key, (work / "input.properties").read_text()))
             if op.kind == "solve":
                 op.collect(work)
@@ -464,6 +466,12 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="(?i)exceed tolerance"):
         study.run_plate(run, tmp_path, "6.4", plate=plate, input_model=model)
     assert f"input_identity={run.inputs.identify(model)}\n" in calls[-1][2]
+    monkeypatch.setattr(batch, "_CORES", 4)
+    monkeypatch.setattr(study.comsol_plate, "read_plate", samples)
+    study.run_plate(run, tmp_path, "6.4", plate=plate, mesh_level=7, space_bytes=1)
+    assert calls[-1][1] != calls[0][1] and calls[-1][2] == calls[0][2]
+    study.run_plate(run, tmp_path, "6.4", plate=plate, input_model=model)
+    assert calls[-1][1] == calls[5][1]
     with pytest.raises(ValueError, match="(?i)copy differs from original"):
         plate_run(tmp_path, bytecode, tmp_path / "changed", inputs=Inputs(), input_model=model, input_identity="0" * 64)
 

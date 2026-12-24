@@ -1,6 +1,7 @@
 """Combine one selected motion calculation with passive observations of the saved motion."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from time import perf_counter
 
 from ..invocations.operation import Submission
 from ..physics.quantities import boolean, real64
@@ -14,6 +15,7 @@ class Flight:
     work: Path
     observation: Observation
     tracks: object | None
+    extract_s: float = field(compare=False)
 
 
 def _selection(planes, max_bracket_s):
@@ -30,9 +32,10 @@ def trace(source, *, scope: Submission, method, reader, planes, with_tracks=Fals
     with_tracks = boolean(with_tracks)
     selection = _selection(planes, max_bracket_s)
     work = method(scope, source, **conditions)
+    start = perf_counter()
     tracks = reader.read_trajectories(work, source, trial=work.name) if with_tracks else None
     obs = _observe(work, source, reader, tracks, *selection)
-    return Flight(work, obs, tracks)
+    return Flight(work, obs, tracks, perf_counter() - start)
 
 
 def extract(work, source, planes, *, reader, tracks=None, max_bracket_s=None):

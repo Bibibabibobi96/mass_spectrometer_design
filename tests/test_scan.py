@@ -8,10 +8,10 @@ import pytest
 from msdesign.analysis.search import bisect, bounded_correction, local_search
 from msdesign.analysis.selection import Assessment, meets_limit, select
 from msdesign.analysis.sensitivity import central_slopes
-from msdesign.analysis.uncertainty import repeatability, scenarios
+from msdesign.analysis.uncertainty import equivalent, repeatability, scenarios
 from msdesign.components.multipole import round_rods
 from msdesign.compute.iteration import iterate
-from msdesign.compute.scan import combinations, levels, scan, stratified
+from msdesign.compute.scan import Evaluations, combinations, levels, scan, stratified
 from msdesign.fields.drive import StaticDrive
 from msdesign.fields.wiring import DriveTable
 
@@ -54,6 +54,88 @@ def test_scan_positions_and_independent_geometry():
         raise AssertionError("Candidates expanded prematurely")
 
     assert next(scan(lazy_requests(), measure, resolve=build, fresh_at=[0])).position == 0
+
+
+def test_shared_arrival_keeps_the_original_owner_and_independent_control(monkeypatch):
+    from concurrent.futures import CancelledError, ThreadPoolExecutor
+    from threading import Event
+    from time import monotonic, sleep
+    from msdesign.compute import scan as scanning
+
+    clock = 0.
+    monkeypatch.setattr(scanning, "perf_counter", lambda: clock)
+
+    running, release, cancel = Event(), Event(), Event()
+    def measure(value, *, fresh):
+        if not fresh:
+            running.set()
+            assert release.wait(10)
+        return object()
+
+    batch = Evaluations(measure, resolve=abs, start=5)
+    with ThreadPoolExecutor(3) as pool:
+        owner = pool.submit(batch.evaluate, -2)
+        try:
+            assert running.wait(5)
+            waiter = pool.submit(batch.evaluate, 2)
+            dropped = pool.submit(batch.evaluate, -2, cancel=cancel)
+            deadline = monotonic() + 5
+            while batch.progress().waiting != 2 and monotonic() < deadline:
+                sleep(.005)
+            assert batch.progress().waiting == 2
+            clock = 2.
+            control = batch.evaluate(2, fresh=True)
+            cancel.set()
+            with pytest.raises(CancelledError):
+                dropped.result(5)
+            assert not owner.done()
+        finally:
+            clock = 3.
+            release.set()
+        original, other = owner.result(), waiter.result()
+    again = batch.evaluate(2)
+    assert control.result is not original.result is other.result is again.result
+    assert other.reused_from == again.reused_from == 5
+    assert 0 < other.wait_s <= other.elapsed_s and other.wall_s == again.wait_s == 0
+    p = batch.progress()
+    assert (p.requested, p.completed, p.reused, p.measurements, p.fresh, p.cancelled) == (5, 4, 2, 2, 1, 1)
+    assert 0 <= p.first_result_s <= p.elapsed_s and p == batch.progress()
+    assert p.first_result_s == 2 and p.elapsed_s == original.wall_s == other.wait_s == 3
+
+
+def test_failed_work_is_not_implicitly_restarted():
+    def fail(key, *, fresh):
+        raise ValueError("Not resolved")
+    batch = Evaluations(fail)
+    with pytest.raises(ValueError):
+        batch.evaluate(1)
+    with pytest.raises(RuntimeError, match="Shared"):
+        batch.evaluate(1)
+    assert batch.progress().measurements == 1 and batch.progress().failed == 2
+    assert batch.progress().first_result_s is None
+
+    from concurrent.futures import CancelledError
+    from threading import Event
+    cancel = Event()
+    def finish(key, *, fresh):
+        cancel.set()
+        return key
+    batch = Evaluations(finish)
+    with pytest.raises(CancelledError):
+        batch.evaluate(1, cancel=cancel)
+    with pytest.raises(CancelledError):
+        batch.evaluate(2, cancel=cancel)
+    assert batch.evaluate(1).reused_from == 0
+    assert batch.progress().measurements == 1 and batch.progress().cancelled == 2
+
+
+def test_equivalence_requires_evidence_inside_predeclared_margins():
+    limits = (-.2, .1)
+    assert equivalent((-.2, .1), allowed=limits)
+    assert equivalent((.09, .12), allowed=limits) is None
+    assert equivalent((-.4, -.21), allowed=limits) is False
+    with pytest.raises(ValueError):
+        equivalent((.1, -.1), allowed=limits)
 
 
 def test_same_channel_name_on_two_instances_and_streaming_batches():

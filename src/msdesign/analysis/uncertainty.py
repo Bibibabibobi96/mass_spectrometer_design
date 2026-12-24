@@ -126,6 +126,19 @@ def cluster_mean_interval(values, *, weights, independent_ids, confidence, resam
     return tuple(offset+np.quantile(estimates, [tail, 1-tail]))
 
 
+def equivalent(difference_interval, *, allowed):
+    """Compare a bounded difference or a paired interval with prespecified margins."""
+    lo, hi = map(real64, difference_interval)
+    low, high = map(real64, allowed)
+    if not low <= 0 <= high or lo > hi:
+        raise ValueError("Specify ordered differences and equivalence limits around zero")
+    if low <= lo and hi <= high:
+        return True
+    if hi < low or lo > high:
+        return False
+    return None
+
+
 def resolved_sign(value, *, error):
     """None when the stated absolute error includes zero, except an exact zero."""
     x, e = real64(value), real64(error)
