@@ -286,9 +286,9 @@ def test_cutoff_and_clock():
     with pytest.raises(ValueError, match="(?i)tracer"):
         arrival_slope(instrument, source, tracer=trace_axial, stop_s=60e-6, base_trace=check, delta_z_m=1e-5)
     assert all(e.reason is StopReason.PLANE for e in long.observation.ends)
-    from msdesign.assemblies.designs.coaxial_oa_tof.instrument import pulse_intervals
+    from msdesign.compute.coaxial_oa_tof import pulse_intervals
     from msdesign.analysis.uncertainty import error_budget
-    segments = pulse_intervals(long.observation, pulse_start_s=instrument.drives.channels["oa", "repeller"].start_s)
+    segments = pulse_intervals(long.observation, pulse=instrument.extraction_pulse)
     budget = error_budget(segments.duration_s, weights=segments.weights, coefficients=[1]*4)
     assert budget.sigma == pytest.approx(12.79274e-9, abs=1e-14)
     assert np.sqrt(sum(budget.variances)) > 30*budget.sigma
@@ -353,10 +353,12 @@ def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
 
 
 def test_retune_per_geometry_keeps_incomplete_search_out_of_final_comparison():
-    from research.oa_time_focus.run import focus_scan
+    from msdesign.compute.coaxial_oa_tof import focus_scan
+    from research.oa_time_focus.run import grid_setting
 
     _, source = demonstration()
-    options = dict(drifts_m=[.1, .105, .1], start_v=30, bounds_v=[10, 70],
+    options = dict(instrument_at=grid_setting, tracer=trace_axial,
+                   drifts_m=[.1, .105, .1], start_v=30, bounds_v=[10, 70],
                    step_v=10, resolution_v=.625, stop_s=60e-6)
     rows, choice = focus_scan(source, limit=30, **options)
     assert choice.front == (1,) and rows[0].result is rows[2].result

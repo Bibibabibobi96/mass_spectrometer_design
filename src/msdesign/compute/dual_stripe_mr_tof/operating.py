@@ -1,12 +1,14 @@
 """Advance MR operating point from sealed inputs, independent of stage window."""
 from dataclasses import asdict, replace
 
-from ...assemblies.models.prism_injection import HANDOFF_METHOD
+from ...assemblies.models.prism_injection import HANDOFF_METHOD, MissingHandoff, measure_prism_handoff
 from ...store.assets import Inputs, asset, published_asset, reconciled_inputs, verify_inputs
 from ...store.index import Candidate, snapshot
 from ...store.workpoints import (
     candidate_attempts, digest, find_point, point_chain, record_analysis, record_point,
 )
+from ..flight import extract
+from .tuning import PrismTrial, choose_prism_trial
 
 STAGES = ("oa_focus","mirror","drift_period","first_prism","second_prism","stripe_focus","detector_measurement")
 
@@ -103,13 +105,24 @@ def operating_point(problem=None, *, root, resume=None, start_from=None, stop_af
     return parent
 
 
+def evaluate_prism(work, source, *, reader, planes, reference_id, handoff, voltages_v, field_id):
+    """Measure a recorded P2 candidate. A missing passage is evidence, a bad input is an error."""
+    row, = source.rows_for([reference_id], coverage="subset")
+    tracks = reader.read_trajectories(work, source, trial=work.name)
+    observation = extract(work, source, planes, reader=reader, tracks=tracks)
+    try:
+        entry = measure_prism_handoff(tracks.tracks[row], stage="second_prism", **handoff)
+    except MissingHandoff as exc:
+        return PrismTrial(voltages_v, field_id, "invalid"), observation, dict(valid=False, reason=str(exc))
+    trial = PrismTrial(voltages_v, field_id, "valid", entry.turn_y_m, entry.angle_rad)
+    return trial, observation, asdict(entry)
+
+
 def tune_prism(target, policy, *, run, field_id, upstream, fly, analyze):
     """Run a bounded prism search, recovering recorded flights before proposing another.
 
     Bind the candidate and attempt in the same reservation transaction.
     """
-    from .tuning import PrismTrial, choose_prism_trial
-
     controls = asdict(policy)
     del controls["max_flights"]  # An adjusted limit cannot erase a measured candidate or its cost.
     search = digest([upstream, field_id, asdict(target), controls])

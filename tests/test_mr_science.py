@@ -38,7 +38,7 @@ def test_same_mirror_drift_peaks_preserve_all_instantaneous_reversals():
     assert len(path.slow_turns) > 1
     assert [s.time_s for s in path.mirror_peaks()] == pytest.approx([4., 5.])
     with pytest.raises(ValueError, match="turn"):
-        return_phase.phase_from_track(track, **gate)
+        path.stripe_phase()
     for changed in (path.turns[:5], path.turns[:6], (*path.turns[:6], path.turns[4], *path.turns[7:])):
         with pytest.raises(ValueError):
             replace(path, turns=changed).mirror_peaks()
@@ -189,7 +189,6 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
 
 
 def test_prism_bias_agrees_with_two_physical_steps_and_both_charge_signs():
-    from msdesign.components.electrostatic_prism.wedge import RightAnglePrism
     prism = RightAnglePrism(.01, .002, .003)
     for face in prism.planes:
         frame = prism.frames[face.name]
@@ -380,18 +379,18 @@ def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
     pos = np.column_stack((np.zeros_like(t), y, z))
     v = np.column_stack((np.zeros_like(t), vy, vz))
     gate = dict(target_k=1.5, after_time_s=t[0], mirror_regions_m=((-1.1, -.9), (.9, 1.1)))
-    result = return_phase.phase_from_track(SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True)), **gate)
+    original = SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True))
+    path = return_phase.fast_pass(original, **gate, first_side=1)
+    result = path.stripe_phase()
     assert result.fast_turn_numbers == (1, 2)
     assert result.central_direction_z == 1
     assert result.adjacent_slow_velocity_signs == (1, -1)
-    original = SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True))
-    path = return_phase.fast_pass(original, **gate, first_side=1)
     assert path.branch == (1, 3, ((2, -1),)) and len(path.centers) == 3
     with pytest.raises(ValueError, match="outside"):
         return_phase.fast_pass(original, **gate, first_side=-1)
     outside = dict(gate, mirror_regions_m=((-1.1, -.9), (.1, .2)))
     with pytest.raises(ValueError, match="outside"):
-        return_phase.phase_from_track(original, **outside)
+        return_phase.fast_pass(original, first_side=1, **outside)
     assert result.slow_turn_time_s == pytest.approx(1.7)
     residual = result.residual_m(turn_y_m=4.01, phase_y_m=4-1.3**2-.02)
     from msdesign.analysis.sensitivity import Slopes
@@ -418,10 +417,10 @@ def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
     rebound[t > 2.45, 1] *= -1
     extra = SampledTrack(t, pos, rebound, TrackEnd(1, StopReason.DURATION, complete=True))
     with pytest.raises(ValueError, match="reverse drift"):
-        return_phase.phase_from_track(extra, **gate)
+        return_phase.fast_pass(extra, first_side=1, **gate).stripe_phase()
     with pytest.raises(ValueError, match="complete Stripe fast phase"):
         short = SampledTrack(t[:-50], pos[:-50], v[:-50], TrackEnd(1, StopReason.DURATION, complete=True))
-        return_phase.phase_from_track(short, **gate)
+        return_phase.fast_pass(short, first_side=1, **gate)
 
 
 def test_sampled_axial_period_matches_constant_field_mirrors():
@@ -436,7 +435,7 @@ def test_sampled_axial_period_matches_constant_field_mirrors():
     assert measured.turns_m == pytest.approx((-.25, .25))
     assert measured.reduced_period_m_v == pytest.approx(2 * exact_each, abs=1e-14)
 
-def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
+def test_prism_handoff_uses_outward_aperture_after_negative_mirror(tmp_path, monkeypatch):
     t = np.arange(10., dtype=float) * 1e-6
     pos = np.column_stack((np.zeros(10), np.linspace(-.051, -.006, 10),
                            np.array([3, -30, -101, -110, -250, -90, -20, 40, 250, 210]) * .001))
@@ -450,15 +449,36 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
     first = measure_prism_handoff(track, **options)
     assert first.position_m[2] == pytest.approx(-.026)
     assert first.velocity_m_s[2] == 40000.
-    second = measure_prism_handoff(
-        track, **options, stage="second_prism", p2_reference=ObservationPlane.axial("reference", .033),
-        p2_aperture_xy_m=((-0.002, 0.002), (-.032, .003)),
-        positive_mirror_bounds_z_m=(.102, .320))
+    handoff = dict(options, p2_reference=ObservationPlane.axial("reference", .033),
+                   p2_aperture_xy_m=((-0.002, 0.002), (-.032, .003)), positive_mirror_bounds_z_m=(.102, .320))
+    second = measure_prism_handoff(track, **handoff, stage="second_prism")
     assert second.time_s > first.time_s
     assert second.angle_rad == pytest.approx(math.atan(1 / 40))
     assert second.turn_time_s > second.time_s
-    with pytest.raises(ValueError, match="required signed"):
-        measure_prism_handoff(track, **(options | {"second_entry_y_m": (-.004, 0.)}))
+
+    from msdesign.adapters.simion import trajectories
+    from msdesign.compute.dual_stripe_mr_tof.operating import evaluate_prism
+    from msdesign.particles import ParticleRelease
+    from msdesign.tracing.motion import MotionOrigin
+
+    with pytest.raises(ValueError, match="bracket"):
+        return_phase.stripe_passage(track, target_k=1.5, handoff=handoff, max_bracket_s=1e-8)
+    source = ParticleRelease(ion(524, 1), [1], [1.], [0.], pos[:1], vel[:1], role="reference")
+    work = tmp_path/"p2"
+    work.mkdir()
+    motion = trajectories.FlightTracks(work, source, (replace(track, origin=MotionOrigin(source, work.name)),))
+    monkeypatch.setattr(trajectories, "read_trajectories", lambda *args, **kw: motion)
+    params = dict(reader=trajectories, planes=(handoff["p2_reference"],), reference_id=1,
+                  voltages_v=(1., 2.), field_id="field")
+    trial, observation, details = evaluate_prism(work, source, handoff=handoff, **params)
+    assert trial.angle_rad == second.angle_rad and details["time_s"] == second.time_s
+    assert observation.origin.trial == work.name
+    missed = dict(handoff, second_entry_y_m=(-.004, 0.))
+    trial, _, details = evaluate_prism(work, source, handoff=missed, **params)
+    assert trial.status == "invalid" and "required signed" in details["reason"]
+    with pytest.raises(ValueError, match="positive mirror"):
+        evaluate_prism(work, source, handoff=dict(missed, p2_reference=None), **params)
+
 
 def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity():
     from msdesign.analysis.detection.incidents import Incidents

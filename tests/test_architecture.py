@@ -30,6 +30,19 @@ ALLOWED = {
 }
 
 
+# Within analysis, each numeric family can also use its own algorithms.
+NUMERIC = {"physics.quantities", "analysis.statistics"}
+FIELD_OPTICS = {"analysis.sensitivity", "analysis.search", "physics.kinematics"}
+ANALYSIS_INPUTS = {
+    "fields": FIELD_OPTICS,
+    "optics": FIELD_OPTICS,
+    "motion": {"physics.time", "tracing.motion", "tracing.terminal", "analysis.uncertainty",
+               "analysis.fields.quality", "analysis.sensitivity"},
+    "spectra": {"physics.time", "measurement.acquisition", "measurement.signals",
+                "measurement.spectra", "analysis.curves"},
+}
+
+
 def _imports(path, package, names):
     for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
         if isinstance(node, ast.Name) and node.id == "__import__":
@@ -88,22 +101,22 @@ def _check(source, target, families, where):
     other, _, item = name.partition(".")
     group = item.split(".")[0]
     assert other == owner or other in ALLOWED.get(owner, ()), where
-    if owner == other and owner in families and group in families[owner]:
+    if owner == other and group in families.get(owner, ()):
         # A shared helper cannot call a concrete family, even as an intermediary.
         assert first == group, where
         if owner == "components" and tuple(item.split(".")[:2]) in families["structures"]:
             assert local.split(".")[:2] == item.split(".")[:2], where
+    if owner == "components" and local.split(".")[-1] in {"geometry", "design", "layout", "electrodes"}:
+        assert other not in {"analysis", "tracing"}, where
     if owner == "assemblies":
-        if first != "designs":
-            assert other != "components", where
-        if first == "designs" and other == "assemblies":
-            assert group != "models", where
-        if first == "models" and other == "assemblies":
+        assert first == "models" or other not in {"analysis", "tracing"}, where
+        assert first == "designs" or other != "components", where
+        if other == owner and group == "designs":
+            assert local.split(".")[:2] == item.split(".")[:2], where
+        if other == owner and first == "models":
             assert group == "models", where
-        if other == "assemblies" and group == "designs":
-            assert first == group and local.split(".")[1:2] == item.split(".")[1:2], where
-    if source == "assemblies.measurements":
-        assert other in {"physics", "geometry"} or name in {"assemblies.assembly", "measurement.acquisition"}, where
+        if first == "measurements":
+            assert other in {"physics", "geometry"} or name in {"assemblies.assembly", "measurement.acquisition"}, where
     if owner == "adapters" and first == "mzml":
         assert name in {"physics.quantities", "measurement.spectra", "measurement.acquisition"} or name.startswith("adapters.mzml."), where
     if other == "particles" and group in {"sampling", "distributions"}:
@@ -118,26 +131,15 @@ def _check(source, target, families, where):
             assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
         if other == "fields":
             assert name == "fields.samples" and first == "detection", where
-        numeric = {"physics.quantities", "analysis.statistics"}
-        if first in {"optics", "fields"}:
-            assert name in numeric | {"analysis.sensitivity", "analysis.search", "physics.kinematics"} or (
-                other == owner and group == first), where
-        elif first == "motion":
-            assert name in numeric | {"physics.time", "tracing.motion", "tracing.terminal", "analysis.uncertainty",
-                                      "analysis.fields.quality", "analysis.sensitivity"} or (
-                other == owner and group == first), where
-        elif first == "beam":
+        if first == "beam":
             assert other != "measurement" and (other != owner or group not in {"detection", "spectra"}), where
             if source == "analysis.beam.acceptance" and other == owner:
                 assert group == "statistics", where
         elif first == "detection":
             assert other != owner or group in {"beam", "detection", "statistics"}, where
-        elif first == "spectra":
-            assert name in numeric | {"physics.time", "measurement.acquisition", "measurement.signals",
-                                      "measurement.spectra", "analysis.curves"} or (
-                other == owner and group == first), where
         else:
-            assert name in numeric, where
+            same_family = first in ANALYSIS_INPUTS and other == owner and group == first
+            assert same_family or name in NUMERIC or name in ANALYSIS_INPUTS.get(first, ()), where
     if owner == "visualization" and other != owner:
         assert name in {"physics.quantities", "measurement.spectra", "geometry.placement",
                         "tracing.motion", "tracing.snapshots"}, where
@@ -163,8 +165,7 @@ def _check(source, target, families, where):
         if other == "compute" and any(group in families[d] for d in DESIGN):
             assert first == group, where
     if owner == "fields":
-        if other == "physics":
-            assert group != "collisions", where
+        assert other != "physics" or group != "collisions", where
         if other == "fields":
             if first in {"samples", "grid", "query", "accuracy", "coverage", "gas"}:
                 assert first == "query" and group == "samples" or (
@@ -181,10 +182,8 @@ def _check(source, target, families, where):
     if owner == "tracing" and other == "fields":
         assert group in {"query", "samples"} or (group == "electric" and source in {
             "tracing.solvers.axial", "tracing.uniform"}), where
-    if owner == other == "store":
-        assert (first == "codecs") == (group == "codecs"), where
-    if owner == "store" and other != "store":
-        assert first == "codecs", where
+    if owner == "store":
+        assert (first == "codecs") == (other != "store" or group == "codecs"), where
     if owner == "execution" and other == "store":
         assert group != "codecs", where
     if other == "tracing":
@@ -196,15 +195,16 @@ def test_module_dependencies():
     root = project / "src/msdesign"
     if not root.is_dir():
         root = Path(find_spec("msdesign").origin).parent
-    files = {".".join(p.relative_to(root.parent).with_suffix("").parts).removesuffix(".__init__"): p
-             for p in root.rglob("*.py")}
+
+    def modules_in(directory):
+        return {".".join(p.relative_to(directory.parent).with_suffix("").parts).removesuffix(".__init__"): p
+                for p in directory.rglob("*.py")}
+
+    files = modules_in(root)
     modules = {name.split(".")[1] for name in files if "." in name}
     assert modules == ALLOWED.keys()
-    desktop = project / "apps/desktop"
-    files.update({".".join(p.relative_to(desktop).with_suffix("").parts).removesuffix(".__init__"): p
-                  for p in (desktop/"msdesign_gui").rglob("*.py")})
-    files.update({".".join(p.relative_to(project).with_suffix("").parts).removesuffix(".__init__"): p
-                  for p in (project / "research").rglob("*.py")})
+    files.update(modules_in(project / "apps/desktop/msdesign_gui"))
+    files.update(modules_in(project / "research"))
     names = {".".join(name.split(".")[:i]) for name in files for i in range(1, name.count(".")+2)}
     names.update(ATTEMPT_WRITES)
     names.update({"msdesign.adapters.desktop.file_stamp", "msdesign.invocations.operation.Submission"})

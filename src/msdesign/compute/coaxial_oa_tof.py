@@ -1,15 +1,24 @@
 """Coaxial arrival from a local expansion or paired continuous flights."""
 
 from dataclasses import replace
+from functools import partial
 
 import numpy as np
 
+from ..analysis.beam.passage import directed_crossings, segment_times
+from ..analysis.detection.incidents import Incidents
 from ..analysis.optics.focus import fit_spread
+from ..analysis.search import local_search
+from ..analysis.selection import Assessment, select
+from ..analysis.statistics import moments
 from ..assemblies.models.reflection_path import reflection_path
 from ..assemblies.models.time_focus import arrival_branch, compare_branches
-from ..physics.quantities import real64
+from ..particles.release import named_groups
+from ..physics.quantities import real64, vector
 from ..tracing.snapshots import SampleStatus
 from ..tracing.terminal import State
+from .iteration import iterate
+from .scan import scan
 
 
 def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_vz_m_s=None,
@@ -89,3 +98,101 @@ def translation_fit(instrument, snapshot, *, motions, lower_m, upper_m, scales_m
     return fit_spread(times, np.stack(response), weights=source.weight[snapshot.parent_rows],
                       lower=lower_m, upper=upper_m, scales=scales_m, rank_tolerance=rank_tolerance,
                       preserve=preserve)
+
+
+def pulse_intervals(observation, *, pulse):
+    """Four time contributions for the first complete single-reflection branch."""
+    path = ((("oa", "exit_grid"), 1), (("mirror", "entrance"), 1),
+            (("mirror", "entrance"), -1), (("detector", "incident"), -1))
+    result = segment_times(observation, directed_crossings(path), origin_s=pulse.start_s)
+    # A turnaround inside the OA is not another mirror visit.
+    _, repeated = observation.crossing_rows(plane=("mirror", "entrance"), direction=1, crossing=2)
+    if np.intersect1d(observation.particle_id[repeated], result.particle_ids).size:
+        raise ValueError("Additional mirror visit before detection")
+    if pulse.stop_s is not None and np.any(result.duration_s[:, 0] >= pulse.stop_s-pulse.start_s):
+        raise ValueError("Selected arrivals did not exit during the extraction pulse")
+    return result
+
+
+def _arrivals(inputs, source, tracer, stop_s):
+    flight = tracer(source, stop_s=stop_s, **inputs)
+    source.require_same_births(flight.observation.source)
+    flight.require_conditions(stop_s=stop_s, **inputs)
+    plane, direction = inputs["stop_on"]
+    return flight, Incidents(observation=flight.observation, plane=plane, direction=direction, crossing=1,
+                             gate_s=(float(min(source.time_s)), stop_s), end_on=("domain_exit",))
+
+
+def focus_scan(source, *, instrument_at, tracer, drifts_m, start_v, bounds_v, step_v, resolution_v,
+               limit, stop_s):
+    """Retune one voltage per drift length. Compare common-pulse ranges only on complete single mirror visits."""
+    source.require_population()
+    suggest = partial(local_search, start=(start_v,), bounds=(bounds_v,), steps=(step_v,),
+                      resolution=(resolution_v,), direction="min")
+
+    def tune(drift_m, *, fresh):
+        def measure(point):
+            instrument = instrument_at(drift_m, point[0])
+            flight, arrivals = _arrivals(instrument.axial_inputs(), source, tracer, stop_s)
+            totals = arrivals.totals
+            if totals.parents.count != totals.population.count:
+                return Assessment("incomplete", reason="missing arrivals in the observation window")
+            intervals = pulse_intervals(flight.observation, pulse=instrument.extraction_pulse)
+            return Assessment("measured", (np.ptp(intervals.duration_s.sum(axis=1)),))
+
+        return iterate(suggest, use="rank", limit=limit, measure=measure)
+
+    rows = tuple(scan(map(real64, drifts_m), tune))
+    best = []
+    for row in rows:
+        inner = row.result
+        if inner.reason != "resolution_reached":
+            best.append(Assessment("incomplete", reason=inner.reason))
+        else:
+            best.append(min(inner.measurements.values(), key=lambda a: a.values))
+    return rows, select(best, mode="single", directions=("min",))
+
+
+def operating_scan(sources, *, instrument_at, tracer, candidates, stop_s, minimum_transmission,
+                   max_tube_m):
+    """One design and voltage for every cohort. Rank worst window transmission and time sigma."""
+    groups = named_groups(sources)
+    minimum, length = real64(minimum_transmission), real64(max_tube_m)
+    if not groups or not 0 <= minimum <= 1 or length <= 0:
+        raise ValueError("Specify populations, a minimum fraction and a positive length limit")
+
+    for source in groups.values():
+        source.require_population()
+
+    def measure(point, *, fresh):
+        drift, voltage = point
+        instrument = instrument_at(drift, voltage)
+        if instrument.design.tube.length_m > length:
+            return Assessment("invalid_design", reason="tube length exceeds limit"), ()
+        records, sigmas, fractions, requirements = [], [], [], []
+        inputs, pulse = instrument.axial_inputs(), instrument.extraction_pulse
+        for source in groups.values():
+            flight, arrival = _arrivals(inputs, source, tracer, stop_s)
+            outcomes = arrival.outcomes
+            totals = outcomes.totals()
+            if totals.bounds is None:
+                raise ValueError("Each population requires positive total weight")
+            intervals = pulse_intervals(flight.observation, pulse=pulse)
+            sigma = None
+            if totals.passed.weight:
+                delays = intervals.duration_s.sum(axis=1)
+                sigma = float(moments(delays, weights=intervals.weights).sigma[0])
+                sigmas.append(sigma)
+            low, high = totals.bounds
+            requirements.append(True if low >= minimum else False if high < minimum else None)
+            if not (totals.pending.weight or totals.missing.weight):
+                fractions.append(low)
+            records.append((outcomes, intervals, sigma))
+        worst = max(sigmas) if len(sigmas) == len(groups) else None
+        complete = len(fractions) == len(groups)
+        values = (min(fractions), worst) if complete else (None, None)
+        return Assessment("measured", values, tuple(requirements)), tuple(records)
+
+    trials = tuple(scan((vector(point, 2) for point in candidates), measure))
+    choice = select((trial.result[0] for trial in trials), mode="pareto", directions=("max", "min"))
+    return trials, choice

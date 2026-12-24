@@ -16,21 +16,7 @@ from ....fields.electric import AxialVoltages
 from ...assembly import Assembly, Mount
 from ....geometry.placement import Placement
 from ....geometry.shapes import check_connection
-from ....physics.quantities import real64
 from .housing import FlightTube
-
-
-def pulse_intervals(observation, *, pulse_start_s):
-    """Four time contributions for the first complete single-reflection branch."""
-    from ....analysis.beam.passage import directed_crossings, segment_times
-    path = ((("oa", "exit_grid"), 1), (("mirror", "entrance"), 1),
-            (("mirror", "entrance"), -1), (("detector", "incident"), -1))
-    result = segment_times(observation, directed_crossings(path), origin_s=real64(pulse_start_s))
-    # A turnaround inside the OA is not another mirror visit.
-    entrance = observation.select(plane=("mirror", "entrance"), direction=1)
-    if np.intersect1d(entrance.particle_id[entrance.crossing > 1], result.particle_ids).size:
-        raise ValueError("Additional mirror visit before detection")
-    return result
 
 
 @dataclass(frozen=True)
@@ -109,15 +95,6 @@ class OperatingPoint:
         if type(pulse) is not PulseDrive or pulse.count != 1:
             raise ValueError("Timing requires a unique extraction pulse")
         return pulse
-
-    def extraction_intervals(self, trace):
-        """Check the selected single-pulse, single-visit branch on this exact axial flight."""
-        trace.require_conditions(stop_s=trace.stop_s, **self.axial_inputs())
-        pulse = self.extraction_pulse
-        result = pulse_intervals(trace.observation, pulse_start_s=pulse.start_s)
-        if pulse.stop_s is not None and np.any(result.duration_s[:, 0] >= pulse.stop_s-pulse.start_s):
-            raise ValueError("Selected arrivals did not exit during the extraction pulse")
-        return result
 
     def axial_inputs(self):
         """Ideal aligned OA and mirror, including the intervening field, for either axial solver."""

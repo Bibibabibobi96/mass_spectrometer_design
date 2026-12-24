@@ -107,16 +107,22 @@ class Snapshots:
         """Only known absence or an actual position resolves population membership."""
         return ~np.isin(self.status, (SampleStatus.PRESENT, SampleStatus.NOT_BORN, SampleStatus.LOST))
 
-    def at_times(self, time_s):
-        """Reuse only exact candidate instants. Never interpolate a missing column."""
+    def time_rows(self, time_s):
+        """Locate exact recorded instants without copying the population or interpolating."""
         times = array64(time_s)
         if times.ndim != 1 or not times.size or np.any(np.diff(times) <= 0):
             raise ValueError("Specify strictly increasing candidate times")
-        if np.array_equal(times, self.time_s):
-            return self
         rows = np.searchsorted(self.time_s, times)
         if rows[-1] >= len(self.time_s) or not np.array_equal(self.time_s[rows], times):
-            raise ValueError("Preflight lacks complete candidate time coverage")
+            raise ValueError("No recorded frame at a requested candidate time")
+        return rows
+
+    def at_times(self, time_s):
+        """Reuse only exact candidate instants. Never interpolate a missing column."""
+        times = array64(time_s)
+        if np.array_equal(times, self.time_s):
+            return self
+        rows = self.time_rows(times)
         velocity = None if self.velocity_m_s is None else self.velocity_m_s[rows]
         return Snapshots(self.source, times, self.particle_ids, self.position_m[rows], self.ends,
                          evaluation=self.evaluation,

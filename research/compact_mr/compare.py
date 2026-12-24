@@ -13,6 +13,7 @@ from msdesign.store.codecs.parameters import read_parameters
 from msdesign.geometry.placement import scale_points
 from msdesign.physics.kinematics import electrostatic_scale
 from msdesign.analysis.optics.focus import sample_focus
+from research.compact_mr import archive
 
 
 def oa_reference(base):
@@ -115,19 +116,14 @@ def compare(original, compact, *, scale=.6, voltage_ratio=1.):
 
 def seam_planes(scale):
     """Shared z boundaries of the frozen local windows, in the experiment frame."""
-    from .run import GRID
-
     return tuple(ObservationPlane.axial(f"seam_{i}", item[3][3]*.001, "mr").scaled(scale)
-                 for i, item in enumerate(GRID[1:-1], 1))
+                 for i, item in enumerate(archive.GRID[1:-1], 1))
 
 
 def seam_errors(base, obs, scale):
     """Compare adjacent 0876 regions at three crossings using x=0, linear y and centered Ez."""
-    from .run import GRID
-
     obs.require_recorded_window()
-    if (len(obs.source.particle_id) != 3 or set(obs.directions) != {-1, 1}
-            or any(v is not None for v in (obs.selected_plane, obs.selected_direction, obs.selected_crossing))):
+    if len(obs.source.particle_id) != 3 or not obs.unfiltered_two_way:
         raise ValueError("Expected complete two-way observations for three particles")
     planes = seam_planes(scale)
     if not set(planes) <= set(obs.planes):
@@ -136,10 +132,10 @@ def seam_errors(base, obs, scale):
         points = obs.position_m[obs.plane_index == obs.planes.index(plane)] / (.001*scale)
         if not len(points) or np.max(abs(points[:, 0])) >= 1e-10:
             raise ValueError("Missing crossing or outside x=0 slice")
-        z, loc = GRID[i][3][3], points[:, 1]
+        z, loc = archive.GRID[i][3][3], points[:, 1]
         pairs = []
         for j in (i, i+1):
-            origin, h, size, box = GRID[j]
+            origin, h, size, box = archive.GRID[j]
             if np.any((loc < box[1]) | (loc > box[2])):
                 raise ValueError("Crossing outside adjacent coverage")
             iz = round((z-origin[2])/h[2])

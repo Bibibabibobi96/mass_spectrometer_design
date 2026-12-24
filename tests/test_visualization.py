@@ -13,15 +13,17 @@ from msdesign.fields.query import measure
 from msdesign.geometry.extent import Extent
 from msdesign.geometry.material import section_points
 from msdesign.geometry.placement import Placement
+from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.motion import MotionOrigin, SampledTrack
+from msdesign.tracing.observations import Observation
 from msdesign.tracing.snapshots import SampleStatus, Snapshots
 from msdesign.tracing.terminal import State, StopReason, TrackEnd
 from msdesign.visualization import scene, style
 from msdesign.visualization.plots.spatial import Section
 from msdesign.visualization.plots.series import acceptance, density, history, intervals, profile
-from msdesign.visualization.selection import events, frame_summary, snapshot, trajectories
+from msdesign.visualization.selection import crossings, frame_summary, snapshot, trajectories
 
 
 @pytest.fixture
@@ -98,7 +100,9 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     points = np.array([[[0., 0., 0.], [1., 0., 0.]]])
     assert scene.probe_mesh(points).n_points == 2
     result = measure(model, points, 0., quantity="potential_v", condition="snapshot")
-    layer = scene.probe_mesh(points, readings=result)
+    key = rays[1].origin.sample_key(rays[1].particle_id)
+    layer = scene.probe_mesh(points, readings=replace(result, sample_key=key))
+    assert tuple(layer.user_dict["sample_key"]) == key
     assert layer["status"].tolist() == ["valid", "outside"]
     assert layer.user_dict["condition"] == "snapshot"
     layer["potential_v"][0] = 17.
@@ -116,6 +120,14 @@ def test_grid_order_boundaries_and_original_sample_identity(rays):
     mesh.point_data["V"][0] = 7.
     assert values[0,0,0] == 0.
     source, track = rays
+    frames = Snapshots(source, [1.5], source.particle_id, np.zeros((1, 2, 3)),
+                       origin=track.origin, interpolated=[[False, True]])
+    subset = snapshot(frames, 1.5).points([1, 0])
+    frame = scene.trajectory_mesh(subset)
+    assert scene.pick_sample(frame, 0, subset).evaluation == "interpolated"
+    assert scene.pick_sample(frame, 1, subset).evaluation == "recorded"
+    with pytest.raises(ValueError, match="original sample"):
+        scene.pick_sample(frame, 0, replace(subset, interpolated=None))
     rows = trajectories([track], max_gap_s=1.)
     motion = scene.trajectory_mesh(rows)
     orbit = scene.reference_mesh(np.eye(3))
@@ -160,11 +172,21 @@ def test_linked_selection_is_by_trial_birth_and_id_even_when_a_frame_is_empty(ra
     assert len(other.matching(picked, paired=True)) == 5
     with pytest.raises(ValueError, match="population"):
         other.matching(picked._replace(population="elsewhere"), paired=True)
-    crossings = events(frames.origin, event=("A","exit","forward"), particle_ids=[107,107],
-                       position_m=track.position_m[1:3],
-                       time_s=[2.,2.], ordinals=[3,7])
-    assert crossings.pick(0) != crossings.pick(1) and crossings.pick(1).sample == 7
-    assert crossings.points([1]).pick(0) == crossings.pick(1)
+    with pytest.raises(ValueError, match="boolean"):
+        other.matching(picked, paired="false")
+    plane = ObservationPlane.axial("exit", 0., "A")
+    visits = [(107, t, (0.,)*3, (0., 0., sign), 0, sign, n)
+              for t, sign, n in [(1., 1, 1), (2., -1, 1), (3., 1, 2)]]
+    ends = [TrackEnd(pid, StopReason.DURATION, complete=True) for pid in source.particle_id]
+    obs = Observation.from_crossings(source, [plane], visits, ends, method="reference", origin=frames.origin)
+    outward = crossings(obs, plane=plane.key, direction=1)
+    returning = crossings(obs, plane=plane, direction=-1)
+    assert returning.pick(0).event != outward.pick(0).event
+    assert outward.pick(1).sample == 2 and outward.pick(1).time_s == 3.
+    selected = obs.select(plane=plane, direction=1, crossing=2)
+    assert outward.points([1]).pick(0) == crossings(selected, plane=plane, direction=1, crossing=2).pick(0)
+    with pytest.raises(ValueError, match="Reselect"):
+        crossings(selected, plane=plane, direction=-1)
     assert not other.points([0,2,4]).paths
     sparse = trajectories([track], max_gap_s=1., point_stride=100)
     assert not sparse.paths and list(sparse.sample) == [0,1,2,3,4]

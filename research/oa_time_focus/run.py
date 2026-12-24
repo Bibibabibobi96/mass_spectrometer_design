@@ -1,18 +1,14 @@
 """Run an idealized continuous experiment, or project the named mechanical examples."""
 
-from functools import partial
 from pathlib import Path
 import json
 
 import numpy as np
 from msdesign.analysis.beam.passage import arrival_totals, event_delays
-from msdesign.analysis.detection.incidents import Incidents
 from msdesign.analysis.statistics import moments
-from msdesign.analysis.search import local_search
-from msdesign.analysis.selection import Assessment, select
 from msdesign.analysis.uncertainty import error_budget
 from msdesign.assemblies.designs.coaxial_oa_tof import Instrument, coaxial_example
-from msdesign.compute.coaxial_oa_tof import arrival_slope
+from msdesign.compute.coaxial_oa_tof import arrival_slope, pulse_intervals
 from msdesign.components.orthogonal_accelerator import axial_accelerator
 from msdesign.components.ion_mirror.gridded import GriddedMirror
 from msdesign.components.collector.collector import PlanarCollector
@@ -20,14 +16,11 @@ from msdesign.geometry.solids import Cylinder
 from msdesign.assemblies.designs.coaxial_oa_tof.housing import FlightTube
 from msdesign.geometry.placement import Placement
 from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
-from msdesign.compute.iteration import iterate
-from msdesign.compute.scan import scan
 from msdesign.particles import ParticleRelease
 from msdesign.particles.distributions import uniform
-from msdesign.particles.release import named_groups
 from msdesign.particles.sampling import uniforms
 from msdesign.physics import ion
-from msdesign.physics.quantities import integer, real64, vector
+from msdesign.physics.quantities import integer, real64
 from msdesign.tracing import trace_axial
 
 HISTORICAL = "frozen_3fe1abfe"
@@ -141,79 +134,9 @@ def conditioned_cloud(*, order):
     return _packet(z, v, w, f"oa_quadrature_{order}"), xi
 
 
-def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, limit, stop_s):
-    """Retune grid 2 per drift length. Compare common-pulse ranges only on complete single mirror visits."""
-    source.require_population()
-    suggest = partial(local_search, start=(start_v,), bounds=(bounds_v,), steps=(step_v,),
-                      resolution=(resolution_v,), direction="min")
-
-    def tune(drift_m, *, fresh):
-        def measure(point):
-            instrument = coaxial_example(drift_m=drift_m, potentials_v=(100., 70., point[0], 0.))
-            flight = trace_axial(source, stop_s=stop_s, **instrument.axial_inputs())
-            arrivals = Incidents(observation=flight.observation, plane=("detector", "incident"), crossing=1)
-            source.require_same_births(arrivals.source)
-            totals = arrivals.totals
-            if totals.parents.count != totals.population.count:
-                return Assessment("incomplete", reason="missing arrivals in the observation window")
-            delays = instrument.extraction_intervals(flight).duration_s.sum(axis=1)
-            return Assessment("measured", (np.ptp(delays),))
-
-        return iterate(suggest, use="rank", limit=limit, measure=measure)
-
-    rows = tuple(scan(map(real64, drifts_m), tune))
-    best = []
-    for row in rows:
-        inner = row.result
-        if inner.reason != "resolution_reached":
-            best.append(Assessment("incomplete", reason=inner.reason))
-        else:
-            best.append(min(inner.measurements.values(), key=lambda a: a.values))
-    return rows, select(best, mode="single", directions=("min",))
-
-
-def operating_scan(sources, *, candidates, stop_s, minimum_transmission, max_tube_m, tracer=trace_axial):
-    """One design and voltage for every cohort. Rank worst window transmission and time sigma."""
-    groups = named_groups(sources)
-    minimum, length = real64(minimum_transmission), real64(max_tube_m)
-    if not groups or not 0 <= minimum <= 1 or length <= 0:
-        raise ValueError("Specify populations, a minimum fraction and a positive length limit")
-
-    def measure(point, *, fresh):
-        drift, voltage = point
-        instrument = coaxial_example(drift_m=drift, potentials_v=(100., 70., voltage, 0.))
-        if instrument.design.tube.length_m > length:
-            return Assessment("invalid_design", reason="tube length exceeds limit"), ()
-        records, sigmas, fractions, requirements = [], [], [], []
-        for source in groups.values():
-            source.require_population()
-            flight = tracer(source, stop_s=stop_s, **instrument.axial_inputs())
-            arrival = Incidents(observation=flight.observation, plane=("detector", "incident"),
-                                crossing=1, gate_s=(float(min(source.time_s)), stop_s), end_on=("domain_exit",))
-            source.require_same_births(arrival.source)
-            outcomes = arrival.outcomes
-            totals = outcomes.totals()
-            if totals.bounds is None:
-                raise ValueError("Each population requires positive total weight")
-            intervals = instrument.extraction_intervals(flight)
-            sigma = None
-            if totals.passed.weight:
-                delays = intervals.duration_s.sum(axis=1)
-                sigma = float(moments(delays, weights=intervals.weights).sigma[0])
-                sigmas.append(sigma)
-            low, high = totals.bounds
-            requirements.append(True if low >= minimum else False if high < minimum else None)
-            if not (totals.pending.weight or totals.missing.weight):
-                fractions.append(low)
-            records.append((outcomes, intervals, sigma))
-        worst = max(sigmas) if len(sigmas) == len(groups) else None
-        complete = len(fractions) == len(groups)
-        values = (min(fractions), worst) if complete else (None, None)
-        return Assessment("measured", values, tuple(requirements)), tuple(records)
-
-    trials = tuple(scan((vector(point, 2) for point in candidates), measure))
-    choice = select((trial.result[0] for trial in trials), mode="pareto", directions=("max", "min"))
-    return trials, choice
+def grid_setting(drift_m, voltage_v):
+    """Study grid 2 while holding the other OA potentials fixed."""
+    return coaxial_example(drift_m=drift_m, potentials_v=(100., 70., voltage_v, 0.))
 
 
 def run_case(*, pitch_m=None, stop_s=60e-6, plane=("detector", "incident"), direction=-1, crossing=1,
@@ -222,7 +145,9 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("detector", "incident"), dire
     instrument, source = demonstration(**parameters)
     source.require_population()
     pulse = instrument.extraction_pulse
-    result = tracer(source, stop_s=stop_s, **instrument.axial_inputs())
+    inputs = instrument.axial_inputs()
+    result = tracer(source, stop_s=stop_s, **inputs)
+    result.require_conditions(stop_s=stop_s, **inputs)
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
     totals = arrival_totals(source, arrival)
     if totals.parents.count != totals.events.count:
@@ -241,8 +166,8 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("detector", "incident"), dire
               from_pulse_s=float(sigma[1]), world_xyz_m=sigma[2:].tolist()))
         print("sample ranges (s)", dict(from_birth=float(np.ptp(birth_tof)),
                                          from_pulse=float(np.ptp(pulse_tof))))
-    if arrival.event_scope()[0].key == ("detector", "incident") and (direction, crossing) == (-1, 1):
-        intervals = instrument.extraction_intervals(result)
+    if (arrival.event_scope()[0].key, direction) == inputs["stop_on"] and crossing == 1:
+        intervals = pulse_intervals(result.observation, pulse=pulse)
         if totals.parents.weight:
             budget = error_budget(intervals.duration_s, weights=intervals.weights,
                                   coefficients=np.ones(len(intervals.endpoints)))

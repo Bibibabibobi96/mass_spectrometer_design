@@ -6,7 +6,7 @@
 
 - [二维空间视图](plots/spatial.py) 使用调用者的坐标轴，`Section` 在初始化时一次设置观察范围与单位。`material` 画给定截面符号，`scalar` 画限于采样范围的色块，`contours` 画指定等值线，`vectors` 旋转实验系矢量到局部平面并按指定比例绘制。`region` 画给定的局部相交多边形。`points` 与 `tracks` 都是投影。每次添加只返回自己的 Matplotlib 图元。
 - 参考轨道用设计曲线的 `polyline_m(deflection_m=…)` 得到局部 XYZ，以安装位姿变到实验系。二维用 `Section.reference(xyz_m, label="Design orbit")`，三维用 `scene.reference_mesh(xyz_m)`。每条曲线或截面轴各自传入，默认不闭合。用截面位姿分别变换原点和指定长度的坐标轴端点。沿程截面、理论焦点、实测束腰及误差由调用者给出。二维预测点用 `event="estimate"`，实际样本保留原身份。禁止将弦点当成轨迹采样或据图判断实际过孔。
-- 测点预览用 `scene.probe_mesh(positions_m)`，已有场样本时另给 `readings=`。坐标和次序须完全相同。图层保留原始行号 `row`、实验时钟、取值状态、工况和处理方式。选点按行号回查同一批原数据，分块时保留块的起点和原排列。界面两侧分别成层。显示插值不填补科学缺测。这里的二维视图 `Section` 与几何中的物理截面按各自模块引用。
+- 测点预览用 `scene.probe_mesh(positions_m)`，已有场样本时另给 `readings=`。坐标和次序须完全相同。图层保留原始行号 `row`、实验时钟、取值状态、工况、处理方式和已有的 `sample_key`。选点按行号回查同一批原数据，分块时保留块的起点和原排列。界面两侧分别成层。显示插值不填补科学缺测。这里的二维视图 `Section` 与几何中的物理截面按各自模块引用。
 - [三维视图](scene/layers.py) 可接现有 Plotter。用 `scene.surface` 接安装后实体，`scene.region` 接覆盖盒，`scene.trajectory_mesh` 接所选运动行。[场显示](scene/fields.py) 用 `plane` 接实际截面位置和标量，用 `grid` 接 xyz 递增轴和对应的节点或单元标量，用 `arrows` 接实验系矢量，`isosurface` 仅使用连续节点值。缺测相邻单元不用于等值面。`scene.add` 返回独立 actor，由调用者统一设相机、色条和渲染时机。
 - [粒子行与身份](selection.py) 用 `trajectories(tracks, max_gap_s=…)` 接完整轨迹或明确子集，`snapshot(frames, time_s, particle_ids=…)` 只从指定时刻取在场记录。二者从[运动证据](../tracing/README.md)取得母群和试次，缺少身份时不能联查。用二维散点的原行 `rows.pick(i)` 或三维 `scene.pick_sample(mesh, i, rows)` 回查。跨试次只有明确配对且原母群一致时才能用 `rows.matching(pick, paired=True)`。[stop_table](diagnostics.py) 在单独的表格面板显示已配对终点，横线表示不具备可比的接触状态。
 - [时间与分析图](plots/series.py) 的 `history(ax, track, values, …)` 直接接原轨迹，非运动信号才传时间列。沿用追踪层的断点，同刻作用不连线，不完整轨迹只画点。只有确定为保持波形时用 `hold=True`。指定 `origin_s` 后标明相对哪个事件。加权分布用 `profile`，换横轴单位同步换算密度。已分箱二维图用 `density`，按 x、y 顺序给边界和格值。稀疏接受图用 `acceptance` 并注明上下界。一般散点、沿程曲线和误差棒在 `style.axes` 设置的坐标轴上用 `scatter`、`plot` 和 `errorbar`，调用者提供已算好的结果与单位。
@@ -82,8 +82,8 @@ finally:
 
 同一时刻的图按实验时钟对齐。年龄、相对事件时差和动画播放时间各自标明。区分未出生、有记录、缺测、已停止与尚未计算。复用追踪层的状态与连续区间，禁止另建运动模型、自行插值或为播放改变积分步序。`Section.tracks` 分别返回线和孤立点图元，缺少时为 `None`。孤立点用 `rows.pick(rows.isolated[i])` 回查，三维使用同一批原始顶点。
 
-- 选中事件用 `events(origin, …)` 传原结果的来源并指明事件种类和对象范围，如实例、平面和方向，传入原始事件序号。取子集用 `rows.points(indices)` 保留原身份，只画点。接受图点中第 i 个多边形时，用 `result.sample_cells == i` 取原母群成员。候选散点按该次绘制顺序绑定候选与评价的原始键，重排或换帧时一起替换，丢弃旧视图的回调。
-- 播放前用 `Snapshots.from_motion(result, times_s, …)` 取所需帧。`frame_summary(frames, t)` 为整帧各状态计数，空帧也保留原因。将当前 `snapshot` 的 `position_m` 经 `panel.project` 传给原散点的 `set_offsets`，把同一行集的 `scene.trajectory_mesh` 交给原三维图元的 `mapper.dataset`，时间竖线按本轴单位更新。零在场时清空相应图元。若首帧为空，`scene.plotter` 已允许空网格，外部窗口可设置自己的 `view.theme.allow_empty_mesh`。颜色随帧变化时同步替换色值。一次更新后统一重绘，保留原相机、坐标范围与固定色标。
+- 过面用 `crossings(observation, plane=…, direction=…, crossing=…)`。沿用记录中的实例、面、方向和原穿越序号。改变已选范围须从原观测重选。电离等其他事件用 `events(origin, …)` 给出来源、范围与原始事件序号。取子集用 `rows.points(indices)` 保留原身份，只画点。接受图点中第 i 个多边形时，用 `result.sample_cells == i` 取原母群成员。候选散点按该次绘制顺序绑定候选与评价的原始键，重排或换帧时一起替换，丢弃旧视图的回调。
+- 播放前用 `Snapshots.from_motion(result, times_s, …)` 取所需帧。`snapshot` 与 `frame_summary` 共用 `Snapshots.time_rows` 精确定位时刻，后者统计整帧，空帧也保留原因。点选帧的 `evaluation` 区分记录、插值、解析和稠密输出。将当前 `snapshot` 的 `position_m` 经 `panel.project` 传给原散点的 `set_offsets`，把同一行集的 `scene.trajectory_mesh` 交给原三维图元的 `mapper.dataset`，时间竖线按本轴单位更新。零在场时清空相应图元。若首帧为空，`scene.plotter` 已允许空网格，外部窗口可设置自己的 `view.theme.allow_empty_mesh`。颜色随帧变化时同步替换色值。一次更新后统一重绘，保留原相机、坐标范围与固定色标。
 - 时间、身份、截面、相机和色标分别选择是否联动。共用相机只在同坐标同尺度的空间视图之间进行。保存布局只需视角、图层显示条件与科学数据引用。更换设计后旧窗口仍绑定原版本和试次。
 
 ## 共用样式与成本

@@ -61,7 +61,7 @@ def test_compact_mr_injection_uses_only_axial_energy(tmp_path, monkeypatch):
     species = physics.ion(524, 1)
     vz = np.sqrt(2*species.charge_c*4000./species.mass_kg)
     source = particles.ParticleRelease(species, [17], [1.], [0.], [[0., 0., 0.]], [[100., 500., vz]])
-    monkeypatch.setattr(run, "release", lambda base, scale: source)
+    monkeypatch.setattr(run.archive, "release", lambda base, scale: source)
     monkeypatch.setattr(run, "load", lambda path: dict(
         reference_state=dict(velocity_m_s=[100., 500., vz], position_mm=[0., -55., 0.]),
         mirror_axial_energy_per_charge_v=4000., source_run_id="archived"))
@@ -74,14 +74,14 @@ def test_seam_fields_use_only_shared_crossings_and_selected_pa_nodes(tmp_path, m
     import struct
 
     pytest.importorskip("pyarrow")
-    from research.compact_mr import run
+    from research.compact_mr import archive
     from research.compact_mr.compare import seam_errors, seam_planes
     from msdesign.tracing.crossings import observe_tracks
     from msdesign.tracing.motion import MotionOrigin, SampledTrack
 
     # One shared seam at z = 1 mm before scaling, different potentials on each side.
     region = ((0, 0, .5), (.5, 2, .5), (3, 3, 3))
-    monkeypatch.setattr(run, "GRID", [None, (*region, (1, 0, 4, 1, 2)), (*region, (1, 0, 4, 0, 1))])
+    monkeypatch.setattr(archive, "GRID", [None, (*region, (1, 0, 4, 1, 2)), (*region, (1, 0, 4, 0, 1))])
     source = particles.ParticleRelease(physics.ion(524, 1), [83, 17, 91], [1]*3, [0]*3,
                                         [[0,.000375,0]]*3, [[0,0,1000]]*3)
     origin = MotionOrigin(source)

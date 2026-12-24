@@ -329,11 +329,13 @@ def test_correlated_source_voltage_response_full_reflight_and_controlled_interac
 
 
 def test_one_working_point_per_mass_set_and_no_false_rejection_of_an_oa_turn():
-    from research.oa_time_focus.run import correlated_cloud, focus_scan, operating_scan
+    from msdesign.compute.coaxial_oa_tof import focus_scan, operating_scan
+    from research.oa_time_focus.run import correlated_cloud, grid_setting
 
     source = correlated_cloud(count=24, seed=23, slope_s_inv=8e4, half_spread_m_s=100.)
     masses = [replace(source.with_species(ion(m, 1), keep="velocity"), cohort=str(m)) for m in (80, 100, 120)]
-    rows, choice = operating_scan(masses, candidates=[(.079, 70.), (.1, 70.), (.075, 70.), (.16, 30.)],
+    rows, choice = operating_scan(masses, instrument_at=grid_setting, tracer=trace_axial,
+                                  candidates=[(.079, 70.), (.1, 70.), (.075, 70.), (.16, 30.)],
                                   stop_s=60e-6, minimum_transmission=.8, max_tube_m=.26)
     assert choice.front == (0, 1) and choice.rejected == (2, 3)
     assert rows[0].result[0].values[0] == 21/24
@@ -343,6 +345,14 @@ def test_one_working_point_per_mass_set_and_no_false_rejection_of_an_oa_turn():
     assert rows[2].result[0].requirements[0] is False and len(rows[2].result[0].requirements) == 3
     assert rows[3].result[0].evidence == "invalid_design"
     assert np.any(source.velocity_m_s[:, 2] < 0.)
-    trials, _ = focus_scan(source, drifts_m=[.1], start_v=30., bounds_v=[10., 70.],
+    trials, _ = focus_scan(source, instrument_at=grid_setting, tracer=trace_axial,
+                           drifts_m=[.1], start_v=30., bounds_v=[10., 70.],
                            step_v=10., resolution_v=1., stop_s=60e-6, limit=1)
     assert trials[0].result.measurements[(30.,)].eligible
+
+    def stale(source, **options):
+        return trace_axial(source, **dict(options, stop_s=10e-6))
+
+    with pytest.raises(ValueError, match="cutoff"):
+        operating_scan(masses, instrument_at=grid_setting, tracer=stale, candidates=[(.1, 70.)],
+                       stop_s=60e-6, minimum_transmission=.8, max_tube_m=.26)

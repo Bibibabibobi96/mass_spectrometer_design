@@ -464,15 +464,10 @@ def test_parquet_offline(tmp_path, monkeypatch):
     code = """
 import sys
 for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.adapters',
-                'msdesign.compute', 'msdesign.execution', 'research', 'cadquery'):
+                'msdesign.compute', 'msdesign.execution', 'research', 'cadquery', 'pyvista', 'matplotlib',
+                'msdesign.tracing.solvers.reference', 'msdesign.tracing.solvers.field', 'scipy.integrate',
+                'msdesign.store', 'msdesign.tracing', 'msdesign.particles', 'msdesign.fields'):
     sys.modules[package] = None
-sys.modules['msdesign.tracing.solvers.reference'] = None
-sys.modules['msdesign.tracing.solvers.field'] = None
-sys.modules['scipy.integrate'] = None
-sys.modules['msdesign.store'] = None
-sys.modules['msdesign.tracing'] = None
-sys.modules['msdesign.particles'] = None
-sys.modules['msdesign.fields'] = None
 from msdesign.measurement.acquisition import Origin, TimeCodes
 from msdesign.physics.time import SampleClock
 from msdesign.analysis.spectra.formation import counts
@@ -501,9 +496,11 @@ assert moments(pairs.delta_time_s, weights=pairs.members.weights).mean[0] == 0.
 first = source.batch([obs.ends[0].particle_id])
 end = obs.ends[0]
 track = SampledTrack([first.time_s[0], end.stop_s], [first.position_m[0], end.last.position_m],
-                     [first.velocity_m_s[0], end.last.velocity_m_s], end, origin=MotionOrigin(first))
+                     [first.velocity_m_s[0], end.last.velocity_m_s], end, origin=MotionOrigin(first, "stored"))
 grid = Snapshots.from_tracks(first, [track], [end.stop_s])
-assert grid.position_m[0, 0, 2] == .01
+from msdesign.visualization.selection import snapshot
+rows = snapshot(grid, end.stop_s)
+assert rows.position_m[0, 2] == .01 and rows.pick(0).particle_id == 2**53+1
 assert not observe_tracks(first, [track], obs.planes, method="linear").time_s.size
 from msdesign.tracing import trace_axial
 from msdesign.fields.electric import AxialField

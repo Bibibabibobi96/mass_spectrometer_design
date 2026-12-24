@@ -5,7 +5,7 @@ import pytest
 
 from msdesign.analysis.optics.rays import drift, linear_limits, thin_lens
 from msdesign.assemblies.assembly import Assembly, Mount
-from msdesign.components.electrostatic_lens.design import collimate, ideal_tube, image_voltages
+from msdesign.components.electrostatic_lens.focusing import collimate, ideal_tube, image_voltages
 from msdesign.components.electrostatic_lens.electrodes import Ring, RoundLens
 from msdesign.components.electrostatic_lens.paraxial import AxisPotential, aperture_power_per_m, paraxial
 from msdesign.fields.cylindrical import SteppedTube

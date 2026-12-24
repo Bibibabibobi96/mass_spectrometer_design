@@ -64,45 +64,65 @@ class PrismHandoff:
     angle_rad: float | None = None
 
 
+class MissingHandoff(ValueError):
+    """The recorded path did not complete the requested prism passage."""
+
+
 def measure_prism_handoff(track, *, first_prism_exit,
                           negative_mirror_entrance, negative_mirror_bounds_z_m, second_prism_entry,
                           stage="first_prism", second_entry_y_m=None, p2_reference=None, p2_aperture_xy_m=None,
-                          positive_mirror_bounds_z_m=None):
+                          positive_mirror_bounds_z_m=None, max_bracket_s=None):
     """Use ordered signed crossings of a centre-track at surveyed MR planes."""
+    def interval(bounds):
+        lo, hi = vector(bounds, 2)
+        if lo >= hi:
+            raise ValueError("Require increasing prism aperture and mirror bounds")
+        return lo, hi
+
+    lo, hi = interval(negative_mirror_bounds_z_m)
+    if hi >= 0 or stage not in ("first_prism", "second_prism"):
+        raise ValueError("Expected a prism stage and negative mirror bounds")
+    if second_entry_y_m is not None:
+        second_entry_y_m = interval(second_entry_y_m)
+    if stage == "second_prism":
+        if p2_reference is None or positive_mirror_bounds_z_m is None:
+            raise ValueError("second prism requires reference and positive mirror geometry")
+        positive = interval(positive_mirror_bounds_z_m)
+        if positive[0] <= 0:
+            raise ValueError("Expected positive mirror bounds")
+        if p2_aperture_xy_m is not None:
+            x, y = p2_aperture_xy_m
+            p2_aperture_xy_m = interval(x), interval(y)
     _, _, v = track.continuous_columns()
 
     def crossing(plane, direction, after, aperture=None):
-        for time, point, velocity, _ in sampled_crossings(track, plane):
+        for time, point, velocity, _ in sampled_crossings(track, plane, max_bracket_s=max_bracket_s):
             if time <= after or direction * velocity[2] <= 0:
                 continue
             if aperture is not None and not all(lo <= x <= hi for x, (lo, hi) in zip(point[:2], aperture, strict=True)):
                 break
             return float(time), tuple(map(float, point)), tuple(map(float, velocity))
-        raise ValueError("required signed prism crossing is absent")
+        raise MissingHandoff("required signed prism crossing is absent")
 
     exit_first = crossing(first_prism_exit, -1, -np.inf)
     enter_mirror = crossing(negative_mirror_entrance, -1, exit_first[0])
     leave_mirror = crossing(negative_mirror_entrance, 1, enter_mirror[0])
-    lo, hi = vector(negative_mirror_bounds_z_m, 2)
-    reversals = iter(linear_transitions(track, v[:, 2]))
+    reversals = iter(linear_transitions(track, v[:, 2], max_bracket_s=max_bracket_s))
     turn = next((row for row in reversals if row[0] > exit_first[0]), None)
     if (turn is None or not enter_mirror[0] < turn[0] < leave_mirror[0] or turn[3] != 1
-            or not lo <= turn[1][2] <= hi < 0):
-        raise ValueError("Missing or misplaced negative mirror reversal")
+            or not lo <= turn[1][2] <= hi):
+        raise MissingHandoff("Missing or misplaced negative mirror reversal")
     entry_aperture = None if second_entry_y_m is None else ((-np.inf, np.inf), second_entry_y_m)
     enter_second = crossing(second_prism_entry, 1, leave_mirror[0], aperture=entry_aperture)
     following = next(reversals, None)
     if following is not None and following[0] <= enter_second[0]:
-        raise ValueError("Extra reversal before the second prism")
+        raise MissingHandoff("Extra reversal before the second prism")
     if stage == "first_prism":
         return PrismHandoff(stage, *enter_second)
-    if stage != "second_prism" or p2_reference is None or positive_mirror_bounds_z_m is None:
-        raise ValueError("second prism requires reference and positive mirror geometry")
     reference = crossing(p2_reference, 1, enter_second[0], aperture=p2_aperture_xy_m)
-    lo, hi = vector(positive_mirror_bounds_z_m, 2)
     if following is not None:
         time, point, _, sign = following
-        if sign < 0 and time > reference[0] and 0 < lo <= point[2] <= hi:
+        if sign < 0 and time > reference[0] and positive[0] <= point[2] <= positive[1]:
             return PrismHandoff(stage, *reference, float(time), float(point[1]),
                                 forward_angle_rad(reference[2][1], reference[2][2]))
-    raise ValueError("positive mirror turn is absent after the P2 reference crossing")
+    raise MissingHandoff("positive mirror turn is absent after the P2 reference crossing")

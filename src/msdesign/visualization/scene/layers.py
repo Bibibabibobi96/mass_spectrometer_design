@@ -82,7 +82,8 @@ def probe_mesh(positions_m, *, readings=None):
         mesh.point_data[readings.quantity] = values.reshape((mesh.n_points, *values.shape[points.ndim-1:])).copy()
         mesh.point_data["time_s"] = np.broadcast_to(readings.time_s, readings.status.shape).flatten()
         mesh.point_data["status"] = readings.status.flatten()
-        mesh.user_dict.update(condition=readings.condition, source=readings.source, side=readings.side)
+        mesh.user_dict.update(condition=readings.condition, source=readings.source, side=readings.side,
+                              sample_key=readings.sample_key)
     mesh.set_active_scalars(None)
     return mesh
 
@@ -100,7 +101,9 @@ def trajectory_mesh(rows):
             mesh.verts = np.column_stack((np.ones_like(indices), indices)).ravel()
     else:
         mesh = pv.PolyData(rows.position_m, deep=True)
-    mesh.user_dict.update(trial=rows.trial, population=rows.population, event=rows.event)
+    mesh.user_dict.update(trial=rows.trial, population=rows.population, event=rows.event, evaluation=rows.evaluation)
+    if rows.interpolated is not None:
+        mesh.point_data["interpolated"] = rows.interpolated.copy()
     mesh.point_data["time_s"] = rows.time_s.copy()
     mesh.point_data["particle_id"] = rows.particle_id.copy()
     mesh.point_data["row"] = np.arange(mesh.n_points)
@@ -118,7 +121,9 @@ def pick_sample(mesh, point_id, rows):
     row = integer(mesh.point_data["row"][i])
     pick = rows.pick(row)
     identity = mesh.user_dict
-    if (identity["trial"] != pick.trial or identity["population"] != pick.population
+    inferred = "interpolated" in mesh.point_data and mesh.point_data["interpolated"][i]
+    if (("interpolated" if inferred else identity["evaluation"]) != pick.evaluation
+            or identity["trial"] != pick.trial or identity["population"] != pick.population
             or tuple(identity["event"] or ()) != (pick.event or ())
             or mesh.point_data["particle_id"][i] != pick.particle_id or mesh.point_data["time_s"][i] != pick.time_s
             or ("sample" in mesh.point_data) != (pick.sample is not None)

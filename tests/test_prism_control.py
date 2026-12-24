@@ -46,7 +46,7 @@ def test_response_mapping_checks_physical_electrodes_and_polarity():
     basis = dict(phase="steady", axes=["15", "16"], voltages=[base, axis1, axis2])
     pair = 215.25287172805082, -201.58302392270267
     settings = [-76957.14716796936, 76264.3586402541, 10692.78852771527]
-    from research.compact_mr.run import historical_prism_basis
+    from research.compact_mr.archive import historical_prism_basis
 
     def weights(values, instance="first", charge=1):
         baseline, endpoints = historical_prism_basis(basis, instance="first")

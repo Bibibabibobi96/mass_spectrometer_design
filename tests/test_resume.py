@@ -123,7 +123,7 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
     from dataclasses import asdict, replace
     from types import SimpleNamespace
     import numpy as np
-    from research.compact_mr import run as mr
+    from research.compact_mr import archive, run as mr
     from msdesign.particles import ParticleRelease
     from msdesign.physics import ion
     from msdesign.store.codecs.observations import read_observations
@@ -140,15 +140,15 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
         for pid, position in zip(source.particle_id, source.position_m, strict=True)))
     stripe = SimpleNamespace(result={"attempt":"stripe","field":"published.pa","target_k":1.})
     (tmp_path/"stripe").mkdir()
-    monkeypatch.setattr(mr,"release",lambda *_: source)
+    monkeypatch.setattr(archive,"release",lambda *_: source)
     axes = [0]
-    problem = mr.problem(tmp_path, 1., tuning={"active_axes": axes})
+    problem = archive.problem(tmp_path, 1., tuning={"active_axes": axes})
     axes.append(1)
     assert problem["tuning"]["active_axes"] == (0,)
     with pytest.raises(ValueError):
-        mr.problem(tmp_path, 1., prism_voltages_v=(True, 1.))
+        archive.problem(tmp_path, 1., prism_voltages_v=(True, 1.))
     with pytest.raises(ValueError, match="controls"):
-        mr.problem(tmp_path, 1., tuning={"active_axes": [1, 1]})
+        archive.problem(tmp_path, 1., tuning={"active_axes": [1, 1]})
     checked = []
     identify = mr.input_reader(lambda path: checked.append(path) or "fixture")
     external = tmp_path / "input.txt"
@@ -159,21 +159,21 @@ def test_detector_extracts_from_stripe_tracks_without_native_action(tmp_path, mo
         identify(external)
     (tmp_path/"run-0855").mkdir()
     (tmp_path/"run-0855/oa_focus.json").write_text('{"reference_particle_id": 22}')
-    inputs = mr.stage_inputs("first_prism", problem, identify=lambda _: "test")
+    inputs = archive.stage_inputs("first_prism", problem, identify=lambda _: "test")
     assert inputs["reference_id"] == 22
     assert inputs["extraction_method"] == mr.simion.EXTRACTION_METHOD
     legacy = dict(inputs, native={}, request={})
     previous = SimpleNamespace(inputs=legacy)
-    assert not mr.check_archived_inputs(previous, dict(inputs, injection_method="old_unbounded_turns"))
-    assert not mr.check_archived_inputs(previous, dict(inputs, phase_method="new_branch_check"))
+    assert not archive.check_archived_inputs(previous, dict(inputs, injection_method="old_unbounded_turns"))
+    assert not archive.check_archived_inputs(previous, dict(inputs, phase_method="new_branch_check"))
     del legacy["extraction_method"]
-    assert not mr.check_archived_inputs(SimpleNamespace(inputs=legacy), inputs)
+    assert not archive.check_archived_inputs(SimpleNamespace(inputs=legacy), inputs)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("detector attempted native flight or reread tracks")
 
     monkeypatch.setattr(mr,"trace",forbidden)
-    monkeypatch.setattr(mr.simion,"read_trajectories",forbidden)
+    monkeypatch.setattr(mr.trajectories,"read_trajectories",forbidden)
     with pytest.raises(ValueError):
         mr.measure("first_prism", dict(inputs, reference_id=77), stripe, tmp_path/"stripe")
     plane = mr.ObservationPlane.axial("detector", 0., "mr_entry", half_widths_m=(1.,1.))

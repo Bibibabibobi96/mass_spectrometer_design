@@ -6,6 +6,7 @@ import numpy as np
 from ...physics.quantities import array64, integer, real64
 from ...tracing.crossings import linear_transitions, sampled_crossings
 from ...tracing.terminal import State
+from .prism_injection import measure_prism_handoff
 
 
 TRACK_PHASE_METHOD = "same-flight-bounded-turns-directed-sections-v3"
@@ -105,6 +106,24 @@ class FastPass:
         slow = tuple((int(np.searchsorted(times, s.time_s)), sign) for sign, s in self.slow_turns)
         return (int(np.sign(self.turns[0].position_m[2])), len(self.centers), slow)
 
+    def stripe_phase(self) -> StripePhase:
+        """Only the positive-mirror branch with one resolved forward-to-return turn."""
+        first_side, _, slow_branch = self.branch
+        if first_side != 1:
+            raise ValueError("Dual-stripe phase starts at the positive mirror")
+        if any(sign > 0 for sign, _ in self.slow_turns):
+            raise ValueError(f"Unexpected reverse drift turn among {len(self.slow_turns)} slow turns")
+        if len(self.slow_turns) != 1:
+            raise ValueError("Require one slow turn per stripe passage")
+        slow = self.slow_turns[0][1]
+        i = slow_branch[0][0]
+        left, right = self.turns[i-1:i+1]
+        if not left.time_s < slow.time_s < right.time_s or not left.velocity_m_s[1] > 0 > right.velocity_m_s[1]:
+            raise ValueError("Unresolved slow-turn bracket")
+        return StripePhase(self.turns[0].time_s, slow.time_s, self.turns[-1].time_s, slow.position_m[1],
+                           self.turns[-1].position_m[1], (i-1, i),
+                           int(np.sign(self.centers[i-1].velocity_m_s[2])), (1, -1))
+
     def mirror_peaks(self) -> tuple[State, State]:
         """Observed y maxima at adjacent fast turns, one per mirror, in time order.
 
@@ -160,6 +179,15 @@ def fast_pass(track, *, after_time_s, target_k, first_side, mirror_regions_m, ma
     return FastPass(track.end.particle_id, gate, tuple(turns), tuple(s for _, s in centers), between(vel[:, 1]))
 
 
+def stripe_passage(track, *, target_k, handoff, max_bracket_s=None):
+    """Start the return phase at the measured P2 crossing on this same track."""
+    entry = measure_prism_handoff(track, stage="second_prism", max_bracket_s=max_bracket_s, **handoff)
+    regions = handoff["negative_mirror_bounds_z_m"], handoff["positive_mirror_bounds_z_m"]
+    path = fast_pass(track, after_time_s=entry.time_s, target_k=target_k, first_side=1,
+                     mirror_regions_m=regions, max_bracket_s=max_bracket_s)
+    return entry, path
+
+
 def passes_from_track(track, *, entrance, direction, targets_k, first_side, mirror_regions_m,
                       max_bracket_s=None):
     """Every directed crossing of the dedicated entrance must launch exactly one declared pass."""
@@ -177,21 +205,3 @@ def passes_from_track(track, *, entrance, direction, targets_k, first_side, mirr
         paths.append(fast_pass(track, after_time_s=entry, target_k=k, first_side=first_side,
                                mirror_regions_m=mirror_regions_m, max_bracket_s=max_bracket_s))
     return tuple(paths)
-
-
-def phase_from_track(track, *, target_k, after_time_s, mirror_regions_m, max_bracket_s=None):
-    """Positive mirror origin and one positive-to-negative drift reversal for the dual-stripe design."""
-    path = fast_pass(track, after_time_s=after_time_s, target_k=target_k, first_side=1,
-                     mirror_regions_m=mirror_regions_m, max_bracket_s=max_bracket_s)
-    if any(sign > 0 for sign, _ in path.slow_turns):
-        raise ValueError("Unexpected reverse drift turn inside the selected branch")
-    if len(path.slow_turns) != 1:
-        raise ValueError("Require one slow turn per stripe passage")
-    slow = path.slow_turns[0][1]
-    i = path.branch[2][0][0]
-    left, right = path.turns[i-1:i+1]
-    if not left.time_s < slow.time_s < right.time_s or not left.velocity_m_s[1] > 0 > right.velocity_m_s[1]:
-        raise ValueError("Unresolved slow-turn bracket")
-    return StripePhase(path.turns[0].time_s, slow.time_s, path.turns[-1].time_s, slow.position_m[1],
-                       path.turns[-1].position_m[1], (i-1, i),
-                       int(np.sign(path.centers[i-1].velocity_m_s[2])), (1, -1))
