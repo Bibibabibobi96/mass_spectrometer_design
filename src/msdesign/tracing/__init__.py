@@ -1,11 +1,14 @@
 """Read observations offline without loading reference integrators."""
 
-__all__ = ["trace_axial", "trace_axial_reference", "trace_field", "trace_cascade"]
+__all__ = ["trace_axial", "trace_axial_reference", "trace_field", "trace_cascade", "Prescribed"]
 
 
 def __getattr__(name):
     if name not in __all__:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    if name == "Prescribed":
+        from .solvers.prescribed import Prescribed
+        return Prescribed
     if name == "trace_axial":
         from .solvers.axial_exact import trace_axial
         return trace_axial

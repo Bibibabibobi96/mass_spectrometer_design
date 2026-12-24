@@ -1,5 +1,6 @@
 """Serial native calls preserve workspaces on failure or uncertainty."""
 from math import isfinite
+from multiprocessing import parent_process
 import os
 from pathlib import Path
 import shutil
@@ -143,6 +144,8 @@ def space_preview(space, *, reserved=None, keep_free=None):
 
 class Run:
     def __init__(self, root, *, limits=None, reserved=None, keep_free=None, wait_s=None, sample_interval_s=None):
+        if parent_process() is not None:
+            raise PermissionError("Only the main owner may open a native run")
         for seconds in (wait_s, sample_interval_s):
             if seconds is not None and (type(seconds) not in (int, float) or not isfinite(seconds) or seconds <= 0):
                 raise ValueError("Wait time and sampling interval must be finite and positive")
@@ -195,6 +198,8 @@ class Run:
         return publish(self.root, ident, kind)
 
     def submit(self, op: Operation, *, fresh=False, retry_of=None, upstream=None, candidate=None, space=None):
+        if parent_process() is not None:
+            raise PermissionError("Only the main owner may submit native operations")
         if type(op) is not Operation:
             raise TypeError("Specify a complete native request")
         _check_repeat(fresh, retry_of)

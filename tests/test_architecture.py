@@ -63,8 +63,11 @@ def _check(source, target, families, where):
     owner, _, local = source.partition(".")
     first = local.split(".")[0]
     external, _, name = target.partition(".")
+    if external in {"subprocess", "psutil", "multiprocessing", "threadpoolctl"} or (
+            external == "concurrent" and target != "concurrent.futures.CancelledError"):
+        assert owner == "execution", where
     if owner == "msdesign_gui":
-        assert external not in {"src", "apps", "research", "tests", "subprocess", "sqlite3", "multiprocessing", "psutil"}, where
+        assert external not in {"src", "apps", "research", "tests", "sqlite3"}, where
         if external == "msdesign":
             assert name.split(".")[0] in DESIGN | {"fields", "geometry", "visualization", "model_io"} or name in {
                 "physics.parameters", "adapters.cadquery.exchange", "adapters.cadquery.queries", "adapters.cadquery.solids",
@@ -76,8 +79,6 @@ def _check(source, target, families, where):
         assert name.split(".")[0] == first, where
         return
     assert external not in {"tests", "research", "msplatform", "src"} and target != "importlib", where
-    if external in {"subprocess", "psutil", "multiprocessing"}:
-        assert owner == "execution", where
     if external in {"matplotlib", "pyvista", "vtk", "vtkmodules"}:
         assert owner == "visualization", where
     if external in {"PySide6", "PyQt6", "pyvistaqt", "qtpy", "pyqtgraph"}:
@@ -210,6 +211,7 @@ def test_module_dependencies():
     files.update(modules_in(project / "research"))
     names = {".".join(name.split(".")[:i]) for name in files for i in range(1, name.count(".")+2)}
     names.update({"msdesign.adapters.desktop.file_stamp", "msdesign.invocations.operation.Submission"})
+    names.add("concurrent.futures.CancelledError")
     families = {owner: {p.name for p in (root / owner).iterdir() if p.is_dir() and p.name != "__pycache__"}
                 for owner in DESIGN | {"adapters"}}
     families["assemblies"].update(p.name for p in (root/"assemblies/designs").iterdir()

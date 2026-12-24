@@ -279,6 +279,46 @@ def test_rf_quench_time_dependent_gas_and_deterministic_restart():
     assert selected.collisions.events == tuple(e for e in full.collisions.events if e.particle_id == big)
 
 
+def test_split_flight_requires_disjoint_complete_prescribed_motion():
+    from msdesign.compute.population import new_ranges, trace_population
+    from msdesign.execution.local import Local
+    from msdesign.physics.emission import langmuir_fry
+    from msdesign.tracing import Prescribed
+
+    source = ParticleRelease(IP, [9, 2], [1., 3.], [0., 0.], [ZERO]*2,
+                             [[0., 0., 500.], [0., 0., -500.]], cohort="test")
+    with pytest.raises(TypeError, match="prescribed"):
+        trace_population(source, langmuir_fry, batch_size=1)
+    assert list(new_ranges(source, 5, assigned=[(1, 2)])) == [(0, (0, 1))]
+    with pytest.raises(ValueError, match="Overlapping"):
+        next(new_ranges(source, 1, assigned=[(1, 2), (1, 2)]))
+    plane = ObservationPlane.axial("gate", .0002)
+    wall = Wall(ObservationPlane.axial("collector", .0004), "electrode", "absorb")
+    problem = Prescribed(lambda: dict(collisions=BATH, max_step_s=1e-7, duration_s=1e-6, retain_dense=True,
+                                      planes=[plane], boundaries=[wall]))
+    times = {9: [1e-7], 2: [3e-7]}
+    whole = trace_population(source, problem, sample_times_s=times)
+    with Local() as local:
+        parts = trace_population(source, problem, batch_size=lambda remaining: 1,
+                                 sample_times_s=times, dispatch=local.run)
+        assert parts.observation.ends == whole.observation.ends and parts.contacts == whole.contacts
+        assert whole.contacts and parts.observation.particle_id.tolist() == [9]
+        assert parts.collisions.events == whole.collisions.events
+        assert parts.tracks[1].state_at(3e-7) == whole.tracks[1].state_at(3e-7)
+        for result in (whole, parts):
+            result.source.require_same_births(source)
+        np.testing.assert_array_equal(whole.snapshots_at([1e-7]).position_m, parts.snapshots_at([1e-7]).position_m)
+
+        def corrupt(method, jobs, **options):
+            first, second = local.run(method, jobs, **options)
+            yield first
+            if duplicate:
+                yield first
+        for duplicate in (True, False):
+            with pytest.raises(ValueError, match="overlapping|Incomplete"):
+                trace_population(source, problem, dispatch=corrupt, batch_size=1)
+
+
 def test_control_replay_checks_collisions_before_quench_only():
     from msdesign.compute.replay import ReplayBasis, ReplayPass, replay
     from msdesign.fields.timing import Action, Control, Trigger
@@ -332,6 +372,16 @@ def test_scatter_conserves_momentum_and_energy_in_moving_gas(process):
         assert channel.area(1.) == 0
 
 
+def _ei_conditions(cap=12):
+    tube = AperturedTube()
+    positive = Species("N2+", N2.mass_kg-electron().mass_kg, e)
+    channels = (Channel("ionize", electron(), N2, "ionization", 2e-20, 10*e, primary_fraction=.5),
+                Channel("prescribed-free-ion", positive, N2, "elastic", 0.))
+    env = GasField.priority(tube.gas_field(Gas(N2, 1e25, 0)), GasField.uniform(()))
+    return dict(collisions=replace(BATH, gas=env, channels=channels, record=True),
+                max_step_s=1e-10, stop_s=2e-10, max_products=cap)
+
+
 def test_exchange_retires_parent_and_ei_cascade_keeps_direct_links():
     c = Channel("equal-mass", ion(28, 1), N2, "exchange", 1e-18)
     source = replace(ROOT, species=c.projectile, velocity_m_s=[(1000, 0, 0)])
@@ -340,18 +390,28 @@ def test_exchange_retires_parent_and_ei_cascade_keeps_direct_links():
     assert first.observation.ends[0].reason == "reaction"
     assert second.observation.ends[0].last.velocity_m_s == ZERO
     assert second.observation.source.cohort != source.cohort
-    tube = AperturedTube()
     beam = VolumeSource(.001, .001, .0005, sqrt(2*38*e/electron().mass_kg))
     src = beam.release([2**53+1, 3], seed=2, sample_group="EI", cohort="primary")
     positive = Species("N2+", N2.mass_kg-electron().mass_kg, e)
-    channels = (Channel("ionize", electron(), N2, "ionization", 2e-20, 10*e, primary_fraction=.5),
-                Channel("prescribed-free-ion", positive, N2, "elastic", 0.))
-    env = GasField.priority(tube.gas_field(Gas(N2, 1e25, 0)), GasField.uniform(()))
-    options = dict(collisions=replace(BATH, gas=env, channels=channels, record=False),
-                   max_step_s=1e-10, stop_s=2e-10)
+    from msdesign.compute.population import trace_population
+    from msdesign.tracing import Prescribed
+    from msdesign.execution.local import Local
+    from msdesign.execution.resources import Resources
     with pytest.raises(OverflowError):
-        trace_cascade(src, max_products=1, **options)
-    traces = trace_cascade(src, max_products=12, **options)
+        trace_cascade(src, **_ei_conditions(1))
+    traces = trace_cascade(src, **_ei_conditions())
+    with Local(workers=2, probe=True, each=Resources(1, 256 << 20, 256 << 20),
+               available=lambda: Resources(2, 2**30, 2**30)) as local:
+        split = trace_population(src, Prescribed(_ei_conditions, cascade=True), dispatch=local.run, batch_size=1)
+    for a, b in zip(traces, split, strict=True):
+        a.source.require_same_births(b.source)
+        assert a.observation.ends == b.observation.ends
+        assert a.collisions.production == b.collisions.production
+        assert a.collisions.events == b.collisions.events
+        assert a.collisions.counts == b.collisions.counts
+        assert a.collisions.pending == b.collisions.pending
+    with Local() as local, pytest.raises(OverflowError):
+        trace_population(src, Prescribed(lambda: _ei_conditions(11), cascade=True), dispatch=local.run, batch_size=1)
     births = [event for r in traces for event in r.collisions.production]
     assert len(births) == 6 and sum(e.parents[0][0] != "primary" for e in births) == 2
     assert sum(len(r.observation.source.particle_id) for r in traces) == 14

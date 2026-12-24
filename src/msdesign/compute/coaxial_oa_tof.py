@@ -1,6 +1,6 @@
 """Coaxial arrival from a local expansion or paired continuous flights."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from functools import partial
 
 import numpy as np
@@ -123,26 +123,42 @@ def _arrivals(inputs, source, tracer, stop_s):
                              gate_s=(float(min(source.time_s)), stop_s), end_on=("domain_exit",))
 
 
+def _tune(source, instrument_at, tracer, stop_s, suggest, limit, drift_m, *, fresh):
+    def measure(point):
+        instrument = instrument_at(drift_m, point[0])
+        flight, arrivals = _arrivals(instrument.axial_inputs(), source, tracer, stop_s)
+        totals = arrivals.totals
+        if totals.parents.count != totals.population.count:
+            return Assessment("incomplete", reason="missing arrivals in the observation window")
+        intervals = pulse_intervals(flight.observation, pulse=instrument.extraction_pulse)
+        return Assessment("measured", (np.ptp(intervals.duration_s.sum(axis=1)),))
+
+    return iterate(suggest, use="rank", limit=limit, measure=measure)
+
+
+def _history(tune, drift_m, *, fresh):
+    result = tune(drift_m, fresh=fresh)
+    return tuple((p, asdict(a)) for p, a in result.measurements.items())
+
+
 def focus_scan(source, *, instrument_at, tracer, drifts_m, start_v, bounds_v, step_v, resolution_v,
-               limit, stop_s):
-    """Retune one voltage per drift length. Compare common-pulse ranges only on complete single mirror visits."""
+               limit, stop_s, dispatch=None):
+    """Independent lengths, ordered voltage updates within each length."""
     source.require_population()
     suggest = partial(local_search, start=(start_v,), bounds=(bounds_v,), steps=(step_v,),
                       resolution=(resolution_v,), direction="min")
-
-    def tune(drift_m, *, fresh):
-        def measure(point):
-            instrument = instrument_at(drift_m, point[0])
-            flight, arrivals = _arrivals(instrument.axial_inputs(), source, tracer, stop_s)
-            totals = arrivals.totals
-            if totals.parents.count != totals.population.count:
-                return Assessment("incomplete", reason="missing arrivals in the observation window")
-            intervals = pulse_intervals(flight.observation, pulse=instrument.extraction_pulse)
-            return Assessment("measured", (np.ptp(intervals.duration_s.sum(axis=1)),))
-
-        return iterate(suggest, use="rank", limit=limit, measure=measure)
-
-    rows = tuple(scan(map(real64, drifts_m), tune))
+    tune = partial(_tune, source, instrument_at, tracer, stop_s, suggest, limit)
+    if dispatch is not None:
+        tune = partial(_history, tune)
+    rows = {}
+    for row in scan(map(real64, drifts_m), tune, dispatch=dispatch):
+        if dispatch is not None:
+            history = ((p, Assessment(**a)) for p, a in row.result)
+            restored = (rows[row.reused_from].result if row.reused_from is not None else
+                        iterate(suggest, use="rank", limit=limit, history=history))
+            row = row._replace(result=restored)
+        rows[row.position] = row
+    rows = tuple(rows.values())
     best = []
     for row in rows:
         inner = row.result

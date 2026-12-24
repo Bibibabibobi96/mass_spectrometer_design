@@ -362,6 +362,14 @@ def test_retune_per_geometry_keeps_incomplete_search_out_of_final_comparison():
                    step_v=10, resolution_v=.625, stop_s=60e-6)
     rows, choice = focus_scan(source, limit=30, **options)
     assert choice.front == (1,) and rows[0].result is rows[2].result
+    from msdesign.execution.local import Local
+    from msdesign.execution.resources import Resources
+    with Local(workers=2, probe=True, each=Resources(1, 256 << 20, 256 << 20),
+               available=lambda: Resources(2, 2**30, 2**30)) as local:
+        parallel, chosen = focus_scan(source, limit=30, dispatch=local.run, **options)
+        assert [r.result for r in parallel] == [r.result for r in rows]
+        assert chosen.front == choice.front and parallel[0].result is parallel[2].result
+        assert local.progress().submitted == 2
     for row, expected in zip(rows[:2], (39.375, 19.375)):
         observed = row.result.measurements
         assert min(observed, key=lambda p: observed[p].values) == (expected,)

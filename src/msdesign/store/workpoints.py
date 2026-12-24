@@ -3,9 +3,93 @@
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+from pathlib import Path
 from typing import Mapping
+from uuid import uuid4
 
 from .index import Candidate, decode, encode, read_index, snapshot, transaction
+
+
+def _require_study(db, study, contract):
+    row = db.execute("SELECT inputs FROM local_studies WHERE study=?", (study,)).fetchone()
+    if not row or row[0] != encode(contract):
+        raise ValueError("Local study inputs differ or are missing")
+
+
+def local_results(root, study, contract):
+    """Read existing outcomes only. An outstanding claim has no proof of completion."""
+    with read_index(root) as db:
+        _require_study(db, study, contract)
+        return tuple((key, decode(item), status, decode(value)) for key, item, status, value in db.execute(
+            "SELECT position,item,status,value FROM local_calls WHERE study=? ORDER BY position", (study,)))
+
+
+class LocalResults:
+    """One immutable contract and compact JSON values or references per independent call."""
+
+    def __init__(self, root, study, contract, *, continue_existing=False):
+        if not isinstance(study, str) or not study.strip() or not isinstance(contract, Mapping) or not contract:
+            raise ValueError("Specify a study and a versioned scientific contract")
+        self.root, self.study, self._claims = Path(root).resolve(), study, {}
+        if continue_existing:
+            with read_index(root) as db:
+                _require_study(db, study, contract)
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        with transaction(self.root) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS local_studies(study TEXT PRIMARY KEY, inputs TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS local_calls(
+                study TEXT, position INTEGER, item TEXT, token TEXT, status TEXT, value TEXT, needs_check INTEGER,
+                PRIMARY KEY(study,position))""")
+            db.execute("INSERT INTO local_studies VALUES(?,?)", (study, encode(contract)))
+
+    def claim(self, key, item, *, needs_check=False):
+        if type(key) is not int or key < 0:
+            raise ValueError("Expected a stable nonnegative study position")
+        inputs = encode(item)
+        with transaction(self.root) as db:
+            row = db.execute("SELECT item,status,value,needs_check FROM local_calls WHERE study=? AND position=?",
+                             (self.study, key)).fetchone()
+            if row is not None:
+                if inputs != row[0] or needs_check != row[3]:
+                    raise ValueError(f"Changed local work at position {key}")
+                if row[1] not in ("produced", "completed"):
+                    raise RuntimeError(f"Local work {key} is {row[1]}, inspect before continuing")
+                return row[1], decode(row[2])
+            token = uuid4().hex
+            db.execute("INSERT INTO local_calls VALUES(?,?,?,?,'unconfirmed','null',?)",
+                       (self.study, key, inputs, token, needs_check))
+        self._claims[key] = token, needs_check
+        return None
+
+    def _finish(self, key, status, value):
+        token, needs_check = self._claims.get(key, (None, False))
+        if needs_check and status == "completed":
+            status = "produced"
+        with transaction(self.root) as db:
+            row = db.execute("""UPDATE local_calls SET status=?,value=? WHERE study=? AND position=?
+                AND token=? AND status='unconfirmed'""",
+                (status, encode(value), self.study, key, token))
+            if row.rowcount != 1:
+                raise ValueError("Stale or foreign local completion")
+        del self._claims[key]
+
+    def complete(self, key, value):
+        value = snapshot(value)
+        self._finish(key, "completed", value)
+        return value
+
+    def confirm(self, key, value):
+        """Accept only this exact previously recorded reference, after the owner's check."""
+        with transaction(self.root) as db:
+            row = db.execute("""UPDATE local_calls SET status='completed'
+                WHERE study=? AND position=? AND status='produced' AND value=?""",
+                (self.study, key, encode(value)))
+            if row.rowcount != 1:
+                raise ValueError("Not the pending local product")
+
+    def fail(self, key, error, *, unknown):
+        self._finish(key, "unknown" if unknown else "failed", f"{type(error).__name__}: {error}")
 
 
 def digest(value):

@@ -77,6 +77,9 @@ class FieldUnavailable(ValueError):
         self.particle_id, self.last, self.status, self.component = pid, last, status, component
         super().__init__(f"Particle {pid} missing {component} with status {status}, last valid state {last}")
 
+    def __reduce__(self):
+        return type(self), (self.particle_id, self.last, self.status, self.component)
+
 
 class _TrialFailed(Exception):
     pass

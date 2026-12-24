@@ -1,5 +1,6 @@
 """Local budget arithmetic. No reservation, scheduling or native permission."""
 from dataclasses import dataclass
+from math import ceil, isfinite
 import os
 from typing import NamedTuple
 
@@ -91,3 +92,35 @@ def capacity(ready, *, available: Resources, each: Resources, active=Resources(0
             limits["disk"] = min(limits.get("disk", ready), max(0, left) // max(1, v["peak"]))
     n = min(limits.values())
     return Capacity(n, tuple(k for k, value in limits.items() if value == n))
+
+
+@dataclass(frozen=True)
+class Timing:
+    """Measured seconds for this input family. Never infer timings from file size."""
+    item_s: float
+    dispatch_s: float
+    startup_s: float
+
+    def __post_init__(self):
+        if self.item_s <= 0 or not all(isfinite(x) and x >= 0 for x in
+                                        (self.item_s, self.dispatch_s, self.startup_s)):
+            raise ValueError("Expected positive item time and finite nonnegative overheads")
+
+    def batch(self, remaining, workers, *, maximum, overhead_fraction):
+        """Target a measured overhead share while leaving enough work for the last wave."""
+        if not 0 < overhead_fraction < 1 or not _count(workers) or not _count(maximum):
+            raise ValueError("Specify batch cost and positive limits")
+        target = ceil(self.dispatch_s * (1 / overhead_fraction - 1) / self.item_s)
+        return min(maximum, ceil(_count(remaining) / workers), max(1, target))
+
+    def workers(self, count, limit):
+        """Choose the smallest best estimate, including direct execution on ties."""
+        if not _count(limit):
+            raise ValueError("No execution capacity")
+        count = _count(count)
+        best, cost = 1, count * self.item_s
+        for n in range(2, min(count, limit) + 1):
+            estimate = self.startup_s + count * self.dispatch_s + ceil(count / n) * self.item_s
+            if estimate < cost:
+                best, cost = n, estimate
+        return best

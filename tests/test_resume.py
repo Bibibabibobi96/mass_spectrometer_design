@@ -258,7 +258,8 @@ def test_process_observation_is_optional_and_outside_the_request(tmp_path, monke
 
 
 def test_resources_bound_new_work_without_subtracting_resident_memory_twice():
-    from msdesign.execution.resources import Resources, capacity
+    from msdesign.execution.resources import Resources, Timing, capacity
+    from msdesign.execution.local import Local
     inputs = dict(available=Resources(12, 65, 110), each=Resources(2, 20, 30),
                   active=Resources(4, 40, 60), pending=Resources(0, 5, 20), running=2)
     assert capacity(10, **inputs).additional == 0
@@ -271,6 +272,146 @@ def test_resources_bound_new_work_without_subtracting_resident_memory_twice():
     assert capacity(10, verified=8, **inputs).additional == 0
     with pytest.raises(ValueError):
         Resources(True, 20, 30)
+    timing = Timing(.02, .001, .6)
+    assert timing.workers(10, 4) == 1 and timing.workers(1000, 4) == 4
+    assert timing.batch(2, 4, maximum=20, overhead_fraction=.01) == 1
+    assert timing.batch(500, 4, maximum=20, overhead_fraction=.01) == 5
+    with pytest.raises(ValueError):
+        Local(workers=2, each=Resources(1, 10, 12))
+    options = dict(workers=2, verified=2, each=Resources(1, 10, 12),
+                   available=lambda: Resources(2, 20, 24))
+    with Local(**options, volumes=lambda: disks) as local, pytest.raises(RuntimeError, match="disk"):
+        list(local.run(abs, [(0, -1), (1, -2)]))
+    assert local.progress().submitted == 0
+
+
+def _separate(value):
+    from msdesign.execution.local import Local
+    if value == "crash":
+        import os
+        from multiprocessing import parent_process
+        assert parent_process() is not None
+        os._exit(13)  # Only the dedicated test child.
+    if value == "nested":
+        with Local() as local:
+            return next(local.run(abs, [(0, -1)]))
+    if value == "native":
+        Run(None)
+    return value
+
+
+def test_local_crash_preserves_owners_and_never_retries(tmp_path):
+    from msdesign.execution.local import Local
+    from msdesign.execution.resources import Resources
+    from msdesign.store.workpoints import LocalResults, local_results
+    contract = tmp_path, "stages", {"method": "test-v1", "design": "A"}
+    settings = dict(each=Resources(1, 200 << 20, 600 << 20), available=lambda: Resources(2, 2**30, 2**31))
+    journal = LocalResults(*contract)
+    with Local(workers=1, journal=journal, **settings) as local:
+        rows = list(local.run(_separate, enumerate([0, "nested", "native", "crash", 4])))
+    assert [row[2] for row in local_results(*contract)] == ["completed", "failed", "failed", "unknown"]
+    assert rows[0].result() == 0 and isinstance(rows[1].error, RuntimeError)
+    assert isinstance(rows[2].error, PermissionError) and local.progress().unknown == 1
+    continued = LocalResults(*contract, continue_existing=True)
+    with pytest.raises(RuntimeError, match="unknown"):
+        continued.claim(3, "crash")
+    with pytest.raises(ValueError, match="Stale"):
+        journal.complete(3, 95)
+    with pytest.raises(ValueError, match="Changed"):
+        continued.claim(0, 2)
+    with pytest.raises(ValueError, match="inputs"):
+        LocalResults(tmp_path, "stages", {"design": "B"}, continue_existing=True)
+    with Local(workers=2, probe=True, journal=continued, **settings) as local:
+        got = {r.key: r for r in local.run(_separate, [(0, 0), (4, 4), (5, 5)])}
+    assert got[0].recovered and got[5].result() == 5 and local.progress().submitted == 2
+    assert sum(v for _, _, status, v in local_results(*contract) if status == "completed") == 9
+
+
+def test_interrupted_publication_remains_unconfirmed(tmp_path):
+    from msdesign.execution.local import Local
+    from msdesign.store.workpoints import LocalResults, local_results
+    spec = tmp_path, "map", {"version": "1"}
+    journal = LocalResults(*spec)
+    with Local(journal=journal) as local:
+        rows = list(local.run(lambda x: object(), enumerate([0, 1])))
+    assert len(rows) == local.progress().unknown == 1
+    assert local_results(*spec) == ((0, 0, "unconfirmed", None),)
+    reopened = LocalResults(*spec, continue_existing=True)
+    with pytest.raises(RuntimeError, match="unconfirmed"):
+        reopened.claim(0, 0)
+    with pytest.raises(ValueError, match="foreign"):
+        reopened.complete(0, "unrelated")
+
+    def verify(key, ref):
+        assert (tmp_path / ref).read_bytes() == bytes([key])
+
+    spec = tmp_path, "product", {"method": "reference-v1"}
+    with Local(journal=LocalResults(*spec), verify=verify) as local:
+        row, = local.run(str, [(3, "track")])
+    assert isinstance(row.error, FileNotFoundError) and local_results(*spec)[0][2] == "produced"
+    (tmp_path / "track").write_bytes(bytes([3]))
+    with Local(journal=LocalResults(*spec, continue_existing=True), verify=verify) as local:
+        old, = local.run(str, [(3, "track")])
+    assert old.recovered and local.progress().submitted == 0 and local_results(*spec)[0][2] == "completed"
+    with pytest.raises(ValueError, match="Changed"):
+        LocalResults(*spec, continue_existing=True).claim(3, "track")
+
+
+def test_local_control_drains_and_stops_at_a_safe_boundary():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from msdesign.execution.local import Local
+
+    running, release = Event(), Event()
+    def slow(key):
+        running.set()
+        assert release.wait(5)
+        return key
+
+    with Local() as local, ThreadPoolExecutor(1) as gui:
+        tasks = local.run(slow, enumerate(range(4)))
+        first = gui.submit(next, tasks)
+        assert running.wait(5)
+        local.pause()
+        assert local.progress().state == "pausing"
+        release.set()
+        assert first.result().result() == 0
+        assert local.progress().state == "paused"
+        local.resume()
+        assert next(tasks).key == 1
+        local.stop()
+        assert list(tasks) == []
+    assert local.progress().submitted == local.progress().completed == 2
+    with Local() as local:
+        local.stop()
+        with pytest.raises(RuntimeError):
+            list(local.run(abs, [(1, -1)]))
+        assert local.progress().submitted == 0
+
+
+def test_capacity_drop_stops_new_dispatch_and_early_exit_keeps_ready_work(tmp_path):
+    from msdesign.execution.local import Local
+    from msdesign.execution.resources import Resources
+    from msdesign.store.workpoints import LocalResults, local_results
+    spec = tmp_path, "pause", {"method": "abs-v1"}
+    room = Resources(2, 2**30, 2**31)
+    settings = dict(each=Resources(1, 256 << 20, 768 << 20), available=lambda: room, workers=2, probe=True)
+    with Local(journal=LocalResults(*spec), **settings) as local:
+        stream = local.run(abs, enumerate(range(-5, 0)))
+        next(stream)
+        assert local.progress().submitted == 2
+        room = Resources(0, 0, 0)
+        next(stream)
+        with pytest.raises(RuntimeError, match="capacity"):
+            next(stream)
+    assert len(local_results(*spec)) == 2
+    room = Resources(2, 2**30, 2**31)
+    with Local(journal=LocalResults(*spec, continue_existing=True), **settings) as local:
+        stream = local.run(abs, enumerate(range(-5, 0)))
+        assert next(stream).recovered and next(stream).recovered
+        next(stream)
+    assert [r[-1] for r in local_results(*spec)] == [5, 4, 3, 2]
+    assert local.progress().outstanding == 0
 
 
 def test_read_scope_rejects_other_actions_before_reservation_and_expires_on_failure(tmp_path):

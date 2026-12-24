@@ -129,6 +129,54 @@ def test_failed_work_is_not_implicitly_restarted():
     assert batch.progress().measurements == 1 and batch.progress().cancelled == 2
 
 
+def _voltage(level, *, fresh):
+    return (level, fresh)
+
+
+def test_effective_scan_order_durable_sharing_and_fresh_controls(tmp_path):
+    from msdesign.execution.local import Local
+    from msdesign.execution.resources import Resources
+    from msdesign.store.workpoints import LocalResults
+
+    requested = (1.2, 1., -.1, 1.3, .2, 1.)
+    spec = tmp_path, "rf", dict(method="round-v1", requested=requested, fresh=[1])
+    options = dict(resolve=round, fresh_at=[1], window=3)
+    with Local(workers=2, probe=True, each=Resources(1, 256 << 20, 768 << 20),
+               available=lambda: Resources(2, 2**30, 2**31), journal=LocalResults(*spec)) as local:
+        first = list(scan(requested, _voltage, **options, dispatch=local.run))
+        assert [r.reused_from for r in first] == [None, None, None, 0, 2, 0]
+        assert local.progress().submitted == 3
+    with Local(journal=LocalResults(*spec, continue_existing=True)) as local:
+        second = list(scan(requested, _voltage, **options, ordered=False, dispatch=local.run))
+        assert local.progress().submitted == 0 and local.progress().recovered == 3
+        assert all(r.recovered and r.result == first[r.position].result == (round(r.requested), r.position == 1)
+                   for r in second)
+
+    def reverse(method, jobs, *, count):
+        assert count <= 3
+        return reversed(list(local.run(method, jobs)))
+
+    with Local() as local:
+        rows = list(scan(requested, _voltage, **options, ordered=False, dispatch=reverse))
+    assert [r.position for r in rows[:3]] == [2, 1, 0]
+    assert sorted(r.position for r in rows) == list(range(len(requested)))
+    by_index = {r.position: r for r in rows}
+    assert by_index[5].result is by_index[0].result
+    assert by_index[4].result is by_index[2].result
+
+    def missing(value, *, fresh):
+        if value < 0:
+            raise ValueError("No measurement")
+        return value
+
+    with Local() as local:
+        stream = scan([-1, 3, -1, 4], missing, window=2, dispatch=local.run)
+        assert next(stream).position == 1 and next(stream).position == 3
+        with pytest.raises(ValueError, match="No measurement"):
+            next(stream)
+        assert local.progress().failed == 1 and local.progress().completed == 2
+
+
 def test_equivalence_requires_evidence_inside_predeclared_margins():
     limits = (-.2, .1)
     assert equivalent((-.2, .1), allowed=limits)

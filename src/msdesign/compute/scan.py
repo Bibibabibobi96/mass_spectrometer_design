@@ -3,6 +3,7 @@
 from collections.abc import Sized
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
+from functools import partial
 from itertools import chain, islice, product
 from threading import Condition, get_ident
 from time import perf_counter
@@ -54,6 +55,7 @@ class Sample(NamedTuple):
     wall_s: float
     wait_s: float
     elapsed_s: float
+    recovered: bool = False
 
 
 class Progress(NamedTuple):
@@ -183,7 +185,65 @@ class Evaluations:
                           wall, waited, self._last - begin)
 
 
-def scan(requests, measure, *, resolve=None, fresh_at=(), reuse=True, start=0):
+def _measure(measure, item):
+    effective, fresh = item
+    return measure(effective, fresh=fresh)
+
+
+def _independent(requests, measure, resolve, fresh_at, reuse, start, dispatch, ordered, window):
+    """Register in request order. Limit unfinished positions even for an all-duplicate stream."""
+    worker = partial(_measure, measure)
+    owners, results_by_owner = {}, {}
+    positions = enumerate(requests, start)
+    failure = None
+    while True:
+        groups, results, jobs = {}, {}, []
+        for i, request in islice(positions, window):
+            begin = perf_counter()
+            effective = request if resolve is None else resolve(request)
+            fresh = i in fresh_at
+            owner = i
+            if reuse and not fresh:
+                owner = owners.setdefault((type(effective), effective), i)
+            if owner == i:
+                jobs.append((i, (effective, fresh)))
+            groups.setdefault(owner, []).append((i, request, effective, begin))
+        if not groups:
+            if failure is not None:
+                raise failure
+            return
+        first = next(iter(groups.values()))[0][0]
+        missing = set(groups)
+        for done in chain((results_by_owner[k] for k in groups if k in results_by_owner),
+                          dispatch(worker, jobs, count=len(jobs)) if jobs else ()):
+            owner = done.key
+            missing.remove(owner)
+            if reuse and owner not in fresh_at:
+                results_by_owner[owner] = done
+            if done.error is not None:
+                if failure is None:
+                    failure = done.error
+                continue
+            for i, request, effective, begin in groups[owner]:
+                elapsed = perf_counter() - begin
+                sample = Sample(i, request, effective, done.value, None if i == owner else owner,
+                                done.wall_s if i == owner else 0.,
+                                elapsed if i != owner and owner >= first else 0., elapsed, done.recovered)
+                if ordered:
+                    results[i] = sample
+                else:
+                    yield sample
+        if ordered:
+            for i in sorted(results):
+                yield results[i]
+        if missing:
+            if failure is not None:
+                raise failure
+            raise CancelledError("Independent scan stopped before full coverage")
+
+
+def scan(requests, measure, *, resolve=None, fresh_at=(), reuse=True, start=0,
+         dispatch=None, ordered=True, window=256):
     """Yield every position. measure(effective, fresh=...) owns the actual operation.
 
     resolve maps a request to immutable, hashable inputs within this fixed context.
@@ -207,6 +267,12 @@ def scan(requests, measure, *, resolve=None, fresh_at=(), reuse=True, start=0):
             available = len(prefix)
         if count > available:
             raise ValueError("Independent repeat outside current scan range")
+    if dispatch is not None:
+        if integer(window) < 1:
+            raise ValueError("Positive request window required")
+        yield from _independent(requests, measure, resolve, fresh_at, boolean(reuse), start,
+                                dispatch, boolean(ordered), window)
+        return
     batch = Evaluations(measure, resolve=resolve, reuse=reuse, start=start)
     for i, requested in enumerate(requests, start=start):
         yield batch.evaluate(requested, fresh=i in fresh_at)
