@@ -8,10 +8,10 @@ import pytest
 
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign.fields.electric import AxialVoltages, UniformField
-from msdesign.analysis.motion import (common_intervals, compare_motion, event_shift, first_departure,
+from msdesign.analysis.motion.diagnostics import (common_intervals, compare_motion, event_shift, first_departure,
                                       force_effects, force_on_track, integrate_impulse,
                                       local_increments, motion_balance)
-from msdesign.fields.query import FieldSample, FieldStatus, Readings
+from msdesign.fields.samples import FieldSample, FieldStatus, Readings
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane, RadialSurface, RoundSide
 from msdesign.particles.release import ParticleRelease
@@ -21,8 +21,7 @@ from msdesign.physics.species import Species, electron
 from msdesign.tracing import trace_axial, trace_field
 from msdesign.tracing.boundaries import Wall
 from msdesign.tracing.snapshots import SampleStatus, Snapshots
-from msdesign.tracing.solvers.intersections import first_gyro_crossing, uniform_crossings
-from msdesign.tracing.solvers.uniform import UniformMotion, advance_uniform
+from msdesign.tracing.uniform import UniformMotion, advance_uniform, first_gyro_crossing, uniform_crossings
 from msdesign.tracing.motion import MotionOrigin, SampledTrack
 from msdesign.tracing.terminal import BoundaryKind, State, StopReason, TrackEnd
 

@@ -5,7 +5,7 @@ from importlib.util import find_spec, resolve_name
 from pathlib import Path
 
 
-SCIENCE = {"physics", "geometry", "particles", "fields", "tracing", "analysis"}
+SCIENCE = {"physics", "geometry", "particles", "fields", "tracing", "measurement", "analysis"}
 DESIGN = {"components", "assemblies"}
 ATTEMPT_WRITES = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
                   "msdesign.store.index.reserve", "msdesign.store.index.update_attempt"}
@@ -15,13 +15,14 @@ ALLOWED = {
     "particles": {"physics"},
     "fields": {"physics", "geometry"},
     "tracing": {"physics", "geometry", "particles", "fields"},
-    "analysis": {"physics", "particles", "tracing"},
-    "visualization": {"physics", "geometry", "particles", "tracing"},
+    "measurement": {"physics"},
+    "analysis": SCIENCE - {"geometry", "analysis"},
+    "visualization": {"physics", "geometry", "tracing", "measurement"},
     "components": SCIENCE,
     "assemblies": SCIENCE | {"components"},
     "invocations": set(),
-    "store": SCIENCE - {"analysis"},
-    "model_io": {"physics", "geometry", "particles", "fields", "store"} | DESIGN,
+    "store": SCIENCE - {"analysis", "measurement"},
+    "model_io": {"physics", "geometry", "particles", "fields", "measurement", "store"} | DESIGN,
     "execution": {"invocations", "store"},
     "adapters": (SCIENCE - {"analysis"}) | {"invocations"},
     "compute": SCIENCE | DESIGN | {"invocations", "execution", "store"},
@@ -78,6 +79,8 @@ def _check(source, target, families, where):
     if owner == "adapters":
         # Native processes and managed assets stay behind the request boundary.
         assert external not in {"multiprocessing", "psutil"}, where
+    if target.startswith("msdesign.tracing.solvers"):
+        assert source == "tracing" or source.startswith("tracing.solvers."), where
     if external != "msdesign" or owner == "research":
         return
 
@@ -99,39 +102,43 @@ def _check(source, target, families, where):
         if other == "assemblies" and group == "designs":
             assert first == group and local.split(".")[1:2] == item.split(".")[1:2], where
     if source == "assemblies.measurements":
-        assert other in {"physics", "geometry"} or name == "assemblies.assembly", where
+        assert other in {"physics", "geometry"} or name in {"assemblies.assembly", "measurement.acquisition"}, where
     if owner == "adapters" and first == "mzml":
-        assert name in {"physics.quantities", "physics.spectra"} or name.startswith("adapters.mzml."), where
+        assert name in {"physics.quantities", "measurement.spectra", "measurement.acquisition"} or name.startswith("adapters.mzml."), where
     if other == "particles" and group in {"sampling", "distributions"}:
         # Storage, backends, analysis and solvers receive realized births.
         assert owner in DESIGN | {"particles", "compute"}, where
+    if other == "measurement" and group in {"electronics", "readout"}:
+        assert owner == "compute" or owner == "measurement" and first == "readout", where
+    if owner == "measurement" and other == "physics":
+        assert group in {"quantities", "time", "species", "streams"}, where
     if owner == "analysis":
         if other == "tracing":
-            # Consume records only. Event extraction and propagation stay in tracing.
             assert group in {"terminal", "observations", "snapshots", "motion", "collisions"}, where
-        if first == "motion":
-            assert other in {"physics", "analysis"} or name == "tracing.motion", where
-        if first in {"incidents", "response"} and other == owner:
-            assert group not in {"induction", "signals", "readout", "spectra"}, where
-        if first in {"induction", "signals", "readout"}:
-            assert name in {"physics.quantities", "physics.signals"} or (first, name) in {
-                ("induction", "tracing.motion"), ("signals", "physics.streams"),
-                ("readout", "physics.spectra"), ("readout", "analysis.signals")}, where
-        if first == "acceptance" and other == owner:
-            assert group == "statistics", where
-        # Numerical fits must stay independent of particle, event and task records.
-        if first in {"search", "selection", "sensitivity", "periodic", "statistics", "transfer", "harmonics"}:
-            assert name == "physics.quantities" or (
-                first in {"transfer", "harmonics"} and name == "analysis.sensitivity"), where
-        if first == "spectra":
-            assert name in {"physics.quantities", "physics.spectra", "physics.signals",
-                            "analysis.statistics", "analysis.curves"} or name.startswith("analysis.spectra."), where
-        if first in {"focus", "phase_space", "curves", "optics", "field_quality"}:
-            assert name in {"physics.quantities", "analysis.statistics"} or (first, name) in {
-                ("focus", "analysis.search"), ("optics", "analysis.phase_space"),
-                ("field_quality", "physics.kinematics"), ("field_quality", "analysis.periodic")}, where
+        if other == "fields":
+            assert name == "fields.samples" and first == "detection", where
+        numeric = {"physics.quantities", "analysis.statistics"}
+        if first in {"optics", "fields"}:
+            assert name in numeric | {"analysis.sensitivity", "analysis.search", "physics.kinematics"} or (
+                other == owner and group == first), where
+        elif first == "motion":
+            assert name in numeric | {"physics.time", "tracing.motion", "tracing.terminal", "analysis.uncertainty",
+                                      "analysis.fields.quality", "analysis.sensitivity"} or (
+                other == owner and group == first), where
+        elif first == "beam":
+            assert other != "measurement" and (other != owner or group not in {"detection", "spectra"}), where
+            if source == "analysis.beam.acceptance" and other == owner:
+                assert group == "statistics", where
+        elif first == "detection":
+            assert other != owner or group in {"beam", "detection", "statistics"}, where
+        elif first == "spectra":
+            assert name in numeric | {"physics.time", "measurement.acquisition", "measurement.signals",
+                                      "measurement.spectra", "analysis.curves"} or (
+                other == owner and group == first), where
+        else:
+            assert name in numeric, where
     if owner == "visualization" and other != owner:
-        assert name in {"physics.quantities", "physics.spectra", "geometry.placement", "particles.release",
+        assert name in {"physics.quantities", "measurement.spectra", "geometry.placement",
                         "tracing.motion", "tracing.snapshots"}, where
     if source in {"compute.iteration", "compute.scan"}:
         assert name in {"physics.quantities", "analysis.search", "analysis.selection"}, where
@@ -154,29 +161,29 @@ def _check(source, target, families, where):
         if other == "physics":
             assert group != "collisions", where
         if other == "fields":
-            if first in {"gas", "grid", "query", "accuracy", "coverage"}:
-                assert first == "gas" and group in {"grid", "query"}, where
+            if first in {"samples", "grid", "query", "accuracy", "coverage", "gas"}:
+                assert first == "query" and group == "samples" or (
+                    first == "gas" and group in {"samples", "grid", "query"}), where
             if first in {"drive", "wiring", "timing"}:
                 assert group in {"drive", "wiring"}, where
             if first in {"harmonic", "radial", "multipole", "symmetry"}:
-                assert group in {"drive", "wiring", "query"}, where
+                assert group in {"drive", "wiring", "query", "samples"}, where
             assert group != "gas", where
     if owner == other == "physics" and group == "collisions":
         assert first == "collisions", where
     if owner == "geometry" and other == "physics":
         assert group == "quantities", where
     if owner == "tracing" and other == "fields":
-        assert group == "query" or (group == "electric" and source in {
-            "tracing.solvers.axial", "tracing.solvers.uniform"}), where
+        assert group in {"query", "samples"} or (group == "electric" and source in {
+            "tracing.solvers.axial", "tracing.uniform"}), where
     if owner == other == "store":
         assert (first == "codecs") == (group == "codecs"), where
     if owner == "store" and other != "store":
         assert first == "codecs", where
     if owner == "execution" and other == "store":
         assert group != "codecs", where
-    if other == "tracing" and (owner == "store" or
-                              owner == "tracing" and local and first != "solvers"):
-        assert group and group != "solvers", where
+    if other == "tracing":
+        assert group, where  # Use data modules directly, the facade exposes solvers.
 
 
 def test_module_dependencies():

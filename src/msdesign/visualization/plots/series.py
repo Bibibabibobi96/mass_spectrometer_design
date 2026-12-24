@@ -3,7 +3,7 @@
 import numpy as np
 
 from ...physics.quantities import array64, real64, vector
-from ...physics.spectra import BinnedSpectrum, CentroidSpectrum, SampledSpectrum
+from ...measurement.spectra import BinnedSpectrum, CentroidSpectrum, SampledSpectrum
 from .. import style as s
 from ...tracing.motion import SampledTrack, breaks
 

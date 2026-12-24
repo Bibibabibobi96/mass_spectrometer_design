@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ...analysis.phase_space import circular_mean, transverse
+from ...analysis.optics.phase_space import circular_mean, transverse
 from ...physics.kinematics import speed_m_s
 from ...physics.quantities import array64, real64
 

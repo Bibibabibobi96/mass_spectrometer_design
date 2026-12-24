@@ -5,38 +5,42 @@ from itertools import chain
 
 import numpy as np
 
+from ...measurement.acquisition import TimeCodes
+from ...measurement.signals import Intervals, Waveform
+from ...measurement.spectra import TIME_ORIGIN, BinnedSpectrum, SampledSpectrum
 from ...physics.quantities import Axis, array64, real64
-from ...physics.signals import Intervals, Waveform
-from ...physics.spectra import BinnedSpectrum, SampledSpectrum, TimeCodes, relative_s
+from ...physics.time import TickOrigin
 
 
 def counts(record: TimeCodes, edges, *, origin_tick, reference, condition=None, polarity=None, exposure_s=None):
     """Integer edges are absolute. The final edge, like a gate closing, excludes its tick."""
-    if record.overflow or not reference:
+    if type(record) is not TimeCodes or record.overflow or not reference:
         raise ValueError("Require complete coverage without overflow and a trigger")
     e = tuple(edges)
     i = record.edge_indices(e)
-    note = f"clock {record.clock} zero {origin_tick} excluded left={i[0]} right={len(record.ticks)-i[-1]}"
-    return BinnedSpectrum(Axis("flight_time", "s", (reference,)), relative_s(e, record.clock, origin_tick),
+    zero = TickOrigin(record.clock, origin_tick)
+    note = f"{zero} excluded left={i[0]} right={len(record.ticks)-i[-1]}"
+    return BinnedSpectrum(Axis("flight_time", "s", (reference,)), zero.relative_s(e),
                           np.diff(i), "count", "total", (record.origin,), condition, polarity, exposure_s,
-                          processing=(note,))
+                          coordinates=((TIME_ORIGIN, zero),), processing=(note,))
 
 
 def sampled(wave: Waveform, origin, *, reference, condition=None, polarity=None, trigger_s=None, flags=()):
-    if wave.channel != origin.channel or wave.scope != "hardware" or not reference:
+    if type(wave) is not Waveform or wave.channel != origin.channel or wave.scope != "hardware" or not reference:
         raise ValueError("Require a recorded waveform on the stated channel")
-    axis, x, history = "time", wave.time_s, ()
+    axis, x, coords, history = "time", wave.time_s, (), ()
     if trigger_s is not None:
-        axis, x = "flight_time", x-real64(trigger_s)
+        trigger_s = real64(trigger_s)
+        axis, x, coords = "flight_time", x-trigger_s, ((TIME_ORIGIN, trigger_s),)
         history = (f"trigger {trigger_s} s",)
     return SampledSpectrum(Axis(axis, "s", (reference,)), x, wave.values, wave.unit,
                            "mean" if wave.aperture_s else "sample", (origin,), condition, polarity,
-                           exposure_s=wave.aperture_s or None, flags=flags, processing=history)
+                           exposure_s=wave.aperture_s or None, coordinates=coords, flags=flags, processing=history)
 
 
 def scan(readings: Intervals, origin, *, axis, settings, condition=None, polarity=None, flags=()):
     """Each setting belongs to one actual dwell, even when the scan runs backwards."""
-    if readings.scope != "hardware" or origin.channel != readings.channel:
+    if type(readings) is not Intervals or readings.scope != "hardware" or origin.channel != readings.channel:
         raise ValueError("Require recorded intervals on the stated channel")
     total = readings.unit in ("count", "C")
     return SampledSpectrum(axis, settings, readings.values, readings.unit, "total" if total else "mean",

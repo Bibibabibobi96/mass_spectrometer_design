@@ -7,15 +7,14 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..particles.release import ids
-from ..physics.quantities import immutable, integer, real64
-from ..tracing.observations import resolve_plane_index
-from ..tracing.snapshots import SampleStatus
-from ..tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason, boundary_key
+from ...physics.quantities import immutable, integer, integers64, real64, vector
+from ...tracing.observations import resolve_plane_index
+from ...tracing.snapshots import SampleStatus
+from ...tracing.terminal import Attribution, BoundaryKind, Loss, ParticleStatus, StopReason, boundary_key
+from ..statistics import Tally, tally
 from .acceptance import Outcomes, acceptance_map
 from .comparison import ordered_crossings
 from .population import EventTotals, event_totals
-from .statistics import Tally, tally
 
 
 class TerminalCount(NamedTuple):
@@ -63,7 +62,7 @@ def passage(obs, *, plane, direction, crossing):
         raise ValueError("Branch statistics require original observations")
     if direction not in obs.directions or not any(p.key == plane or p == plane or p.name == plane for p in obs.planes):
         return None
-    return arrival_outcomes(obs.select(plane=plane, direction=direction, crossing=crossing))
+    return crossing_outcomes(obs, plane=plane, direction=direction, crossing=crossing, gate_s=None)[1]
 
 
 def _limits(by_s, end_on):
@@ -77,8 +76,26 @@ def arrival_outcomes(obs, *, by_s=None, end_on=()) -> Outcomes:
     """Selected passage through an optional inclusive deadline or declared terminal boundary."""
     obs.event_scope()
     deadline, stops = _limits(by_s, end_on)
+    parents = obs.parent_rows if deadline is None else obs.parent_rows[obs.time_s <= deadline]
+    return _row_outcomes(obs, parents, deadline, stops)
+
+
+def crossing_outcomes(obs, *, plane, direction, crossing, gate_s, end_on=()):
+    """Original incident rows and outcomes on a directed section, including repeated visits."""
+    _, rows = obs.crossing_rows(plane=plane, direction=direction, crossing=crossing)
+    deadline = None
+    if gate_s is not None:
+        start, deadline = vector(gate_s, 2)
+        if start > deadline:
+            raise ValueError("Reversed crossing window")
+        rows = rows[(start <= obs.time_s[rows]) & (obs.time_s[rows] <= deadline)]
+    result = _row_outcomes(obs, obs.parent_rows[rows], *_limits(deadline, end_on))
+    return rows[np.isin(obs.particle_id[rows], result.passed_ids)], result
+
+
+def _row_outcomes(obs, parents, deadline, stops):
     seen = np.zeros(len(obs.ends), dtype=bool)
-    seen[obs.parent_rows if deadline is None else obs.parent_rows[obs.time_s <= deadline]] = True
+    seen[parents] = True
     return _passage_outcomes(obs, seen, deadline, stops)
 
 
@@ -289,7 +306,7 @@ class SegmentTimes(NamedTuple):
 
 def time_origins(source, origin_s):
     if isinstance(origin_s, Mapping):
-        rows = source.rows_for(ids(origin_s), coverage="complete")
+        rows = source.rows_for(integers64(origin_s), coverage="complete")
         origin = np.empty_like(source.time_s)
         origin[rows] = [real64(t) for t in origin_s.values()]
         return origin

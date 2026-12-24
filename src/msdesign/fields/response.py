@@ -12,12 +12,13 @@ import numpy as np
 from ..geometry.electrodes import Body
 from ..geometry.placement import Placement
 from ..geometry.shapes import ObservationPlane, box_faces
-from ..physics.quantities import array64, immutable, real64
-from .drive import StaticDrive
+from ..physics.quantities import Channel, array64, channel_key, immutable, real64
 from .coverage import Coverage
+from .drive import StaticDrive
 from .grid import missing_cuts, nodes_at
-from .wiring import Channel, DriveTable, Wiring, channel_key
-from .query import FieldSample, FieldStatus, Region, sample_regions
+from .query import Region, sample_regions
+from .samples import FieldSample, FieldStatus
+from .wiring import DriveTable, Wiring
 
 
 def _steps(baseline, endpoints):

@@ -7,7 +7,7 @@ import numpy as np
 
 from ..geometry.solids import Cylinder
 from ..physics.quantities import array64, immutable, integer, real64, vector
-from .query import FieldSample, FieldStatus
+from .samples import FieldSample, FieldStatus
 
 
 @dataclass(frozen=True)

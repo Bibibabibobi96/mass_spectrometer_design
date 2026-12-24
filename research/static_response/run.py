@@ -7,8 +7,8 @@ import numpy as np
 from msdesign.adapters import simion
 from msdesign.adapters.simion.geometry import plate_gem
 from msdesign.adapters.simion.probes import read_field_samples
-from msdesign.analysis.beam import terminal_counts
-from msdesign.analysis.comparison import paired_arrivals
+from msdesign.analysis.beam.passage import terminal_counts
+from msdesign.analysis.beam.comparison import paired_arrivals
 from msdesign.compute.flight import prepare_basis, trace
 from msdesign.compute.scan import scan
 from msdesign.fields.electric import AxialField

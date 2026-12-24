@@ -6,7 +6,7 @@ import numpy as np
 from scipy.integrate import solve_ivp
 from scipy.interpolate import CubicHermiteSpline, CubicSpline
 
-from ...analysis.optics import RayMap, drift
+from ...analysis.optics.rays import RayMap, drift
 from ...physics.quantities import array64, immutable, real64
 
 

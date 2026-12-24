@@ -5,7 +5,7 @@ from itertools import combinations
 
 import numpy as np
 
-from ...analysis.harmonics import AngularSpectrum
+from ...analysis.fields.harmonics import AngularSpectrum
 from ...physics.quantities import immutable, integer, real64
 
 

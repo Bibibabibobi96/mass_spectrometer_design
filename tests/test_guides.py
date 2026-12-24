@@ -21,7 +21,7 @@ from msdesign.geometry.electrodes import ElectrodeSet, require_axial_half_turn
 from msdesign.geometry.placement import Placement
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
-from msdesign.tracing.solvers.intersections import ballistic_entries
+from msdesign.tracing.contacts import ballistic_entries
 
 
 def test_inclined_rods_and_actual_end_cuts():

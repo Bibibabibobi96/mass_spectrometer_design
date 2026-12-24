@@ -2,8 +2,7 @@
 
 import numpy as np
 
-from ..physics.quantities import integer
-from .release import id64, ids
+from ..physics.quantities import int64, integer, integers64
 from .streams import particle_rngs
 
 
@@ -12,7 +11,7 @@ def uniforms(particle_ids, dimensions, *, seed, sample_group, process):
     n = integer(dimensions)
     if n < 1:
         raise ValueError("Positive sampling dimension required")
-    particle_ids = ids(particle_ids)
+    particle_ids = integers64(particle_ids)
     samples = np.empty((len(particle_ids), n))
     for row, rng in zip(samples, particle_rngs(seed, particle_ids, process, sample_group=sample_group), strict=True):
         rng.random(out=row)
@@ -23,10 +22,10 @@ def sequence(indices, dimensions, *, method, scramble_seed=None):
     """Select zero-based Halton or Sobol positions, independent of IDs and batch order."""
     from scipy.stats import qmc
 
-    slots, n = ids(indices), integer(dimensions)
+    slots, n = integers64(indices), integer(dimensions)
     if method not in ("halton", "sobol") or n < 1 or np.any(slots < 0):
         raise ValueError("Specify halton or sobol, positive dimension and nonnegative index")
-    seed = None if scramble_seed is None else id64(scramble_seed)
+    seed = None if scramble_seed is None else int64(scramble_seed)
     if seed is not None and seed < 0:
         raise ValueError("Negative scrambling seed")
     if method == "sobol" and np.any(slots >= 2**30):

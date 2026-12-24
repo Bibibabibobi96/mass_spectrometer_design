@@ -4,7 +4,7 @@ from math import atan2
 
 import numpy as np
 
-from ...analysis.beam import event_delays
+from ...analysis.beam.passage import event_delays
 from ...analysis.sensitivity import fit_response
 from ...fields.response import endpoint_weights
 from ...geometry.placement import unit_vector

@@ -101,6 +101,8 @@ assert installed.normal == (1., 0., 0.)
 
 ## 定义观测面
 
+[polynomial_crossings](intersections.py) 只取支撑面、曲线、参数区间和次数。曲线给位置与正向切矢，末维均为 xyz。参数左开右闭，排除相切。直线、抛物线和积分步可用同一个求交方法，调用方给出实际次数。[材料判定](material.py)结合孔径和形体内外关系确定线段是否真正进入实体，追踪负责按时序选事件、处理同刻冲突和边界作用。实录两点间的弦只代表直线估计。
+
 [ObservationPlane](shapes.py) 用三维中心和有向单位法向定义。正 z 面可直接用 `axial(name, z_m, center_xy_m=…)`，只有这种方向允许读取 `plane.z_m` 用于轴向计算。倾斜面或反向面直接指定 `normal`。圆面给 `radius_m`。环面另给较小的 `inner_radius_m`，内外边缘都计入，缩放时两个半径一起变化。矩形给两个正半宽和垂直于法向的单位第一轴 `width_axis`，第二轴取法向叉乘第一轴。两类孔径互斥，都省略表示无限平面。
 
 `signed_distance_m` 保留原始残差供连续求根。离散点用 `boundary_distance_m` 判侧，法向用 `normal_component` 区分投影相消与真实方向。`in_aperture` 只判横向投影，包含孔径边缘。点在孔径内不能证明穿面或撞击。装配变换时同时变换中心、法向和矩形第一轴。存储和比较保留这些定义，禁止只取中心的一个分量。

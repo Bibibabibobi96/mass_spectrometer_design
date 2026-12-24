@@ -9,7 +9,7 @@ import numpy as np
 
 from ...fields.electric import UniformField
 from ...fields.accuracy import FieldAccuracy
-from ...fields.query import Readings
+from ...fields.samples import Readings
 from ...geometry.extent import Extent
 from ...geometry.electrodes import (
     definition_signature, grid_members, members, physical_name, potential_groups, require_axial_half_turn,

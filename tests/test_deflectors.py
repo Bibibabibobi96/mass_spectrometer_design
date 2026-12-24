@@ -9,7 +9,7 @@ from msdesign.components.electrostatic_deflector.plates import (
 )
 from msdesign.components.electrostatic_deflector.sector import ElectricSector
 from msdesign.components.magnetic_deflector.sector import MagneticSector
-from msdesign.fields.query import FieldStatus
+from msdesign.fields.samples import FieldStatus
 from msdesign.geometry.curves import Arc
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.sector import SectorWindow

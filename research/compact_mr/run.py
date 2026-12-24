@@ -20,7 +20,7 @@ from msdesign.compute.dual_stripe_mr_tof import tuning as proposals
 from research.compact_mr import geometry
 from msdesign.compute.dual_stripe_mr_tof import operating_point, tune_prism
 from msdesign.compute.flight import extract, trace
-from msdesign.analysis.beam import terminal_counts
+from msdesign.analysis.beam.passage import terminal_counts
 from msdesign.adapters import simion
 from msdesign.adapters.simion.regional import region_files, response_settings_v
 from msdesign.store.assets import input_reader

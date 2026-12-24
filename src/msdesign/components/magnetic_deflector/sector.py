@@ -4,9 +4,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ...analysis.optics import sector_optics
+from ...analysis.optics.rays import sector_optics
 from ...fields.electric import UniformField
-from ...fields.query import FieldSample, FieldStatus, RestrictedField
+from ...fields.query import RestrictedField
+from ...fields.samples import FieldSample, FieldStatus
 from ...geometry.placement import Placement
 from ...geometry.sector import SectorWindow
 from ...physics.kinematics import magnetic_rigidity_tm

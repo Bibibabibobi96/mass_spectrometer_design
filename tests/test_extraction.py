@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from msdesign.analysis.focus import sample_focus
+from msdesign.analysis.optics.focus import sample_focus
 from msdesign.components.orthogonal_accelerator import axial_accelerator
 from msdesign.components.orthogonal_accelerator.focusing import extraction_envelope, static_exit
 from msdesign.components.orthogonal_accelerator.inverse import gap_lengths, two_gap_voltages

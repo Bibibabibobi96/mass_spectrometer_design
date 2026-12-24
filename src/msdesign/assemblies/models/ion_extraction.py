@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ...analysis.population import EventTotals, event_totals, product_rows
+from ...analysis.beam.population import EventTotals, event_totals, product_rows
 from ...particles.provenance import require_yield
 from ...particles.release import named_groups
 from ...physics.quantities import immutable

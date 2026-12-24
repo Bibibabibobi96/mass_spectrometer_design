@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..analysis.population import occupancy
+from ..analysis.beam.population import occupancy
 from ..components.ion_processor.capture import quench_candidates
 from ..fields.timing import Control
 from ..geometry.placement import Placement

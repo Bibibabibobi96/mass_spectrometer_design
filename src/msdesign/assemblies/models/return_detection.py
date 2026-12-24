@@ -4,9 +4,9 @@ from math import isfinite
 
 import numpy as np
 
-from ...analysis.acceptance import Outcomes
-from ...analysis.beam import time_origins
-from ...analysis.incidents import Incidents, on_face
+from ...analysis.beam.acceptance import Outcomes
+from ...analysis.beam.passage import time_origins
+from ...analysis.detection.incidents import Incidents, on_face
 from ...analysis.statistics import Moments, moments
 from ...fields.timing import Action, Control, Timing, Trigger
 from ...geometry.placement import unit_vector

@@ -6,8 +6,8 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.signal import find_peaks
 
+from ...measurement.spectra import BinnedSpectrum, CentroidSpectrum, SampledSpectrum
 from ...physics.quantities import array64, gap_exceeded, immutable, real64, uniform_step
-from ...physics.spectra import BinnedSpectrum, CentroidSpectrum, SampledSpectrum
 from ..curves import Peak, gaussian_fwhm, half_height
 from .formation import complete
 from .processing import net

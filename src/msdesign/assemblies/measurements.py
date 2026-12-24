@@ -9,7 +9,7 @@ from ..geometry.centerline import Centerline
 from ..geometry.measurement import Section
 from ..geometry.placement import Placement, unit_vector
 from ..physics.quantities import array64, boolean, real64
-from ..physics.signals import ReadoutGroup
+from ..measurement.acquisition import ReadoutGroup
 
 
 def readout_group(design, name, inputs, *, instance="part", responses=()):

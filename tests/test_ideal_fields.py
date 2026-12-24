@@ -11,7 +11,7 @@ from msdesign.fields.grid import harmonic_interior
 from msdesign.fields.harmonic import AxialQuadrupole, HarmonicMode
 from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.plates import Plate
-from msdesign.fields.query import FieldStatus
+from msdesign.fields.samples import FieldStatus
 from msdesign.fields.radial import RadialField
 from msdesign.fields.response import GridDomain
 from msdesign.geometry.placement import Placement
@@ -28,8 +28,9 @@ UNIT = Species("reference", 1., 1.)
 
 def test_field_evidence_is_aligned_per_quantity_and_per_side():
     from dataclasses import replace
-    from msdesign.analysis.field_quality import compare_fields, interface_jump, potential_change_v
-    from msdesign.fields.query import Readings, measure, measure_blocks
+    from msdesign.analysis.fields.quality import compare_fields, interface_jump, potential_change_v
+    from msdesign.fields.query import measure, measure_blocks
+    from msdesign.fields.samples import Readings
     from msdesign.fields.electric import AxialField
     from msdesign.fields.query import RestrictedField
     from msdesign.geometry.shapes import ObservationPlane
@@ -76,8 +77,8 @@ def test_field_evidence_is_aligned_per_quantity_and_per_side():
 
 def test_axial_magnetic_parity_flux_and_force_do_not_project_raw_inputs():
     from dataclasses import replace
-    from msdesign.analysis.field_quality import flux, lorentz_force_n
-    from msdesign.fields.query import Readings
+    from msdesign.analysis.fields.quality import flux, lorentz_force_n
+    from msdesign.fields.samples import Readings
     from msdesign.fields.symmetry import mapped_residual, symmetry_parts
     from msdesign.geometry.symmetry import Isometry
 
@@ -120,8 +121,8 @@ def test_axial_magnetic_parity_flux_and_force_do_not_project_raw_inputs():
 
 
 def test_temporal_and_spatial_resolution_have_independent_support():
-    from msdesign.analysis.field_quality import sampled_minima
-    from msdesign.analysis.harmonics import temporal_harmonics
+    from msdesign.analysis.fields.quality import sampled_minima
+    from msdesign.analysis.fields.harmonics import temporal_harmonics
     from msdesign.analysis.selection import meets_limit
     from msdesign.analysis.uncertainty import resolved_sign
 

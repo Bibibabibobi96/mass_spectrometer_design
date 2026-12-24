@@ -5,7 +5,7 @@ from math import sqrt
 import numpy as np
 from scipy.optimize import brentq
 
-from ...analysis.focus import focus_lengths, require_balance
+from ...analysis.optics.focus import focus_lengths, require_balance
 from ...physics.axial import inverse_speed, speed_scale
 from ...physics.quantities import integer, real64, vector
 from .acceleration import axial_accelerator

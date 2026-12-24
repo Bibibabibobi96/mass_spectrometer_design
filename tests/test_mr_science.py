@@ -460,7 +460,7 @@ def test_prism_handoff_uses_outward_aperture_after_negative_mirror():
         measure_prism_handoff(track, **(options | {"second_entry_y_m": (-.004, 0.)}))
 
 def test_detector_incident_crossing_requires_finite_aperture_and_inward_velocity():
-    from msdesign.analysis.incidents import Incidents
+    from msdesign.analysis.detection.incidents import Incidents
     from msdesign.particles.release import ParticleRelease
     from msdesign.tracing.crossings import observe_tracks
     from msdesign.tracing.motion import MotionOrigin
@@ -544,9 +544,9 @@ def test_archived_frame_and_signed_focus_after_oa_rotation():
 
 
 def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
-    from msdesign.analysis.beam import contact_outcomes
+    from msdesign.analysis.beam.passage import contact_outcomes
     from msdesign.physics.quantities import Axis
-    from msdesign.analysis.incidents import Incidents
+    from msdesign.analysis.detection.incidents import Incidents
     from msdesign.particles.release import ParticleRelease
     from msdesign.tracing.motion import MotionOrigin
     from msdesign.tracing.observations import Observation
@@ -571,7 +571,7 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     events = Incidents(observation=obs, crossing=1, **opts)
     detected = events.outcomes
     from msdesign.assemblies.models.return_detection import return_beam
-    from msdesign.analysis.beam import dynamic_aperture
+    from msdesign.analysis.beam.passage import dynamic_aperture
     report = return_beam(Incidents(observation=obs, crossing=2, **opts), origin_s=.5)
     assert report.particle_ids.tolist() == [4]
     assert report.outcomes.totals().population.count == 4
@@ -589,10 +589,10 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     assert report.outcomes.passed_ids.tolist() == [4]
     assert not Incidents(observation=obs, crossing=1, **dict(opts, gate_s=(0., 3.))).outcomes.passed_ids.size
     # The return gate uses physical contact time. Electronics use delayed timestamps.
-    from msdesign.analysis.response import linear_response
-    from msdesign.physics.response import ResponseScope
-    from msdesign.analysis.signals import expected_pulses
-    from msdesign.physics.signals import Impulse
+    from msdesign.analysis.detection.response import linear_response
+    from msdesign.measurement.response import ResponseScope
+    from msdesign.measurement.electronics import pulses
+    from msdesign.measurement.signals import Impulse
 
     response = ResponseScope("impact", "charge", (("mr", "conversion"),), "fixed", "synthetic")
     settings = dict(response=response, efficiency={1: .6}, delay_s=1., jitter_s={1: -.25},
@@ -607,10 +607,11 @@ def test_detector_requires_body_last_inward_branch_depth_and_active_gate():
     shape = Impulse([0., .25, .5], [0., 2., 0.], "V/C",
                     ResponseScope("charge", "volts", (("amp", "gain"),), "fixed", "synthetic"))
     for mean in (result, closed):
-        signal = expected_pulses(mean, shape, [4.75, 5., 5.25], channel=("mr", "anode"), charge_c=1.)
+        inputs = mean.expected_charge(("mr", "anode"), charge_c=1.)
+        signal = pulses(inputs, shape, [4.75, 5., 5.25])
         assert signal.values.tolist() == [0., 1.2, 0.] and signal.scope == "expectation"
     with pytest.raises(ValueError):
-        expected_pulses(result, shape, [5.], channel=("other", "anode"), charge_c=1.)
+        result.expected_charge(("other", "anode"), charge_c=1.)
     for changes in (dict(efficiency=1.1), dict(jitter_s={4: 0.}), dict(delay_s=.1),
                     dict(gates_s=[(4., 5.), (4.5, 6.)])):
         with pytest.raises(ValueError):

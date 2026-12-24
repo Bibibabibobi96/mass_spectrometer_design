@@ -5,14 +5,14 @@ from msdesign.fields.grid import harmonic_interior
 from msdesign.store.codecs.tables import read_archived_columns
 from msdesign.adapters.simion.inputs import potential_nodes
 from msdesign.adapters.simion.regional import potential_block
-from msdesign.analysis.comparison import event_sequence
-from msdesign.particles import ids
+from msdesign.analysis.motion.history import event_sequence
+from msdesign.physics.quantities import integers64
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.store.codecs.observations import read_observations
 from msdesign.store.codecs.parameters import read_parameters
 from msdesign.geometry.placement import scale_points
 from msdesign.physics.kinematics import electrostatic_scale
-from msdesign.analysis.focus import sample_focus
+from msdesign.analysis.optics.focus import sample_focus
 
 
 def oa_reference(base):
@@ -25,7 +25,7 @@ def oa_reference(base):
         keys = ["particle_id", "time_s", "position_m", "velocity_m_s",
                 "weight" if surface is None else "surface_id"]
         data = read_archived_columns(base/file, keys)
-        data["particle_id"] = ids(data["particle_id"])
+        data["particle_id"] = integers64(data["particle_id"])
         result = {}
         for record in zip(*(data[k] for k in keys), strict=True):
             row = dict(zip(keys, record, strict=True))

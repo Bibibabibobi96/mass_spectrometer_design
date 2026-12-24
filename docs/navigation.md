@@ -51,8 +51,8 @@
 | 预飞后控制重放 | 研究与计算中的「怎样划分一次计算」→ 目标装配的触发和重放条件 | 只跑离线示例直接看「RF → IP → MR 联合离线示例」，判断控制效果再查科学验证 |
 | 从运动求光学响应、色散、扰动传播或补偿 | 分析「逐次截面的局部运动」→ 按需看「一阶传播与束腰」「实际可调方向」或「扰动与候选评价」 | 使用真实轨迹对照再查科学验证「场质量与束流匹配」 |
 | 计算比例、相空间、接受度、损失或分辨率 | 分析中按需选「分母与到达」「任务结果与接受图」「束团的同一行与时钟」「相空间与发射度」「条件相空间与可补偿性」「比较两组工况」「峰宽与分辨率」「标定与重叠归属」或「误差与独立样本」 | 评价不确定度查科学验证中的「统计和误差预算」 |
-| 判断测量接线、感应或读出条件 | 按问题选总体架构「测量与接线的设计边界」、场「测量端子的权重场」或分析「信号与读出的设计约定」 | 用已知入射时补读分析「探测响应与计量」，查证据用科学验证「探测与质谱」 |
-| 从采集读数或已有谱做分析 | 分析「采集与谱的设计约定」→ 按需选「峰宽与分辨率」或「标定与重叠归属」 | 调整处理查研究与计算「本次修改需要重新计算吗」，判断实测与模拟的证据范围查科学验证「探测与质谱」 |
+| 判断测量接线、感应或读出条件 | 按问题选总体架构「测量与接线的设计边界」、场「测量端子的权重场」、分析「运动感应」或测量「信号形成」「硬件读出」 | 用已知入射时补读分析「探测响应与计量」，查证据用科学验证「探测与质谱」 |
+| 从采集读数或已有谱做分析 | 测量「可见记录与谱」→ 分析「采集与谱的设计约定」→ 按需选「峰宽与分辨率」或「标定与重叠归属」 | 调整处理查研究与计算「本次修改需要重新计算吗」，判断实测与模拟的证据范围查科学验证「探测与质谱」 |
 | 连续运行、多次注入与返回、编码或整机测量 | 运动与复用看研究与计算「怎样划分一次计算」，来源解释看分析「连续采集的归属与性能」 | 判断接线看总体架构「测量与接线的设计边界」，对照要求看科学验证「探测与质谱」 |
 | 利用已有观测重新统计 | 研究与计算中的「重读已有观测」→ 分析 | 观测不足再查提取，母群或终态不明再查粒子与追踪 |
 | 恢复研究或从工作点继续 | 研究与计算中的「恢复研究需要保留什么」→ 目标工作点 → 计算中的「从工作点继续」 | 资产或试次不明查存储，确需启动再查执行与相应软件 |
@@ -63,7 +63,8 @@
 
 | 涉及什么 | 只选需要的部分 |
 |---|---|
-| 粒子与统计 | [物种、能量和碰撞](../src/msdesign/physics/README.md) · [出生、ID 和权重](../src/msdesign/particles/README.md) · [束流统计与分辨率分析](../src/msdesign/analysis/theory.md) |
+| 粒子与统计 | [物种、能量和碰撞](../src/msdesign/physics/README.md) · [时钟与局部参考](../src/msdesign/physics/README.md#实验时钟与局部参考) · [出生、ID 和权重](../src/msdesign/particles/README.md) · [束流统计与分辨率分析](../src/msdesign/analysis/theory.md) |
+| 测量 | [响应、信号与读出](../src/msdesign/measurement/README.md) · [采集记录与谱](../src/msdesign/measurement/README.md#可见记录与谱) |
 | 建模与传播 | [几何、位姿与电极](../src/msdesign/geometry/README.md) · [场响应与驱动](../src/msdesign/fields/theory.md) · [气体分布](../src/msdesign/fields/theory.md#给定气体分布) · [追踪、事件与终态](../src/msdesign/tracing/README.md) · [逐次碰撞和级联](../src/msdesign/tracing/README.md#逐次碰撞和级联) |
 | 结果与运行 | [计算与恢复](../src/msdesign/compute/README.md) · [存储与复用](../src/msdesign/store/README.md) · [单次调用约定](../src/msdesign/invocations/operation.py) · [执行、资源与试次](../src/msdesign/execution/README.md) |
 | 电子发射与电离 | [电子发射器](../src/msdesign/components/electron_emitter/README.md) · [Wehnelt 电子枪](../src/msdesign/assemblies/designs/wehnelt_gun/README.md) · [电离室](../src/msdesign/components/ionization_cell/README.md) · [EI 装配](../src/msdesign/assemblies/designs/electron_ionization_source/README.md) |

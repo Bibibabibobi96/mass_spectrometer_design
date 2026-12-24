@@ -14,8 +14,8 @@ from msdesign.compute.scan import scan
 from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.geometry.placement import Placement
 from msdesign.physics.quantities import real64
-from msdesign.analysis.beam import arrival_totals, terminal_counts
-from msdesign.analysis.comparison import paired_arrivals
+from msdesign.analysis.beam.passage import arrival_totals, terminal_counts
+from msdesign.analysis.beam.comparison import paired_arrivals
 from msdesign.analysis.statistics import moments
 from msdesign.components.multipole import Round, round_rods
 from msdesign.fields.multipole import MultipoleField

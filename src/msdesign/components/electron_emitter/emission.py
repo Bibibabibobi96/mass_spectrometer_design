@@ -4,11 +4,11 @@ from math import cos, tau
 
 import numpy as np
 
-from ...particles.release import ParticleRelease, ids
+from ...particles.release import ParticleRelease
 from ...particles.streams import particle_rngs
 from ...physics.emission import thermionic_current_density
 from ...physics.kinematics import BOLTZMANN_J_K
-from ...physics.quantities import array64, immutable, real64
+from ...physics.quantities import array64, immutable, integers64, real64
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 from .geometry import HelicalFilament
 
@@ -32,7 +32,7 @@ class Emission:
 def thermal_emission(emitter, particle_ids, *, temperature_k, seed, sample_group, time_s=0.,
                      cohort=None, calibrated_a=None, work_function_j=None, richardson_a_m2_k2=None):
     """Uniform area proposal. A spatial temperature callable receives local (n,3) positions."""
-    particle_ids, time_s = ids(particle_ids), real64(time_s)
+    particle_ids, time_s = integers64(particle_ids), real64(time_s)
     count = len(particle_ids)
     helix = isinstance(emitter, HelicalFilament)
     correction = emitter.wire_radius_m*emitter.path.curvature_m_inv if helix else 0.

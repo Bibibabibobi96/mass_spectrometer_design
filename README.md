@@ -12,7 +12,7 @@
 from msdesign import particles, physics, tracing
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.analysis.beam import transmission
+from msdesign.analysis.beam.passage import transmission
 
 source = particles.ParticleRelease(
     species=physics.ion(mass_u=100., charge_state=1),

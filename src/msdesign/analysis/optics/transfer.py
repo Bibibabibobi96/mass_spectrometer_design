@@ -4,8 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import Axis, array64, immutable, physical_axes, real64
-from .sensitivity import Slopes, central_slopes
+from ...physics.quantities import Axis, array64, immutable, physical_axes, real64
+from ..sensitivity import Slopes, central_slopes
 
 
 def probe_offsets(steps):

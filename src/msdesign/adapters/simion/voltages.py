@@ -10,8 +10,8 @@ from typing import NamedTuple
 import numpy as np
 
 from ...fields.drive import StaticDrive
-from ...fields.wiring import Channel, DriveTable
-from ...physics.quantities import immutable, real64
+from ...fields.wiring import DriveTable
+from ...physics.quantities import Channel, immutable, real64
 from ..voltages import expressions
 from .geometry import numbered_voltages
 from .inputs import _number, _wire, birth_binding, selected_window

@@ -4,13 +4,12 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from ..assemblies.assembly import Alignment, Assembly, Mount
-from ..assemblies.measurements import Leg, Location
 from ..assemblies.designs.coaxial_oa_tof.housing import FlightTube
 from ..assemblies.designs.coaxial_oa_tof.instrument import Instrument, OperatingPoint
 from ..assemblies.designs.dual_stripe_mr_tof.geometry import DualStripeAnalyzer, AnalyzerDesign, StripeCut
 from ..assemblies.designs.wehnelt_gun.design import GunBias, GunDomain, GunSetup, TransverseGun
+from ..assemblies.measurements import Leg, Location
 from ..components.collector.collector import FaradayCup, PlanarCollector
-from ..components.microchannel_plate.plate import Channels, MicrochannelPlate
 from ..components.electron_emitter.emission import Emission
 from ..components.electron_emitter.geometry import HelicalFilament, StraightFilament, PlanarCathode
 from ..components.electrostatic_deflector.plates import ParallelPlates
@@ -18,14 +17,15 @@ from ..components.electrostatic_deflector.sector import ElectricSector
 from ..components.electrostatic_lens.electrodes import Ring, RoundLens
 from ..components.electrostatic_prism.wedge import RightAnglePrism
 from ..components.gun_optics.geometry import Anode, WehneltOptics
-from ..components.ionization_cell.crossed import CrossedCell
-from ..components.ionization_cell.geometry import AperturedTube
-from ..components.ionization_cell.ionization import VolumeSource, ConstantLoss, PrimaryStudy
 from ..components.ion_mirror.gridded.mirror import GriddedMirror
 from ..components.ion_mirror.planar_gridless.mirror import Plate, PlanarGridlessMirror
 from ..components.ion_processor.electrodes import Extraction
 from ..components.ion_processor.geometry import Rectilinear
+from ..components.ionization_cell.crossed import CrossedCell
+from ..components.ionization_cell.geometry import AperturedTube
+from ..components.ionization_cell.ionization import VolumeSource, ConstantLoss, PrimaryStudy
 from ..components.magnetic_deflector.sector import MagneticSector
+from ..components.microchannel_plate.plate import Channels, MicrochannelPlate
 from ..components.multipole.electrodes import RodChange, Multipole
 from ..components.multipole.layout import Segment
 from ..components.multipole.path import AlongPath
@@ -37,27 +37,29 @@ from ..components.stripe_corrector.corrector import StripeCorrector
 from ..components.stripe_corrector.profile import StripeProfile, NormalizedProfile
 from ..fields.accuracy import Resolution, Refinement, FieldAccuracy
 from ..fields.drive import StaticDrive, PulseDrive, Ramp, SampledDrive, RFDrive, SumDrive, Segments
-from ..fields.weighting import Weighting
+from ..fields.drive import Sweep as FrequencySweep
 from ..fields.timing import Timing, Trigger, Action, Control
+from ..fields.weighting import Weighting
 from ..fields.wiring import Connection, PhaseLock, Wiring, DriveTable
-from ..geometry.stack import AffineLength
 from ..geometry.centerline import Centerline
 from ..geometry.curves import BSplineCurve, Line, Arc, Helix, Polynomial, Path
 from ..geometry.electrodes import AxialPotential, Body, Electrode, IdealGrid
 from ..geometry.extent import Extent
-from ..geometry.placement import Placement
 from ..geometry.measurement import Section
+from ..geometry.placement import Placement
 from ..geometry.sector import SectorWindow
 from ..geometry.shapes import ObservationPlane, RoundSide, RadialSurface, EllipticSide, TorusSide
 from ..geometry.solids import Box, Cylinder, EllipticCylinder, Frustum, ConvexPolyhedron, Extrude, Revolve, Sweep, ExactSolid, Moved, Boolean
+from ..geometry.stack import AffineLength
+from ..measurement.acquisition import Digitizer, Discriminator, ReadoutGroup, Timer
+from ..measurement.response import JointResponse, Output, ResponseScope, ResponseTable
+from ..measurement.signals import Impulse
 from ..particles.release import ParticleRelease
-from ..physics.gas import Gas
-from ..physics.response import JointResponse, Output, ResponseScope, ResponseTable
-from ..physics.signals import SampleClock, Impulse, ReadoutGroup, Discriminator, Digitizer, Timer
-from ..physics.species import Species
 from ..physics.collisions.rates import CrossSection, Channel
-from ..fields.drive import Sweep as FrequencySweep
+from ..physics.gas import Gas
 from ..physics.quantities import real64
+from ..physics.species import Species
+from ..physics.time import SampleClock
 
 
 @dataclass(frozen=True)

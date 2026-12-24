@@ -8,13 +8,13 @@ from scipy.fft import irfft, rfft
 from scipy.optimize import lsq_linear
 from scipy.sparse import csc_matrix, issparse
 
+from ...measurement.spectra import BinnedSpectrum, SampledSpectrum
 from ...physics.quantities import array64, boolean, immutable, real64, uniform_step
-from ...physics.signals import PulseTimes, clock
-from ...physics.spectra import BinnedSpectrum, SampledSpectrum
+from ...physics.time import PulseTimes, clock
 from .formation import complete
 
 
-def pulse_matrix(edges_s, pulses: PulseTimes, delays_s):
+def pulse_matrix(edges_s, pulses: PulseTimes, delays_s, *, reference=None):
     """Identical unit impulses per effective start. No wrapping or bin interpolation."""
     edges, delays = clock(edges_s), clock(delays_s)
     if len(edges) < 2:
@@ -22,7 +22,7 @@ def pulse_matrix(edges_s, pulses: PulseTimes, delays_s):
     starts = pulses.time_s
     rows, offsets = [], [0]
     for delay in delays:
-        if not pulses.covers(edges[0], edges[-1], delays_s=(delay, delay), right_open=True):
+        if not pulses.covers(edges[0], edges[-1], delays_s=(delay, delay), right_open=True, reference=reference):
             raise ValueError("Uncovered effective starts for this measurement")
         i, k = (bisect_left(starts, edge, key=lambda p: p+delay) for edge in (edges[0], edges[-1]))
         bins = edges.searchsorted(starts[i:k]+delay, "right")-1

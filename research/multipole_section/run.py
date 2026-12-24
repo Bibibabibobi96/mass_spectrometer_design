@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from msdesign.analysis.harmonics import Ring, angular_harmonics
+from msdesign.analysis.fields.harmonics import Ring, angular_harmonics
 from msdesign.components.multipole import round_rods
 from msdesign.components.multipole.quality import planar_ratios
 from msdesign.fields.planar import CircularSection

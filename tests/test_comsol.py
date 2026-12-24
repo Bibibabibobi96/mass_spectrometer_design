@@ -543,7 +543,7 @@ def test_imported_polyhedron_uses_final_vertices_even_when_kernel_box_is_padded(
 def test_status_readback_joins_native_ids_and_never_uses_velocity_as_status(tmp_path):
     from msdesign.adapters.comsol.terminal import WallBinding, read_terminal
     from msdesign.adapters.comsol.terminal import _binding
-    from msdesign.analysis.beam import arrival_totals, terminal_counts
+    from msdesign.analysis.beam.passage import arrival_totals, terminal_counts
     from msdesign.particles import ParticleRelease
     from msdesign.physics import ion
     from msdesign.store.codecs.observations import read_observations, write_observations
@@ -809,7 +809,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     assert sized["mesh_regions"].count(";") == 1 and "mesh" not in sized
     assert "0.02[m]" in sized["mesh_expr"] and "0.04[m]" in sized["mesh_expr"]
     from msdesign.fields.electric import UniformField
-    from msdesign.fields.query import FieldSample, FieldStatus
+    from msdesign.fields.samples import FieldSample, FieldStatus
     magnet = UniformField(FieldSample(FieldStatus.VALID, magnetic_t=(-.12,0,.03)))
     assert _inputs(geo, drives, src, **args, magnetic_field=magnet) == {
         **cfg, "par.ms_bx_T": -.12, "par.ms_by_T": 0., "par.ms_bz_T": .03}

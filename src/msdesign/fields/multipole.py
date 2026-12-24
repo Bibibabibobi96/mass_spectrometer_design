@@ -9,7 +9,8 @@ from ..geometry.placement import Placement
 from ..geometry.shapes import ObservationPlane, cylinder_faces
 from ..physics.quantities import circle_direction, integer, real64
 from .drive import Drive, breaks_s
-from .query import FieldSample, FieldStatus, Region, sample_regions
+from .query import Region, sample_regions
+from .samples import FieldSample, FieldStatus
 
 
 @dataclass(frozen=True)

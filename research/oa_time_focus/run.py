@@ -5,8 +5,8 @@ from pathlib import Path
 import json
 
 import numpy as np
-from msdesign.analysis.beam import arrival_totals, event_delays
-from msdesign.analysis.incidents import Incidents
+from msdesign.analysis.beam.passage import arrival_totals, event_delays
+from msdesign.analysis.detection.incidents import Incidents
 from msdesign.analysis.statistics import moments
 from msdesign.analysis.search import local_search
 from msdesign.analysis.selection import Assessment, select

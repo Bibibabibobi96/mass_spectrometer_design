@@ -6,13 +6,14 @@ from math import pi, sqrt
 import numpy as np
 import pytest
 
-from msdesign.analysis.transport import collision_work_j, cooling, drift, energy_balance, thermal_spread
+from msdesign.analysis.beam.transport import collision_work_j, cooling, drift, energy_balance, thermal_spread
 from msdesign.components.ionization_cell import AperturedTube, VolumeSource
 from msdesign.components.ion_processor import dual_pressure
 from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.drive import RFDrive
 from msdesign.fields.gas import AxialGas, GasField
-from msdesign.fields.query import FieldStatus, GasSample, Region
+from msdesign.fields.query import Region
+from msdesign.fields.samples import FieldStatus, GasSample
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
@@ -353,7 +354,7 @@ def test_exchange_retires_parent_and_ei_cascade_keeps_direct_links():
     births = [event for r in traces for event in r.collisions.production]
     assert len(births) == 6 and sum(e.parents[0][0] != "primary" for e in births) == 2
     assert sum(len(r.observation.source.particle_id) for r in traces) == 14
-    from msdesign.analysis.population import product_totals
+    from msdesign.analysis.beam.population import product_totals
     groups = [r.observation.source for r in traces[1:]]
     target = {g.cohort: g.particle_id for g in groups if g.species == positive}
     totals = product_totals(src, groups, reversed(births), selected=target)

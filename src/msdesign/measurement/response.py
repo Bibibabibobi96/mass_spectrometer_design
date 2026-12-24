@@ -5,7 +5,7 @@ from itertools import product
 
 import numpy as np
 
-from .quantities import array64, immutable, real64, real_fields, vector
+from ..physics.quantities import array64, immutable, real64, real_fields, vector
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,8 @@ def check_chain(*scopes):
     """Validate a proposed composition without evaluating any stages."""
     covered = set()
     for i, current in enumerate(scopes):
+        if type(current) is not ResponseScope:
+            raise ValueError("Only calibrated response scopes belong in a measurement chain")
         if i and scopes[i-1].end != current.start:
             raise ValueError("Response endpoints do not connect")
         if covered.intersection(current.effects):

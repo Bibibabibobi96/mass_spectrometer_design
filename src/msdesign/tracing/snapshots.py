@@ -5,8 +5,8 @@ from enum import IntEnum
 
 import numpy as np
 
-from ..particles.release import ParticleRelease, ids
-from ..physics.quantities import array64, immutable
+from ..particles.release import ParticleRelease
+from ..physics.quantities import array64, immutable, integers64
 from .motion import MotionOrigin, checked_tracks
 from .terminal import ParticleStatus, StopReason, TrackEnd, checked_ends
 
@@ -53,7 +53,7 @@ class Snapshots:
         if self.origin is not None:
             self.source.require_same_births(self.origin.source)
         t = array64(self.time_s)
-        particles = ids(self.particle_ids)
+        particles = integers64(self.particle_ids)
         rows = self.source.rows_for(particles, coverage="complete")
         p = array64(self.position_m, allow_missing=True)
         if (t.ndim != 1 or not t.size or np.any(np.diff(t) <= 0)

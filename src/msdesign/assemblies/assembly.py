@@ -4,11 +4,11 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from types import MappingProxyType
 
-from ..fields.wiring import Channel, PhaseLock, Wiring, channel_key
+from ..fields.wiring import PhaseLock, Wiring
 from ..geometry.layout import Instance, Layout
 from ..geometry.electrodes import BodySet, potential_groups
 from ..geometry.placement import Placement, align
-from ..physics.quantities import real64, vector
+from ..physics.quantities import Channel, channel_key, real64, vector
 
 
 def installed_design(design):

@@ -5,10 +5,10 @@ import pytest
 
 from msdesign.adapters.simion import read_flight
 from msdesign.adapters.simion.inputs import birth_binding
-from msdesign.analysis.beam import final_transmission, transmission
+from msdesign.analysis.beam.passage import final_transmission, transmission
 from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_example
 from msdesign.compute.coaxial_oa_tof import arrival_slope
-from msdesign.analysis.focus import sample_focus
+from msdesign.analysis.optics.focus import sample_focus
 from msdesign.components.orthogonal_accelerator import axial_accelerator
 from msdesign.components.orthogonal_accelerator.focusing import static_exit
 from msdesign.components.ion_mirror.gridded import GriddedMirror

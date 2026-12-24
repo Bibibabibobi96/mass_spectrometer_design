@@ -8,12 +8,12 @@ from operator import index
 
 import numpy as np
 
-from ...fields.wiring import Channel, DriveTable
+from ...fields.wiring import DriveTable
 from ...geometry.electrodes import grid_members, members
 from ...geometry.extent import Extent
 from ...geometry.placement import Placement
 from ...geometry.solids import Extrude, bore, inside, local_xyz
-from ...physics.quantities import immutable, real64, vector
+from ...physics.quantities import Channel, immutable, real64, vector
 from .geometry import GemProjection, _ceil_grid, _grid, _native_member, grid_problem, group_numbers, owner_map
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 

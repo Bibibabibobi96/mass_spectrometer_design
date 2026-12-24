@@ -6,8 +6,8 @@ import numpy as np
 from scipy.fft import rfft, rfftfreq
 from scipy.signal import savgol_filter, windows
 
+from ...measurement.spectra import BinnedSpectrum, CentroidSpectrum, SampledSpectrum
 from ...physics.quantities import Axis, array64, gap_exceeded, immutable, integer, real64, uniform_step, vector
-from ...physics.spectra import BinnedSpectrum, CentroidSpectrum, SampledSpectrum
 from .formation import complete, matched
 
 

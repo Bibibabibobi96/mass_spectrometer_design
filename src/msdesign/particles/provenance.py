@@ -5,8 +5,8 @@ from graphlib import TopologicalSorter
 
 import numpy as np
 
-from ..physics.quantities import array64, integer, real64, vector
-from .release import ParticleRelease, id64, ids, named_groups
+from ..physics.quantities import array64, int64, integer, integers64, real64, vector
+from .release import ParticleRelease, named_groups
 
 
 @dataclass(frozen=True)
@@ -20,7 +20,7 @@ class Resampling:
         g.require_population()
         copy.require_population()
         named_groups((g, copy))
-        keys = ids(self.original_ids)
+        keys = integers64(self.original_ids)
         object.__setattr__(self, "original_ids", keys)
         rows = g.rows_for(keys, coverage="events")
         if (copy.state_kind != "resample" or copy.species != g.species
@@ -38,7 +38,7 @@ def resample_rows(source, u, *, cohort, particle_ids):
     source.require_population()
     if not source.cohort or not cohort or cohort == source.cohort:
         raise ValueError("Retain original population and name resample separately")
-    points, children = array64(u), ids(particle_ids)
+    points, children = array64(u), integers64(particle_ids)
     if points.shape != children.shape:
         raise ValueError("Specify one quantile per new sample")
     order = source._order
@@ -61,7 +61,7 @@ def _key(value):
     name, number = value
     if type(name) is not str or not name.strip():
         raise ValueError("Specify source scope")
-    return name, id64(number)
+    return name, int64(number)
 
 
 @dataclass(frozen=True)

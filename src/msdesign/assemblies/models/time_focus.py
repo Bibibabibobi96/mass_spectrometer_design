@@ -4,7 +4,7 @@ from bisect import bisect_left, bisect_right
 
 import numpy as np
 
-from ...analysis.comparison import require_same_path
+from ...analysis.motion.history import require_same_path
 from ...analysis.sensitivity import central_slopes
 from ...physics.quantities import array64
 

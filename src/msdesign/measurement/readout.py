@@ -6,13 +6,14 @@ from typing import NamedTuple
 import numpy as np
 
 from ..physics.quantities import Channel, gap_exceeded, immutable, integer, real64, vector
-from ..physics.signals import Digitizer, Discriminator, Events, Intervals, ReadoutGroup, Timer, Waveform, clock
-from ..physics.spectra import TimeCodes, relative_s
-from .signals import exposure_mean, sample
+from ..physics.time import clock
+from .acquisition import Digitizer, Discriminator, ReadoutGroup, TimeCodes, Timer
+from .electronics import exposure_mean, sample
+from .signals import Events, Intervals, Waveform
 
 
 def _hardware(wave, unit):
-    if wave.scope != "hardware" or wave.unit != unit or wave.aperture_s:
+    if type(wave) is not Waveform or wave.scope != "hardware" or wave.unit != unit or wave.aperture_s:
         raise ValueError("Require complete hardware inputs at the correct instantaneous measurement stage")
 
 
@@ -100,9 +101,6 @@ class Timing(NamedTuple):
     losses: tuple
     state: TimerState
 
-    def relative_s(self, origin_tick):
-        return relative_s(self.ticks, self.state.timer.clock, origin_tick)
-
     def observed(self, origin, *, start, stop, overflow=False):
         """Project one observed channel, including a silent input, after shared arbitration."""
         if origin.channel not in self.state.group.inputs:
@@ -127,8 +125,10 @@ def merge_events(packets):
 
 def record(group, inputs, timer, *, state, priority=None):
     """Recovery acts on physical times before encoding. Submit complete sets of equal times."""
-    streams = group.ordered(inputs)
-    if any(type(w) is not Events or w.scope != "hardware" or w.charge_c is not None for w in streams):
+    if type(group) is not ReadoutGroup or type(timer) is not Timer:
+        raise ValueError("Specify the installed readout group and timer")
+    streams = group.ordered(inputs, Events)
+    if any(w.scope != "hardware" or w.charge_c is not None for w in streams):
         raise ValueError("Require all actual logic edges before selection")
     order = group.inputs if priority is None else tuple(priority)
     if set(order) != set(group.inputs) or len(order) != len(group.inputs):
@@ -152,7 +152,7 @@ def record(group, inputs, timer, *, state, priority=None):
             raise ValueError("Simultaneous competition requires physical arbitration")
         if take:
             hits.extend(simultaneous[:take])
-            ticks.extend([_tick(timer.clock, t)]*take)
+            ticks.extend([timer.clock.tick_at(t)]*take)
             count += take
         reason = "dead" if busy or (take and timer.dead_s) else "capacity"
         losses.extend((*row, reason) for row in simultaneous[take:])
@@ -163,16 +163,6 @@ def record(group, inputs, timer, *, state, priority=None):
                 raise ValueError("Unresolved recovery time")
     return Timing(tuple(k for k, _ in hits), immutable(np.asarray(ticks, dtype=np.int64)), tuple(hits),
                   tuple(losses), TimerState(group, timer, last, until, count))
-
-
-def _tick(reference, time_s):
-    """Use half-open bins with the exact represented edges of SampleClock."""
-    dt, zero = reference.period_s, reference.epoch_s
-    n = int(np.floor((time_s-zero)/dt))
-    n += int(time_s >= zero+(n+1)*dt)-int(time_s < zero+n*dt)
-    if not zero+n*dt <= time_s < zero+(n+1)*dt or not -(2**63) <= n < 2**63:
-        raise ValueError("Unresolved timer bin, choose a nearer clock origin")
-    return n
 
 
 class Digitized(NamedTuple):

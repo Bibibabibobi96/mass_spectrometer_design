@@ -4,8 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from ...fields.wiring import Channel
-from ...physics.quantities import real64
+from ...physics.quantities import Channel, real64
 from ..voltages import expressions
 
 

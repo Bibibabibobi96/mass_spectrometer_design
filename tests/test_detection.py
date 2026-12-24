@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from msdesign.analysis.incidents import Incidents, Interactions
-from msdesign.analysis.response import collection, independent_counts, linear_response, mixture_response, sample_outputs
+from msdesign.analysis.detection.incidents import Incidents, Interactions
+from msdesign.analysis.detection.response import collection, independent_counts, linear_response, mixture_response, sample_outputs
 from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.components.collector.collector import FaradayCup
 from msdesign.components.microchannel_plate.plate import Channels, MicrochannelPlate
@@ -15,10 +15,10 @@ from msdesign.fields.drive import StaticDrive
 from msdesign.geometry.electrodes import AxialPotential, Body
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
-from msdesign.geometry.solids import Cylinder, Box, bored
+from msdesign.geometry.solids import Cylinder, bored
+from msdesign.measurement.response import JointResponse, Output, ResponseScope, ResponseTable, check_chain
 from msdesign.model_io import Contents, geometry_only, open_model, save_model
 from msdesign.particles.release import ParticleRelease
-from msdesign.physics.response import JointResponse, Output, ResponseScope, ResponseTable, check_chain
 from msdesign.physics.species import ELEMENTARY_CHARGE_C as E, electron, ion
 from msdesign.tracing.motion import MotionOrigin
 from msdesign.tracing.observations import Observation
@@ -138,12 +138,17 @@ def test_fixed_poisson_and_individual_correlated_outputs_replay():
     mean = linear_response(events, response=SCOPE, efficiency=lambda group, i: joint.probability,
                            delay_s=0., jitter_s=0., window_s=(0., 4.), gates_s=None)
     assert mean.expected_weight.sum() == 15 and mean.events is events
+    charges = mean.expected_charge(("first", "left"), E)
+    assert charges.scope == "expectation" and charges.charge_c.sum() == pytest.approx(15*E, abs=1e-30)
+    assert np.all(np.diff(charges.time_s) >= 0)
+    with pytest.raises(ValueError):
+        replace(charges, charge_c=None)
     for kind in ("relative", "importance", "rate"):
         incident = Incidents(observation=motion(kind=kind), plane=FACE)
         weighted = linear_response(incident, response=SCOPE, efficiency=.5, delay_s=0., jitter_s=0.,
                                    window_s=(0., 4.), gates_s=None)
         with pytest.raises(ValueError):
-            weighted.expected_charge_c(("first", "left"), E)
+            weighted.expected_charge(("first", "left"), E)
     with pytest.raises(ValueError):
         other = replace(SCOPE, effects=(("second", "conversion"),))
         sample_outputs(events, replace(joint, scope=other), **settings)

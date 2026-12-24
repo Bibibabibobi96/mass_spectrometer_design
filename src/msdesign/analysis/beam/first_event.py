@@ -3,8 +3,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, real64
-from ..physics.collisions.rates import collision_rate
+from ...physics.collisions.rates import collision_rate
+from ...physics.quantities import array64, immutable, real64
 
 
 def conditional_contributions(source, samples, *, parent_by_id, selected_ids):

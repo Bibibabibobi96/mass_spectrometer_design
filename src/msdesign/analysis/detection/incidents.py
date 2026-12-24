@@ -5,13 +5,12 @@ from functools import cached_property
 
 import numpy as np
 
-from ..particles.release import ids
-from ..physics.quantities import boolean, immutable, real_fields, vector
-from ..tracing.observations import Observation, resolve_plane_index
-from ..tracing.terminal import Loss, State, boundary_key
-from .acceptance import Outcomes
-from .beam import _limits, _passage_outcomes, contact_outcomes
-from .population import event_totals
+from ...physics.quantities import boolean, immutable, integers64, real_fields, vector
+from ...tracing.observations import Observation, resolve_plane_index
+from ...tracing.terminal import Loss, State, boundary_key
+from ..beam.acceptance import Outcomes
+from ..beam.passage import contact_outcomes, crossing_outcomes
+from ..beam.population import event_totals
 
 
 def on_face(end, plane, offset_m, tolerance_m):
@@ -69,14 +68,9 @@ class Incidents:
         if self.target is None:
             if self.plane is None:
                 raise ValueError("Specify a sensitive area or a body")
-            _, rows = obs.crossing_rows(plane=face, direction=self.direction, crossing=self.crossing)
-            rows = rows[(start <= obs.time_s[rows]) & (obs.time_s[rows] <= stop)]
-            seen = np.zeros(len(obs.ends), dtype=bool)
-            seen[obs.parent_rows[rows]] = True
-            deadline, stops = _limits(None if self.gate_s is None else stop, self.end_on)
-            object.__setattr__(self, "end_on", tuple(sorted(stops)))
-            result = _passage_outcomes(obs, seen, deadline, stops)
-            rows = rows[np.isin(obs.particle_id[rows], result.passed_ids)]
+            object.__setattr__(self, "end_on", tuple(sorted(set(self.end_on))))
+            rows, result = crossing_outcomes(obs, plane=face, direction=self.direction, crossing=self.crossing,
+                                             gate_s=self.gate_s, end_on=self.end_on)
         else:
             if self.end_on:
                 raise ValueError("Only a passive passage has configurable stopping conditions")
@@ -121,7 +115,7 @@ class Incidents:
         for i in obs.source.rows_for(eligible.pending_ids, coverage="subset"):
             end = obs.ends[i]
             (failed if end.stop_s is not None and end.stop_s > stop else pending).append(end.particle_id)
-        rows = ids(accepted)
+        rows = integers64(accepted)
         result = Outcomes(source=obs.source, origin=obs.origin, passed_ids=obs.source.particle_id[rows],
                           failed_ids=failed, missing_ids=missing, pending_ids=pending)
         if self.plane is not None:
@@ -175,7 +169,7 @@ class Interactions:
             object.__setattr__(self, "surface", boundary_key(self.surface))
         if self.action not in (None, "stop", "reflect", "absorb"):
             raise ValueError("Specify a recorded interaction")
-        rows = ids(i for i, hit in enumerate(self.trace.contacts)
+        rows = integers64(i for i, hit in enumerate(self.trace.contacts)
                    if hit.event.target == self.target and (self.surface is None or hit.surface == self.surface)
                    and (self.action is None or hit.action == self.action))
         object.__setattr__(self, "rows", rows)
@@ -186,7 +180,7 @@ class Interactions:
 
     @cached_property
     def particle_id(self):
-        return ids(self.trace.contacts[i].particle_id for i in self.rows)
+        return integers64(self.trace.contacts[i].particle_id for i in self.rows)
 
     @cached_property
     def parent_rows(self):

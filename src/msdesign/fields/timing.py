@@ -3,9 +3,8 @@
 from dataclasses import dataclass
 from math import pi, sqrt
 
-from ..physics.quantities import real64
+from ..physics.quantities import Channel, channel_key, real64
 from .drive import RFDrive, Segments, SumDrive, Sweep
-from .wiring import Channel, channel_key
 
 
 def _phase_time(rf, t, target):

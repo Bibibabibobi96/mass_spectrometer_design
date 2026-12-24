@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ...analysis.focus import zero_slope
+from ...analysis.optics.focus import zero_slope
 from ...fields.electric import AxialField
 from ...physics.axial import inverse_speed, positive_root, speed_scale
 from ...physics.quantities import immutable, integer, real64, vector

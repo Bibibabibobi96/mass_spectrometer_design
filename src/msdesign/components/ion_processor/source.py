@@ -3,15 +3,15 @@
 import numpy as np
 
 from ...particles.distributions import cylinder, normal
-from ...particles.release import ParticleRelease, ids
+from ...particles.release import ParticleRelease
 from ...physics.kinematics import speed_m_s, thermal_sigma_m_s
-from ...physics.quantities import array64, real64, vector
+from ...physics.quantities import array64, integers64, real64, vector
 
 
 def thermal_cloud(species, particle_ids, samples, *, center_m, radius_m, length_m,
                   mean_energy_j, sigma_energy_j, transverse_k, time_s, cohort=None):
     """Six columns: area, azimuth, axial position, axial energy, transverse y and z."""
-    p, u = ids(particle_ids), array64(samples)
+    p, u = integers64(particle_ids), array64(samples)
     if u.shape != (len(p), 6) or np.any((u < 0) | (u > 1)):
         raise ValueError("IP requires six quantiles in [0,1] per particle")
     position = cylinder(u[:, :3], radius_m, length_m)[:, [2, 0, 1]] + vector(center_m, 3)

@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ..analysis.focus import fit_spread
+from ..analysis.optics.focus import fit_spread
 from ..assemblies.models.reflection_path import reflection_path
 from ..assemblies.models.time_focus import arrival_branch, compare_branches
 from ..physics.quantities import real64

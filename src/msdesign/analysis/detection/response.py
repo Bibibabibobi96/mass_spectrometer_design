@@ -6,11 +6,11 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..particles.streams import particle_rng
-from ..physics.quantities import array64, channel_key, immutable, integers64, real64, vector
-from ..physics.response import JointResponse, ResponseScope, check_chain
-from ..physics.signals import Events
-from ..tracing.terminal import StopReason
+from ...measurement.response import JointResponse, ResponseScope, check_chain
+from ...measurement.signals import Events
+from ...particles.streams import particle_rng
+from ...physics.quantities import array64, channel_key, immutable, integers64, real64, vector
+from ...tracing.terminal import StopReason
 from .incidents import Incidents, Interactions
 
 
@@ -25,11 +25,13 @@ class DetectorResponse(NamedTuple):
     live_fraction: float
     prior: tuple[ResponseScope, ...]
 
-    def expected_charge_c(self, channel, charge_c):
-        """Mean input per incident before the analysis gate. Only counts scale a single-hit charge."""
+    def expected_charge(self, channel, charge_c):
+        """Ordered mean contributions before the analysis gate, independent of the source history."""
         if self.events.source.weight_kind != "count" or channel_key(channel)[0] != self.response.effects[-1][0]:
             raise ValueError("Require incident counts and a channel on the responding instance")
-        return self.ungated_weight*real64(charge_c)
+        order = np.argsort(self.candidate_s, kind="stable")
+        return Events(channel, self.candidate_s[order], self.ungated_weight[order]*real64(charge_c),
+                      "expectation", (*self.prior, self.response))
 
 
 def _column(events, value):

@@ -8,8 +8,10 @@ import numpy as np
 from scipy.signal import convolve, lfilter
 
 from ..physics.quantities import array64, gap_exceeded, integer, real64, uniform_step, vector
-from ..physics.signals import Events, Waveform, clock
 from ..physics.streams import shared_rng
+from ..physics.time import clock
+from .acquisition import ReadoutGroup
+from .signals import Events, Intervals, Waveform
 
 
 def pulse_train(time_s, *, hit_times_s, amplitudes, lag_s, response):
@@ -59,16 +61,16 @@ def pulses(events, impulse, time_s):
                     scope=events.scope, paths=((*events.response, impulse.scope),))
 
 
-def expected_pulses(mean, impulse, time_s, *, channel, charge_c):
-    """Linear contribution before an analysis window. Never promote weights to individual hits."""
-    stages = (*mean.prior, mean.response, impulse.scope)
-    y = pulse_train(time_s, hit_times_s=mean.candidate_s, amplitudes=mean.expected_charge_c(channel, charge_c),
-                    lag_s=impulse.lag_s, response=impulse.values)
-    return Waveform(channel, time_s, y, "V" if impulse.unit == "V/C" else "A", scope="expectation", paths=(stages,))
+def capacitive_charge(drive, capacitance_f, *, terminal):
+    """Signed coupling coefficient. Finite voltage changes transfer charge, not point peaks."""
+    if type(drive) is not Waveform or drive.unit != "V" or drive.aperture_s:
+        raise ValueError("Use instantaneous applied volts")
+    return Intervals(terminal, drive.time_s[:-1], drive.time_s[1:],
+                     real64(capacitance_f)*np.diff(drive.values), "C", scope=drive.scope)
 
 
 def _analog(wave):
-    if wave.unit not in ("V", "A") or wave.aperture_s:
+    if type(wave) is not Waveform or wave.unit not in ("V", "A") or wave.aperture_s:
         raise ValueError("Require instantaneous analog samples")
 
 
@@ -137,7 +139,9 @@ def exposure_mean(wave, start_s, stop_s, *, max_gap_s):
 
 def mix(resource, waves, *, gains, delays_s, time_s, max_gap_s):
     """Linear combination at one actual junction. Keep all source records for diagnostics."""
-    inputs = resource.ordered(waves)
+    if type(resource) is not ReadoutGroup:
+        raise ValueError("Specify the installed readout group")
+    inputs = resource.ordered(waves, Waveform)
     t = clock(time_s)
     if (gains.keys() != delays_s.keys() or gains.keys() != set(resource.inputs)
             or len({(w.unit, w.scope) for w in inputs}) != 1):

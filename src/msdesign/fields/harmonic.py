@@ -6,7 +6,7 @@ import numpy as np
 
 from ..geometry.placement import xyz
 from ..physics.quantities import real64
-from .query import FieldSample, FieldStatus
+from .samples import FieldSample, FieldStatus
 
 
 def _sample(field, position_m, time_s):

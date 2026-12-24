@@ -8,17 +8,8 @@ from typing import Literal
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, int64 as id64, integers64 as ids, real64, vector
+from ..physics.quantities import array64, column64, immutable, integers64, real64, vector
 from ..physics.species import Species
-
-
-def numeric(values, shape):
-    result = array64(values)
-    if result.shape == (0,) and shape[0] == 0:
-        result = result.reshape(shape)
-    if result.shape != shape:
-        raise ValueError(f"Expected finite numeric column of shape {shape}")
-    return immutable(result)
 
 
 @dataclass(frozen=True)
@@ -51,7 +42,7 @@ class ParticleRelease:
         if self.weight_kind != "relative" or self.weight_basis is not None:
             if type(self.weight_basis) is not str or not self.weight_basis.strip():
                 raise ValueError("Specify weight correction or calibration basis")
-        object.__setattr__(self, "particle_id", ids(self.particle_id))
+        object.__setattr__(self, "particle_id", integers64(self.particle_id))
         count = len(self.particle_id)
         if self._order is not None:
             ordered = self.particle_id[self._order]
@@ -59,7 +50,7 @@ class ParticleRelease:
                 raise ValueError("Parent particle IDs must be unique")
         for column, shape in (("weight", (count,)), ("time_s", (count,)),
                               ("position_m", (count, 3)), ("velocity_m_s", (count, 3))):
-            object.__setattr__(self, column, numeric(getattr(self, column), shape))
+            object.__setattr__(self, column, column64(getattr(self, column), shape))
         if np.any(self.weight < 0):
             raise ValueError("Negative weights")
         if self.state_kind == "cloud" and count and not np.all(self.time_s == self.time_s[0]):
@@ -132,7 +123,7 @@ class ParticleRelease:
 
     def rows_for(self, particle_ids, *, coverage: Literal["events", "subset", "complete"]):
         """Return birth row indices in the order requested, without changing the source."""
-        requested = ids(particle_ids)
+        requested = integers64(particle_ids)
         if coverage not in ("events", "subset", "complete"):
             raise ValueError("Specify events, unique subset or full population")
         if np.array_equal(requested, self.particle_id):
@@ -207,7 +198,7 @@ def reference_probes(center, *, cohort, particle_ids, offsets_m, energy_changes_
     """
     from ..physics.kinematics import kinetic_energy_j, velocity_m_s
 
-    p = ids(particle_ids)
+    p = integers64(particle_ids)
     if len(center.particle_id) != 1 or not cohort or cohort == center.cohort or not len(p):
         raise ValueError("Specify central state and separately named probes")
     offsets, changes = array64(offsets_m), array64(energy_changes_j)

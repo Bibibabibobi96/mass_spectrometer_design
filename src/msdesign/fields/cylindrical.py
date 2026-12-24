@@ -8,7 +8,7 @@ from scipy.special import i0e, i1e
 
 from ..geometry.placement import xyz
 from ..physics.quantities import array64, real64
-from .query import FieldSample, FieldStatus
+from .samples import FieldSample, FieldStatus
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,6 @@ from types import MappingProxyType
 
 import numpy as np
 
-from ...fields.wiring import Channel, channel_key
 from ...geometry.curves import Line, Path as Profile, polyline_m
 from ...geometry.electrodes import definition_signature, grid_members, members, potential_groups
 from ...geometry.extent import Extent
@@ -19,7 +18,7 @@ from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Extrude,
     Frustum, Moved, Revolve, Sweep, bore, bounds_m, half_widths, recess_meridian,
 )
-from ...physics.quantities import array64, boolean, integer, real64, vector
+from ...physics.quantities import Channel, array64, boolean, channel_key, integer, real64, vector
 from ..desktop import file_stamp
 from .inputs import _absolute, _GEOMETRY_ONLY_PREFIX
 

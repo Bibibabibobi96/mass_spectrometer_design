@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ...analysis.focus import FocusDistance, zero_slope
+from ...analysis.optics.focus import FocusDistance, zero_slope
 from ...physics.axial import inverse_speed, speed_scale
 from ...physics.quantities import array64, immutable, integer, real64, vector
 

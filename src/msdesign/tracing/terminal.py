@@ -3,8 +3,7 @@
 from dataclasses import dataclass, KW_ONLY
 from enum import StrEnum
 
-from ..particles.release import id64
-from ..physics.quantities import boolean, real64, vector
+from ..physics.quantities import boolean, int64, real64, vector
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +106,7 @@ class Contact:
     action: str
 
     def __post_init__(self):
-        object.__setattr__(self, "particle_id", id64(self.particle_id))
+        object.__setattr__(self, "particle_id", int64(self.particle_id))
         object.__setattr__(self, "surface", boundary_key(self.surface))
         object.__setattr__(self, "normal", vector(self.normal, 3))
         if (self.incident.time_s != self.event.time_s or self.action not in ("stop", "reflect", "absorb")
@@ -131,7 +130,7 @@ class TrackEnd:
     boundary: BoundaryEvent | None = None
 
     def __post_init__(self):
-        object.__setattr__(self, "particle_id", id64(self.particle_id))
+        object.__setattr__(self, "particle_id", int64(self.particle_id))
         object.__setattr__(self, "reason", StopReason(self.reason))
         object.__setattr__(self, "complete", boolean(self.complete))
         object.__setattr__(self, "status", ParticleStatus(self.status))

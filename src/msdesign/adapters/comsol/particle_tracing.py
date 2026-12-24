@@ -10,8 +10,7 @@ from functools import partial
 from pathlib import Path
 from typing import Iterator
 
-from ...particles.release import id64, ids
-from ...physics.quantities import boolean, integer, real64
+from ...physics.quantities import boolean, int64, integer, integers64, real64
 from ...tracing.terminal import State, StopReason, TrackEnd
 from .batch import Batch, _batch, _run_model
 
@@ -128,7 +127,7 @@ def read_particles(path: Path | str) -> Iterator[ParticleState]:
                         raise ValueError("Times must increase strictly and match within each snapshot")
                     identity = None
                     if row[4] is not None:
-                        identity = id64(row[4])
+                        identity = int64(row[4])
                         if identity < 0 or identity in ids:
                             raise ValueError("Invalid or duplicate simultaneous particle ID")
                         ids.add(identity)
@@ -143,7 +142,7 @@ def read_particles(path: Path | str) -> Iterator[ParticleState]:
 def read_particle_ends(path, source, *, native_ids, epoch_s):
     """Stream snapshots. Native IDs follow birth order and require independent mapping evidence."""
     epoch_s = real64(epoch_s)
-    native_ids = ids(native_ids)
+    native_ids = integers64(native_ids)
     by_id = {int(pid): i for i, pid in enumerate(native_ids)}
     count = len(source.particle_id)
     if len(native_ids) != count or len(by_id) != count or any(pid < 0 for pid in by_id):

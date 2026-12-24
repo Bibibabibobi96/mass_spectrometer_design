@@ -8,7 +8,8 @@ import numpy as np
 
 from ..geometry.shapes import RadialSurface
 from ..physics.quantities import real64
-from .query import FieldSample, FieldStatus, Region, sample_regions
+from .query import Region, sample_regions
+from .samples import FieldSample, FieldStatus
 
 
 @dataclass(frozen=True)

@@ -3,9 +3,8 @@
 from math import cos, cosh, sin, sinh, sqrt
 
 import numpy as np
-from scipy.integrate import solve_ivp
 
-from ...physics.quantities import real64
+from ..physics.quantities import real64
 
 
 def constant_map(k_s2, duration_s):
@@ -31,6 +30,8 @@ def linear_map(drive, *, scale_s2_v, start_s, stop_s, max_step_s, piecewise_cons
         if piecewise_constant:
             step = constant_map(k*drive.voltage_v(left), dt)
         else:
+            from scipy.integrate import solve_ivp
+
             # Dimensionless local time keeps position and scaled velocity comparable.
             def ode(u, y):
                 t = min(left+dt*u, np.nextafter(right, left))

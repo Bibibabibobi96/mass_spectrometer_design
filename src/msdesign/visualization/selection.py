@@ -5,8 +5,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..particles.release import ids
-from ..physics.quantities import array64, immutable, integer, real64
+from ..physics.quantities import array64, immutable, integer, integers64, real64
 from ..tracing.motion import checked_tracks
 from ..tracing.snapshots import SampleStatus
 
@@ -33,11 +32,11 @@ class ParticleRows:
     event: tuple[str, ...] | None = None
 
     def __post_init__(self):
-        object.__setattr__(self, "particle_id", ids(self.particle_id))
+        object.__setattr__(self, "particle_id", integers64(self.particle_id))
         for key in ("position_m", "time_s"):
             object.__setattr__(self, key, immutable(array64(getattr(self, key))))
         if self.sample is not None:
-            object.__setattr__(self, "sample", ids(self.sample))
+            object.__setattr__(self, "sample", integers64(self.sample))
         n = len(self.particle_id)
         if not self.trial.strip() or not self.population.strip() or (
                 self.position_m.shape != (n, 3) or self.time_s.shape != (n,)
@@ -61,7 +60,7 @@ class ParticleRows:
 
     def points(self, indices):
         """Gather or thin a point cloud. Preserve source ordinals, never draw shortcut lines."""
-        i = ids(indices)
+        i = integers64(indices)
         if np.any(i < 0):
             raise IndexError("Point indices must be nonnegative")
         return ParticleRows(self.trial, self.population, self.particle_id[i], self.position_m[i],
@@ -81,7 +80,7 @@ def trajectories(tracks, *, max_gap_s, point_stride=None):
         raise ValueError("Expected trial and birth population bound by the motion producer")
     origin = tracks[0].origin
     checked_tracks(origin.source, tracks, subset=True)
-    keys = ids(t.particle_id for t in tracks)
+    keys = integers64(t.particle_id for t in tracks)
     stride = 1 if point_stride is None else integer(point_stride)
     if stride < 1:
         raise ValueError("Expected a positive point stride")
@@ -106,7 +105,7 @@ def trajectories(tracks, *, max_gap_s, point_stride=None):
 
 def events(origin, *, event, particle_ids, position_m, time_s, ordinals):
     """Keep the original event ordinals, including repeated crossings of one surface."""
-    keys, t = ids(particle_ids), array64(time_s)
+    keys, t = integers64(particle_ids), array64(time_s)
     if origin is None or origin.trial is None:
         raise ValueError("Expected trial and birth population bound by the event producer")
     rows = origin.source.rows_for(keys, coverage="events")
@@ -114,7 +113,7 @@ def events(origin, *, event, particle_ids, position_m, time_s, ordinals):
         raise ValueError("Event times must match particles and respect their births")
     if not isinstance(event, tuple) or not event or not all(isinstance(s, str) and s.strip() for s in event):
         raise ValueError("Identify the event and its scope")
-    return ParticleRows(origin.trial, origin.source.birth_digest, keys, position_m, t, ids(ordinals), event=event)
+    return ParticleRows(origin.trial, origin.source.birth_digest, keys, position_m, t, integers64(ordinals), event=event)
 
 
 def _frame_index(frames, time_s):
@@ -138,7 +137,7 @@ def snapshot(frames, time_s, *, particle_ids=None):
     i = _frame_index(frames, time_s)
     take = frames.status[i] == SampleStatus.PRESENT
     if particle_ids is not None:
-        keys = ids(particle_ids)
+        keys = integers64(particle_ids)
         frames.source.rows_for(keys, coverage="subset")
         take &= np.isin(frames.particle_ids, keys)
     return ParticleRows(frames.origin.trial, frames.source.birth_digest, frames.particle_ids[take],

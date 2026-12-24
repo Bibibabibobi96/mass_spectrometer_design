@@ -10,7 +10,8 @@ from ..geometry.shapes import ObservationPlane, box_faces, cylinder_faces
 from ..physics.gas import Gas
 from ..physics.quantities import array64, immutable, real64
 from .grid import nodes_at
-from .query import FieldStatus, GasSample, Region, regions_of, sample_regions
+from .query import Region, regions_of, sample_regions
+from .samples import FieldStatus, GasSample
 
 
 @dataclass(frozen=True)

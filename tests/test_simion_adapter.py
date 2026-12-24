@@ -9,7 +9,7 @@ import pytest
 
 from msdesign.adapters import simion
 from msdesign.adapters.simion.inputs import birth_binding
-from msdesign.analysis.beam import transmission
+from msdesign.analysis.beam.passage import transmission
 from msdesign.fields.drive import RFDrive
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles import ParticleRelease
@@ -366,7 +366,7 @@ def test_contact_control_requires_unforced_motion_and_preserves_a_native_stop(tm
     from msdesign.geometry.layout import Instance, Layout
     from msdesign.geometry.placement import Placement
     from msdesign.geometry.solids import Cylinder
-    from msdesign.tracing.solvers.intersections import ballistic_entries
+    from msdesign.tracing.contacts import ballistic_entries
     from msdesign.tracing.terminal import Attribution
 
     pose = Placement(translation_m=(.0035, 0., -.001))

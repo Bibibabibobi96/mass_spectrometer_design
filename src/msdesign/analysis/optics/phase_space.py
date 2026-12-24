@@ -5,8 +5,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, integer, real64
-from .statistics import Moments, centered_moments, bin_indices, moments, tally
+from ...physics.quantities import array64, immutable, integer, real64
+from ..statistics import Moments, centered_moments, bin_indices, moments, tally
 
 
 class Twiss(NamedTuple):

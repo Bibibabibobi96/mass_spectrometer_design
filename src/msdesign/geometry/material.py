@@ -6,6 +6,7 @@ import numpy as np
 
 from ..physics.quantities import array64
 from .electrodes import Body
+from .intersections import polynomial_crossings
 from .placement import Placement
 from .shapes import EllipticSide, ObservationPlane, TorusSide, inside_faces
 from .solids import (Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Frustum, Moved,
@@ -99,6 +100,19 @@ def occupies(body: Body, point_m, towards):
     return inside_faces(faces, point_m, towards, open_faces=faces)
 
 
-def entering(body, point_m, velocity_m_s):
-    return (occupies(body, point_m, velocity_m_s)
-            and not occupies(body, point_m, np.negative(velocity_m_s)))
+def entering(body, point_m, direction):
+    return (occupies(body, point_m, direction)
+            and not occupies(body, point_m, np.negative(direction)))
+
+
+def segment_entry(body, faces, start, delta):
+    """First actual entrance on a segment using the body's precomputed supporting faces."""
+    def segment(u):
+        point = start + np.asarray(u)[..., None]*delta
+        return point, np.broadcast_to(delta, point.shape)
+
+    hits = polynomial_crossings(faces, segment, 0., 1., degree=1)
+    for u, face, point, _, _ in sorted(hits, key=lambda h: h[0]):
+        if face.in_aperture(point) and entering(body, point, delta):
+            return u, face.key, tuple(point)
+    return None

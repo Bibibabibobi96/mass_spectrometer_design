@@ -8,10 +8,10 @@ import numpy as np
 from scipy.optimize import brentq
 from scipy.special import mathieu_a, mathieu_b
 
-from ...analysis.periodic import stability
+from ...analysis.optics.periodic import stability
 from ...fields.drive import RFDrive, SampledDrive, StaticDrive, SumDrive
 from ...physics.quantities import array64, integer, real64
-from ...tracing.solvers.linear import linear_map
+from ...tracing.linear import linear_map
 
 
 def quadrupole_scale_per_v(species, aperture_m, frequency_hz):

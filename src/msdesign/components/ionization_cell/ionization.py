@@ -4,18 +4,18 @@ from dataclasses import dataclass, fields
 
 import numpy as np
 
-from ...analysis.population import event_totals
+from ...analysis.beam.population import event_totals
 from ...fields.drive import StaticDrive
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane
-from ...particles.release import ParticleRelease, id64, ids, named_groups
+from ...particles.release import ParticleRelease, named_groups
 from ...particles.distributions import cylinder
 from ...particles.provenance import Production
 from ...particles.sampling import uniforms
 from ...physics.collisions.scattering import ion_pair
 from ...physics.gas import first_event_probability
 from ...physics.kinematics import kinetic_energy_j, velocity_m_s
-from ...physics.quantities import boolean, real64, vector
+from ...physics.quantities import boolean, int64, integers64, real64, vector
 from ...physics.species import ELEMENTARY_CHARGE_C, electron
 from .geometry import AperturedTube
 
@@ -32,8 +32,8 @@ class PrimaryLoss:
 
     def __post_init__(self):
         if self.event_id is not None:
-            object.__setattr__(self, "event_id", id64(self.event_id))
-        object.__setattr__(self, "parent_id", id64(self.parent_id))
+            object.__setattr__(self, "event_id", int64(self.event_id))
+        object.__setattr__(self, "parent_id", int64(self.parent_id))
         object.__setattr__(self, "position_m", vector(self.position_m, 3))
         for name in ("time_s", "energy_before_j", "energy_after_j"):
             object.__setattr__(self, name, real64(getattr(self, name)))
@@ -59,7 +59,7 @@ class VolumeSource:
         return kinetic_energy_j(electron(), self.release_speed_m_s)
 
     def release(self, particle_ids, *, seed, sample_group, time_s=0.0, cohort=None):
-        particle_ids, time_s = ids(particle_ids), real64(time_s)
+        particle_ids, time_s = integers64(particle_ids), real64(time_s)
         count = len(particle_ids)
         draws = uniforms(particle_ids, 3, seed=seed, sample_group=sample_group, process="tube_release")
         position = cylinder(draws, self.release_radius_m, self.release_length_m)
@@ -168,7 +168,7 @@ class PrimaryStudy:
         before = velocity_m_s(release.species, e0, incoming_direction)
         after = velocity_m_s(release.species, e1, outgoing_direction)
         vi, ve = ion_pair(ion_species, me*(before-after), e0-e1-threshold, electron_cm_direction)
-        numbers = ids(e.event_id for e in events)
+        numbers = integers64(e.event_id for e in events)
         common = dict(state_kind="secondary", particle_id=numbers, weight=release.weight[parent_rows],
                       time_s=[e.time_s for e in events], position_m=[e.position_m for e in events],
                       weight_kind=release.weight_kind, weight_basis=release.weight_basis)

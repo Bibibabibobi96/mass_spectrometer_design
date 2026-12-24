@@ -1,19 +1,19 @@
 import numpy as np
 import pytest
 
-from msdesign.analysis.beam import transmission
-from msdesign.analysis.comparison import ray_passage, section_coordinates
-from msdesign.analysis.motion import event_response, propagated_force
-from msdesign.analysis.optics import drift
+from msdesign.analysis.beam.passage import transmission
+from msdesign.analysis.beam.comparison import ray_passage, section_coordinates
+from msdesign.analysis.motion.diagnostics import event_response, propagated_force
+from msdesign.analysis.optics.rays import drift
 from msdesign.analysis.sensitivity import fit_response, power_terms
-from msdesign.analysis.transfer import local_transfer, probe_offsets, probe_response, propagate
+from msdesign.analysis.optics.transfer import local_transfer, probe_offsets, probe_response, propagate
 from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.components.electrostatic_lens.aberrations import parallel_fan
 from msdesign.components.electrostatic_lens.electrodes import Ring, RoundLens
 from msdesign.components.electrostatic_lens.paraxial import AxisPotential, paraxial
 from msdesign.components.multipole import round_rods
 from msdesign.fields.electric import UniformField
-from msdesign.fields.query import FieldSample, FieldStatus
+from msdesign.fields.samples import FieldSample, FieldStatus
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.particles.release import ParticleRelease, reference_probes
@@ -202,8 +202,8 @@ def test_combined_guide_and_lens_keep_bypass_contact_and_geometric_acceptance_se
 
 
 def test_accepted_slopes_and_pullback_do_not_require_a_square_map():
-    from msdesign.analysis.optics import double_aperture
-    from msdesign.analysis.transfer import pullback
+    from msdesign.analysis.optics.rays import double_aperture
+    from msdesign.analysis.optics.transfer import pullback
 
     a, b, length = .001, .002, .1
     assert double_aperture(a, b, separation_m=length, shape="slit") == pytest.approx(8e-5)
@@ -217,7 +217,7 @@ def test_accepted_slopes_and_pullback_do_not_require_a_square_map():
 
 
 def test_ellipse_shape_offset_and_area_separate_from_canonical_coupling():
-    from msdesign.analysis.phase_space import eigenemittances, ellipse_match
+    from msdesign.analysis.optics.phase_space import eigenemittances, ellipse_match
 
     ref = np.diag([1e-6, 1e-4])
     match = ellipse_match([.002, 0.], ref*4., target_mean=[0.,0.], target_covariance=ref)

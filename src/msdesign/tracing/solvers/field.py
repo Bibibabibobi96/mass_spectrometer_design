@@ -7,7 +7,9 @@ from itertools import groupby
 import numpy as np
 from scipy.integrate import DOP853
 
-from ...fields.query import Field, FieldStatus, GasSample, local_branch, regions_of
+from ...fields.query import Field, local_branch, regions_of
+from ...fields.samples import FieldStatus, GasSample
+from ...geometry.intersections import polynomial_crossings
 from ...geometry.material import entering, occupies
 from ...geometry.shapes import ObservationPlane, boundary_distance_m, normal_at, normal_component
 from ...physics.interfaces import potential_step, specular
@@ -20,7 +22,6 @@ from ..observations import Observation
 from ..snapshots import Snapshots
 from ..terminal import Attribution, BoundaryEvent, BoundaryKind, Contact, Loss, State, StopReason
 from .collisions import Clock, CollisionLog
-from .intersections import intersections
 from .propagation import Crossings, cutoffs, segment_snapshots
 
 
@@ -229,7 +230,13 @@ def _steps(pid, derivative, start, end, state, surfaces, cuts, max_step, precisi
                 raise ArithmeticError(f"Particle {pid} integration failed {error}, last valid state {last}")
             dense = solver.dense_output() if surfaces or sample else None
             path = dense if len(state) == 6 else lambda dt: dense(dt)[:6]
-            hits = list(intersections(surfaces, path, lo, solver.t))
+
+            def curve(u):
+                y = path(u)
+                return y[:3].T, y[3:].T
+
+            hits = [(t, face, np.concatenate((p, v)), forward) for t, face, p, v, forward
+                    in polynomial_crossings(surfaces, curve, lo, solver.t, degree=7)]
             cut = None
             if cuts and hits:
                 cut = min((h for h in hits if h[1] in cuts and h[1].in_aperture(h[2][:3])),

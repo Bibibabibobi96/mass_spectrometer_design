@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from msdesign import particles, physics, tracing
-from msdesign.analysis.beam import transmission
+from msdesign.analysis.beam.passage import transmission
 from research.compact_mr.injection import injection_from_oa
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.placement import Placement
@@ -40,7 +40,7 @@ def test_oa_mr_handoff_preserves_birth_and_transforms_the_phase_space():
     with pytest.raises(ValueError, match="(?i)population"):
         replace(oa_obs, source=launch.entrance)
     from msdesign.fields.electric import UniformField
-    from msdesign.fields.query import FieldSample, FieldStatus
+    from msdesign.fields.samples import FieldSample, FieldStatus
 
     drift = UniformField(FieldSample(FieldStatus.VALID, (0., 0., 0.)))
     probe = ObservationPlane("probe", launch.entrance.position_m[0]+4e-6*launch.entrance.velocity_m_s[0],
@@ -166,7 +166,7 @@ def test_offset_rectangular_plane_round_trip(tmp_path):
 
 
 def test_projected_focus_uses_outward_speed():
-    from msdesign.analysis.focus import sample_focus
+    from msdesign.analysis.optics.focus import sample_focus
     # In a 2 mm drift both arrive at 3 us.
     for focus in sample_focus([0, .001], [1e-6, 2e-6], [1000, 2000], weights=[1, 2]):
         assert focus.distance_m == pytest.approx(.002)

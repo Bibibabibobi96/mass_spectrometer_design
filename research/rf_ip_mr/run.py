@@ -4,7 +4,7 @@ import json
 
 import numpy as np
 
-from msdesign.analysis.beam import ordered_arrivals
+from msdesign.analysis.beam.passage import ordered_arrivals
 from msdesign.geometry.placement import Placement
 from msdesign.compute.ion_processor import capture_replay
 from msdesign.compute.replay import ReplayPass, ReplayBasis

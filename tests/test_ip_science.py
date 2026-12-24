@@ -3,7 +3,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from msdesign.analysis.beam import ordered_arrivals
+from msdesign.analysis.beam.passage import ordered_arrivals
 from research.rf_ip_mr.run import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import (
     Extraction, extraction_wiring, functional_checks, occupancy_trigger, outcomes, dual_pressure,
@@ -68,7 +68,7 @@ def test_axial_well_uses_signed_energy_and_detects_secondary_minima():
 
 
 def test_residence_includes_returns_without_inventing_final_exit():
-    from msdesign.analysis.population import residence
+    from msdesign.analysis.beam.population import residence
     visits = residence(window_s=(0, 10), initially_inside=False, times_s=[1, 3, 5], entering=[True, False, True])
     assert visits.intervals_s == ((1, 3), (5, 10)) and visits.open_at_end and visits.observed_s == 7
     with pytest.raises(ValueError, match="crossing"):

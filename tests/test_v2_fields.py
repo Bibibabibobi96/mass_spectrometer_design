@@ -6,13 +6,14 @@ import pytest
 from scipy.integrate import solve_ivp
 
 from msdesign import particles, physics, tracing
-from msdesign.analysis.beam import transmission
+from msdesign.analysis.beam.passage import transmission
 from msdesign.components.multipole import round_rods
 from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.drive import PulseDrive, RFDrive, StaticDrive, SumDrive
 from msdesign.fields.wiring import DriveTable
 from msdesign.fields.electric import UniformField
-from msdesign.fields.query import FieldSample, FieldStatus, Region, sample_regions
+from msdesign.fields.query import Region, sample_regions
+from msdesign.fields.samples import FieldSample, FieldStatus
 from msdesign.fields.coverage import Coverage, FieldWindow
 from msdesign.geometry.extent import Extent
 from msdesign.fields.response import GridDomain, ResponseBasis
@@ -705,10 +706,10 @@ def test_installed_material_first_hit_with_two_crossings_and_hole():
 
 
 def test_contact_diagnostics_do_not_bridge_gaps_or_change_the_terminal():
-    from msdesign.analysis.comparison import compare_stops
+    from msdesign.analysis.motion.history import compare_stops
     from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
     from msdesign.geometry.solids import Box
-    from msdesign.tracing.solvers.intersections import first_chord_entry, first_interior_sample, interior_samples
+    from msdesign.tracing.contacts import first_chord_entry, first_interior_sample, interior_samples
 
     beam = _beam()
     body = Body("thin", Box(.002, .002, 2e-7), Placement(translation_m=(0, 0, .002)))
@@ -787,7 +788,7 @@ def test_pulsed_multipoles_do_not_own_domain_exit_or_observation(order):
 
 
 def test_missed_observation_aperture_is_not_a_physical_loss():
-    from msdesign.analysis.beam import final_transmission
+    from msdesign.analysis.beam.passage import final_transmission
     from msdesign.particles import ParticleRelease
 
     source = ParticleRelease(physics.ion(100, 1), [1], [1.], [0.], [[.002,0,.001]], [[0,0,1000.]])
@@ -1064,7 +1065,7 @@ def test_independent_inputs_generate_joint_settings_and_one_background():
 
 
 def test_fixed_rf_flux_prefix_cone_and_charge_state_scan():
-    from msdesign.analysis.population import mixture_weights
+    from msdesign.analysis.beam.population import mixture_weights
     from msdesign.components.multipole.source import disk_beam
     from msdesign.particles.distributions import uniform
     from msdesign.particles.sampling import sequence

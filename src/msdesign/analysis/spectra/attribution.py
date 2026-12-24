@@ -9,7 +9,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import maximum_bipartite_matching
 
 from ...physics.quantities import array64, immutable, real64, vector
-from ...physics.signals import PulseTimes, clock
+from ...physics.time import PulseTimes, clock
 
 
 def possible_origins(time_s, *, windows_s):
@@ -67,7 +67,7 @@ class Attribution(NamedTuple):
         return "unique" if stable else "unexplained"
 
 
-def arrivals(time_s, pulses: PulseTimes, *, delays_s, missing, measurement_s, numerical_s):
+def arrivals(time_s, pulses: PulseTimes, *, delays_s, missing, measurement_s, numerical_s, reference=None):
     """Closed branch limits include path, clock and response delays in the same reference.
 
     Supply unresolved physical coverage explicitly, even if the list is empty.
@@ -84,7 +84,7 @@ def arrivals(time_s, pulses: PulseTimes, *, delays_s, missing, measurement_s, nu
     first, last = t-u, t+u
     for name, span in delays_s.items():
         low, high = vector(span, 2)
-        if not pulses.covers(first-e, last+e, delays_s=(low, high)):
+        if not pulses.covers(first-e, last+e, delays_s=(low, high), reference=reference):
             gaps.append(f"{name}: pulse history")
         # Test the forward sum. Subtracting a long delay can lose an exact endpoint.
         i = bisect_left(starts, first-e, key=lambda p: p+high)

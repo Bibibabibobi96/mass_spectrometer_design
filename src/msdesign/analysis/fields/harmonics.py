@@ -4,8 +4,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
-from ..physics.quantities import array64, immutable, integer, real64, vector
-from .sensitivity import fit_response
+from ...physics.quantities import array64, immutable, integer, real64, vector
+from ..sensitivity import fit_response
 
 
 @dataclass(frozen=True)

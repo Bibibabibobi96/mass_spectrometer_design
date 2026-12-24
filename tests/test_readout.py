@@ -5,14 +5,17 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from msdesign.analysis.induction import capacitive_charge, induced_charge, induced_current
-from msdesign.analysis.signals import amplifier, double_exponential, gaussian, lowpass, mix, noise, pulses, shape_current
-from msdesign.analysis.readout import constant_fraction, digitize, discriminate, integrate, record
+from msdesign.analysis.detection.induction import induced_charge, induced_current
+from msdesign.fields.samples import Sensitivity
 from msdesign.fields.weighting import Weighting
+from msdesign.measurement.acquisition import Digitizer, Discriminator, ReadoutGroup, Timer
+from msdesign.measurement.electronics import (amplifier, capacitive_charge, double_exponential, gaussian,
+                                              lowpass, mix, noise, pulses, shape_current)
+from msdesign.measurement.readout import constant_fraction, digitize, discriminate, integrate, record
+from msdesign.measurement.response import ResponseScope
+from msdesign.measurement.signals import Events, Impulse, Waveform
 from msdesign.model_io import Contents, open_model, save_model
-from msdesign.physics.response import ResponseScope
-from msdesign.physics.signals import (Digitizer, Discriminator, Events, Impulse, ReadoutGroup,
-                                      SampleClock, Sensitivity, Timer, Waveform)
+from msdesign.physics.time import SampleClock
 from msdesign.tracing.motion import SampledTrack
 from msdesign.tracing.terminal import StopReason, TrackEnd
 
@@ -48,6 +51,11 @@ def test_charge_is_signed_and_conserved_without_fabricating_a_final_collection()
         charges(one, [-2., 1., 1., 1.])
     with pytest.raises(ValueError):
         charges(replace(one, positions_m=xyz[::-1]))
+    assert current.scope == "selected"
+    assert induced_current(track, one, charge_c=-2., side="after", scope="hardware").scope == "hardware"
+    with pytest.raises(ValueError, match="complete"):
+        induced_current(replace(track, end=replace(track.end, complete=False)), one,
+                        charge_c=-2., side="after", scope="hardware")
     dv = Waveform(A, [0., 1., 2.], [0., 20., 0.], "V")
     np.testing.assert_allclose(capacitive_charge(dv, -1e-12, terminal=B).values, [-2e-11, 2e-11])
     assert capacitive_charge(replace(dv, scope="selected"), -1e-12, terminal=B).scope == "selected"
@@ -150,13 +158,25 @@ def test_physical_competition_precedes_time_quantization_and_selection():
     head = record(PAIR, [Events(A, [0.]), b], timer, state=None)
     tail = record(PAIR, [Events(B, []), Events(A, [1., 2.])], timer, state=head.state)
     assert tail.state == got.state
-    for wrong in ([a], [a, replace(b, scope="selected")], [a, Events(B, [0.])]):
+    for wrong in ([a], [a, got], [a, replace(b, scope="selected")], [a, Events(B, [0.])]):
         with pytest.raises(ValueError):
             record(PAIR, wrong, timer, state=None)
     tie = record(PAIR, [a, Events(B, [0.])], timer, state=None, priority=(B, A))
     assert tie.channels[0] == B
     limited = record(PAIR, [Events(A, [.25, .35]), b], Timer(CLOCK, 0., False, 2), state=None)
     assert list(limited.ticks) == [0, 0] and limited.losses == ((B, 0, "capacity"),)
+
+
+def test_shared_recovery_edge_retains_physical_spacing_across_blocks():
+    # Two near-threshold gaps from the returning-ion control. Both encode to tick 5.
+    timer = Timer(SampleClock(0., 1e-9), 5.46e-9, False)
+    first = record(PAIR, [Events(A, [0.]), Events(B, [])], timer, state=None)
+    for gap, expected in ((5.45843e-9, (A, A)), (5.46581e-9, (A, B, A))):
+        b = Events(B, [gap])
+        all_hits = record(PAIR, [Events(A, [0., 16e-9]), b], timer, state=None)
+        last = record(PAIR, [Events(A, [16e-9]), b], timer, state=first.state)
+        assert first.channels + last.channels == all_hits.channels == expected
+        assert last.state == all_hits.state
 
 
 def test_sample_clock_aperture_gaps_and_charge_memory():

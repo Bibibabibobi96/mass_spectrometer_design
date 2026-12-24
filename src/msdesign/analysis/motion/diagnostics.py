@@ -4,11 +4,12 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, gap_exceeded, immutable, real64
-from ..tracing.motion import SampledTrack, checked_tracks
-from .comparison import same_contact
-from .field_quality import lorentz_force_n
-from .sensitivity import factor_effects, implicit_slope
+from ...physics.quantities import array64, gap_exceeded, immutable, real64
+from ...physics.time import clock
+from ...tracing.motion import SampledTrack, checked_tracks
+from ..fields.quality import lorentz_force_n
+from ..sensitivity import factor_effects, implicit_slope
+from .history import same_contact
 
 
 def _pair(reference, candidate):
@@ -56,21 +57,14 @@ class MotionDifference(NamedTuple):
     candidate_rows: np.ndarray
 
 
-def _clock(time_s):
-    t = array64(time_s)
-    if t.ndim != 1 or not t.size or np.any(np.diff(t) <= 0):
-        raise ValueError("Use increasing experiment times")
-    return t
-
-
 def compare_motion(reference, candidate, *, time_s, side, max_gap_s=None, method="linear"):
     """Candidate minus reference for one birth. Keep all requested instants, including holes."""
     _pair(reference, candidate)
-    t = _clock(time_s)
+    t = clock(time_s)
 
     (x, u, a), (y, v, b) = (track.states_at(t, side=side, max_gap_s=max_gap_s, method=method,
                                              with_rows=True) for track in (reference, candidate))
-    return MotionDifference(reference, candidate, immutable(t), side,
+    return MotionDifference(reference, candidate, t, side,
                             "recorded" if max_gap_s is None else method, max_gap_s,
                             immutable(y-x), immutable(v-u), a, b)
 
@@ -196,7 +190,7 @@ def force_effects(reference, candidate, *, aa, ba, ab, bb, time_s=None, max_gap_
         if not np.array_equal(reference.time_s, candidate.time_s):
             raise ValueError("Specify a common clock for different sampling grids")
         time_s = reference.time_s
-    t = _clock(time_s)
+    t = clock(time_s)
     for arm, other in ((aa, ab), (ba, bb)):
         for x, y in zip(arm, other, strict=True):
             if ((x is None) != (y is None) or x is not None

@@ -7,13 +7,15 @@ import numpy as np
 import pytest
 
 from msdesign import particles, physics, tracing
-from msdesign.analysis.beam import arrival_outcomes, arrival_totals, final_transmission, transmission
-from msdesign.analysis.comparison import event_sequence, paired_arrivals
+from msdesign.analysis.beam.comparison import paired_arrivals
+from msdesign.analysis.beam.passage import arrival_outcomes, arrival_totals, final_transmission, transmission
+from msdesign.analysis.beam.population import event_totals
 from msdesign.analysis.curves import gaussian_fwhm, half_height, histogram, square_law_resolution
-from msdesign.analysis.population import event_totals
+from msdesign.analysis.motion.history import event_sequence
 from msdesign.analysis.statistics import moments, tally, weighted_quantiles
 from msdesign.fields.electric import AxialField
 from msdesign.geometry.shapes import ObservationPlane
+from msdesign.physics.quantities import integers64
 from msdesign.store.codecs.observations import read_observations, write_observations
 from msdesign.tracing.observations import Observation
 from msdesign.tracing.terminal import Loss, StopReason, TrackEnd
@@ -48,10 +50,10 @@ def test_physical_inputs_are_promoted_before_arithmetic_and_ids_stay_exact():
         with pytest.raises(ValueError):
             physics.ion(100, bad)
     high = 2**53 + 1
-    assert particles.ids([np.uint64(high), 2]).tolist() == [high, 2]
+    assert integers64([np.uint64(high), 2]).tolist() == [high, 2]
     for bad in ([True, 2], [1., 2], np.array([2**63], dtype=np.uint64), [2**63]):
         with pytest.raises(ValueError):
-            particles.ids(bad)
+            integers64(bad)
     positions = np.zeros((1, 3), dtype=np.float64)
     baseline = replace(source(species), position_m=positions)
     positions[0, 2] = .002
@@ -467,16 +469,25 @@ for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.adapters
 sys.modules['msdesign.tracing.solvers.reference'] = None
 sys.modules['msdesign.tracing.solvers.field'] = None
 sys.modules['scipy.integrate'] = None
-from msdesign.particles.streams import particle_rng
-assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
 sys.modules['msdesign.store'] = None
 sys.modules['msdesign.tracing'] = None
+sys.modules['msdesign.particles'] = None
+sys.modules['msdesign.fields'] = None
+from msdesign.measurement.acquisition import Origin, TimeCodes
+from msdesign.physics.time import SampleClock
+from msdesign.analysis.spectra.formation import counts
+raw = TimeCodes(Origin("run", "monitor", ("card", "ch1")), SampleClock(0., 1e-12), [1], 0, 2)
+assert counts(raw, [0, 2], origin_tick=0, reference="start").values[0] == 1
+assert 'msdesign.measurement.readout' not in sys.modules
+del sys.modules['msdesign.particles'], sys.modules['msdesign.fields']
+from msdesign.particles.streams import particle_rng
+assert 0 <= particle_rng(41, 12, "release", sample_group="trial").random() < 1
 from msdesign.analysis.statistics import moments
 from msdesign.analysis.curves import half_height
 assert half_height([-1, 0, 1], [0, 1, 0], background=0).fwhm == 1
 del sys.modules['msdesign.tracing']
-from msdesign.analysis.beam import transmission
-from msdesign.analysis.comparison import paired_arrivals
+from msdesign.analysis.beam.passage import transmission
+from msdesign.analysis.beam.comparison import paired_arrivals
 del sys.modules['msdesign.store']
 from msdesign.store.codecs.observations import read_observations
 from msdesign.tracing.motion import MotionOrigin, SampledTrack

@@ -226,15 +226,24 @@ def test_direct_geometry_and_field_have_no_dependency_on_instrument_packages(tmp
 import sys
 for package in ('msdesign.components', 'msdesign.assemblies', 'msdesign.execution',
                 'msdesign.compute', 'msdesign.store', 'msdesign.tracing', 'msdesign.particles',
-                'research', 'cadquery', 'msdesign.adapters.cadquery'):
+                'msdesign.measurement', 'msdesign.analysis', 'research', 'cadquery', 'msdesign.adapters.cadquery'):
     sys.modules[package] = None
+from msdesign.geometry.intersections import polynomial_crossings
+from msdesign.geometry.shapes import ObservationPlane
+import numpy as np
+def path(u):
+    z = np.zeros_like(u)
+    return np.stack([z, z, u*(u-.5)*(u-1)], axis=-1), np.stack([z, z, 3*u*u-3*u+.5], axis=-1)
+hits = list(polynomial_crossings([ObservationPlane.axial("middle", 0.)], path, 0., 1., degree=3))
+np.testing.assert_allclose([h[0] for h in hits], [.5, 1.])
+assert [bool(h[-1]) for h in hits] == [False, True]
+assert "msdesign.geometry.material" not in sys.modules
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign.fields.wiring import DriveTable
 from msdesign.fields.response import GridDomain, ResponseBasis
 from msdesign.fields.multipole import MultipoleField
 from msdesign.geometry.curves import Polynomial
 edge = Polynomial((.0005, 0., 125.), -.002, .002).as_bspline()
-import numpy as np
 assert np.allclose(edge.position_m(np.linspace(-.002, .002, 9)),
                    edge.position_m(np.linspace(-.002, .002, 81))[::10])
 from msdesign.geometry.electrodes import ElectrodeSet, Body, Electrode

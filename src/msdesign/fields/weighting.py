@@ -9,10 +9,10 @@ import numpy as np
 
 from ..geometry.electrodes import grid_members, members, potential_groups
 from ..physics.quantities import Channel, array64, channel_key, real64
-from ..physics.signals import Sensitivity
 from .drive import StaticDrive
-from .wiring import DriveTable
 from .query import measure
+from .samples import Sensitivity
+from .wiring import DriveTable
 
 
 @dataclass(frozen=True)

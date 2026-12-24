@@ -12,7 +12,7 @@ from ...physics.quantities import real64
 from ..motion import MotionOrigin
 from ..observations import Observation
 from .propagation import Crossings, cutoffs, segment_snapshots, stop_key
-from .uniform import constant_acceleration
+from ..uniform import constant_acceleration
 from ..terminal import Attribution, BoundaryEvent, BoundaryKind, State, StopReason
 
 

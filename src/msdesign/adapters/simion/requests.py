@@ -17,14 +17,13 @@ import numpy as np
 
 from ...fields.electric import UniformField
 from ...fields.response import GridDomain
-from ...fields.wiring import channel_key
 from ...geometry.electrodes import physical_name
 from ...geometry.extent import Extent
 from ...invocations.operation import Files, InputFiles, Operation
 from ...particles.release import ParticleRelease
-from ...physics.quantities import array64, boolean, integer, real64, vector
+from ...physics.quantities import array64, boolean, channel_key, integer, real64, vector
 from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
-from ...tracing.solvers.intersections import ballistic_entries
+from ...tracing.contacts import ballistic_entries
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy, file_stamp
 from .evidence import observe, pa_files
 from .geometry import GemProjection, numbered_voltages

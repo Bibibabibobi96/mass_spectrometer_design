@@ -3,9 +3,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from msdesign.analysis.beam import directed_crossings, event_delays, segment_times
-from msdesign.analysis.focus import fit_spread, rms_distance
-from msdesign.analysis.phase_space import conditional_moments, linear_trend
+from msdesign.analysis.beam.passage import directed_crossings, event_delays, segment_times
+from msdesign.analysis.optics.focus import fit_spread, rms_distance
+from msdesign.analysis.optics.phase_space import conditional_moments, linear_trend
 from msdesign.analysis.statistics import moments
 from msdesign.analysis.sensitivity import mixed_curvature
 from msdesign.analysis.uncertainty import error_budget

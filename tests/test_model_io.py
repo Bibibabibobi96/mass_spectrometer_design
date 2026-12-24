@@ -82,8 +82,8 @@ def test_follow_or_freeze_selected_physical_features_and_gaps(tmp_path):
 
 def test_design_path_keeps_bend_basis_and_does_not_infer_flight(tmp_path):
     from msdesign.assemblies.measurements import Leg, Location, locations
-    from msdesign.analysis.field_quality import directional_field_v_m
-    from msdesign.analysis.harmonics import Ring as ProbeRing, ring_spectra
+    from msdesign.analysis.fields.quality import directional_field_v_m
+    from msdesign.analysis.fields.harmonics import Ring as ProbeRing, ring_spectra
     from msdesign.fields.multipole import MultipoleField
     from msdesign.fields.query import measure
 

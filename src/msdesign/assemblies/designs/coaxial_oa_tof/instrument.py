@@ -5,7 +5,7 @@ from functools import cached_property
 
 import numpy as np
 
-from ....analysis.beam import directed_crossings, segment_times
+from ....analysis.beam.passage import directed_crossings, segment_times
 from ....components.orthogonal_accelerator.acceleration import Accelerator
 from ....components.ion_mirror.gridded import GriddedMirror
 from ....components.ion_mirror.reflection import reflect

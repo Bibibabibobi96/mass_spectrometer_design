@@ -6,8 +6,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..particles.release import ids
-from ..physics.quantities import array64, boolean, immutable, integer, real64
+from ..physics.quantities import array64, boolean, immutable, integer, integers64, real64
 from .statistics import centered_moments, moments, tally
 
 
@@ -59,16 +58,16 @@ def repeatability(independent_values, *, independent_ids, reference=None, refere
                   used_for_selection=()):
     """One value per independent group. Paired mode uses current minus matched reference."""
     x = array64(independent_values)
-    keys = ids(independent_ids)
+    keys = integers64(independent_ids)
     unique = set(keys)
     if x.shape != keys.shape or len(x) < 2 or len(unique) != len(keys):
         raise ValueError("Expected at least two independent repeats")
-    if not unique.isdisjoint(ids(used_for_selection)):
+    if not unique.isdisjoint(integers64(used_for_selection)):
         raise ValueError("Independent validation cannot reuse selection samples")
     if (reference is None) != (reference_ids is None):
         raise ValueError("Pairing requires both control values and group IDs")
     if reference is not None:
-        y, other = array64(reference), ids(reference_ids)
+        y, other = array64(reference), integers64(reference_ids)
         if y.shape != x.shape or other.shape != keys.shape or unique != set(other):
             raise ValueError("Independent groups must correspond one to one")
         x = x[np.argsort(keys)] - y[np.argsort(other)]
@@ -104,7 +103,7 @@ def scenarios(values, *, weights, passed=None):
 
 def cluster_mean_interval(values, *, weights, independent_ids, confidence, resamples, seed):
     """Percentile bootstrap of the weighted mean. Resample whole families or pulses."""
-    x, w, units = array64(values), array64(weights), ids(independent_ids)
+    x, w, units = array64(values), array64(weights), integers64(independent_ids)
     count, seed, tail = integer(resamples), integer(seed), _tail(confidence)
     if x.shape != w.shape or x.shape != units.shape or count < 2 or seed < 0:
         raise ValueError("Specify group IDs, values, weights, resample count and nonnegative seed")
@@ -140,21 +139,14 @@ class Refinement(NamedTuple):
     observed_order: float | None
 
 
-def refinement(step_sizes, values, *, observations=None, resolution=0.):
-    """Compare one step axis. For particle studies supply the full recording at each level."""
+def refinement(step_sizes, values, *, resolution=0.):
+    """Estimate change along one step axis for already comparable scalar values."""
     h, x = array64(step_sizes), array64(values)
     floor = real64(resolution)
     if floor < 0:
         raise ValueError("Observation resolution must be nonnegative")
     if h.ndim != 1 or h.shape != x.shape or len(h) < 2 or np.any(h <= 0) or np.any(np.diff(h) >= 0):
         raise ValueError("Provide two decreasing positive steps and corresponding results")
-    if observations is not None:
-        from .comparison import require_same_path
-
-        records = tuple(observations)
-        if len(records) != len(h):
-            raise ValueError("Each resolution requires complete observations")
-        require_same_path(records)
     changes = np.diff(x)
     order = None
     if len(h) >= 3:

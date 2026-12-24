@@ -5,9 +5,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..particles.release import ids, named_groups
-from ..physics.quantities import array64, immutable, real64, vector
-from .statistics import Tally, tally, weight_units
+from ...particles.release import named_groups
+from ...physics.quantities import array64, immutable, integers64, real64, vector
+from ..statistics import Tally, tally, weight_units
 
 
 def mixture_weights(releases, *, fractions):
@@ -45,7 +45,7 @@ class EventTotals(NamedTuple):
 def event_totals(source, *, parent_rows):
     """Use birth rows already resolved by the observation or by source.rows_for."""
     source.require_population()
-    rows = ids(parent_rows)
+    rows = integers64(parent_rows)
     if np.any((rows < 0) | (rows >= len(source.weight))):
         raise ValueError("Event population row out of bounds")
     unique = np.unique(rows)
@@ -56,7 +56,7 @@ def event_totals(source, *, parent_rows):
 
 def product_rows(source, descendants, events, *, selected):
     """Align selected inherited-weight product keys to rows of the complete original population."""
-    from ..particles.provenance import primary_keys
+    from ...particles.provenance import primary_keys
 
     if source.state_kind == "secondary":
         raise ValueError("Yield requires original incident population")
@@ -142,7 +142,7 @@ class Occupancy(NamedTuple):
 
 def occupancy(snapshots, *, mask):
     """Count in a region defined by the caller. A missing sample invalidates that instant."""
-    from ..tracing.snapshots import SampleStatus
+    from ...tracing.snapshots import SampleStatus
 
     snapshots.source.require_population()
     region = np.asarray(mask)

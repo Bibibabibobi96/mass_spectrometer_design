@@ -10,8 +10,7 @@ import re
 
 import numpy as np
 
-from ...particles.release import ids
-from ...physics.quantities import boolean, integer, real64
+from ...physics.quantities import boolean, integer, integers64, real64
 from ...physics.species import ELEMENTARY_CHARGE_C
 from ...tracing.observations import Observation
 from ...tracing.terminal import (Attribution, BoundaryEvent, BoundaryKind, Loss, ParticleStatus,
@@ -62,7 +61,7 @@ class WallBinding:
 
 
 def _binding(source, native_ids, epoch_s, walls):
-    numbers = ids(native_ids).tolist()
+    numbers = integers64(native_ids).tolist()
     if (len(numbers) != len(source.particle_id) or not numbers or len(set(numbers)) != len(numbers)
             or min(numbers) < 1 or max(numbers) >= 2**53):
         raise ValueError("Specify unique exactly representable pidx for each birth")

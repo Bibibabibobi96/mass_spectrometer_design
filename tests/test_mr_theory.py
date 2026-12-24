@@ -4,9 +4,9 @@ import math
 import numpy as np
 import pytest
 
-from msdesign.analysis.beam import dynamic_aperture
-from msdesign.analysis.periodic import stability
-from msdesign.analysis.transfer import probe_offsets, probe_response, section_maps
+from msdesign.analysis.beam.passage import dynamic_aperture
+from msdesign.analysis.optics.periodic import stability
+from msdesign.analysis.optics.transfer import probe_offsets, probe_response, section_maps
 from msdesign.assemblies.models import isochronous_drift as drift, mirror_period as mirror
 from msdesign.assemblies.models.return_phase import passes_from_track, measure_stripe_phase
 from msdesign.assemblies.models.prism_injection import time_front

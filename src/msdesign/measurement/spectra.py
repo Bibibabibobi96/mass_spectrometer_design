@@ -1,86 +1,17 @@
 """Observable records and one-dimensional spectra. Coordinates refer to SI quantities."""
 
-from bisect import bisect_left
 from dataclasses import dataclass, replace
 
 import numpy as np
 
-from .quantities import Axis, Channel, array64, channel_key, immutable, integer, integers64, physical_axes, real64
-from .signals import PulseTimes, SampleClock
-from .species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
+from ..physics.quantities import Axis, array64, immutable, integer, integers64, physical_axes, real64
+from ..physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
+from ..physics.time import TickOrigin
+from .acquisition import Origin
 
+TIME_ORIGIN = Axis("time_origin", "s")
 MASS = Axis("mass_per_charge", "kg/C")
 THOMSON = ATOMIC_MASS_KG / ELEMENTARY_CHARGE_C
-
-
-@dataclass(frozen=True)
-class Origin:
-    """Unique input within a run or external file, including the recorded channel if present."""
-    source: str
-    record: str
-    channel: Channel | None = None
-
-    def __post_init__(self):
-        if not all(isinstance(x, str) and x.strip() for x in (self.source, self.record)):
-            raise ValueError("Specify acquisition and record identities")
-        if self.channel is not None:
-            channel_key(self.channel)
-
-
-def relative_s(ticks, clock, origin_tick):
-    zero = integer(origin_tick)
-    delta = np.fromiter((integer(x)-zero for x in ticks), dtype=float, count=len(ticks))
-    if np.any(np.abs(delta) >= 2**53):
-        raise ValueError("Select a closer local tick origin before conversion to seconds")
-    return immutable(array64(delta*clock.period_s))
-
-
-@dataclass(frozen=True, eq=False)
-class TimeCodes:
-    """One recorded channel in a known half-open acquisition. No rejected slots or recovery state."""
-    origin: Origin
-    clock: SampleClock
-    ticks: np.ndarray
-    start: int
-    stop: int
-    overflow: bool = False
-
-    def __post_init__(self):
-        t = integers64(self.ticks)
-        start, stop = integer(self.start), integer(self.stop)
-        if (not isinstance(self.origin, Origin) or self.origin.channel is None
-                or type(self.overflow) is not bool or not isinstance(self.clock, SampleClock)
-                or start >= stop or np.any(t[1:] < t[:-1])
-                or (t.size and (int(t[0]) < start or int(t[-1]) >= stop))):
-            raise ValueError("Require ordered records inside the stated acquisition")
-        object.__setattr__(self, "start", start)
-        object.__setattr__(self, "stop", stop)
-        object.__setattr__(self, "ticks", t)
-
-    def relative_s(self, origin_tick):
-        return relative_s(self.ticks, self.clock, origin_tick)
-
-    def pulse_times(self, origin_tick):
-        """For a recorded drive monitor only. Keep trigger quantization in the error budget."""
-        if self.overflow:
-            raise ValueError("Incomplete trigger history")
-        span = relative_s((self.start, self.stop), self.clock, origin_tick)
-        return PulseTimes(self.origin.channel, self.relative_s(origin_tick), (span,))
-
-    def edge_indices(self, edges):
-        """First row at or after each edge. Exclusive limits can exceed signed int64."""
-        e = tuple(map(integer, edges))
-        if (len(e) < 2 or e[0] < self.start or e[-1] > self.stop or
-                any(a >= b for a, b in zip(e, e[1:]))):
-            raise ValueError("Require increasing edges inside the acquisition")
-        if -(1 << 63) <= e[0] and e[-1] < 1 << 63:
-            return np.searchsorted(self.ticks, e)
-        return np.fromiter((bisect_left(self.ticks, k, key=int) for k in e), dtype=np.intp)
-
-    def window(self, start, stop):
-        """Return a view of an observed interval, preserving the original row offset."""
-        i, j = self.edge_indices((start, stop))
-        return int(i), replace(self, ticks=self.ticks[i:j], start=start, stop=stop)
 
 
 def _aligned(value, n):
@@ -124,7 +55,9 @@ class Spectrum:
         if not isinstance(self, CentroidSpectrum) and x.size > 1 and not (
                 np.all(x[1:] > x[:-1]) or np.all(x[1:] < x[:-1])):
             raise ValueError("Separate distinct scan directions or branches")
-        coords = tuple((a, _aligned(v, len(y))) for a, v in self.coordinates)
+        # A hardware zero identifies an instant without rounding it to absolute seconds.
+        coords = tuple((a, v if a == TIME_ORIGIN and type(v) is TickOrigin else _aligned(v, len(y)))
+                       for a, v in self.coordinates)
         physical_axes([self.axis, *(a for a, _ in coords)])
         if self.axis.quantity == MASS.quantity and (self.axis.unit != MASS.unit or np.any(x <= 0)):
             raise ValueError("Positive mass per charge in kg/C required")

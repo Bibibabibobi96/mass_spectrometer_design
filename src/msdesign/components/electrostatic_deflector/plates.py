@@ -8,7 +8,8 @@ import numpy as np
 
 from ...fields.accuracy import Refinement, Resolution
 from ...fields.electric import UniformField
-from ...fields.query import FieldSample, FieldStatus, RestrictedField
+from ...fields.query import RestrictedField
+from ...fields.samples import FieldSample, FieldStatus
 from ...fields.wiring import Wiring
 from ...geometry.electrodes import Body, Electrode
 from ...geometry.extent import Extent

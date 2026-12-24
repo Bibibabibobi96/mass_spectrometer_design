@@ -138,8 +138,8 @@ def test_joint_windows_coplanar_overlap_and_anisotropy():
 
 
 def test_continuous_replay_through_reversed_instances_and_refinement():
-    from msdesign.analysis.beam import passage
-    from msdesign.analysis.footprint import swept_cells
+    from msdesign.analysis.beam.passage import passage
+    from msdesign.analysis.motion.footprint import swept_cells
     from msdesign.compute.refinement import refine_flights
     from msdesign.compute.replay import ReplayBasis, ReplayPass
     from msdesign.fields.drive import StaticDrive

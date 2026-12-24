@@ -5,9 +5,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, circle_direction, real64
+from ...physics.quantities import array64, circle_direction, real64
+from ..statistics import moments
 from .phase_space import linear_trend
-from .statistics import moments
 
 
 def double_aperture(first_m, second_m, *, separation_m, shape):

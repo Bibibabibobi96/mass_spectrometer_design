@@ -5,10 +5,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from msdesign.analysis.acceptance import Outcomes, acceptance_map
-from msdesign.analysis.comparison import compare_members
-from msdesign.analysis.phase_space import circular_mean, transverse
-from msdesign.analysis.population import mean_current_a, transported_charge_c
+from msdesign.analysis.beam.acceptance import Outcomes, acceptance_map
+from msdesign.analysis.beam.comparison import compare_members
+from msdesign.analysis.optics.phase_space import circular_mean, transverse
+from msdesign.analysis.beam.population import mean_current_a, transported_charge_c
 from msdesign.analysis.statistics import moments
 from msdesign.geometry.placement import Placement
 from msdesign.particles.release import ParticleRelease
@@ -21,7 +21,7 @@ def beam():
 
 
 def test_radius_and_energy_must_coincide_on_one_visit():
-    from msdesign.analysis.beam import assess_path
+    from msdesign.analysis.beam.passage import assess_path
     from msdesign.geometry.shapes import ObservationPlane
     from msdesign.physics.kinematics import kinetic_energy_j, speed_m_s
     from msdesign.physics.species import ELEMENTARY_CHARGE_C
@@ -43,7 +43,7 @@ def test_radius_and_energy_must_coincide_on_one_visit():
 
 
 def test_scoped_path_tied_events_and_continuous_residence():
-    from msdesign.analysis.beam import assess_path, directed_crossings, hold_outcomes, ordered_arrivals
+    from msdesign.analysis.beam.passage import assess_path, directed_crossings, hold_outcomes, ordered_arrivals
     from msdesign.geometry.shapes import ObservationPlane
     from msdesign.tracing.observations import Observation
     from msdesign.tracing.snapshots import Snapshots
@@ -86,7 +86,7 @@ def test_scoped_path_tied_events_and_continuous_residence():
         [], [c, d], [], [a, b]]
     assert ordered.outcomes.combine(held, require="any", basis="births").passed_ids.tolist() == [a, b, c, d]
     from msdesign.tracing.motion import MotionOrigin
-    from msdesign.analysis.beam import arrival_outcomes
+    from msdesign.analysis.beam.passage import arrival_outcomes
     original = replace(obs, origin=MotionOrigin(src, "first"))
     with pytest.raises(ValueError, match="terminal"):
         assess_path(original, path=path, end_on=("solver_failure",))
@@ -100,7 +100,7 @@ def test_scoped_path_tied_events_and_continuous_residence():
 
 
 def test_ordered_visits_stop_at_first_branch_and_report_cancellation():
-    from msdesign.analysis.comparison import visit_changes
+    from msdesign.analysis.motion.history import visit_changes
     from msdesign.analysis.sensitivity import factor_effects
 
     keys = [(side, n) for n in (1, 2) for side in (+1, -1)]
@@ -219,7 +219,7 @@ def test_conditional_transfer_counts_holes_missing_support_and_original_weights(
 
 
 def test_windows_use_full_incident_weight_and_shared_elapsed_clock():
-    from msdesign.analysis.population import coverage_window, time_utilization
+    from msdesign.analysis.beam.population import coverage_window, time_utilization
 
     source = beam()
     ids = source.particle_id[[1, 0, 3]]
@@ -257,7 +257,7 @@ def test_identical_second_moments_and_phase_projections_can_hide_different_accep
 
 
 def test_dynamic_aperture_closes_before_later_events_and_keeps_missing_births():
-    from msdesign.analysis.beam import directed_crossings, dynamic_aperture, ordered_arrivals
+    from msdesign.analysis.beam.passage import directed_crossings, dynamic_aperture, ordered_arrivals
     from msdesign.geometry.shapes import ObservationPlane
     from msdesign.tracing.observations import Observation
     from msdesign.tracing.terminal import StopReason, TrackEnd
@@ -282,8 +282,9 @@ def test_dynamic_aperture_closes_before_later_events_and_keeps_missing_births():
 
 
 def test_ordered_clock_matching_and_compensating_segment_errors():
-    from msdesign.analysis.beam import segment_times
-    from msdesign.analysis.comparison import first_difference, flight_changes
+    from msdesign.analysis.beam.passage import segment_times
+    from msdesign.analysis.beam.comparison import first_difference
+    from msdesign.analysis.motion.history import flight_changes
     from msdesign.analysis.uncertainty import error_budget
     from msdesign.geometry.shapes import ObservationPlane
     from msdesign.tracing.observations import Observation
@@ -299,19 +300,19 @@ def test_ordered_clock_matching_and_compensating_segment_errors():
         rows.extend((pid, 5., [shift, 0, 2], [0, 0, 1], 1, 1, 1) for pid in src.particle_id[::-1])
         return Observation.from_crossings(src, planes, rows, ends, method="test")
     obs = observe(0.)
-    from msdesign.analysis.uncertainty import refinement
+    from msdesign.analysis.motion.history import flight_refinement
     coarse, fine = observe(.04), replace(observe(.01), directions=(1, -1))
-    assert refinement([4,2,1], [.04,.01,.0025], observations=(coarse, fine, obs)).observed_order == pytest.approx(2)
+    assert flight_refinement([4,2,1], [.04,.01,.0025], observations=(coarse, fine, obs)).observed_order == pytest.approx(2)
     for reason in (StopReason.UNKNOWN, StopReason.CONTACT, StopReason.DOMAIN_EXIT, StopReason.DURATION,
                    StopReason.PLANE):
         unresolved = replace(obs, ends=tuple(TrackEnd(i, reason, complete=True) for i in src.particle_id))
         with pytest.raises(ValueError, match="(?i)branch"):
-            refinement([4, 2, 1], [16., 4., 1.], observations=(unresolved,)*3)
+            flight_refinement([4, 2, 1], [16., 4., 1.], observations=(unresolved,)*3)
     ends_only = Observation.from_ends(src, obs.ends, method="test")
     with pytest.raises(ValueError, match="(?i)branch"):
-        refinement([2, 1], [1., 1.], observations=(ends_only, ends_only))
+        flight_refinement([2, 1], [1., 1.], observations=(ends_only, ends_only))
     with pytest.raises(ValueError, match="(?i)filtering"):
-        refinement([2,1], [1.,1.], observations=(obs, obs.select(**path[0])))
+        flight_refinement([2,1], [1.,1.], observations=(obs, obs.select(**path[0])))
     with pytest.raises(ValueError, match="(?i)actual stop time"):
         flight_changes(obs, fine)
 
@@ -383,7 +384,7 @@ def test_sampling_units_and_step_trend_are_separate():
 
 def test_hit_train_is_not_a_histogram_or_measured_resolution():
     from msdesign.analysis.curves import half_height, time_width_budget_s
-    from msdesign.analysis.signals import pulse_train
+    from msdesign.measurement.electronics import pulse_train
     t = np.arange(10.)
     pulses = dict(hit_times_s=[2., 2., 6.], amplitudes=[1., 2., 2.], lag_s=[0, 1, 2], response=[0, 1, 0])
     signal = pulse_train(t, **pulses)
@@ -397,8 +398,8 @@ def test_hit_train_is_not_a_histogram_or_measured_resolution():
 
 
 def test_narrower_by_selection_only_and_unavailable_common_width():
-    from msdesign.analysis.comparison import compare_spread
-    from msdesign.analysis.population import particle_rate
+    from msdesign.analysis.beam.comparison import compare_spread
+    from msdesign.analysis.beam.population import particle_rate
 
     src = replace(beam(), weight_kind="count", weight_basis="incident ions")
     a, b, _, d = src.particle_id

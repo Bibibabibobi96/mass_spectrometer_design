@@ -3,7 +3,7 @@
 from dataclasses import dataclass, replace
 from math import log1p, sqrt
 
-from ...analysis.optics import sector_optics
+from ...analysis.optics.rays import sector_optics
 from ...fields.accuracy import Refinement, Resolution
 from ...fields.query import RestrictedField
 from ...fields.radial import RadialField

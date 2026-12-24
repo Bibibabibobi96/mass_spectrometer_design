@@ -4,8 +4,8 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ...analysis.comparison import compare_members
-from ...analysis.population import occupancy
+from ...analysis.beam.comparison import compare_members
+from ...analysis.beam.population import occupancy
 from ...analysis.statistics import Tally, tally
 from ...fields.timing import Action, Control, Trigger
 from ...physics.quantities import array64, immutable, real64, vector

@@ -10,7 +10,8 @@ from psims.controlled_vocabulary.controlled_vocabulary import OBOCache
 from pyteomics import mzml
 
 from ...physics.quantities import Axis
-from ...physics.spectra import MASS, THOMSON, CentroidSpectrum, Origin, SampledSpectrum
+from ...measurement.acquisition import Origin
+from ...measurement.spectra import MASS, THOMSON, CentroidSpectrum, SampledSpectrum
 
 LEVEL = Axis("ms_level", "1")
 RETENTION = Axis("retention_time", "s")

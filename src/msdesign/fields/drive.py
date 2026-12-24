@@ -8,7 +8,7 @@ from typing import get_args
 import numpy as np
 
 from ..physics.quantities import array64, immutable, integer, real64, real_fields as _values
-from ..physics.signals import PulseTimes
+from ..physics.time import PulseTimes
 
 
 def _time(value):
@@ -173,8 +173,9 @@ class SampledDrive:
         return np.where(out, 0., v)[()] if self.outside == "zero" else v[()]
 
 
-def gated_drive(pulses: PulseTimes, *, width_s, on_v, off_v):
+def gated_drive(pulses: PulseTimes, *, width_s, on_v, off_v, reference=None):
     """Rectangular gates from known starts. Initially closed, overlapping gates stay open."""
+    pulses.require_reference(reference)
     width, on, off = real64(width_s), real64(on_v), real64(off_v)
     if len(pulses.coverage_s) != 1 or width <= 0:
         raise ValueError("Require one continuous known sequence and positive gate width")

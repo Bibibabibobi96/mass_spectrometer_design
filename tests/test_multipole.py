@@ -12,7 +12,7 @@ from msdesign.components.multipole.layout import Segment, rod_body, transverse_g
 from msdesign.components.multipole.profiles import Ellipse, Equipotential, Round, equipotential_width
 from msdesign.fields.drive import StaticDrive
 from msdesign.fields.multipole import Harmonic, MultipoleField
-from msdesign.analysis.harmonics import Ring, angular_harmonics, interleaved_spectra
+from msdesign.analysis.fields.harmonics import Ring, angular_harmonics, interleaved_spectra
 from msdesign.components.multipole import Multipole, RodChange, round_rods
 from msdesign.components.multipole.quality import mode_ratios, planar_ratios
 from msdesign.fields.planar import CircularSection
@@ -216,7 +216,7 @@ def test_finite_rod_contact_with_ellipse_and_controlled_front():
     from msdesign.geometry.solids import Extrude
     from msdesign.particles import ParticleRelease
     from msdesign.physics import ion
-    from msdesign.tracing.solvers.intersections import ballistic_entries
+    from msdesign.tracing.contacts import ballistic_entries
     rays = ParticleRelease(ion(100, 1), [1, 2], [1., 1.], [0., 0.],
                            [[0., .00015, 0.], [0., .00015, .005]], [[1000., 0., 0.]]*2)
     segments = (Segment("", -.002, .002),)

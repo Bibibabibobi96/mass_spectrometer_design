@@ -4,8 +4,8 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from ..particles.release import ParticleRelease, id64, ids, numeric
-from ..physics.quantities import array64, gap_exceeded, immutable, real64
+from ..particles.release import ParticleRelease
+from ..physics.quantities import array64, column64, gap_exceeded, immutable, int64, integers64, real64
 from .terminal import State, StopReason, TrackEnd, checked_ends
 
 
@@ -63,7 +63,7 @@ class SampledTrack:
             raise ValueError("Expected nonempty time-ordered track")
         object.__setattr__(self, "time_s", immutable(t))
         for name in ("position_m", "velocity_m_s"):
-            object.__setattr__(self, name, numeric(getattr(self, name), (len(t), 3)))
+            object.__setattr__(self, name, column64(getattr(self, name), (len(t), 3)))
         jumps = np.flatnonzero(np.diff(t) == 0)
         object.__setattr__(self, "has_jumps", bool(jumps.size))
         if (np.any(np.diff(jumps) == 1) or np.any(self.position_m[jumps] != self.position_m[jumps+1])
@@ -188,7 +188,7 @@ def checked_tracks(source, tracks, *, subset=False):
         for origin in {t.origin for t in tracks}:
             tracks[0].origin.require_same(origin)
     if subset:
-        rows = source.rows_for(ids(t.particle_id for t in tracks), coverage="subset")
+        rows = source.rows_for(integers64(t.particle_id for t in tracks), coverage="subset")
         particles, births = source.particle_id[rows], source.time_s[rows]
     else:
         particles, births = source.particle_id, source.time_s
@@ -219,7 +219,7 @@ class PrefixCheck:
             if value < 0:
                 raise ValueError("Motion tolerances must be nonnegative")
             object.__setattr__(self, name, value)
-        keys = tuple((id64(pid), real64(t)) for pid, t in self.required_keys)
+        keys = tuple((int64(pid), real64(t)) for pid, t in self.required_keys)
         if not keys or len(set(keys)) != len(keys):
             raise ValueError("Prespecify nonempty unique pre-trigger samples")
         rows = source.rows_for((pid for pid, _ in keys), coverage="events")
@@ -287,7 +287,7 @@ def _prefix(samples, before_s):
         if type(state) is not State:
             raise ValueError("Specify common State samples by particle ID")
         if state.time_s < before_s:
-            key = id64(pid), state.time_s
+            key = int64(pid), state.time_s
             if key in result:
                 raise ValueError("Duplicate ID and time in common prefix")
             result[key] = state

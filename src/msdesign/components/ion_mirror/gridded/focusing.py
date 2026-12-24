@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.optimize import brentq
 
-from ....analysis.focus import focus_lengths, require_balance
+from ....analysis.optics.focus import focus_lengths, require_balance
 from ....physics.axial import energy_slowness
 from ....physics.quantities import integer, real64, vector
 from ..reflection import reflect, stage_response

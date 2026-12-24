@@ -4,8 +4,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ...particles.release import ids
-from ...physics.quantities import immutable, real64
+from ...physics.quantities import immutable, integers64, real64
 from ...tracing.motion import MotionOrigin, SampledTrack, checked_tracks
 from ...tracing.terminal import checked_ends
 from .tables import MOTION_ROWS, motion_binding, read_particle_table, vector_column, vectors, write_particle_table
@@ -62,7 +61,7 @@ def read_track_samples(path, source, *, frame, basis, ends, particle_id, window_
     start, stop = map(real64, window_s)
     if start > stop or quantities not in ("position", "velocity", "state"):
         raise ValueError("Specify an ordered interval and position, velocity or state")
-    key = ids([particle_id])
+    key = integers64([particle_id])
     source.rows_for(key, coverage="subset")
     binding = motion_binding(source, checked_ends(source, ends), frame, basis)
     columns = ["particle_id", "sample", "time_s"]
@@ -83,7 +82,7 @@ def read_track_samples(path, source, *, frame, basis, ends, particle_id, window_
 def read_tracks(path, source, *, frame, basis, ends, particle_ids=None):
     """Return whole tracks in request order. Keep the original birth and terminal tables separate."""
     ends = checked_ends(source, ends)
-    wanted = source.particle_id if particle_ids is None else ids(particle_ids)
+    wanted = source.particle_id if particle_ids is None else integers64(particle_ids)
     rows = source.rows_for(wanted, coverage="subset")
     if not len(rows):
         raise ValueError("Specify at least one track")

@@ -4,10 +4,9 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.kinematics import lorentz_per_charge
-from ..physics.quantities import array64, immutable, real64
-from .periodic import electric_work_j
-from .statistics import weighted_quantiles
+from ...physics.kinematics import lorentz_per_charge
+from ...physics.quantities import array64, immutable, real64
+from ..statistics import weighted_quantiles
 
 
 def _aligned(a, b):
@@ -89,6 +88,15 @@ def _complete(samples, quantity):
     if samples.quantity != quantity or not samples.valid.all():
         raise ValueError(f"Require uninterrupted {quantity} coverage")
     return samples.values
+
+
+def electric_work_j(charge_c, positions_m, electric_v_m):
+    """Cumulative trapezoidal line integral, one continuous observed path per call."""
+    x, e = array64(positions_m), array64(electric_v_m)
+    if x.ndim != 2 or x.shape != e.shape or x.shape[1] != 3 or len(x) < 2:
+        raise ValueError("Pair each position with its actual field on one continuous visit")
+    step = (e[:-1]+e[1:])*.5*np.diff(x, axis=0)
+    return np.r_[0., real64(charge_c)*np.cumsum(step.sum(axis=1))]
 
 
 def potential_change_v(electric):

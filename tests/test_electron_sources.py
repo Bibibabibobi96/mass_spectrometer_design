@@ -501,7 +501,7 @@ def test_crossed_source_spare_and_shared_anode():
     from msdesign.geometry.material import clearance_m
     from msdesign.tracing.crossings import sampled_crossings
     from msdesign.tracing.motion import SampledTrack
-    from msdesign.tracing.solvers.intersections import first_chord_entry
+    from msdesign.tracing.contacts import first_chord_entry
     from msdesign.tracing.terminal import TrackEnd
     extractor = cell.electrodes[1].body
     # A track can leave the domain on the far side after crossing the rim.
@@ -552,7 +552,7 @@ def test_crossed_source_spare_and_shared_anode():
 def test_partial_rates_competing_first_events_and_rare_weights():
     from msdesign.physics.collisions.ionization import nitrogen_parent_ion, argon_effective_ionization
     from msdesign.physics.gas import Gas
-    from msdesign.analysis.first_event import Exposure
+    from msdesign.analysis.beam.first_event import Exposure
     e = ELEMENTARY_CHARGE_C
     for factory in (nitrogen_parent_ion, argon_effective_ionization):
         channel = factory(primary_fraction=.5)
@@ -579,7 +579,7 @@ def test_partial_rates_competing_first_events_and_rare_weights():
 
 
 def test_exposure_retains_survival_across_vacuum_and_rejects_gaps():
-    from msdesign.analysis.first_event import Exposure
+    from msdesign.analysis.beam.first_event import Exposure
     from msdesign.physics.collisions.ionization import nitrogen_parent_ion
     from msdesign.physics.gas import Gas
     from msdesign.tracing.motion import SampledTrack
@@ -606,7 +606,7 @@ def test_exposure_retains_survival_across_vacuum_and_rejects_gaps():
 
 
 def test_conditional_samples_use_the_original_population_even_after_reordering():
-    from msdesign.analysis.first_event import conditional_contributions
+    from msdesign.analysis.beam.first_event import conditional_contributions
     from msdesign.particles.release import ParticleRelease
 
     q = np.zeros((3, 3))

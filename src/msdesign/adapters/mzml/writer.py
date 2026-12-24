@@ -6,7 +6,7 @@ from importlib.metadata import version
 from psims.controlled_vocabulary.controlled_vocabulary import OBOCache
 from psims.mzml import MzMLWriter
 
-from ...physics.spectra import MASS, THOMSON, CentroidSpectrum, SampledSpectrum
+from ...measurement.spectra import MASS, THOMSON, CentroidSpectrum, SampledSpectrum
 from .reader import LEVEL, RETENTION
 
 

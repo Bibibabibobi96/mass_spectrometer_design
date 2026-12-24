@@ -6,8 +6,8 @@ from functools import cached_property
 import numpy as np
 
 from ..geometry.shapes import ObservationPlane, boundary_distance_m, normal_component
-from ..particles.release import ParticleRelease, ids, numeric
-from ..physics.quantities import immutable, integer
+from ..particles.release import ParticleRelease
+from ..physics.quantities import column64, immutable, integer, integers64
 from .motion import MotionOrigin
 from .terminal import BoundaryKind, Loss, StopReason, TrackEnd, boundary_key, checked_ends
 
@@ -75,16 +75,16 @@ class Observation:
             raise ValueError("Direction must be -1 or +1")
         object.__setattr__(self, "planes", planes)
         object.__setattr__(self, "directions", directions)
-        object.__setattr__(self, "particle_id", ids(self.particle_id))
+        object.__setattr__(self, "particle_id", integers64(self.particle_id))
         count = len(self.particle_id)
         for column in ("plane_index", "direction", "crossing"):
-            array = ids(getattr(self, column))
+            array = integers64(getattr(self, column))
             if len(array) != count:
                 raise ValueError("Event column lengths differ")
             object.__setattr__(self, column, array)
         for column, shape in (("time_s", (count,)), ("position_m", (count, 3)),
                               ("velocity_m_s", (count, 3))):
-            object.__setattr__(self, column, numeric(getattr(self, column), shape))
+            object.__setattr__(self, column, column64(getattr(self, column), shape))
         if (np.any(self.plane_index < 0) or np.any(self.plane_index >= len(planes))
                 or not set(self.direction) <= set(directions) or np.any(self.crossing < 1)):
             raise ValueError("Invalid event plane index, direction or crossing")

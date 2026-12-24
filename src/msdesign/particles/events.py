@@ -3,7 +3,8 @@
 from collections import defaultdict
 
 from .provenance import Production
-from .release import ParticleRelease, id64
+from .release import ParticleRelease
+from ..physics.quantities import int64
 
 EVENT_STREAM = "PCG64/gas-v1"
 
@@ -13,7 +14,7 @@ def event_rng(seed, cohort, pid, number, purpose, *, sample_group):
     from .streams import particle_rng
 
     scope = "-" if cohort is None else f"{len(cohort)}:{cohort}"
-    return particle_rng(seed, pid, f"{EVENT_STREAM}/{scope}/{id64(number)}/{purpose}", sample_group=sample_group)
+    return particle_rng(seed, pid, f"{EVENT_STREAM}/{scope}/{int64(number)}/{purpose}", sample_group=sample_group)
 
 
 def offspring(source, events):

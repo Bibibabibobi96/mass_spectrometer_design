@@ -7,18 +7,18 @@ import numpy as np
 import pytest
 
 from msdesign.analysis import curves
-from msdesign.analysis.readout import digitize, merge_events, record
 from msdesign.analysis.spectra import attribution, formation, peaks, performance, processing, recovery
 from msdesign.analysis.spectra.calibration import (
     Affine, Calibration, Reciprocal, Reference, SquareLaw, Table,
 )
+from msdesign.measurement.acquisition import Digitizer, Origin, ReadoutGroup, TimeCodes, Timer
+from msdesign.measurement.readout import digitize, merge_events, record
+from msdesign.measurement.signals import Events, Intervals, Waveform
+from msdesign.measurement.spectra import (
+    MASS, THOMSON, TIME_ORIGIN, BinnedSpectrum, CentroidSpectrum, SampledSpectrum,
+)
 from msdesign.physics.quantities import Axis
-from msdesign.physics.signals import (
-    Digitizer, Events, Intervals, PulseTimes, ReadoutGroup, SampleClock, Timer, Waveform,
-)
-from msdesign.physics.spectra import (
-    MASS, THOMSON, BinnedSpectrum, CentroidSpectrum, Origin, SampledSpectrum, TimeCodes,
-)
+from msdesign.physics.time import PulseTimes, SampleClock, TickOrigin
 
 
 A, B = ("detector", "left"), ("detector", "right")
@@ -37,7 +37,11 @@ def test_history_coverage_and_competition_precede_selection():
     z = 2**60
     t = TimeCodes(SOURCE, CLOCK, [z, z+1, z+4], z, z+8)
     p = t.pulse_times(z)
-    d = gated_drive(p, width_s=.5, on_v=7., off_v=-1.)
+    zero = TickOrigin(CLOCK, z)
+    assert p.reference == zero
+    with pytest.raises(ValueError, match="reference"):
+        gated_drive(p, width_s=.5, on_v=7., off_v=-1.)
+    d = gated_drive(p, width_s=.5, on_v=7., off_v=-1., reference=zero)
     np.testing.assert_equal(d.voltage_v([0., .5, 1., 2., 2.5]), [7, 7, -1, 7, -1])
     assert t.window(z+1, z+4)[0] == 1
     with pytest.raises(ValueError):
@@ -57,6 +61,43 @@ def test_history_coverage_and_competition_precede_selection():
     second = record(group, [Events(A, [2.1, 3.])], timer, state=first.state)
     np.testing.assert_equal(all_hits.ticks, np.r_[first.ticks, second.ticks])
     np.testing.assert_equal(all_hits.observed(SOURCE, start=0, stop=8).window(4, 8)[1].ticks, [6])
+
+
+def test_picosecond_monitor_preserves_large_ticks_and_checks_the_reference():
+    k = 10**16
+    instrument = SampleClock(0., 1e-12)
+    raw = TimeCodes(SOURCE, instrument, [k, k+1], k, k+3)
+    p = raw.pulse_times(k)
+    zero = TickOrigin(instrument, k)
+    slots = PulseTimes.from_slots(A, [1, 1, 0], clock=instrument, first=k, reference=zero)
+    np.testing.assert_equal(slots.time_s, [0., 1e-12])
+    np.testing.assert_equal(p.time_s, slots.time_s)
+    with pytest.raises(ValueError, match="origin"):
+        instrument.tick_at(10000.)  # adjacent hardware ticks coincide in absolute seconds
+    with pytest.raises(ValueError, match="origin"):
+        raw.relative_s(10**15)  # integer delta fits but float seconds cannot resolve it
+    edges = [0., 1e-12, 2e-12]
+
+    def histogram(record):
+        return formation.counts(record, [k, k+1, k+2], origin_tick=k, reference="monitor", condition="oa")
+
+    later = replace(raw, clock=replace(instrument, epoch_s=1.), origin=replace(SOURCE, record="next"))
+    pair = [histogram(raw), histogram(later)]
+    assert dict(pair[0].section(0, 1).coordinates)[TIME_ORIGIN] == zero
+    with pytest.raises(ValueError, match="Match"):
+        formation.combine(pair, method="sum")
+    # Only sum over distinct pushes when flight time relative to each trigger is the target.
+    pooled = formation.combine(pair, method="sum", along=(TIME_ORIGIN,))
+    np.testing.assert_equal(pooled.values, [2, 2])
+    assert not pooled.coordinates and len(pooled.origins) == 2
+    assert recovery.pulse_matrix(edges, p, [0.], reference=zero).nnz == 2
+    options = dict(delays_s={"direct": (0., 0.)}, missing=(), measurement_s=0., numerical_s=0.)
+    assert attribution.arrivals(1e-12, p, reference=zero, **options).candidates[0].pulse == 1
+    for other in (None, TickOrigin(instrument, k+1), TickOrigin(replace(instrument, epoch_s=1.), k)):
+        with pytest.raises(ValueError, match="reference"):
+            attribution.arrivals(1e-12, p, reference=other, **options)
+        with pytest.raises(ValueError, match="reference"):
+            recovery.pulse_matrix(edges, p, [0.], reference=other)
 
 
 def test_past_starts_gaps_numerical_boundary_and_multiple_paths():
@@ -177,6 +218,8 @@ def test_measured_ranges_and_independent_updates_keep_gaps():
 def test_observed_clock_uses_no_hidden_slots_losses_or_analog_jitter():
     r = record(ReadoutGroup(("board", "pair"), (A, B)), [Events(A, [.1, 2.]), Events(B, [.2])],
                Timer(CLOCK, 1., False), state=None)
+    with pytest.raises(ValueError):
+        formation.counts(r, [0, 5], origin_tick=0, reference="pulse")
     hidden = r._replace(accepted=(), losses=())
     for seen in (r, hidden):
         assert seen.observed(SOURCE, start=0, stop=5).ticks.tolist() == [0, 4]
@@ -186,7 +229,11 @@ def test_observed_clock_uses_no_hidden_slots_losses_or_analog_jitter():
         r.observed(replace(SOURCE, channel=("unknown", "left")), start=0, stop=5)
     d = digitize(Waveform(A, [0., 1., 2.], [.1, 1., .2], "V"), Digitizer(CLOCK, 0., 0., 1., 8),
                  first=1, count=2, max_gap_s=1., jitter_s=[.1, 0.])
+    with pytest.raises(ValueError):
+        formation.sampled(d, SOURCE, reference="trigger")
     s = formation.sampled(d.codes, SOURCE, reference="trigger")
+    relative = formation.sampled(d.codes, SOURCE, reference="trigger", trigger_s=1.)
+    assert dict(relative.coordinates)[TIME_ORIGIN] == 1.
     assert d.analog.time_s[0] == .6 and s.x.tolist() == [.5, 1.]
     assert s.values[-1] == 255 and not s.flags and d.overrange[-1] == 1
     with pytest.raises(ValueError):

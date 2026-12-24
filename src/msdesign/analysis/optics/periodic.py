@@ -1,10 +1,10 @@
-"""Independent diagnostics on existing maps, time samples and field observations."""
+"""Stability of periodic motion and local carrier fits."""
 
 from typing import NamedTuple
 
 import numpy as np
 
-from ..physics.quantities import array64, real64
+from ...physics.quantities import array64, real64
 
 
 class Stability(NamedTuple):
@@ -30,15 +30,6 @@ def stability(matrix, *, error):
         state = "periodic" if np.array_equal(m, d*np.eye(2)) else "linear_growth"
         return Stability(d, det, state, 0.)
     return Stability(d, det, "unresolved", None)
-
-
-def electric_work_j(charge_c, positions_m, electric_v_m):
-    """Cumulative trapezoidal line integral, one continuous observed path per call."""
-    x, e = array64(positions_m), array64(electric_v_m)
-    if x.ndim != 2 or x.shape != e.shape or x.shape[1] != 3 or len(x) < 2:
-        raise ValueError("Pair each position with its actual field on one continuous visit")
-    step = (e[:-1]+e[1:])*.5*np.diff(x, axis=0)
-    return np.r_[0., real64(charge_c)*np.cumsum(step.sum(axis=1))]
 
 
 class CarrierFit(NamedTuple):

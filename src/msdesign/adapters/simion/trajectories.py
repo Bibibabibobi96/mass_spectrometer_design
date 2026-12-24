@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ...fields.query import Readings
+from ...fields.samples import Readings
 from ...particles.release import ParticleRelease
 from ...tracing.crossings import observe_tracks
 from ...tracing.motion import MotionOrigin, SampledTrack, checked_tracks

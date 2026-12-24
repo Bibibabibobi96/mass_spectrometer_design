@@ -6,8 +6,8 @@ import numpy as np
 from scipy.interpolate import PchipInterpolator
 from scipy.optimize import brentq
 
+from ...measurement.spectra import MASS, BinnedSpectrum, CentroidSpectrum
 from ...physics.quantities import Axis, array64, immutable, integer, physical_axes, real64, real_fields, vector
-from ...physics.spectra import MASS, BinnedSpectrum, CentroidSpectrum
 from ..statistics import moments
 
 

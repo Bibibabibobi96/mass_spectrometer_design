@@ -8,7 +8,8 @@ import numpy as np
 from ..geometry.shapes import ObservationPlane
 from ..physics.quantities import array64, immutable, real64, vector
 from .drive import PulseDrive, StaticDrive, breaks_s
-from .query import FieldSample, FieldStatus, Region, sample_regions
+from .query import Region, sample_regions
+from .samples import FieldSample, FieldStatus
 
 
 @dataclass(frozen=True)

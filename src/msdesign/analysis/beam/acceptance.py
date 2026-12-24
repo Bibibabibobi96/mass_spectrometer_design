@@ -6,10 +6,10 @@ from typing import NamedTuple
 
 import numpy as np
 
-from ..particles.release import ParticleRelease, ids
-from ..physics.quantities import Axis, array64, immutable, physical_axes
-from ..tracing.motion import MotionOrigin
-from .statistics import Tally, bin_indices, tally
+from ...particles.release import ParticleRelease
+from ...physics.quantities import Axis, array64, immutable, integers64, physical_axes
+from ...tracing.motion import MotionOrigin
+from ..statistics import Tally, bin_indices, tally
 
 
 @dataclass(frozen=True, eq=False, kw_only=True)
@@ -27,7 +27,7 @@ class Outcomes:
         if self.origin is not None:
             self.source.require_same_births(self.origin.source)
         for field in ("passed_ids", "failed_ids", "pending_ids", "missing_ids"):
-            object.__setattr__(self, field, ids(getattr(self, field)))
+            object.__setattr__(self, field, integers64(getattr(self, field)))
         self.source.rows_for(np.concatenate(self.groups), coverage="complete")
 
     @property

@@ -9,10 +9,10 @@ import numpy as np
 from ..fields.query import GasProvider, regions_of
 from ..particles.events import EVENT_STREAM
 from ..particles.provenance import Production
-from ..particles.release import ParticleRelease, id64, ids
+from ..particles.release import ParticleRelease
 from ..physics.collisions.rates import Channel
 from ..physics.collisions.scattering import Scattering
-from ..physics.quantities import boolean
+from ..physics.quantities import boolean, int64, integers64
 
 
 @dataclass(frozen=True)
@@ -34,11 +34,11 @@ class Collisions:
             raise ValueError("Duplicate model name or collision channel")
         if not isinstance(self.sample_group, str) or not self.sample_group.strip():
             raise ValueError("Empty collision sample group")
-        object.__setattr__(self, "seed", id64(self.seed))
+        object.__setattr__(self, "seed", int64(self.seed))
         object.__setattr__(self, "channels", tuple(sorted(channels, key=lambda c: c.model)))
         keep = self.record
         if isinstance(keep, frozenset):
-            keep = frozenset(map(int, ids(keep)))
+            keep = frozenset(map(int, integers64(keep)))
         else:
             keep = boolean(keep)
         object.__setattr__(self, "record", keep)
