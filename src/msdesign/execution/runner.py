@@ -1,17 +1,22 @@
-"""Serial native calls preserve workspaces on failure or uncertainty."""
+"""One native owner. Only waiting and measurement may leave the dispatch thread."""
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import nullcontext
+from dataclasses import dataclass
 from math import isfinite
 from multiprocessing import parent_process
-import os
 from pathlib import Path
 import shutil
 import subprocess
+from threading import Condition
 from time import perf_counter
 from typing import NamedTuple
 
 from ..invocations.operation import KINDS, Evidence, Files, Operation, Submission
 from ..store.assets import Inputs, asset, publish, seal, staging_directory
-from ..store.index import attempt, attempt_costs, encode, initialize, reserve, update_attempt
+from ..store.index import attempt, attempt_costs, decode, encode, initialize, reserve, update_attempt
 from .monitoring import observed_wait
+from .ownership import check_idle, drain, launch, workstation
+from .resources import Resources, capacity, local_budget
 
 
 class NativeCost(NamedTuple):
@@ -22,6 +27,9 @@ class NativeCost(NamedTuple):
     solve_charged: int
     unresolved: tuple[str, ...]
     process_s: float | None
+    prepare_s: float | None
+    collect_s: float | None
+    publish_s: float | None
 
 
 def native_cost(root, idents):
@@ -29,7 +37,7 @@ def native_cost(root, idents):
     starts = {"fly": 0, "solve": 0}
     charges = starts.copy()
     pending = []
-    elapsed = 0.
+    timings = dict.fromkeys(("process_s", "prepare_s", "collect_s", "publish_s"), 0.)
     count = 0
     for row in attempt_costs(root, idents):
         count += 1
@@ -42,28 +50,47 @@ def native_cost(root, idents):
             charges[meter] += row["charge"]
             if row["starts"] is not None:
                 starts[meter] += row["starts"]
-        elapsed = None if elapsed is None or row["process_s"] is None else elapsed + row["process_s"]
+        for name, total in timings.items():
+            timings[name] = None if total is None or row[name] is None else total + row[name]
     return NativeCost(count, starts["fly"], starts["solve"], charges["fly"], charges["solve"],
-                      tuple(pending), elapsed)
+                      tuple(pending), **timings)
 
 
-def check_idle(prefixes, *, pid=None):
-    """Block publication and recovery while a known writer may still be active."""
-    if os.name == "nt" and (prefixes or pid):
-        names = tuple(b'"' + name.lower().encode("ascii") for name in prefixes)
-        tasks = subprocess.check_output(["tasklist", "/fo", "csv", "/nh"],
-                                        creationflags=subprocess.CREATE_NO_WINDOW)
-        for line in tasks.lower().splitlines():
-            if pid and line.split(b'","', 2)[1:2] == [str(pid).encode("ascii")]:
-                raise RuntimeError(f"Original process still running {pid}")
-            if line.startswith(names):
-                raise RuntimeError(f"Native software busy, earlier research takes precedence {line[:55]!r}")
-    elif pid:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        raise RuntimeError(f"Original process still running {pid}")
+@dataclass(frozen=True)
+class NativeJob:
+    operation: Operation
+    memory_bytes: int
+    commit_bytes: int
+    space: dict | None = None
+    upstream: str | None = None
+    candidate: object = None
+    fresh: bool = False
+    retry_of: str | None = None
+
+    def __post_init__(self):
+        if type(self.operation) is not Operation:
+            raise TypeError("Specify a complete native request")
+        _check_repeat(self.fresh, self.retry_of)
+
+    @property
+    def resources(self):
+        return Resources(self.operation.cores, self.memory_bytes, self.commit_bytes)
+
+
+class _Running(NamedTuple):
+    job: NativeJob
+    ident: str
+    proc: subprocess.Popen
+    group: object
+    start: float
+    usage: dict
+
+
+class NativeProgress(NamedTuple):
+    state: str
+    active: tuple
+    reservations: tuple[str, ...]
+    limiting: tuple[str, ...]
 
 
 def _check_repeat(fresh, retry_of):
@@ -158,6 +185,10 @@ class Run:
         self.root = Path(root).resolve()
         initialize(self.root, limits)
         self.inputs = Inputs(self.root)
+        self._lock = Condition()
+        self._paused = self._stopped = self._busy = False
+        self._running = {}
+        self._limiting = ()
         self._reservations = []
         self.reserved, self.keep_free = reserved, keep_free
 
@@ -172,11 +203,13 @@ class Run:
                 raise OSError(f"Insufficient free space on {volume}")
 
     def scope(self, kind: str, *, compile_first=False, candidate=None, upstream=None, fresh=False,
-              retry_of=None, space=None) -> Submission:
+              retry_of=None, space=None, cores=None) -> Submission:
         """Delegate only the named sequence. Consume each permission before attempting it."""
         _check_repeat(fresh, retry_of)
         if kind not in KINDS or type(compile_first) is not bool or kind == "compile" and compile_first:
             raise ValueError("Explicit operation scope required")
+        if cores is not None and (type(cores) is not int or cores < 1):
+            raise ValueError("Specify positive native core count")
         expected = "compile" if compile_first else kind
 
         def send(op):
@@ -185,27 +218,182 @@ class Run:
                 raise PermissionError("Unauthorized or already submitted request")
             expected = None
             if op.kind == kind:
+                if cores is not None and op.cores != cores:
+                    raise PermissionError("Native command differs from requested cores")
                 return self.submit(op, candidate=candidate, upstream=upstream, fresh=fresh,
                                    retry_of=retry_of, space=space)
             work = self.submit(op)  # Only the prerequisite compile can reach here.
             expected = kind
             return work
 
-        return Submission(kind, self.inputs, send)
+        return Submission(kind, self.inputs, send, cores)
 
     def publish_finished(self, ident, *, kind):
         """Finish one recorded operation. No reservation, subprocess or fallback to another attempt."""
         return publish(self.root, ident, kind)
 
+    def progress(self):
+        with self._lock:
+            state = "running" if self._busy else "idle"
+            if self._stopped:
+                state = "stopping" if self._busy else "stopped"
+            elif self._paused:
+                state = "pausing" if self._running else "paused"
+            active = tuple((r.ident, r.job.operation.method, r.proc.pid, r.job.operation.cores)
+                           for r in self._running.values())
+            return NativeProgress(state, active, self.reservations, self._limiting)
+
+    def pause(self):
+        with self._lock:
+            self._paused = True
+
+    def resume(self):
+        with self._lock:
+            self._paused = False
+            self._lock.notify_all()
+
+    def stop(self):
+        with self._lock:
+            self._stopped = True
+            self._lock.notify_all()
+
+    def _space(self, job):
+        space = dict(job.space or {})
+        space[self.root] = space.get(self.root, 0) + job.operation.peak_bytes
+        return space
+
+    def preview(self, job, *, instances, slots, budget, available=local_budget):
+        """An upper bound, never permission to start. Reserve remaining growth on every volume."""
+        op = job.operation
+        with self._lock:
+            live = tuple((r.job, r.usage.get("last_memory", (0, 0))) for r in self._running.values())
+        other = sum(j.operation.program == op.program for j, _ in live)
+        reserved = dict(self.reserved or {})
+        cores = rss = commit = growth = future_commit = 0
+        for j, (resident, private) in live:
+            cores += j.operation.cores
+            rss += resident
+            commit += private or 0
+            growth += max(0, j.memory_bytes-resident)
+            future_commit += max(0, j.commit_bytes-(private or 0))
+            for path, size in self._space(j).items():
+                reserved[path] = reserved.get(path, 0) + size
+        volumes = space_preview(self._space(job), reserved=reserved, keep_free=self.keep_free)
+        # The current system sample already excludes resident and committed bytes.
+        active = Resources(cores, rss, commit)
+        pending = Resources(0, growth, future_commit)
+        return capacity(max(0, slots.get(op.program, 0)-other), available=available(), each=job.resources,
+                        verified=instances, running=len(live), active=active, pending=pending,
+                        budget=budget, volumes=volumes)
+
+    def independent(self, jobs, *, slots, budget, maximum=1, verified=1, probe=False, available=local_budget):
+        """Submit an approved sequence. Stop new admissions on error and drain healthy siblings."""
+        if (type(probe) is not bool or not isinstance(budget, Resources) or not budget.cores
+                or any(type(n) is not int or n < 1 for n in (maximum, verified, *slots.values()))):
+            raise ValueError("Specify positive program, instance and core ceilings")
+        limit = maximum if probe else min(maximum, verified)
+        return self._dispatch(jobs, limit, dict(slots), budget, available)
+
     def submit(self, op: Operation, *, fresh=False, retry_of=None, upstream=None, candidate=None, space=None):
+        job = NativeJob(op, 0, 0, space, upstream, candidate, fresh, retry_of)
+        results = self._dispatch((job,), 1, None, None, None)
+        if not results:
+            raise RuntimeError("Native run stopped")
+        return results[0]
+
+    def _dispatch(self, jobs, limit, slots, budget, available):
         if parent_process() is not None:
             raise PermissionError("Only the main owner may submit native operations")
-        if type(op) is not Operation:
-            raise TypeError("Specify a complete native request")
-        _check_repeat(fresh, retry_of)
+        with self._lock:
+            if self._busy:
+                raise RuntimeError("Native owner already dispatching")
+            if self._stopped:
+                return ()
+            self._busy = True
+            self._limiting = ()
+        try:
+            jobs = iter(jobs)
+            first = next(jobs, None)
+            if first is None:
+                return ()
+            managed = bool(first.operation.exclusive)
+            with (workstation(self.root) if managed else nullcontext()):
+                with (ThreadPoolExecutor(limit) if limit > 1 else nullcontext()) as pool:
+                    return self._schedule(first, jobs, slots, budget, limit, available, pool, managed)
+        finally:
+            with self._lock:
+                self._busy = False
+
+    def _schedule(self, job, jobs, slots, budget, limit, available, pool, managed):
+        pending, results = {}, []
+
+        def receive():
+            done = wait(pending, return_when=FIRST_COMPLETED).done
+            for future in done:
+                index, running = pending.pop(future)
+                results[index] = self._finish(running, future)
+
+        try:
+            while job is not None:
+                with self._lock:
+                    while self._paused and not self._stopped and not pending:
+                        self._lock.wait()
+                    if self._stopped:
+                        break
+                op = job.operation
+                if bool(op.exclusive) != managed:
+                    raise ValueError("Do not mix unmanaged processes with workstation jobs")
+                # Never register a second copy while the first is still unresolved.
+                duplicate = any((op.method, op.kind, op.key, job.upstream) ==
+                                (r.job.operation.method, r.job.operation.kind, r.job.operation.key, r.job.upstream)
+                                and not job.fresh and not r.job.fresh for _, r in pending.values())
+                if pending and (duplicate or self._paused or len(pending) == limit
+                                or any(f.done() for f in pending)):
+                    receive()
+                    continue
+                reuse_only = False
+                if slots is not None:
+                    room = self.preview(job, instances=limit, slots=slots, budget=budget, available=available)
+                    self._limiting = room.limiting
+                    reuse_only = not room.additional
+                    if self._paused or self._stopped:
+                        continue
+                launched = self._start(job, reuse_only=reuse_only)
+                if launched is None:
+                    if not pending:
+                        raise RuntimeError(f"No native capacity: {self._limiting}")
+                    receive()
+                    continue
+                if isinstance(launched, Path):
+                    results.append(launched)
+                elif pool is None:
+                    results.append(self._finish(launched))
+                else:
+                    pending[pool.submit(self._wait, launched)] = len(results), launched
+                    results.append(None)
+                job = None if self._stopped else next(jobs, None)
+        finally:
+            errors = []
+            while pending:
+                try:
+                    receive()
+                except Exception as exc:
+                    errors.append(exc)
+            if errors:
+                raise ExceptionGroup("Native operations failed while draining", errors)
+        return tuple(results)
+
+    def _idle(self, op):
+        check_idle(op.exclusive, siblings=tuple(r.group for r in self._running.values() if r.group))
+
+    def _start(self, job, *, reuse_only):
+        op = job.operation
         op.check_inputs()
-        ident, status = reserve(self.root, op.method, op.kind, op.key, upstream,
-                                fresh=fresh, retry_of=retry_of, admit=_admit, candidate=candidate)
+        ident, status = reserve(self.root, op.method, op.kind, op.key, job.upstream, active=self._running,
+                                reuse_only=reuse_only,
+                                fresh=job.fresh, retry_of=job.retry_of, admit=_admit, candidate=job.candidate)
+        if ident is None:
+            return None
         if status == "published":
             return asset(self.root, ident)
         if status == "finished":
@@ -214,40 +402,59 @@ class Run:
         work = staging_directory(self.root, ident)
         start = perf_counter()
         proc = None
-        usage = {}
         try:
-            required = dict(space or {})
-            required[work] = required.get(work, 0) + op.peak_bytes
-            self.check_space(required)
+            self.check_space(self._space(job))
             work.mkdir()
             argv = list(map(str, op.prepare(work)))
-            check_idle(op.exclusive)
+            self._idle(op)
             op.check_inputs()
             update_attempt(self.root, ident, status, "running", command=subprocess.list2cmdline(argv),
                            prepare_s=perf_counter()-start)
             status = "running"
             t = perf_counter()
             with (work / "process.log").open("xb") as stream:
-                proc = subprocess.Popen(argv, cwd=work, stdout=stream, stderr=subprocess.STDOUT,
-                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            update_attempt(self.root, ident, status, status, pid=proc.pid)
-            if self.sample_interval_s is None:
-                code = proc.wait(timeout=self.wait_s)
-            else:
-                code = observed_wait(proc, usage, interval_s=self.sample_interval_s, timeout=self.wait_s)
+                proc, group, created = launch(argv, work, stream, ident, bool(op.exclusive))
+            usage = dict(cores=op.cores, created_s=created) if op.exclusive else {}
+            update_attempt(self.root, ident, status, status, pid=proc.pid, usage=encode(usage) if usage else None)
+            running = _Running(job, ident, proc, group, t, usage)
+            with self._lock:
+                self._running[ident] = running
+            return running
         except BaseException:
             if proc is None:
                 update_attempt(self.root, ident, status, "not_started", charge=0)
             else:
-                partial = encode(dict(usage, coverage="partial")) if usage else None
-                update_attempt(self.root, ident, status, "unknown", pid=proc.pid, usage=partial)
+                update_attempt(self.root, ident, status, "unknown", pid=proc.pid)
             raise
-        timing = dict(exit_code=code, process_s=perf_counter()-t)
+
+    def _wait(self, running):
+        if self.sample_interval_s is None:
+            code = running.proc.wait(timeout=self.wait_s)
+        else:
+            code = observed_wait(running.proc, running.usage, interval_s=self.sample_interval_s, timeout=self.wait_s)
+            running.usage.pop("last_memory", None)
+        drain(running.group, None if self.wait_s is None else running.start + self.wait_s, running.usage)
+        return code, perf_counter() - running.start
+
+    def _finish(self, running, future=None):
+        job, ident, proc, group, _, usage = running
+        op, status = job.operation, "running"
+        work = staging_directory(self.root, ident)
+        try:
+            code, elapsed = future.result() if future else self._wait(running)
+        except BaseException:
+            partial = encode(dict(usage, coverage="partial")) if usage else None
+            update_attempt(self.root, ident, status, "unknown", pid=proc.pid, usage=partial)
+            raise
+        finally:
+            with self._lock:
+                self._running.pop(ident)
+        timing = dict(exit_code=code, process_s=elapsed)
         if usage:
             timing["usage"] = encode(usage)
         collect_start = perf_counter()
         try:
-            check_idle(op.exclusive)
+            self._idle(op)
             state, facts, saved = _outcome(op, work, code)
         except Exception:
             update_attempt(self.root, ident, status, "unknown", **timing)
@@ -268,6 +475,10 @@ class Run:
 
     def reconcile(self, ident, op: Operation, *, started, evidence, complete=False, upstream=None):
         """Reconcile after manual process and evidence checks using original criteria. Never launch."""
+        with (workstation(self.root, recovering=True) if op.exclusive else nullcontext()):
+            return self._reconcile(ident, op, started, evidence, complete, upstream)
+
+    def _reconcile(self, ident, op, started, evidence, complete, upstream):
         row = attempt(self.root, ident)
         if (row["status"] not in ("running", "reserved", "failed", "unknown")
                 or (row["method"], row["kind"], row["key"], row["upstream"])
@@ -276,7 +487,9 @@ class Run:
         if type(started) is not bool or type(complete) is not bool or not evidence.strip() or (complete and not started):
             raise ValueError("Native evidence required")
         work = staging_directory(self.root, ident)
-        check_idle(op.exclusive, pid=row["pid"])
+        usage = decode(row["usage"]) if row["usage"] else {}
+        check_idle(op.exclusive, pid=row["pid"], ident=ident, created=usage.get("created_s"),
+                   work=work if op.exclusive else None)
         state, facts, saved = _outcome(op, work, row["exit_code"])
         if ((row["starts"] or 0) > (facts["starts"] or 0)
                 or row["charged_kind"] and row["charged_kind"] != facts["charged_kind"]

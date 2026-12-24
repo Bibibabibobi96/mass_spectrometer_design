@@ -303,6 +303,15 @@ class DriveTable:
             endpoints[key] = endpoint
         return baseline, endpoints
 
+    def input_responses(self, groups):
+        """Physical offsets and unit increments in installed supply order, without waveform values."""
+        groups = tuple(groups)
+        if set(groups) != self.groups or len(groups) != len(self.groups):
+            raise ValueError("Specify every installed group once")
+        zero = dict.fromkeys(self.channels, 0.)
+        return self._connect(zero), {
+            key: self._connect(zero | {key: 1.}, increment=True) for key in self.input_order(groups)}
+
     def rectangular_basis(self):
         """One base setting plus a difference for each distinct finite pulse window."""
         baseline, windows = {}, {}

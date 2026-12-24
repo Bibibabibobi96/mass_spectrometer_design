@@ -31,13 +31,13 @@ from .gas import HS1
 from .regional import region_paths, stage_regions
 from .terminal import voltage_nodes
 from .windows import TRANSFER, collision_windows, grid_header, install, install_collisions, native_windows
-from .voltages import VoltageSettings, voltage_settings
+from .voltages import VoltageSettings, scalable_inputs, voltage_settings
 from .inputs import (_BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
                      _wire, _write, birth_binding, pa_header, write_births)
 
 
-def _command(executable, work, program, config):
-    return [str(_absolute(executable)), *_BATCH_ARGS, "lua",
+def _command(executable, work, program, config, cores=1):
+    return [str(_absolute(executable)), *_BATCH_ARGS, f"--num-threads={cores}", "lua",
             (work / program).as_posix(), (work / config).as_posix()]
 
 
@@ -47,7 +47,7 @@ def _family(carrier):
         return (carrier,)
     if carrier.suffix != ".pa0":
         raise ValueError("Fly requires plain PA or fully mapped PA0")
-    return tuple(sorted(carrier.parent.glob(carrier.stem+".pa[0-9]*")))
+    return tuple(sorted(carrier.parent.glob(carrier.stem+".pa[0-9+]*")))
 
 
 def _check_seed(path, slots):
@@ -140,17 +140,17 @@ def _digest(values):
                              separators=(",", ":")).encode()).hexdigest()
 
 
-def preparation_key(executable, gem_text, voltages, convergence, *, identify):
+def preparation_key(executable, gem_text, voltages, convergence, *, identify, cores=1):
     prepared = _basis_inputs(gem_text, voltages, convergence)
-    return _basis_key(executable, gem_text, prepared, identify)
+    return _basis_key(executable, gem_text, prepared, identify, cores)
 
 
-def _basis_key(executable, gem_text, prepared, identify):
+def _basis_key(executable, gem_text, prepared, identify, cores):
     problem = ((gem_text.problem, gem_text.origin_m, gem_text.local)
                if isinstance(gem_text, (GridProjection, GemProjection)) else None)
     gem_text, keys, voltages, convergence = prepared
     binary = _absolute(executable)
-    return _digest((str(binary), identify(binary), gem_text, problem, keys, voltages, convergence,
+    return _digest((str(binary), identify(binary), gem_text, problem, keys, voltages, convergence, cores,
                     files(__package__).joinpath("prepare.lua").read_text(encoding="ascii")))
 
 
@@ -268,7 +268,7 @@ def prepare_command(executable, work, gem_text, *, electrode_voltages, convergen
     return _stage_basis(executable, work, gem_text, prepared, parent)
 
 
-def _stage_basis(executable, work, projection, prepared, parent):
+def _stage_basis(executable, work, projection, prepared, parent, cores=1, combined=None):
     grid = projection if isinstance(projection, (GridProjection, GemProjection)) and projection.problem else None
     gem_text, keys, electrode_voltages, convergence = prepared
     cfg = dict(gem=(work / "geometry.gem").as_posix(), raw=(work / "field.pa#").as_posix(),
@@ -276,6 +276,11 @@ def _stage_basis(executable, work, projection, prepared, parent):
                convergence=convergence)
     _write(work / "geometry.gem", gem_text)
     metadata = dict(groups=keys, owners=owners(gem_text))
+    if combined:
+        rows, cfg["voltages"] = combined
+        metadata["directions"] = rows
+        _write(work/"field.pa+", "potential_array { scalable_electrodes = "+
+               _wire([values for _, values in rows])+" }\n")
     if gradients := profiles(gem_text):
         cfg["profiles"] = metadata["profiles"] = gradients
     if grid is not None:
@@ -292,15 +297,18 @@ def _stage_basis(executable, work, projection, prepared, parent):
     _write(work/"field.json", json.dumps(metadata, allow_nan=False))
     _write(work / "prepare_config.lua", "return " + _wire(cfg) + "\n")
     _resource(work, "prepare.lua")
-    return _command(executable, work, "prepare.lua", "prepare_config.lua")
+    return _command(executable, work, "prepare.lua", "prepare_config.lua", cores)
 
 
 def _electrodes(carrier, family, meta=None):
     if meta is None:
         meta = json.loads(carrier.with_suffix(".json").read_text(encoding="ascii"))
     groups = {channel_key(tuple(key)): i for i, key in enumerate(meta["groups"], 1)}
-    if (not groups or len(groups) != len(meta["groups"])
-            or set(family) != {carrier.with_suffix(f".pa{i}") for i in range(len(groups)+1)}):
+    size = len(meta.get("directions", groups))
+    required = {carrier.with_suffix(f".pa{i}") for i in range(size+1)}
+    if "directions" in meta:
+        required.add(carrier.with_suffix(".pa+"))
+    if not groups or len(groups) != len(meta["groups"]) or set(family) != required:
         raise ValueError("Native responses do not match electrode IDs")
     return meta, groups
 
@@ -320,7 +328,7 @@ def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, dur
                   mapping, module, magnetic_name, parts, internal, dependencies, bounds, origin_m, scale,
                   max_step_s, probes_m, quality, magnetic_field=None, windows=(), _masks=(), _entries=None,
                   voltages_v=None, program=None, drive_record=False, regional=False, regions=(),
-                  interface_step_s=None, max_steps_per_particle=None, hs1=None):
+                  interface_step_s=None, max_steps_per_particle=None, hs1=None, combined_panel=None):
     """Translate a bound request into workbench files without interpreting the inputs again."""
     work = _absolute(work)
     seed, carrier = seed_iob, carrier_pa
@@ -341,6 +349,10 @@ def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, dur
             domain["voltages"] = voltages_v
         if program is not None:
             domain["voltages"] = dict(program.fast_adjust_v)
+            if combined_panel is not None:
+                domain["physical"] = domain["voltages"]
+                domain["references"] = voltage_nodes(carrier.with_suffix(".pa#"), meta)
+                domain["voltages"] = combined_panel
             if program.program:
                 evidence.update(drive_groups=meta["groups"], inputs=sorted(program.inputs.items()),
                                 breaks_s=program.breaks_s)
@@ -416,9 +428,13 @@ def _write_program(work, program, mapping, windows, regions, cfg, values, eviden
                 bodies[number][physical_name((instance, local))] = None
         labels = [f"PA {i}  field {quote(w['source'])}" for i, w in enumerate(windows, 1)]
         labels.extend(f"PA {i}  contact only" for i, d in enumerate(cfg["domains"], 1) if d.get("occupancy"))
+        for i, (supply, column) in enumerate(meta.get("directions", ()), 1):
+            name = physical_name(tuple(supply)) if supply else "Fixed offset"
+            labels.append(f"Fast Adjust {i}  {name} x {max(map(abs, column)):g}")
         for key, i in groups.items():
             members = "  ["+", ".join(bodies[i])+"]" if bodies[i] else ""
-            labels.append(f"Fast Adjust {i}  {describe(key)}{members}")
+            title = "Electrode" if "directions" in meta else "Fast Adjust"
+            labels.append(f"{title} {i}  {describe(key)}{members}")
         # Emit display text only during staging, outside the flight key.
         text = "\n".join(fill(s, 64, subsequent_indent="    ", break_on_hyphens=False) for s in labels)
         dynamic = f"print({_wire(text)})\n" + dynamic
@@ -508,6 +524,8 @@ def prepare_basis(scope: Submission, projection, voltages, *, convergence, **set
     """Prepare the native field response and return its actual carrier."""
     if type(scope) is not Submission or scope.kind != "prepare":
         raise ValueError("Expected a preparation submission")
+    if scope.cores is not None:
+        settings.setdefault("cores", scope.cores)
     op, name = basis_request(scope.inputs, projection, voltages, convergence, **settings)
     return scope.send(op) / name
 
@@ -520,7 +538,7 @@ def fly(scope: Submission, source, **settings):
 
 
 def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable, namespace, executable_identity=None,
-                  parent_pa=None):
+                  parent_pa=None, cores=1, input_drives=None):
     executable = _absolute(executable)
     bound = BoundFiles(inputs.identify)
     bound.watch(files(__package__).joinpath("prepare.lua"))
@@ -532,6 +550,8 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
         family = _family(path)
         dependencies = [bound.identify(p) for p in (path.with_suffix(".json"), *family)]
         meta, groups = _electrodes(path, family)
+        if "directions" in meta:
+            raise ValueError("Local transfer requires individual electrode responses")
         if (meta.get("problem") != gem.problem or groups != gem.groups
                 or np.any(np.asarray(gem.pitch_m) > meta["pitch_m"])):
             raise ValueError("Parent response differs in geometry, excitation or scale")
@@ -549,19 +569,33 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
         parent = dict(path=path.as_posix(), offset_mm=offset*1e3, roundoff_v=16*np.spacing(2*maximum))
     if executable_identity is not None and bound.identify(executable) != executable_identity:
         raise ValueError("Field program changed")
+    combined = None
+    if input_drives is not None:
+        if voltages is not None or parent or not getattr(gem, "problem", None):
+            raise ValueError("Use one installed PA and a single source of supply values")
+        voltages = input_drives.voltages_v(0.)
     prepared = _basis_inputs(gem, voltages, convergence, watch=bound.watch)
-    text, _, voltages, _ = prepared
+    text, keys, voltages, _ = prepared
+    if input_drives is not None:
+        if profiles(text) or _interfaces_mm(owners(text)):
+            raise ValueError("Use individual responses for graded or transparent electrodes")
+        combined = scalable_inputs(input_drives, keys)
 
     def materialize(work):
         bound.check()
-        return _stage_basis(executable, _absolute(work), gem, prepared, parent)
+        return _stage_basis(executable, _absolute(work), gem, prepared, parent, cores, combined)
 
-    key = _basis_key(executable, gem, prepared, bound.identify)
+    key = _basis_key(executable, gem, prepared, bound.identify, cores)
+    if combined:
+        key = _digest((key, combined))
+        voltages = combined[1]
     if parent:
         key = _digest((key, TRANSFER, parent, dependencies))
     dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
     size = (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)
     names = ("process.log", "geometry.gem", "field.json", "field.pa#", *(f"field.pa{i}" for i in range(len(voltages)+1)))
+    if combined:
+        names += ("field.pa+",)
 
     def collect(work):
         products = pa_files(work, "field", names)
@@ -576,7 +610,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
 
     return Operation(method="simion.refine.v2", kind="prepare", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="refine"),
-                     collect=collect, peak_bytes=size,
+                     collect=collect, peak_bytes=size, cores=cores,
                      exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check), "field.pa0"
 
 
@@ -619,7 +653,7 @@ def _bind_arrays(options, bound, regions, coverage, collision_pas, dependencies)
     if mapping and "parent" in mapping[0] and not windows:
         raise ValueError("Local PA requires verified joint coverage")
     for row in windows[1:]:
-        if _electrodes(row["path"], row["files"], row["meta"])[1] != mapping[1]:
+        if "directions" in row["meta"] or _electrodes(row["path"], row["files"], row["meta"])[1] != mapping[1]:
             raise ValueError("Inconsistent response family")
     return family, current, extra, mapping
 
@@ -683,6 +717,10 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
             or program_ids is not None and program_ids != scripts):
         raise ValueError("Field file, workbench or program changed")
     voltages = None
+    if mapping and "directions" in mapping[0]:
+        rows, options["combined_panel"] = scalable_inputs(drives, tuple(mapping[1]))
+        if windows or regional or collision_pas or rows != mapping[0]["directions"]:
+            raise ValueError("Combined PA needs the original fixed wiring on a single PA")
     if options.get("voltages_v") is not None:
         if not mapping:
             raise ValueError("Map static adjustment to PA0 electrodes")

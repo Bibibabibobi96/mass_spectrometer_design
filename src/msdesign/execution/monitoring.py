@@ -18,7 +18,7 @@ def observed_wait(proc, usage, *, interval_s, timeout):
                 usage["created_s"] = root.create_time()
             if not root.is_running():
                 raise psutil.NoSuchProcess(proc.pid)
-            rss = private = 0
+            rss = private = threads = 0
             for p in (root, *root.children(recursive=True)):
                 with p.oneshot():
                     memory = p.memory_info()
@@ -26,14 +26,18 @@ def observed_wait(proc, usage, *, interval_s, timeout):
                     io = p.io_counters() if hasattr(p, "io_counters") else None
                     counters[p.pid, p.create_time()] = (cpu.user + cpu.system, io)
                     rss += memory.rss
+                    threads += p.num_threads()
                     if private is not None:
                         private = private + memory.private if hasattr(memory, "private") else None
             usage["samples"] += 1
+            usage["last_memory"] = rss, private
+            usage["peak_threads"] = max(usage.get("peak_threads", 0), threads)
             usage["peak_rss_bytes"] = max(usage["peak_rss_bytes"] or 0, rss)
             if private is not None:
                 usage["peak_private_bytes"] = max(usage["peak_private_bytes"] or 0, private)
         except (psutil.Error, OSError, NotImplementedError):
             usage["coverage"] = "partial"
+            usage.pop("last_memory", None)
         usage["processes"] = len(counters)
         if counters:
             usage["cpu_s"] = sum(t for t, _ in counters.values())

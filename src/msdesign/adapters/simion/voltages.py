@@ -30,6 +30,25 @@ class VoltageSettings:
         return tuple(real64(x*1e6) for x in self.breaks_s)
 
 
+def scalable_inputs(table, keys):
+    """SIMION normalizes each PA+ direction by its largest absolute component."""
+    if type(table) is not DriveTable or table.wiring is None or any(
+            type(d) is not StaticDrive for d in table.channels.values()):
+        raise ValueError("Combined PA requires fixed wiring and static supplies")
+    offset, directions = table.input_responses(keys)
+    if any(offset.values()):
+        directions[None] = offset
+    rows, panel = [], {}
+    for key, column in directions.items():
+        values = [column[g] for g in keys]
+        scale = max(map(abs, values))
+        if not scale:
+            raise ValueError("Empty PA+ response")
+        rows.append([list(key) if key else None, values])
+        panel[len(rows)] = real64(scale * (table.channels[key].amplitude_v if key else 1.))
+    return rows, panel
+
+
 def voltage_settings(table, groups, *, display_s, window_s=None, record=False, separate=False):
     """Static groups remain in Fast Adjust. Time is the absolute workbench clock."""
     panel = MappingProxyType(numbered_voltages(groups, table.voltages_v(display_s)))

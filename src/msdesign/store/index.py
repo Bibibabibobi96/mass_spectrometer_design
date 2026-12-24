@@ -129,15 +129,25 @@ def attempt(root, ident):
 def attempt_costs(root, idents):
     """Read only accounting fields from one batch snapshot, once per trial."""
     with read_index(root) as db:
+        columns = {r[1] for r in db.execute("PRAGMA table_info(attempts)")}
+        stages = ",".join(k if k in columns else "NULL AS "+k
+                          for k in ("prepare_s", "collect_s", "publish_s"))
         for ident in dict.fromkeys(idents):
-            row = db.execute("""SELECT id,kind,status,charged_kind,starts,charge,process_s
-                                FROM attempts WHERE id=?""", (ident,)).fetchone()
+            row = db.execute(f"""SELECT id,kind,status,charged_kind,starts,charge,process_s,{stages}
+                                 FROM attempts WHERE id=?""", (ident,)).fetchone()
             if row is None:
                 raise FileNotFoundError(ident)
             yield row
 
 
-def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, candidate: Candidate | None = None):
+def outstanding(root):
+    with read_index(root) as db:
+        return tuple(r[0] for r in db.execute(
+            "SELECT id FROM attempts WHERE status IN ('reserved','running','unknown','finished')"))
+
+
+def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, candidate: Candidate | None = None,
+            active=(), reuse_only=False):
     """Match, check admission against one consistent ledger and bind a candidate atomically."""
     with transaction(root) as db:
         new_trial = fresh or retry_of is not None
@@ -160,9 +170,11 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, c
             if hit["fresh"] is None:
                 raise ValueError("Historical repeat status unknown, select the original binding explicitly")
             ident, status = hit["id"], hit["status"]
+        elif reuse_only:
+            return None, None
         else:
-            busy = db.execute("""SELECT 1 FROM attempts WHERE status IN
-                ('reserved','running','unknown','finished') LIMIT 1""").fetchone()
+            busy = any(status != "running" or ident not in active for ident, status in db.execute(
+                "SELECT id,status FROM attempts WHERE status IN ('reserved','running','unknown','finished')"))
             latest = db.execute(f"SELECT id,status,fresh FROM attempts WHERE {where} ORDER BY rowid DESC LIMIT 1",
                                 match).fetchone()
             failed = latest["id"] if latest and latest["status"] in ("failed", "not_started") else None

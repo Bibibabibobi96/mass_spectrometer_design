@@ -3,7 +3,6 @@ import com.comsol.model.ModelNode;
 import com.comsol.model.NumericalFeature;
 import com.comsol.model.util.ModelUtil;
 
-import java.util.Arrays;
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
@@ -82,6 +81,14 @@ public final class PlateRun {
         model.study("std1").create("stat", "Stationary");
         model.study("std1").createAutoSequences("sol");
         model.sol("sol1").feature("s1").feature("fc1").set("linsolver", "dDef");
+        if (inputs.containsKey("left_sweep_v")) {
+            var stat = model.sol("sol1").feature("s1");
+            stat.create("p1","Parametric");
+            var sweep = stat.feature("p1");
+            sweep.set("pname",new String[]{"leftVoltage"});
+            sweep.set("plistarr",new String[]{inputs.getProperty("left_sweep_v")});
+            sweep.set("punit",new String[]{"V"});
+        }
         log("MSDESIGN_COMSOL_LINEAR_SOLVER=Direct");
         elapsed("PREPARE", start);
 
@@ -139,6 +146,12 @@ public final class PlateRun {
         interpolation.set("expr", new String[]{"V", "es.Ex", "es.Ey", "es.Ez"});
         interpolation.set("unit", new String[]{"V", "V/m", "V/m", "V/m"});
         double[][][] data = interpolation.getData();
+        var solver = model.sol("sol1");
+        boolean sweep = Arrays.asList(solver.feature("s1").feature().tags()).contains("p1");
+        if (sweep && !Arrays.equals(solver.feature("s1").feature("p1").getStringArray("pname"),
+                                   new String[]{"leftVoltage"}))
+            throw new IllegalStateException("Unexpected swept parameter");
+        if (!sweep && data[0].length!=1) throw new IllegalStateException("Unbound solution branches");
         double[] bounds = component.geom(GEOMETRY).getBoundingBox();
         int left = plateFace(component, "left");
         int right = plateFace(component, "right");
@@ -155,7 +168,9 @@ public final class PlateRun {
             +",\"left_face\":"+left+",\"right_face\":"+right+",\"tetrahedra\":"+elements
             +",\"mesh_level\":"+(int)component.mesh("mesh1").autoMeshSize()
             +",\"left_v\":"+model.param().evaluate("leftVoltage")+",\"right_v\":"+model.param().evaluate("rightVoltage")
-            +",\"xyz_m_V_Exyz_V_m\":"+Arrays.deepToString(rows)+"}\n", StandardCharsets.UTF_8);
+            +",\"xyz_m_V_Exyz_V_m\":"+Arrays.deepToString(rows)
+            +(sweep ? ",\"left_sweep_v\":"+Arrays.toString(solver.getPVals())
+                    +",\"samples\":"+Arrays.deepToString(data) : "")+"}\n", StandardCharsets.UTF_8);
         elapsed("EXTRACT_WRITE", start);
     }
 }

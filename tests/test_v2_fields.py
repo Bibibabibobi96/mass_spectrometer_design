@@ -1104,6 +1104,9 @@ def test_independent_inputs_generate_joint_settings_and_one_background():
     assert windows == {(1., 2.): {x: 2., y: -2.}, (3., 4.): {x: 2., y: -2.}}
     zero = {u: 0., v: 0.}
     baseline, settings = table.response_settings(zero, {u: 1., v: 2.})
+    assert table.input_responses((x, y)) == (baseline, {u: {x: 1., y: -1.}, v: {x: 1., y: 1.}})
+    with pytest.raises(ValueError):
+        table.input_responses((x, x))
     assert baseline == {x: 10, y: 10} and settings == {u: {x: 11, y: 9}, v: {x: 12, y: 12}}
     # Independent reference field is 5 + 2*x - y. Full solves include the common 15.
     one = np.ones((2, 2, 2, 3))

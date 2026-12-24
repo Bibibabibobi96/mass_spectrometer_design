@@ -1,3 +1,3 @@
-from .runner import Run, check_idle, native_cost, space_preview
+from .runner import NativeJob, Run, check_idle, native_cost, space_preview
 
-__all__ = ["Run", "check_idle", "native_cost", "space_preview"]
+__all__ = ["NativeJob", "Run", "check_idle", "native_cost", "space_preview"]

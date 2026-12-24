@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from functools import partial
 from importlib.resources import files
@@ -144,7 +145,7 @@ def _result_files(source, operation, input_model):
 
 
 def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model, space_bytes,
-                   readback=None, parameters=None, output_bytes=0, bound=None):
+                   readback=None, parameters=None, output_bytes=0, bound=None, cores=None):
     bound = bound or BoundFiles(inputs.identify)
     stamp = bound.identify(input_model) if input_model is not None else None
     bytecode = Path(bytecode).resolve(strict=True)
@@ -152,7 +153,7 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
     kind, names = _result_files(source, operation, input_model)
     if parameters is None:
         parameters = settings
-    cores = _CORES
+    cores = _CORES if cores is None else cores
     if kind == "solve":
         parameters = (parameters, {"-np": cores})
     key = batch_key(bin_dir, bytecode, version, operation, parameters, input_identity=stamp,
@@ -177,6 +178,9 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
 
     def collect(work):
         check_settings(work)
+        if kind == "solve":
+            _solver_settings(work/"batch.log", cores, settings.get("particle_only") == "on",
+                             len(settings.get("left_sweep_v", "").split()))
         if readback:
             readback(work)
         return Files(("input.properties", "process.log", "batch.log", *names), ("input.mph",) if stamp else ())
@@ -185,7 +189,30 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
     revision = "v3" if input_model is not None else "v2"
     return Operation(method=f"comsol.{source}.{operation}.{revision}", kind=kind, key=key, prepare=prepare,
                      observe=partial(_observe, operation=operation), collect=collect,
-                     peak_bytes=space_bytes or 0, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check)
+                     peak_bytes=space_bytes or 0, cores=cores, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check)
+
+
+def _solver_settings(path, cores, particle_only, sweep_points=0):
+    """Verify native reports, counting solver phases separately from metered invocations."""
+    phases = []
+    reported = set()
+    points = 0
+    with path.open("rb") as stream:
+        for line in stream:
+            count = re.search(rb"Using \d+ sockets? with (\d+) cores? in total", line)
+            if count:
+                reported.add(int(count[1]))
+            if sweep_points and line.startswith(b"Continuation parameter leftVoltage ="):
+                points += 1
+            if particle_only and line.startswith(b"<---- ") and b" Solver " in line:
+                phases.append(line)
+    if reported != {cores}:
+        raise ValueError("Missing or inconsistent COMSOL core count")
+    if points != sweep_points:
+        raise ValueError("Missing or extra COMSOL continuation steps")
+    if particle_only and (len(phases) != 1 or not phases[0].startswith(
+            b"<---- Time-Dependent Solver 1 in Trace only in stored electrode")):
+        raise ValueError("Stored field requires exactly one particle solver")
 
 
 def _run_model(scope: Submission, bin_dir, version, *, settings, readback, input_model, space_bytes,
@@ -206,7 +233,7 @@ def _run_model(scope: Submission, bin_dir, version, *, settings, readback, input
     bytecode = compiled_class(scope, bin_dir, version, source_name)
     op = _model_request(scope.inputs, bin_dir, bytecode, version, settings=settings,
                         parameters=parameters, readback=validate, input_model=input_model,
-                        bound=bound, space_bytes=space_bytes, output_bytes=output_bytes)
+                        bound=bound, space_bytes=space_bytes, output_bytes=output_bytes, cores=scope.cores)
     work = scope.send(op)
     if checked is None and kind == "solve" and not op.observe(work, 0).complete:
         raise ValueError("Stored COMSOL solver log does not confirm a clean solve")
@@ -247,6 +274,8 @@ def _batch(
     log = work / "batch.log"
     argv = (
         str(executable), "-np", str(cores), "-autosave", "off", "-tmpdir", str(work),
+        "-configuration", str(work/"configuration"), "-data", str(work/"data"),
+        "-recoverydir", str(work/"recovery"),
         "-prefsdir", str(preferences), "-migrateprefs", "off", "-inputfile", str(bytecode),
         # Each one-shot Java process saves only the requested model and owns its lifetime.
         "-nosave",

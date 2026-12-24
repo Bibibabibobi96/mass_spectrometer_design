@@ -99,4 +99,4 @@
 
 比较两档步长时逐 ID 报告事件是否改变，再比较相同分支的时间和位置。参考积分加密与原生步长加密分别给出证据。
 
-旧仓曾把独立粒子拆为不重叠的 ID 区间，复用同一工作台。只有相互作用、共享反馈和跨粒子控制均不影响轨迹时才能这样比较。每个进程仍要加载阵列，合并时须核对完整母群和每个终态。此[历史经验](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/docs/tools/SIMION_REFERENCE.md#L49)不改变本仓原生串行授权。
+旧仓曾把独立粒子拆为不重叠的 ID 区间，复用同一工作台。只有相互作用、共享反馈和跨粒子控制均不影响轨迹时才能这样比较。每个进程仍要加载阵列，合并时须核对完整母群和每个终态。此[历史经验](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/docs/tools/SIMION_REFERENCE.md#L49)不能扩大本仓授权。HS1 还要逐粒核对种子、随机流和实际碰撞序列。共用控制先收齐原母群，重放从原出生开始。分批方法见[独立工作与合并](../../compute/README.md#独立工作与合并)。

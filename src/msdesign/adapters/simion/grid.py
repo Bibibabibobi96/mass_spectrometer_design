@@ -400,12 +400,12 @@ def mesh_collision_request(inputs, projection, *, executable):
     return _convert(inputs, projection, executable, meta)
 
 
-def geometry_request(inputs, projection, *, executable):
+def geometry_request(inputs, projection, *, executable, cores=1):
     """Convert generated GEM without Refine or Fly. Validate before publication."""
-    return _convert(inputs, projection, executable, None)
+    return _convert(inputs, projection, executable, None, cores)
 
 
-def _convert(inputs, projection, executable, collision):
+def _convert(inputs, projection, executable, collision, cores=1):
     from hashlib import sha256
     from ...invocations.operation import Operation
     from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
@@ -420,13 +420,13 @@ def _convert(inputs, projection, executable, collision):
     gem, _, shape, _ = array_spec(projection)
     if collision:
         gem = gem.replace(",electrostatic,", ",electric_,", 1)
-    key = sha256((bound.identify(binary)+gem+json.dumps(collision)).encode("ascii")).hexdigest()
+    key = sha256((bound.identify(binary)+gem+json.dumps((collision, cores))).encode("ascii")).hexdigest()
 
     def prepare(work):
         bound.check()
         path = work/"geometry.gem"
         _write(path,gem)
-        return [binary, *_BATCH_ARGS, "gem2pa", path, work/"geometry.pa#"]
+        return [binary, *_BATCH_ARGS, f"--num-threads={cores}", "gem2pa", path, work/"geometry.pa#"]
 
     def collect(work):
         verify_geometry(work/"geometry.pa#", projection)
@@ -439,4 +439,4 @@ def _convert(inputs, projection, executable, collision):
     return Operation(method="simion.gem2pa.v1", kind="prepare", key=key, prepare=prepare,
                      observe=lambda work, code: observe(work, code, action="gem2pa"),
                      collect=collect, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check,
-                     peak_bytes=56 + 8*prod(shape) + len(gem))
+                     cores=cores, peak_bytes=56 + 8*prod(shape) + len(gem))

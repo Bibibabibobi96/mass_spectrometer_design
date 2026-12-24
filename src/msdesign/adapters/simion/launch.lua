@@ -71,6 +71,13 @@ for slot, domain in ipairs(cfg.domains) do
   elseif domain.voltages then
     local p = instance.pa
     p:fast_adjust(domain.voltages)
+    if domain.physical then
+      for id,ref in pairs(domain.references) do
+        local v=p:potential(unpack(ref))
+        print('MSDESIGN_GROUP_V',id,v)
+        assert(math.abs(v-domain.physical[id])<1e-7,'PA+ physical voltage mismatch')
+      end
+    end
     for id,ref in pairs(domain.terminals or {}) do
       local v=p:potential(unpack(ref))
       assert(math.abs(v-domain.voltages[id])<1e-7,'graded terminal changed on reopen')

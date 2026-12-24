@@ -1,6 +1,7 @@
 """Organize independent births without changing the denominator, clock or numerical method."""
 
 from ..physics.quantities import integer
+from ..tracing.motion import MotionOrigin, checked_tracks
 
 
 def _size(value):
@@ -29,6 +30,34 @@ def new_ranges(source, batch_size, *, assigned=()):
             start = end
 
 
+def independent_births(source, batch_size, *, assigned=()):
+    """Split only independent births in a prescribed environment, with one clock and original IDs."""
+    for key, (start, stop) in new_ranges(source, batch_size, assigned=assigned):
+        yield key, source.batch(source.particle_id[start:stop])
+
+
+def ordered_native_tracks(source, parts):
+    """Join by original row, retaining every producing trial. Never invent a common native run."""
+    source.require_population()
+    ordered = [None] * len(source.particle_id)
+    for start, trial, tracks in parts:
+        start = integer(start)
+        tracks = tuple(tracks)
+        end = start + len(tracks)
+        if (not tracks or start < 0 or end > len(ordered)
+                or not isinstance(trial, str) or not trial.strip()):
+            raise ValueError("Missing trial or foreign birth range")
+        batch = source.batch(source.particle_id[start:end])
+        checked_tracks(batch, tracks)
+        MotionOrigin(batch, trial).require_same(tracks[0].origin)
+        if any(t is not None for t in ordered[start:end]):
+            raise ValueError("Overlapping birth ranges")
+        ordered[start:end] = tracks
+    if any(t is None for t in ordered):
+        raise ValueError("Incomplete birth ranges")
+    return tuple(ordered)
+
+
 def trace_population(source, problem, *, dispatch=None, batch_size=None, sample_times_s=None):
     """Run a Prescribed flight. Only the solver decides how to join real products."""
     source.require_population()
@@ -43,10 +72,9 @@ def trace_population(source, problem, *, dispatch=None, batch_size=None, sample_
         raise ValueError("Specify a measured batch size or a function of remaining births")
 
     def batches():
-        for key, (start, stop) in new_ranges(source, batch_size):
-            ids = source.particle_id[start:stop]
-            times = None if sample_times_s is None else {int(k): sample_times_s[k] for k in ids}
-            yield key, (source.batch(ids), times)
+        for key, batch in independent_births(source, batch_size):
+            times = None if sample_times_s is None else {int(k): sample_times_s[k] for k in batch.particle_id}
+            yield key, (batch, times)
 
     n = None if callable(batch_size) else _size(batch_size)
     parts = dispatch(problem, batches(), prepare=True, count=None if n is None else (count+n-1)//n)

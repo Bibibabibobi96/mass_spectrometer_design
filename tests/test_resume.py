@@ -15,8 +15,10 @@ from msdesign.store.index import attempt, encode, read_index, reserve, transacti
 
 def test_old_index_stays_readable_without_resetting_candidate_history(tmp_path):
     with transaction(tmp_path) as db:
-        db.execute("CREATE TABLE attempts(id TEXT)")
-        db.execute("INSERT INTO attempts VALUES('old')")
+        db.execute("CREATE TABLE attempts(id,kind,status,charged_kind,starts,charge,process_s)")
+        db.execute("INSERT INTO attempts VALUES('old','fly','published','fly',1,1,2.5)")
+    costs = native_cost(tmp_path, ["old"])
+    assert costs.fly_starts == 1 and costs.process_s == 2.5 and costs.publish_s is None
     with pytest.raises(ValueError, match="(?i)Historical batch"):
         Run(tmp_path)
     with read_index(tmp_path) as db:
@@ -228,10 +230,79 @@ def test_fresh_first_is_never_an_ordinary_hit(tmp_path):
     totals = native_cost(tmp_path, (*run.reservations, first.name))
     assert totals[:6] == (2, 2, 0, 2, 0, ())
     assert totals.process_s == sum(attempt(tmp_path, k)["process_s"] for k in run.reservations)
+    assert all(value >= 0 for value in (totals.prepare_s, totals.collect_s, totals.publish_s))
     with transaction(tmp_path) as db:
         db.execute("UPDATE attempts SET fresh=NULL WHERE id=?", (first.name,))
     with pytest.raises(ValueError, match="Historical"):
         run.submit(request)
+
+
+def test_native_workstation_keeps_pending_root_and_observes_lifetimes(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    import psutil
+    from msdesign.execution import ownership
+
+    monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"host")
+    a, b = (Run(tmp_path / name) for name in ("a", "b"))
+    op = _op()
+    with ownership.workstation(a.root):
+        with pytest.raises(RuntimeError, match="already owned"), ownership.workstation(b.root):
+            pytest.fail()
+        ident = _reserve(a.root, op)
+    with pytest.raises(RuntimeError, match="pending"), ownership.workstation(b.root):
+        pytest.fail()
+    with ownership.workstation(a.root, recovering=True):
+        a.reconcile(ident, op, started=False, evidence="No command issued")
+    with ownership.workstation(b.root):
+        pid = os.getpid()
+        ownership.check_idle((), pid=pid, created=0.)
+        with pytest.raises(RuntimeError, match="still running"):
+            ownership.check_idle((), pid=pid, created=psutil.Process(pid).create_time())
+        with pytest.raises(RuntimeError, match="earlier research"):
+            ownership.check_idle((psutil.Process(pid).name(),))
+        with pytest.raises(RuntimeError, match="workspace still in use"):
+            ownership.check_idle((), work=Path.cwd())
+
+
+def test_native_dispatch_preserves_work_and_separates_reuse_from_capacity(tmp_path):
+    from msdesign.execution import NativeJob
+    from msdesign.execution.resources import Resources
+
+    run = Run(tmp_path, limits={"fly": 4, "solve": 0})
+    full = Resources(3, 20, 40)
+    options = dict(slots={"fixture": 2}, maximum=2, verified=2, budget=full, available=lambda: full)
+    job = NativeJob(_op("fly"), 10, 20)
+    other = replace(job, operation=replace(_op("fly", "other"), cores=2))
+    with pytest.raises(PermissionError, match="cores"):
+        run.scope("fly", cores=2).send(job.operation)
+    assert run.preview(other, instances=2, slots=options["slots"], budget=full, available=lambda: full).additional == 1
+    a, b, c = run.independent([job, other, job], **options)
+    assert a == c != b and run.reservations == (a.name, b.name)
+    blocked = dict(options, available=lambda: Resources(1, 0, 0))
+    assert run.independent([job], **blocked) == (a,)
+    with pytest.raises(RuntimeError, match="capacity"):
+        run.independent([replace(job, fresh=True)], **blocked)
+    assert run.progress().limiting and len(run.reservations) == 2
+
+    def deny(_):
+        assert run.progress().state == "running"
+        with pytest.raises(RuntimeError, match="already dispatching"):
+            run.submit(job.operation)
+        raise PermissionError("No license")
+
+    refused = replace(job, operation=replace(_op("fly", "denied"), prepare=deny))
+    with pytest.raises(PermissionError, match="license"):
+        run.independent([replace(job, fresh=True), refused], **options)
+    assert [attempt(tmp_path, k)["status"] for k in run.reservations[-2:]] == ["published", "not_started"]
+    assert native_cost(tmp_path, run.reservations).fly_charged == 3
+    with pytest.raises(RuntimeError, match="explicit retry"):
+        run.independent([refused], **options)
+    run.pause()
+    assert run.progress().state == "paused"
+    run.resume()
+    run.stop()
+    assert run.independent([job], **options) == () and not run.progress().active
 
 
 def test_process_observation_is_optional_and_outside_the_request(tmp_path, monkeypatch):

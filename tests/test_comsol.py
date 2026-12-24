@@ -171,6 +171,19 @@ def test_plate_field_sign_and_reference(tmp_path):
     path.write_text(path.read_text().replace("-10000", "10000"))
     with pytest.raises(ValueError, match="(?i)exceed tolerance"):
         verify_plate(read_plate(path, plate), plate)
+    data = json.loads(path.read_text())
+    levels = (0., -5.)
+    data["left_sweep_v"] = levels
+    data["samples"] = [[list(col), list(col)] for col in list(zip(*data["xyz_m_V_Exyz_V_m"]))[3:]]
+    path.write_text(json.dumps(data))
+    assert read_plate(path, plate, left_sweep_v=levels)[2][1][0] == -5.
+    for required in ((), levels[::-1]):
+        with pytest.raises(ValueError, match="sweep"):
+            read_plate(path, plate, left_sweep_v=required)
+    data["samples"][1].pop()
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Incomplete"):
+        read_plate(path, plate, left_sweep_v=levels)
 
 
 def test_particle_windows_deduplicate_and_reject_mismatch(tmp_path):
@@ -422,7 +435,8 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
     calls = []
     reads = []
 
-    def samples(path, plate):
+    def samples(path, plate, *, left_sweep_v):
+        assert not left_sweep_v
         reads.append(path)
         settings = dict(line.split("=", 1) for line in (path.parent/"input.properties").read_text().splitlines())
         field = (plate.left_v - plate.right_v) / plate.gap_m
@@ -441,6 +455,7 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
             assert command[command.index("-np")+1] == str(batch._CORES)
             calls.append((op.kind, op.key, (work / "input.properties").read_text()))
             if op.kind == "solve":
+                (work/"batch.log").write_text(f"Using 1 socket with {op.cores} cores in total\n")
                 op.collect(work)
                 if len(calls) == 1:
                     (work/"input.properties").write_text(calls[-1][2].replace("left_v=87.0", "left_v=99.0"))
@@ -462,7 +477,7 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
     model.write_bytes(b"synthetic model")
     study.run_plate(run, tmp_path, "6.4", plate=plate, input_model=model)
     assert len(reads) == len(calls) == 6
-    monkeypatch.setattr(study.comsol_plate, "read_plate", lambda *_: (7, 42, [(0.,)*7]))
+    monkeypatch.setattr(study.comsol_plate, "read_plate", lambda *_, **kw: (7, 42, [(0.,)*7]))
     with pytest.raises(ValueError, match="(?i)exceed tolerance"):
         study.run_plate(run, tmp_path, "6.4", plate=plate, input_model=model)
     assert f"input_identity={run.inputs.identify(model)}\n" in calls[-1][2]
@@ -866,6 +881,25 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
         with pytest.raises(ValueError, match="every"):
             drive.solve_static(None, None, None, tmp_path, geo, {}, ideal_grids=grids, **static)
     settings.write_text("operation=electrode-solve\n"+"".join(f"{k}={v}\n" for k,v in cfg.items()))
+    shifted = replace(src, time_s=[5., 5.1])
+    with pytest.raises(ValueError, match="clock"):
+        drive.trace_saved_field(None, None, None, tmp_path, src, shifted)
+    log = tmp_path/"batch.log"
+    from msdesign.adapters.comsol.batch import _solver_settings
+    line = "<---- Time-Dependent Solver 1 in Trace only in stored electrode fields/Solution 3"
+    report = "Using 1 socket with 2 cores in total\n"
+    log.write_text(report + line)
+    _solver_settings(log, 2, True)
+    with pytest.raises(ValueError, match="core count"):
+        _solver_settings(log, 1, True)
+    log.write_text(line)
+    with pytest.raises(ValueError, match="core count"):
+        _solver_settings(log, 2, True)
+    log.write_text(report + line+"\n"+line)
+    with pytest.raises(ValueError, match="one particle"):
+        _solver_settings(log, 2, True)
+    with pytest.raises(ValueError, match="continuation"):
+        _solver_settings(log, 2, False, 3)
     run_drive = drive._run_drive
     monkeypatch.setattr(drive, "_run_drive", lambda scope, exe, version, data, model, action, check:
                         (data.get("mesh_solver", data["probes"]), action))

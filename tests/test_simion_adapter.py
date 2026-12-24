@@ -325,7 +325,7 @@ def test_native_particle_settings_and_effective_adjustables(tmp_path):
     with pytest.raises(ValueError, match="(?i)physical electrodes"):
         flight_request(Inputs(), executable=sys.executable, namespace="test", rf=rf, **settings)
     cmd = _flight_request(**settings).prepare(tmp_path)
-    assert cmd[1:5] == ["--quiet", "--nogui", "--noprompt", "lua"]
+    assert cmd[1:6] == ["--quiet", "--nogui", "--noprompt", "--num-threads=1", "lua"]
     assert cmd[-3:-1] == [(tmp_path / "launch.lua").as_posix(), (tmp_path / "config.lua").as_posix()]
     fly = (tmp_path / "run.fly2").read_text()
     assert fly.count("cwf=1,") == len(mother.particle_id)
@@ -465,6 +465,19 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path, monke
         return simion.flight_request(inputs, **dict(probe, drives=fixed.bind({dc: StaticDrive(0)})))
     direct = wired(1)
     assert direct.kind == "fly" and direct.key != wired(-1).key
+    plus = tmp_path/"combined"
+    plus.mkdir()
+    single = flight_settings(plus)
+    (plus/"field.pa2").unlink()
+    (plus/"field.pa+").write_text("potential_array { scalable_electrodes = {{1, -1}} }")
+    (plus/"field.json").write_text(json.dumps({"groups": [["A","g"],["B","g"]], "owners": [],
+                                              "directions": [[list(dc), [1, -1]]]}))
+    single.pop("voltages_v")
+    link = Wiring({("A","g"): Connection(0, {dc: 1.}), ("B","g"): Connection(0, {dc: -1.})})
+    assert _flight_request(**single, drives=link.bind({dc: StaticDrive(5.)})).kind == "fly"
+    same = Wiring({g: Connection(0, {dc: 1.}) for g in drives.groups})
+    with pytest.raises(ValueError, match="original fixed wiring"):
+        _flight_request(**single, drives=same.bind({dc: StaticDrive(0.)}))
     with pytest.raises(ValueError, match="(?i)workbench"):
         simion.flight_request(inputs, **dynamic, workbench_m=([.002]*3, [.004]*3))
     with pytest.raises(ValueError, match="(?i)budget"):
@@ -1084,7 +1097,7 @@ def test_transparent_plates_keep_adjustable_interfaces_on_export(tmp_path):
 def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     from msdesign.adapters.simion.geometry import plate_gem
     from msdesign.adapters.simion.grid import owners
-    from msdesign.adapters.simion.voltages import _clock_s, voltage_settings
+    from msdesign.adapters.simion.voltages import _clock_s, scalable_inputs, voltage_settings
     from msdesign.fields.drive import PulseDrive, Ramp, StaticDrive, Sweep
     from msdesign.fields.wiring import Connection, DriveTable, Wiring
 
@@ -1098,6 +1111,13 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
                        Wiring({x: Connection(4, {gate: 1, mode: 1}), y: Connection(4, {mode: -1}),
                                z: Connection(-5, {})}))
     plan = voltage_settings(table, groups, display_s=.25e-6)
+    with pytest.raises(ValueError, match="static"):
+        scalable_inputs(table, groups)
+    fixed = DriveTable({mode: StaticDrive(1.5)}, Wiring({
+        y: Connection(5., {mode: 2.}), x: Connection(-1.5, {mode: -1.})}))
+    rows, panel = scalable_inputs(fixed, (y, x))
+    assert rows == [[list(mode), [2., -1.]], [None, [5., -1.5]]] and panel == {1: 3., 2: 5.}
+    assert fixed.voltages_v(0.) == {y: 8., x: -3.}
     assert plan.fast_adjust_v == pytest.approx({1: -66., 2: -5., 3: 74.})
     assert table.describe(y) == "A/y <- 4.0 V -1.0*A/mode"
     assert plan.program.index("adj_elect01 =") < plan.program.index("adj_elect03 =")

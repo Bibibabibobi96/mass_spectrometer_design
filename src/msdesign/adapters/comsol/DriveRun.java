@@ -71,11 +71,11 @@ public class DriveRun {
             var wall=pt.create(tag,"Wall",2);
             wall.label(label);
             wall.selection().named(selection);
-            wall.set("StudyStep","std1/time");
+            wall.set("StudyStep",particleStep());
             wall.set("WallCondition","Pass");
         }
         var wall=pt.feature(tag);
-        if (!wall.isActive() || !label.equals(wall.label()) || !"std1/time".equals(wall.getString("StudyStep"))
+        if (!wall.isActive() || !label.equals(wall.label()) || !particleStep().equals(wall.getString("StudyStep"))
                 || !"Pass".equals(wall.getString("WallCondition"))
                 || !Arrays.equals(c.selection(selection).entities(2),wall.selection().entities()))
             throw new IllegalStateException("Transparent interface differs: "+selection);
@@ -167,13 +167,13 @@ public class DriveRun {
                 aux.set("fieldVariableName",name);
                 aux.set("R","0");
                 aux.set("Integrate","WithRespectToTime");
-                aux.set("StudyStep","std1/time");
+                aux.set("StudyStep",particleStep());
             }
         }
         for (String name : records) {
             var aux = pt.feature(name);
             if (!aux.isActive() || !name.equals(aux.getString("fieldVariableName"))
-                    || !"0".equals(aux.getString("R")) || !"std1/time".equals(aux.getString("StudyStep")))
+                    || !"0".equals(aux.getString("R")) || !particleStep().equals(aux.getString("StudyStep")))
                 throw new IllegalStateException("Wall recorder differs: "+name);
         }
         int n = Integer.parseInt(get("bodies"));
@@ -183,7 +183,7 @@ public class DriveRun {
                 var wall = pt.create(tag,"Wall",2);
                 wall.selection().set(faces[i]);
                 wall.label(label);
-                wall.set("StudyStep","std1/time");
+                wall.set("StudyStep",particleStep());
                 wall.set("WallCondition","Freeze");
                 wall.set("caux_mswall","1");
                 wall.set("daux_mswall",Integer.toString(i+1));
@@ -191,7 +191,7 @@ public class DriveRun {
                 wall.set("daux_msclock","t/1[s]");
             }
             var wall = pt.feature(tag);
-            if (!wall.isActive() || !"std1/time".equals(wall.getString("StudyStep"))
+            if (!wall.isActive() || !particleStep().equals(wall.getString("StudyStep"))
                     || !label.equals(wall.label()) || !"Freeze".equals(wall.getString("WallCondition"))
                     || !Arrays.equals(faces[i],wall.selection().entities())
                     || !"1".equals(wall.getString("caux_mswall")) || !"1".equals(wall.getString("caux_msclock"))
@@ -221,12 +221,12 @@ public class DriveRun {
             throw new IllegalStateException("Random number mode differs");
         String[][] parent = {
             {"ParticlesToAffect","SingleSpecies"},{"AffectedParticleProperties","pp1"},
-            {"CollisionDetection","AtTimeStepsTakenBySolver"},{"StudyStep","std1/time"},
+            {"CollisionDetection","AtTimeStepsTakenBySolver"},{"StudyStep",particleStep()},
             {"Nd",get("density")+"[1/m^3]"},{"mg",get("molar")+"[kg/mol]"},
             {"u_src","userdef"},{"T_src","userdef"},{"T",get("temperature")+"[K]"}
         };
         String[][] child = {
-            {"Specify","CrossSection"},{"xsec",get("area")+"[m^2]"},{"StudyStep","std1/time"},
+            {"Specify","CrossSection"},{"xsec",get("area")+"[m^2]"},{"StudyStep",particleStep()},
             {"NumberDensitySpecification","FromParent"},{"MolarMassSpecification","FromParent"}
         };
         String[] flow = get("flow").split(",");
@@ -298,7 +298,7 @@ public class DriveRun {
                 rel.set("InitialVelocity","FromFile");
                 rel.set("icolv","3");
                 rel.set("rt",times[i]);
-                rel.set("StudyStep","std1/time");
+                rel.set("StudyStep",particleStep());
                 rel.importData();
             }
             var rel = pt.feature(tag);
@@ -308,7 +308,7 @@ public class DriveRun {
                     || !"3".equals(rel.getString("icolv")) || !"FromFile".equals(rel.getString("InitialVelocity"))
                     || !"SpecifyVelocity".equals(rel.getString("VelocitySpecification"))
                     || Double.parseDouble(times[i]) != Double.parseDouble(rel.getString("rt"))
-                    || !"std1/time".equals(rel.getString("StudyStep")))
+                    || !particleStep().equals(rel.getString("StudyStep")))
                 throw new IllegalStateException("Particle release differs: "+tag);
         }
     }
@@ -320,14 +320,14 @@ public class DriveRun {
             var force = pt.create("mf1","MagneticForce",3);
             force.selection().all();
             force.set("B",b);
-            force.set("StudyStep","std1/time");
+            force.set("StudyStep",particleStep());
         }
         int count = 0;
         for (String tag : pt.feature().tags()) {
             var f = pt.feature(tag);
             if (!"MagneticForce".equals(f.getType()) || !f.isActive()) continue;
             count++;
-            if (!"std1/time".equals(f.getString("StudyStep")) || !Arrays.equals(f.getStringArray("B"),b)
+            if (!particleStep().equals(f.getString("StudyStep")) || !Arrays.equals(f.getStringArray("B"),b)
                     || !Arrays.equals(f.selection().entities(),pt.feature("ef1").selection().entities()))
                 throw new IllegalStateException("Magnetic force differs");
         }
@@ -340,8 +340,11 @@ public class DriveRun {
         return get("par.ms_bx_T")==null ? "Newtonian" : "NewtonianFirstOrder";
     }
 
+    private static String particleStep() { return get("particle_only")==null ? "std1/time" : "std2/time"; }
+    private static String particleSolution() { return get("particle_only")==null ? "sol1" : "sol3"; }
+
     private static void integrator(Model m, boolean build) {
-        var trace = m.sol("sol1").feature("t2");
+        var trace = m.sol(particleSolution()).feature(get("particle_only")==null ? "t2" : "t1");
         if (build) {
             trace.set("odesolvertype","explicit");
             trace.set("timemethodexp","rk");
@@ -471,8 +474,8 @@ public class DriveRun {
             feature.set("rtolactive",true);
             feature.set("rtol",RTOL);
         }
-        force.set("StudyStep","std1/time");
-        pt.feature("pp1").set("StudyStep","std1/time");
+        force.set("StudyStep",particleStep());
+        pt.feature("pp1").set("StudyStep",particleStep());
         magnetic(c,true);
         releases(c,true);
         if (n>0) walls(c,faces,true);
@@ -506,27 +509,58 @@ public class DriveRun {
     }
 
     private static void solve(Model m, boolean savedMesh) throws Exception {
+        boolean trace = "on".equals(get("particle_only"));
+        if (trace) {
+            var c = m.component("comp1");
+            var pt = c.physics("cpt");
+            if (get("density")!=null || m.sol("sol2").isEmpty() || m.study().tags().length!=1)
+                throw new IllegalStateException("Require an original uncoupled field");
+            // Reusing the old particle solver also reuses a mesh with the old particle DOFs.
+            m.study().create("std2");
+            var study = m.study("std2");
+            study.label("Trace only in stored electrode fields");
+            study.setGenPlots(false);
+            study.create("time","Transient");
+            var step = study.feature("time");
+            step.setSolveFor("/physics/es",false);
+            step.setSolveFor("/physics/cpt",true);
+            step.set("tlist",outputTimes("time"));
+            step.set("rtolactive",true);
+            step.set("rtol",RTOL);
+            for (int i=1; i<=get("release_times").split(",").length; i++) pt.feature().remove("rel"+i);
+            for (String tag : pt.feature().tags()) {
+                var feature = pt.feature(tag);
+                if (feature.hasProperty("StudyStep") && "std1/time".equals(feature.getString("StudyStep")))
+                    feature.set("StudyStep",particleStep());
+            }
+            releases(c,true);
+            study.createAutoSequences("sol");
+            integrator(m,true);
+            m.result().dataset("pdata").set("solution",particleSolution());
+        }
         var mesh = m.component("comp1").mesh("mesh1");
         double[][] vertices = savedMesh ? mesh.getVertex() : null;
         int[][] cells = savedMesh ? mesh.getElem("tet") : null;
         if (savedMesh) {
-            if (!mesh.isLocked()) {
+            if (!trace && !mesh.isLocked()) {
                 meshSettings(m.component("comp1"));
                 mesh.lockMesh();
             }
-            if (!mesh.isLocked() || !Arrays.deepEquals(vertices,mesh.getVertex())
+            if ((!trace && !mesh.isLocked()) || !Arrays.deepEquals(vertices,mesh.getVertex())
                     || !Arrays.deepEquals(cells,mesh.getElem("tet")))
                 throw new IllegalStateException("Locking changed the source mesh");
-            var direct = m.sol("sol1").feature("t1").feature("dDef");
-            System.out.println("MSDESIGN_COMSOL_PREVIOUS_DIRECT="+direct.getString("linsolver"));
-            direct.set("linsolver",get("mesh_solver"));
-            m.sol("sol1").clearSolutionData();
-            m.sol("sol2").clearSolutionData();
+            if (!trace) {
+                var direct = m.sol("sol1").feature("t1").feature("dDef");
+                System.out.println("MSDESIGN_COMSOL_PREVIOUS_DIRECT="+direct.getString("linsolver"));
+                direct.set("linsolver",get("mesh_solver"));
+                m.sol("sol1").clearSolutionData();
+                m.sol("sol2").clearSolutionData();
+            }
         }
         System.out.println("MSDESIGN_COMSOL_SOLVE_START");
         System.out.flush();
         // Automatic electrostatic plots follow the final particle step, not the stored field.
-        m.sol("sol1").runAll(false);
+        m.sol(particleSolution()).runAll(false);
         if (savedMesh) {
             if (!Arrays.deepEquals(vertices,mesh.getVertex()) || !Arrays.deepEquals(cells,mesh.getElem("tet")))
                 throw new IllegalStateException("Solver comparison changed the mesh");
@@ -742,13 +776,13 @@ public class DriveRun {
         bath(c,false);
         if (!formulation().equals(pt.prop("Formulation").getString("Formulation"))
                 || pt.prop("RelativisticCorrection").getBoolean("RelativisticCorrection")
-                || !"std1/time".equals(pt.feature("pp1").getString("StudyStep"))
+                || !particleStep().equals(pt.feature("pp1").getString("StudyStep"))
                 || !pt.feature("pp1").isActive() || !"UserDefined".equals(pt.feature("pp1").getString("ParticleSpecies"))
                 || !Arrays.equals(pt.feature("ef1").selection().entities(),
                 c.physics("es").selection().entities()) || !pt.feature("ef1").isActive())
             throw new IllegalStateException("Particle species or force differs");
         for (String step : new String[]{"field","time"}) {
-            var feature = m.study("std1").feature(step);
+            var feature = m.study(step.equals("time") && get("particle_only")!=null ? "std2" : "std1").feature(step);
             if (feature.solveFor("/physics/es") != step.equals("field")
                     || feature.solveFor("/physics/cpt") != step.equals("time")
                     || !feature.getBoolean("rtolactive") || feature.getDouble("rtol") != RTOL
@@ -768,14 +802,14 @@ public class DriveRun {
                 || field.getBoolean("storeudot") || field.getDouble("bwinitstepfrac") != 1e-14)
             throw new IllegalStateException("Field integration or storage differs");
         integrator(m,false);
-        if (!"std1/time".equals(pt.feature("ef1").getString("StudyStep"))
+        if (!particleStep().equals(pt.feature("ef1").getString("StudyStep"))
                 || !(get("mass")+"[kg]").equals(pt.feature("pp1").getString("mp"))
                 || !get("charge").equals(pt.feature("pp1").getString("Z"))
                 || !Arrays.equals(electricField(true),pt.feature("ef1").getStringArray("E"))
                 || !"Solution".equals(m.result().dataset("fdata").getType())
                 || !"Particle".equals(m.result().dataset("pdata").getType())
                 || !"sol2".equals(m.result().dataset("fdata").getString("solution"))
-                || !"sol1".equals(m.result().dataset("pdata").getString("solution")))
+                || !particleSolution().equals(m.result().dataset("pdata").getString("solution")))
             throw new IllegalStateException("Particle force, solver or dataset differs");
         var fieldData = sampleFields(m,n,count);
         var ev = m.result().numerical().create("track","Particle");
@@ -807,7 +841,7 @@ public class DriveRun {
         }
         if (index.length != slot) throw new IllegalStateException("Unexpected particle slots");
         String result=Arrays.deepToString(tracks).replace("NaN","null"); // Undefined before release.
-        Files.writeString(Path.of("drive.json"),"{\"time_s\":"+Arrays.toString(m.sol("sol1").getPVals())
+        Files.writeString(Path.of("drive.json"),"{\"time_s\":"+Arrays.toString(m.sol(particleSolution()).getPVals())
             +",\"field_time_s\":"+Arrays.toString(m.sol("sol2").getPVals())
             +",\"field\":"+fieldData+",\"faces\":"+Arrays.deepToString(faces)
             +",\"mesh_edges_m\":"+meshData+",\"track\":"+result+"}");
@@ -825,7 +859,8 @@ public class DriveRun {
             long start = System.nanoTime();
             m = ModelUtil.loadCopy("Drive",Path.of("input.mph").toString());
             System.out.println("MSDESIGN_COMSOL_LOAD_NS="+(System.nanoTime()-start));
-            if (get("operation").endsWith("-solve") && get("mesh_solver")==null) build(m,count,input);
+            if (get("operation").endsWith("-solve") && get("mesh_solver")==null && get("particle_only")==null)
+                build(m,count,input);
         }
         if ("static-solve".equals(get("operation"))) {
             System.out.println("MSDESIGN_COMSOL_SOLVE_START");
@@ -836,7 +871,7 @@ public class DriveRun {
             plots(m,true);
             m.save("static.mph");
             System.out.println("MSDESIGN_COMSOL_SAVED=static.mph");
-        } else if (get("operation").endsWith("-solve")) solve(m,get("mesh_solver")!=null);
+        } else if (get("operation").endsWith("-solve")) solve(m,get("mesh_solver")!=null || get("particle_only")!=null);
         read(m,count);
         // This one-shot process owns the model. Explicit removal can crash 6.4 during cleanup.
         System.out.println("MSDESIGN_COMSOL_COMPLETE");

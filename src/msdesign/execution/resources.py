@@ -74,7 +74,7 @@ def capacity(ready, *, available: Resources, each: Resources, active=Resources(0
     verified limits total concurrent work, including the first useful job.
     """
     limits = {"ready": _count(ready), "verified": max(0, _count(verified) - _count(running))}
-    if running and each.cores and active.cores is not None and active.cores < running * each.cores:
+    if running and active.cores is not None and active.cores < running:
         raise ValueError("Include all running jobs in active cores")
     for field in ("cores", "memory_bytes", "commit_bytes"):
         free, cost, used, owed = (getattr(r, field) for r in (available, each, active, pending))

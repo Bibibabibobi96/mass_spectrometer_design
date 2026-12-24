@@ -280,7 +280,8 @@ def test_rf_quench_time_dependent_gas_and_deterministic_restart():
 
 
 def test_split_flight_requires_disjoint_complete_prescribed_motion():
-    from msdesign.compute.population import new_ranges, trace_population
+    from msdesign.compute.population import independent_births, new_ranges, ordered_native_tracks, trace_population
+    from msdesign.tracing.motion import MotionOrigin
     from msdesign.execution.local import Local
     from msdesign.physics.emission import langmuir_fry
     from msdesign.tracing import Prescribed
@@ -298,6 +299,13 @@ def test_split_flight_requires_disjoint_complete_prescribed_motion():
                                       planes=[plane], boundaries=[wall]))
     times = {9: [1e-7], 2: [3e-7]}
     whole = trace_population(source, problem, sample_times_s=times)
+    rows = [(i, str(i), [replace(whole.tracks[i], origin=MotionOrigin(batch, str(i)))])
+            for i, batch in independent_births(source, 1)]
+    joined = ordered_native_tracks(source, reversed(rows))
+    assert [(t.particle_id, t.origin.trial) for t in joined] == [(9, "0"), (2, "1")]
+    for wrong in (rows[:1], rows+rows, [(0, "other", rows[0][2]), rows[1]]):
+        with pytest.raises(ValueError):
+            ordered_native_tracks(source, wrong)
     with Local() as local:
         parts = trace_population(source, problem, batch_size=lambda remaining: 1,
                                  sample_times_s=times, dispatch=local.run)

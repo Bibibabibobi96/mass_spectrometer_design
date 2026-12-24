@@ -49,24 +49,30 @@ def _plate_settings(plate, mesh_level, input_model):
     return settings
 
 
-def sample_plate(scope, bin_dir, version, *, plate, mesh_level=None, input_model=None, space_bytes=None):
+def sample_plate(scope, bin_dir, version, *, plate, mesh_level=None, input_model=None, space_bytes=None,
+                 left_sweep_v=()):
     """Return the published attempt and its native mesh and samples, without assigning tolerances."""
     if type(plate) is not Plate:
         raise ValueError("Specify plates for readback")
     settings = _plate_settings(plate, mesh_level, input_model)
+    levels = tuple(map(real64, left_sweep_v))
+    if levels:
+        if len(set(levels)) != len(levels) or len(levels) < 2 or levels[0] != plate.left_v:
+            raise ValueError("Sweep distinct left plate voltages starting at the reference")
+        settings["left_sweep_v"] = " ".join(map(str, levels))
 
     def readback(work):
-        data = read_plate(work / "plate.json", plate)
+        data = read_plate(work / "plate.json", plate, left_sweep_v=levels)
         if mesh_level is not None and data[0] != mesh_level:
             raise ValueError("Native mesh level mismatch")
         return data
 
     return _run_model(scope, bin_dir, version, settings=settings, readback=readback,
-                      parameters={**asdict(plate), "mesh_level": mesh_level},
+                      parameters={**asdict(plate), "mesh_level": mesh_level, "left_sweep_v": levels},
                       input_model=input_model, space_bytes=space_bytes, source_name="PlateRun")
 
 
-def read_plate(path: Path | str, plate: Plate):
+def read_plate(path: Path | str, plate: Plate, *, left_sweep_v=()):
     """Check settings and return mesh level, tetrahedron count and ordered interior probes."""
     path = Path(path)
     info = json.loads(path.read_text(encoding="utf-8"))
@@ -101,6 +107,18 @@ def read_plate(path: Path | str, plate: Plate):
     mesh_level = integer(info["mesh_level"])
     if not 1 <= mesh_level <= 9:
         raise ValueError("Invalid native plate mesh level")
+    levels = tuple(left_sweep_v)
+    if tuple(info.get("left_sweep_v", ())) != levels or bool(levels) != ("samples" in info):
+        raise ValueError("Missing or reordered plate sweep")
+    if levels:
+        data = info["samples"]
+        if (len(data) != 4 or any(len(col) != len(levels) or any(len(x) != 3 for x in col) for col in data)):
+            raise ValueError("Incomplete field for plate sweep")
+        cases = tuple((v, tuple(row[:3]+tuple(real64(col[j][i]) for col in data)
+                                for i, row in enumerate(rows))) for j, v in enumerate(levels))
+        if cases[0][1] != rows:
+            raise ValueError("Plate sweep reference mismatch")
+        return mesh_level, elements, cases
     return mesh_level, elements, rows
 
 

@@ -13,6 +13,7 @@ from ...geometry.extent import Extent
 from ...geometry.electrodes import (
     definition_signature, grid_members, members, physical_name, potential_groups, require_axial_half_turn,
 )
+from ...invocations.operation import InputFiles
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, immutable, integer, real64
 from ...physics.species import AVOGADRO_MOL_INV, ELEMENTARY_CHARGE_C
@@ -20,7 +21,7 @@ from ...tracing.motion import MotionOrigin, SampledTrack
 from ...tracing.snapshots import Snapshots
 from ...tracing.terminal import TrackEnd
 from ..gas import ElasticBath
-from .batch import _run_model, _settings
+from .batch import _model_request, _run_model, _settings
 from .geometry import GRID_RENDER_RTOL, _ids
 from .voltages import boundary_expression, voltage_settings
 from .terminal import WallBinding, _check_birth, _end
@@ -154,6 +155,15 @@ def _release_order(source):
     return epoch, order, offsets
 
 
+def _birth_table(source, order, offsets):
+    starts, indices = np.unique(offsets, return_index=True)
+    birth = np.c_[source.position_m, source.velocity_m_s][order]
+    tables = [";".join(",".join(map(str, row)) for row in block.tolist())
+              for block in np.split(birth, indices[1:])]
+    return dict(birth_digest=source.birth_digest, release_times=",".join(map(str, starts.tolist())),
+                birth="|".join(tables))
+
+
 def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=None, *, max_particle_step_s=None):
     times = array64(times_s)
     step = real64(max_step_s)
@@ -163,7 +173,6 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
     epoch, order, offsets = _release_order(source)
     if offsets[-1] >= times[-1]:
         raise ValueError("Model clock must recover births before observation end")
-    starts, indices = np.unique(offsets, return_index=True)
     plan = voltage_settings(drives, nodes, epoch_s=epoch, window_s=(epoch, epoch+times[-1]))
     if np.any((epoch+offsets != source.time_s[order]) & np.isin(offsets, tuple(plan.events_s))):
         raise ValueError("Clock precision cannot distinguish release from drive edge")
@@ -176,13 +185,9 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
     charge = source.species.charge_c/ELEMENTARY_CHARGE_C
     if charge == 0 or abs(charge-round(charge)) > 1e-12:
         raise ValueError("Reference ion requires nonzero integer charge state")
-    birth = np.c_[source.position_m, source.velocity_m_s][order]
-    tables = [";".join(",".join(map(str, row)) for row in block.tolist())
-              for block in np.split(birth, indices[1:])]
     settings = dict(count=len(nodes), step=step, times=" ".join(map(str, times.tolist())), field_rescale="off",
-                    charge=round(charge), mass=source.species.mass_kg, birth_digest=source.birth_digest,
-                    release_times=",".join(map(str, starts.tolist())), birth="|".join(tables),
-                    **plan.potentials)
+                    charge=round(charge), mass=source.species.mass_kg,
+                    **_birth_table(source, order, offsets), **plan.potentials)
     if magnetic_field is not None:
         if (type(magnetic_field) is not UniformField or magnetic_field.value.magnetic_t is None
                 or magnetic_field.value.electric_v_m is not None):
@@ -231,11 +236,25 @@ def _read_arrays(data, cfg, npoints):
     return t, field, track
 
 
+@dataclass(frozen=True)
+class DriveInputs:
+    """Build one operation from a previously compiled class, without submitting it."""
+    inputs: InputFiles
+    bytecode: Path
+    cores: int
+
+
 def _run_drive(scope, bin_dir, version, settings, model, operation, check):
     settings = {**settings, "operation": operation}
     # Bind the original keys. Reopening retains the actual saved descriptions.
     native = {k: physical_name(v) if isinstance(v, tuple) and k.startswith(("label.", "input.")) else v
               for k, v in settings.items()}
+    if isinstance(scope, DriveInputs):
+        if scope.bytecode.name != "DriveRun.class":
+            raise ValueError("Expected compiled DriveRun")
+        return _model_request(scope.inputs, bin_dir, scope.bytecode, version, settings=native,
+                              parameters=settings, readback=check, input_model=model,
+                              space_bytes=256 << 20, cores=scope.cores)
     work, result = _run_model(scope, bin_dir, version, settings=native, parameters=settings,
                               readback=check, input_model=model, space_bytes=256 << 20, source_name="DriveRun")
     # A fresh result was validated before publication moved the workspace.
@@ -502,9 +521,37 @@ def solve_saved_mesh(scope, bin_dir, version, work, source, *, linear_solver, tr
         raise ValueError("Select the direct field solver explicitly")
     work = Path(work)
     cfg = _bound(work, source)
+    if "particle_only" in cfg:
+        raise ValueError("Reuse the original field producer for a new mesh solve")
     cfg["mesh_solver"] = linear_solver
     return _run_drive(scope, bin_dir, version, cfg, work/"drive.mph", "electrode-solve",
                       lambda w: _result(w, cfg, source, trial=trial))
+
+
+def trace_saved_field(scope, bin_dir, version, work, original, source, *, trial=None):
+    """Replace only deterministic release rows on an unchanged stored field and experiment clock."""
+    work = Path(work)
+    cfg = _bound(work, original)
+    epoch, order, offsets = _release_order(source)
+    table = _birth_table(source, order, offsets)
+    lo = np.fromstring(cfg["origin"], sep=",")
+    hi = lo + np.fromstring(cfg["size"], sep=",")
+    if ("particle_only" in cfg or "density" in cfg or source.species != original.species or epoch != original.time_s.min()
+            or table["release_times"] != cfg["release_times"]
+            or not np.all((lo < source.position_m) & (source.position_m < hi))):
+        raise ValueError("Reuse requires the original species, release clock and collision-free domain")
+    previous = json.loads((work/"drive.json").read_text(encoding="ascii"))
+    # Only the stored field and selections are shared. Do not reconstruct the old particle tracks.
+    baseline = {k: previous[k] for k in ("field_time_s", "field", "faces", "mesh_edges_m")}
+    cfg.update(table, particle_only="on")
+
+    def check(w):
+        data = json.loads((w/"drive.json").read_text(encoding="ascii"))
+        if any(data[k] != v for k, v in baseline.items()):
+            raise ValueError("Stored field, force or boundary identity changed during particle solve")
+        return _result(w, cfg, source, trial=trial, data=data)
+
+    return _run_drive(scope, bin_dir, version, cfg, work/"drive.mph", "electrode-solve", check)
 
 
 def read_electrodes(scope, bin_dir, version, work, source, *, probes_m=None, trial=None):
@@ -547,8 +594,9 @@ def require_tracks(work, source, tracks, *, trial):
     MotionOrigin(source, trial).require_same(tracks.origin)
 
 
-def _result(work, cfg, source, *, trial=None):
-    data = json.loads((work/"drive.json").read_text(encoding="ascii"))
+def _result(work, cfg, source, *, trial=None, data=None):
+    if data is None:
+        data = json.loads((work/"drive.json").read_text(encoding="ascii"))
     probes = np.array([s.split(",") for s in cfg["probes"].split(";")], dtype=float)
     t, field, rows = _read_arrays(data, cfg, len(probes))
     count = int(cfg["bodies"])

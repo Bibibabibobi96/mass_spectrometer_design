@@ -57,9 +57,10 @@ class Operation:
     exclusive: tuple[str, ...]
     check_inputs: Callable[[], None]
     peak_bytes: int = 0
+    cores: int = 1
 
     def __post_init__(self):
-        if (self.kind not in KINDS
+        if (type(self.cores) is not int or self.cores < 1 or self.kind not in KINDS
                 or any(not isinstance(s, str) or not s.strip() for s in (self.method, self.key))
                 or type(self.peak_bytes) is not int or self.peak_bytes < 0
                 or not all(map(callable, (self.prepare, self.observe, self.collect, self.check_inputs)))):
@@ -69,6 +70,11 @@ class Operation:
             raise ValueError("List mutually exclusive programs individually")
         object.__setattr__(self, "exclusive", names)
 
+    @property
+    def program(self):
+        """The method namespace is the resource and license family."""
+        return self.method.partition(".")[0]
+
 
 @dataclass(frozen=True, slots=True)
 class Submission:
@@ -76,3 +82,4 @@ class Submission:
     kind: str
     inputs: InputFiles
     send: Callable[[Operation], Path]
+    cores: int | None = None
