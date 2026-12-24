@@ -163,6 +163,10 @@ def test_physical_competition_precedes_time_quantization_and_selection():
             record(PAIR, wrong, timer, state=None)
     tie = record(PAIR, [a, Events(B, [0.])], timer, state=None, priority=(B, A))
     assert tie.channels[0] == B
+    next_edges = [Events(A, [3.]), Events(B, [3.])]
+    assert record(PAIR, next_edges, timer, state=tie.state, priority=(B, A)).channels == (B,)
+    with pytest.raises(ValueError, match="history"):
+        record(PAIR, next_edges, timer, state=tie.state, priority=(A, B))
     limited = record(PAIR, [Events(A, [.25, .35]), b], Timer(CLOCK, 0., False, 2), state=None)
     assert list(limited.ticks) == [0, 0] and limited.losses == ((B, 0, "capacity"),)
 

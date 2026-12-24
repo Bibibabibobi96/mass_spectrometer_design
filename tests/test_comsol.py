@@ -858,6 +858,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
         with pytest.raises(ValueError, match="every"):
             drive.solve_static(None, None, None, tmp_path, geo, {}, ideal_grids=grids, **static)
     settings.write_text("operation=electrode-solve\n"+"".join(f"{k}={v}\n" for k,v in cfg.items()))
+    run_drive = drive._run_drive
     monkeypatch.setattr(drive, "_run_drive", lambda scope, exe, version, data, model, action, check:
                         (data.get("mesh_solver", data["probes"]), action))
     with pytest.raises(ValueError, match="solver"):
@@ -903,7 +904,14 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     for name in ("input.properties", "drive.json"):
         (work/name).write_bytes((tmp_path/name).read_bytes())
     planes = (ObservationPlane("probe", (.2473, 0, 0), normal=(1, 0, 0)),)
-    crossing = extract(work, src, planes, reader=drive)
+    other = electrode_result(tmp_path, src, trial=work.name)
+    monkeypatch.setattr(drive, "_run_model", lambda *a, **kw: (work, other))
+    _, published = run_drive(None, None, None, cfg, None, "electrode-read", None)
+    assert published.tracks is other.tracks and published.work == work
+    with monkeypatch.context() as wrong, pytest.raises(ValueError, match="trial"):
+        wrong.setattr(drive, "read_trajectories", lambda *a, **kw: other)
+        extract(work, src, planes, reader=drive)
+    crossing = extract(work, src, planes, reader=drive, tracks=published)
     assert crossing.method == drive.EXTRACTION_METHOD and crossing.origin.trial == work.name
     np.testing.assert_allclose(crossing.time_s, [5.2473])
     with pytest.raises(ValueError, match="bracket"):
@@ -911,7 +919,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     (work/"drive.json").unlink()
     assert extract(work, src, planes, reader=drive).time_s.tolist() == crossing.time_s.tolist()
     with pytest.raises(ValueError, match="trial"):
-        extract(work, src, planes, reader=drive, tracks=result)
+        extract(work, src, planes, reader=drive, tracks=other)
     for points in (result.time_s, result.probes_m, result.potential_v, result.field_v_m):
         with pytest.raises(ValueError):
             points.setflags(write=True)

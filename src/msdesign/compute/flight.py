@@ -48,12 +48,12 @@ def _observe(work, source, reader, tracks, planes, max_bracket_s):
         existing = find_observations(work, source, planes, method)
     except ObservationCoverageMismatch:
         existing = None
+    if existing is None and tracks is None:
+        tracks = reader.read_trajectories(work, source, trial=work.name)
     if tracks is not None:
         reader.require_tracks(work, source, tracks, trial=work.name)
     if existing is not None:
         return existing
-    if tracks is None:
-        tracks = reader.read_trajectories(work, source, trial=work.name)
     obs = observe_tracks(source, tracks.tracks, planes, method=method, max_bracket_s=max_bracket_s)
     if obs.method != method or not obs.covers(planes):
         raise ValueError("New observations differ in method, plane or coverage")

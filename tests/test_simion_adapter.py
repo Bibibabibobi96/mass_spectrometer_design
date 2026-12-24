@@ -207,8 +207,13 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
         write_observations(tmp_path/"mismatch", mother, existing.observation, attempt="another")
     assert keys[0] == keys[1] and existing.observation.planes == requested
     before = set(folder.parent.iterdir())
-    with pytest.raises(ValueError, match="(?i)population"):
-        extract(work, replace(mother, time_s=mother.time_s + 5e-6), requested, reader=reader)
+    signed = replace(mother, velocity_m_s=np.copysign(mother.velocity_m_s, [[1., -1., 1.]]))
+    assert signed.shifted(velocity_m_s=(0., 0., 0.), time_s=0.) is signed
+    assert signed.birth_digest != mother.birth_digest
+    np.testing.assert_array_equal(mother.matching_rows(signed), [0, 1])
+    for other in (signed, replace(mother, time_s=mother.time_s + 5e-6)):
+        with pytest.raises(ValueError, match="(?i)population"):
+            extract(work, other, requested, reader=reader)
     assert set(folder.parent.iterdir()) == before
     np.testing.assert_array_equal(extract(work, mother, requested, reader=reader).time_s, obs.time_s)
     monkeypatch.setattr("msdesign.compute.flight.observe_tracks", lambda *a, **kw: obs.select(plane="x", direction=1))

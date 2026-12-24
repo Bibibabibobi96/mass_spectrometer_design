@@ -88,6 +88,7 @@ def constant_fraction(wave, *, delay_s, fraction, arm_v, max_gap_s, polarity=1):
 class TimerState(NamedTuple):
     group: ReadoutGroup
     timer: Timer
+    priority: tuple[Channel, ...] | None
     last_s: float
     until_s: float
     recorded: int
@@ -130,12 +131,14 @@ def record(group, inputs, timer, *, state, priority=None):
     streams = group.ordered(inputs, Events)
     if any(w.scope != "hardware" or w.charge_c is not None for w in streams):
         raise ValueError("Require all actual logic edges before selection")
-    order = group.inputs if priority is None else tuple(priority)
+    if priority is not None:
+        priority = tuple(priority)
+    order = group.inputs if priority is None else priority
     if set(order) != set(group.inputs) or len(order) != len(group.inputs):
         raise ValueError("Specify the complete physical arbitration order")
     if state is None:
-        state = TimerState(group, timer, -np.inf, -np.inf, 0)
-    if state.group != group or state.timer != timer:
+        state = TimerState(group, timer, priority, -np.inf, -np.inf, 0)
+    elif (state.group, state.timer, state.priority) != (group, timer, priority):
         raise ValueError("Wrong timer history")
     last, until, count = state.last_s, state.until_s, state.recorded
     rank = {name: i for i, name in enumerate(order)}
@@ -162,7 +165,7 @@ def record(group, inputs, timer, *, state, priority=None):
             if timer.dead_s and (until == t or not np.isfinite(until)):
                 raise ValueError("Unresolved recovery time")
     return Timing(tuple(k for k, _ in hits), immutable(np.asarray(ticks, dtype=np.int64)), tuple(hits),
-                  tuple(losses), TimerState(group, timer, last, until, count))
+                  tuple(losses), state._replace(last_s=last, until_s=until, recorded=count))
 
 
 class Digitized(NamedTuple):

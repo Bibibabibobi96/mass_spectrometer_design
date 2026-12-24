@@ -7,9 +7,10 @@ from pathlib import Path
 
 SCIENCE = {"physics", "geometry", "particles", "fields", "tracing", "measurement", "analysis"}
 DESIGN = {"components", "assemblies"}
-ATTEMPT_WRITES = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
-                  "msdesign.store.index.initialize", "msdesign.store.index.reserve",
-                  "msdesign.store.index.update_attempt"}
+EXECUTION_ONLY = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
+                  "msdesign.store.assets.staging_directory", "msdesign.store.index.initialize",
+                  "msdesign.store.index.reserve", "msdesign.store.index.update_attempt"}
+STATE_MODULES = {"msdesign.store.index", "msdesign.store.assets", "msdesign.store.workpoints"}
 ALLOWED = {
     "physics": set(),
     "geometry": {"physics"},
@@ -54,7 +55,8 @@ def _imports(path, package, names):
             base = resolve_name("." * node.level + (node.module or ""), package)
             for alias in node.names:
                 child = f"{base}.{alias.name}"
-                yield node.lineno, child if child in names else base
+                # Distinguish a named read from importing the whole writable module.
+                yield node.lineno, child if child in names or base in STATE_MODULES else base
 
 
 def _check(source, target, families, where):
@@ -86,8 +88,12 @@ def _check(source, target, families, where):
         assert owner == "store" and first == "codecs", where
     if external in {"pyteomics", "psims", "pyopenms"}:
         assert owner == "adapters" and first == "mzml", where
-    if target in ATTEMPT_WRITES:
+    if target in STATE_MODULES or target.endswith(".*"):
+        raise AssertionError(f"{where} import the required operations by name")
+    if target in EXECUTION_ONLY:
         assert owner == "execution", where
+    if target.endswith(".transaction") and target.rpartition(".")[0] in STATE_MODULES:
+        assert owner == "store", where
     if owner in SCIENCE | DESIGN | {"visualization"}:
         assert external != "pathlib", where
     if owner == "adapters":
@@ -206,7 +212,6 @@ def test_module_dependencies():
     files.update(modules_in(project / "apps/desktop/msdesign_gui"))
     files.update(modules_in(project / "research"))
     names = {".".join(name.split(".")[:i]) for name in files for i in range(1, name.count(".")+2)}
-    names.update(ATTEMPT_WRITES)
     names.update({"msdesign.adapters.desktop.file_stamp", "msdesign.invocations.operation.Submission"})
     families = {owner: {p.name for p in (root / owner).iterdir() if p.is_dir() and p.name != "__pycache__"}
                 for owner in DESIGN | {"adapters"}}
@@ -220,7 +225,7 @@ def test_module_dependencies():
         for line, target in _imports(path, package, names):
             _check(name.removeprefix("msdesign."), target, families, f"{name}:{line} → {target}")
             if target.startswith(("msdesign.", "research.", "msdesign_gui.")):
-                graph.add(name, target)
+                graph.add(name, target if target in files else target.rpartition(".")[0])
     # Check both module policy and actual source cycles, including function-local imports.
     TopologicalSorter(ALLOWED).prepare()
     graph.prepare()

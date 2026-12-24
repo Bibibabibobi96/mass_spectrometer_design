@@ -1,6 +1,6 @@
 """Drive installed electrodes in a bounded domain. Read stored fields and native particle states."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 
@@ -45,6 +45,7 @@ class CollisionSamples:
 @dataclass(frozen=True)
 class ElectrodeResult:
     """Fields use time_s. Particle frames include any extra observations on the same clock."""
+    work: Path
     source: ParticleRelease
     time_s: np.ndarray
     particle_time_s: np.ndarray
@@ -235,9 +236,12 @@ def _run_drive(scope, bin_dir, version, settings, model, operation, check):
     # Bind the original keys. Reopening retains the actual saved descriptions.
     native = {k: physical_name(v) if isinstance(v, tuple) and k.startswith(("label.", "input.")) else v
               for k, v in settings.items()}
-    return _run_model(scope, bin_dir, version, settings=native, parameters=settings,
-                      readback=check, input_model=model,
-                      space_bytes=256 << 20, source_name="DriveRun")
+    work, result = _run_model(scope, bin_dir, version, settings=native, parameters=settings,
+                              readback=check, input_model=model, space_bytes=256 << 20, source_name="DriveRun")
+    # A fresh result was validated before publication moved the workspace.
+    if isinstance(result, ElectrodeResult) and result.work != work.absolute():
+        result = replace(result, work=work.absolute())
+    return work, result
 
 
 def _gas_profile(settings, profile):
@@ -537,7 +541,8 @@ def read_trajectories(work, source, *, trial):
 
 
 def require_tracks(work, source, tracks, *, trial):
-    if type(tracks) is not ElectrodeResult or tracks.tracks is None or Path(work).name != trial:
+    if (type(tracks) is not ElectrodeResult or tracks.tracks is None
+            or tracks.work != Path(work).absolute() or tracks.work.name != trial):
         raise ValueError("Require collision-free COMSOL frames for the selected trial")
     MotionOrigin(source, trial).require_same(tracks.origin)
 
@@ -636,6 +641,6 @@ def _result(work, cfg, source, *, trial=None):
     field_times = np.asarray(data["field_time_s"])
     if not np.isin(field_times, t).all():
         raise ValueError("Particle clock must include every field frame")
-    return ElectrodeResult(source, immutable(absolute[np.searchsorted(t, field_times)]), immutable(absolute),
-                           immutable(probes), field[0], raw, force, recovered, walls,
+    return ElectrodeResult(work.absolute(), source, immutable(absolute[np.searchsorted(t, field_times)]),
+                           immutable(absolute), immutable(probes), field[0], raw, force, recovered, walls,
                            None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh, origin, grids)
