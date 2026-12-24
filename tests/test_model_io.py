@@ -5,9 +5,9 @@ from zipfile import ZipFile
 
 import pytest
 
-from msdesign.assemblies.assembly import Alignment, Assembly, Mount, as_assembly
+from msdesign.assemblies.assembly import Alignment, Assembly, Mount, as_assembly, differences, geometry_only
 from msdesign.assemblies.designs.coaxial_oa_tof.coaxial import coaxial_example
-from msdesign.assemblies.designs.wehnelt_gun.design import TransverseGun, example_gun
+from msdesign.assemblies.designs.wehnelt_gun.design import example_gun
 from msdesign.components.collector.collector import PlanarCollector
 from msdesign.components.electrostatic_deflector.plates import ParallelPlates
 from msdesign.components.electrostatic_deflector.sector import ElectricSector
@@ -32,9 +32,10 @@ from msdesign.geometry.sector import SectorWindow
 from msdesign.geometry.solids import Cylinder
 from msdesign.geometry.stack import AffineLength
 from msdesign.model_io import (
-    Adjustment, Contents, differences, geometry_only, inspect_model, open_model, open_package,
-    open_reference, parameters, pin, read_items, save_model, save_package,
+    Adjustment, Contents, inspect_model, open_model, open_package,
+    open_reference, pin, save_model, save_package,
 )
+from msdesign.physics.parameters import parameters, updated_inputs
 from msdesign.store.codecs.parameters import read_parameters, write_parameters
 
 
@@ -164,7 +165,7 @@ def test_mixed_designs_and_pure_geometry(tmp_path):
     curve = AlongPath.circular(.01, pi)
     guide = Multipole(3, .001, Round(.0005), (Segment("", 0., curve.line.length_m),), route=curve)
     gun = example_gun()
-    designs = (coaxial_example().design, TransverseGun(gun.emitter, gun.optics, .0009),
+    designs = (coaxial_example().design, gun.design,
                RoundLens((ring,)), ElectricSector(window, .001, "cylinder"), MagneticSector(window),
                ParallelPlates(.005, .01, .02, .001), RightAnglePrism(.01, .002, .003),
                CrossedCell(.005, .01, .001, .002), two_pressure_design(), guide,
@@ -205,9 +206,9 @@ def test_nested_datums_boundaries_and_partial_delivery(tmp_path):
                       shared=((("front", "aux"), ("rear", "bias")),))
     file = tmp_path / "source.msd.zip"
     save_package(file, Contents(dict(design=device, other=instrument)))
-    names, read = read_items(file)
-    assert names == {"design": "assembly", "other": "coaxial_oa_tof"}
-    snapshot = read(("design",))
+    directory = inspect_model(file)
+    assert directory.items == {"design": ("assembly", 2), "other": ("coaxial_oa_tof", 1)}
+    snapshot = directory.read(("design",))
     assert tuple(snapshot.items) == ("design",)
     assembly = as_assembly(snapshot.items["design"])
     assert len(assembly.solids("sample").members) == 3
@@ -239,7 +240,18 @@ def test_repeat_shared_supply_and_controls(tmp_path):
     recovered, drives = items["design"], items["drives"]
     assert recovered.extract("one") is recovered.extract("two")
     assert tuple(recovered.uses(recovered.extract("one/q"))) == ("one/q", "two/q")
-    detached = recovered.with_part("one", replace(recovered.extract("one")))
+    detached = recovered.detached("one")
+    assert detached.extract("one/q") is not recovered.extract("two/q")
+    assert detached.extract("two") is recovered.extract("two")
+    assert detached.wiring() == recovered.wiring()
+    projected = geometry_only(recovered)
+    assert projected.extract("one").shared is None
+    assert projected.extract("one/q") is projected.extract("two/q")
+    assert projected.extract("one/q").connections is None
+    with pytest.raises(TypeError):
+        geometry_only(table)
+    with pytest.raises(ValueError, match="immutable physical"):
+        Mount("conditions", table)
     assert ("shared_design", "one") in set(differences(recovered, detached))
     assert recovered.extract("two/q", installed=True).placement == pose.compose(pose)
     assert recovered.wiring() == drives.wiring and items["control"] == control
@@ -248,7 +260,18 @@ def test_repeat_shared_supply_and_controls(tmp_path):
     assert drives.for_instance("two").channels.keys() == {dc, follower}
     with pytest.raises(ValueError, match="phase"):
         drives.updated({rf: RFDrive(2., 2e6)})
-    changed = replace(recovered.extract("one/q"), aperture_m=.008)
+    changed = updated_inputs(recovered.extract("one/q"), {"aperture_m": .008})
+    assert updated_inputs(changed, {"segments": {0: {"stop_m": .06}}}).stop_m == .06
+    with pytest.raises(ValueError, match="independent"):
+        updated_inputs(changed, {"profile": Round(.002)})
+    with pytest.raises(ValueError, match="index"):
+        updated_inputs(changed, {"segments": {-1: changed.segments[0]}})
+    with pytest.raises(ValueError, match="Invalid input"):
+        updated_inputs(changed, {"order": True})
+    meta = {k: info for k, _, info in parameters(wave)}
+    assert meta["samples"]["unit"] == "V" and meta["interpolation"]["choices"] == ("linear", "hold")
+    scaled = updated_inputs(wave, {"scale_v": 2.})
+    assert next(m for k, _, m in parameters(scaled) if k == "samples")["unit"] == "1"
     assert changed.profile.radius_m == .002
     single = recovered.with_part("one/q", changed)
     assert single.extract("two/q") is recovered.extract("one/q")
@@ -262,6 +285,12 @@ def test_repeat_shared_supply_and_controls(tmp_path):
 
     relative = Assembly((Mount("first", rod, pose),
                          Mount("next", link, Alignment("first", "exit", "entrance", gap_m=.01))))
+    inside = Assembly((Mount("a", rod), Mount("b", rod)))
+    twins = Assembly((Mount("left", inside), Mount("right", inside)))
+    branch = twins.detached("left")
+    assert branch.extract("left/a") is branch.extract("left/b") is not rod
+    assert branch.extract("right/a") is rod
+    assert branch.with_part("left/a", changed, shared=True).extract("right") is inside
     save_model(file, relative)
     relative = open_model(file)
     independent = relative.extract("next", installed=True)
@@ -312,12 +341,17 @@ def test_selection_pins_and_version_errors(tmp_path, monkeypatch):
     monkeypatch.setattr(ZipFile, "read", counted)
     assert open_package(external)[1] == (ref,)
     assert open_package(archive)[0].items["design"] == design
-    assert checked == ["model.msd.json"] * 2
+    directory = inspect_model(archive)
+    assert directory.attachments == ("files/"+ref.name,) and directory.items["external"] == ("resource", 1)
+    assert directory.read(("design",)).items == {"design": design}
+    with pytest.raises(ValueError, match="repeated"):
+        directory.read(("design", "design"))
+    assert checked == ["model.msd.json"] * 3
     data = read_parameters(file)
     node = data["definitions"]["model"]
     node["version"] = 2
     write_parameters(file, data)
-    assert inspect_model(file)[1]["model"] == ("planar_collector", 2)
+    assert inspect_model(file).definitions["model"] == ("planar_collector", 2)
     with pytest.raises(ValueError, match="version"):
         open_model(file)
     node["version"] = 1

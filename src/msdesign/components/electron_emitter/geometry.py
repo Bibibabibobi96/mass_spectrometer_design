@@ -1,5 +1,5 @@
 """Active patches on cathodes. Wires emit on the lateral surface, disks on +z."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import hypot, pi, tau
 
 import numpy as np
@@ -50,6 +50,9 @@ class _Cathode:
             if value <= 0:
                 raise ValueError("Positive emitter dimensions required")
             object.__setattr__(self, name, value)
+
+    def project_geometry(self, project):
+        return replace(self, material=None)
 
 
 @dataclass(frozen=True)

@@ -62,3 +62,6 @@ class Part:
         gains = ((self.group, 1.),) if self.gains is None else self.gains
         row = Connection(self.offset_v, {(instance, k): gain for k, gain in gains})
         return Wiring({(instance, self.group): row})
+
+    def project_geometry(self, project):
+        return Part(self.bodies, mechanical=self.mechanical)

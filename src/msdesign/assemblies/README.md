@@ -12,9 +12,13 @@
 
 固定坐标直接给位姿。固定间距用两个具方向的参考系和偏移重建，重复设计用具名函数。各级位姿只施加一次。无端口、往返和分叉均可，安装层次不规定路线和终止。改变联动参数时重新调用对应构造函数，不同时维护间距和位置。移动装置不自动复用场。共同实体、边界及跨件加密由具体设计给出。稳定独立结构才建部件，不为每个虚拟截面建部件。
 
-`Mount` 可直接安装具名设计或自由装配。相对安装用 `Alignment("first", "exit", "entrance", gap_m=.01)` 引用同级先声明的实体及两个局部参考系。修改前件长度后自动重建。需要冻结位置时用 `extract("branch/second", installed=True)`，它给出合成后的 `Mount`。省略 `installed` 只取局部设计。`uses(design)` 列出共享该定义的自由安装路径。`with_part(path, new)` 只改一路，明确 `shared=True` 才改所有共用该对象的安装。具名设计从自己的独立参数修改，不能绕过装配规律替换派生子件。
+`Mount` 安装不可变的实体设计、具名设计或自由装配。具名设计的 `assembly` 属性只按固定输入展开安装。工况用 `design` 引用完整设计，按实际条件提供 `drives`。`design_inputs` 提取设计和独立输入，带接线时必须匹配安装，不允许用第二套供电覆盖工作点。脚本和界面使用同一判断。
+
+相对安装用 `Alignment("first", "exit", "entrance", gap_m=.01)` 引用同级先声明的实体及两个局部参考系。修改前件长度后自动重建。需要冻结位置时用 `extract("branch/second", installed=True)`，它给出合成后的 `Mount`。省略 `installed` 只取局部设计。`uses(design)` 列出共享该定义的自由安装路径。`with_part(path, new)` 只改一路，明确 `shared=True` 才改所有共用该对象的安装。`detached(path)` 原位解除该支与其他安装的设计共享，保留分支内部共享、位姿和固定供电。新增独立副本用 `independent_design`。`differences` 区分数值变化和共享关系变化。具名设计从自己的独立参数修改，不能绕过装配规律替换派生子件。
 
 目标基准的 +Z 决定间距正方向。默认两个 +Z 平行，`opposed=True` 在滚转后的局部 Y 轴再转半圈，保持右手坐标。相向电子枪和收集器按实际工作面选方向。改名用 `renamed(path, local_name)` 连同逐级参考系、共用输入、相锁与平台一起更新。外部工作点按同一 `renamed_path` 规则改通道键，不能按相似名匹配。
+
+`geometry_only(design)` 交付可编辑几何，按原设计身份保留共享。只有全部输入都可原样交付时才声明 `geometric_inputs_only = True`。混合设计实现 `project_geometry(project)`，自己去掉非几何选项，对混合子设计调用 `project(child)`。工况只投影其设计，未声明的对象拒绝投影。新增结构无需改公共分派或让文件模块识别具体设计。
 
 `solids(name)` 只投影实际实体，供机械查看和 STEP 交付。`shared=None` 表示未交付装配接线，空元组表示明确无跨件共用。保留安装工作条件用完整驱动表的 `for_instance(path)`。
 

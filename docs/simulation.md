@@ -228,13 +228,13 @@ def beam(z, speed):
 
 oa = axial_accelerator(edges_m=(0., .005, .01, .02))
 drives = {p.name: StaticDrive(v) for p, v in zip(oa.planes, (100., 70., 70., 0.), strict=True)}
-a = oa.trace(beam(.002, 0.), drives=drives, tracer=trace_axial, stop_s=20e-6)
+a = trace_axial(beam(.002, 0.), stop_s=20e-6, **oa.axial_inputs(drives))
 print(a.observation.select(plane="exit_grid", direction=1).velocity_m_s)
 from msdesign.geometry.shapes import ObservationPlane
 mirror = GriddedMirror(stages_m=(.08,))
 reference = ObservationPlane.axial("reference", -.1)
-b = mirror.trace(beam(-.1, 13891.388135), drives=mirror.static_drives((0., 160.)), tracer=trace_axial,
-                 stop_s=40e-6, upstream_m=.1, planes=(reference,))
+b = trace_axial(beam(-.1, 13891.388135), stop_s=40e-6,
+                **mirror.axial_inputs(mirror.static_drives((0., 160.)), upstream_m=.1, planes=(reference,)))
 print(b.observation.select(plane=reference.key, direction=-1).time_s * 1e6)
 ```
 
@@ -249,7 +249,7 @@ from msdesign.tracing import trace_axial
 from msdesign.tracing.terminal import State
 
 point, source = demonstration()
-flight = point.trace(source, tracer=trace_axial, stop_s=60e-6)
+flight = trace_axial(source, stop_s=60e-6, **point.axial_inputs())
 trigger = point.drives.channels["oa", "repeller"].start_s
 frame = flight.snapshots_at([trigger], velocity_side="after")
 row = frame.particle_ids.tolist().index(2)

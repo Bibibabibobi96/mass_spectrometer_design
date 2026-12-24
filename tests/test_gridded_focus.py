@@ -48,8 +48,8 @@ def test_order_and_charged_return_against_continuous_reference(barriers, lengths
     assert visit.stage == n and visit.branch_v == pytest.approx(barriers[-2:])
     speed = np.sqrt(200*abs(species.charge_to_mass_c_kg))
     face = ObservationPlane.axial("detector", -.1)
-    trace = mirror.trace(particle(species, -.1, speed), drives=mirror.static_drives(volts),
-                         tracer=trace_axial_reference, stop_s=50e-6, upstream_m=.1, planes=(face,))
+    trace = trace_axial_reference(particle(species, -.1, speed), stop_s=50e-6,
+                                  **mirror.axial_inputs(drives=mirror.static_drives(volts), upstream_m=.1, planes=(face,)))
     assert trace.turns[0].state.position_m[2] == pytest.approx(visit.turn_m, abs=1e-12)
     observed = trace.observation.select(plane=face, direction=-1).time_s[0]
     assert observed == pytest.approx(visit.round_trip_s[0]+external[0], abs=1e-16)
@@ -102,8 +102,8 @@ def test_nonmonotone_revisit_from_inside_the_first_gap(tracer):
     species = ion(100, 1)
     mirror = GriddedMirror(stages_m=(.004,)*3)
     face = ObservationPlane.axial("birth", .002)
-    trace = mirror.trace(particle(species, .002, 8400.), drives=mirror.static_drives((0., -10., 20., 90.)),
-                         tracer=tracer, stop_s=4e-6, planes=(face,))
+    trace = tracer(particle(species, .002, 8400.), stop_s=4e-6,
+                   **mirror.axial_inputs(drives=mirror.static_drives((0., -10., 20., 90.)), planes=(face,)))
     energy = 8400.**2/(2*species.charge_to_mass_c_kg)
     visit = reflect(species, energy_v=energy, distance_m=(0., .002, .006, .010),
                     potential_v=(-5., -10., 20., 90.), order=1)
@@ -126,7 +126,7 @@ def test_mirror_switch_changes_return_to_backplate_contact(tracer):
     source = particle(ion(100, 1), -.01, 13891.)
     drives = mirror.static_drives((0., 120.))
     drives["backplate"] = PulseDrive(120., 0., 2e-6)
-    result = mirror.trace(source, drives=drives, tracer=tracer, upstream_m=.01, stop_s=50e-6)
+    result = tracer(source, stop_s=50e-6, **mirror.axial_inputs(drives=drives, upstream_m=.01))
     assert not result.turns and result.segments[-1].start_s == 2e-6
     assert result.observation.ends[0].reason is StopReason.CONTACT
     assert result.observation.ends[0].boundary.target == ("mirror", "backplate")

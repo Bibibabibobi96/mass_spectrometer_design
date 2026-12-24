@@ -302,6 +302,12 @@ def test_nested_mounts_align_once_and_expose_only_local_public_inputs():
         Mount("a/b", q)
 
     locked = Assembly(mounts, locks=(PhaseLock(a_rf, b_rf, np.pi),)).wiring()
+    # Neither row has its DC supply yet. Invalid carriers must still fail.
+    assert locked.preview({a_rf: RFDrive(10, 1e6)}) is None
+    with pytest.raises(ValueError, match="locked"):
+        locked.preview({a_rf: StaticDrive(0)})
+    with pytest.raises(ValueError, match="lock"):
+        locked.preview({a_rf: RFDrive(10, 1e6), b_rf: RFDrive(20, 2e6, np.pi)})
     signals = dict.fromkeys(locked.inputs, StaticDrive(0))
     table = locked.bind(signals | {a_rf: RFDrive(10, 1e6), b_rf: RFDrive(20, 1e6, np.pi)})
     assert table.voltages_v(.25e-6)["b", "even"] == pytest.approx(-20)

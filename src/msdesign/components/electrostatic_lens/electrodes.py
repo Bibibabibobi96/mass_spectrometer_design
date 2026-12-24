@@ -1,6 +1,6 @@
 """Finite round electrodes in local +z order. Potential groups describe fixed ties."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -53,6 +53,9 @@ class Ring:
     @property
     def electrode(self):
         return Electrode(self.body, self.group)
+
+    def project_geometry(self, project):
+        return replace(self, group=None)
 
 
 @dataclass(frozen=True)
@@ -114,3 +117,6 @@ class RoundLens:
         a = max(outer)
         extent = Extent((-a, -a, z[0]-fringe), (a, a, z[-1]+fringe))
         return (Refinement(("local", "rings"), extent, Resolution.isotropic(h)),)
+
+    def project_geometry(self, project):
+        return replace(self, rings=tuple(project(r) for r in self.rings))

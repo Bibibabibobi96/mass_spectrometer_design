@@ -1,11 +1,15 @@
 """Local SI solids. Base centres lie at z=0. Only explicit placements change frames."""
 from dataclasses import dataclass, field
+from typing import Literal, get_args
 
 import numpy as np
 
 from ..physics.quantities import boolean, real64, vector
 from .curves import Arc, BSplineCurve, Line, Path, bezier_spans, polyline_m
 from .placement import Placement
+
+
+Operation = Literal["difference", "union", "intersection"]
 
 
 def _positive(owner, *names):
@@ -187,13 +191,13 @@ class Moved:
 
 @dataclass(frozen=True)
 class Boolean:
-    operation: str
+    operation: Operation
     base: "Solid"
     tools: tuple["Solid", ...]
 
     def __post_init__(self):
         object.__setattr__(self, "tools", tuple(self.tools))
-        if type(self.operation) is not str or self.operation not in ("difference", "union", "intersection") or not self.tools:
+        if type(self.operation) is not str or self.operation not in get_args(Operation) or not self.tools:
             raise ValueError("Boolean requires operation and nonempty tools")
         for shape in (self.base, *self.tools):
             require_solid(shape)

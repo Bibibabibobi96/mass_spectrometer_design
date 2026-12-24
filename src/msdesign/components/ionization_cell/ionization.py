@@ -1,10 +1,9 @@
 """SI design and primary-electron collision accounting for the apertured tube."""
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 import numpy as np
 
-from ...analysis.beam.population import event_totals
 from ...fields.drive import StaticDrive
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane
@@ -85,35 +84,37 @@ class ConstantLoss:
 @dataclass(frozen=True)
 class PrimaryStudy:
     """Prescribed primary-loss experiment. No local source is required for supplied electrons."""
-    geometry: AperturedTube
+    design: AperturedTube
     model: ConstantLoss
-    neutral_density_m3: float
+    neutral_density_m3: float = field(metadata={"unit": "1/m³"})
     cathode_v: float
     anode_v: float
     monitor_backoff_m: float
     source: VolumeSource | None = None
 
     def __post_init__(self):
+        if type(self.design) is not AperturedTube or type(self.model) is not ConstantLoss:
+            raise ValueError("Specify the tube design and primary loss model")
         for key in ("neutral_density_m3", "cathode_v", "anode_v", "monitor_backoff_m"):
             object.__setattr__(self, key, real64(getattr(self, key)))
-        if self.neutral_density_m3 < 0 or not 0 < self.monitor_backoff_m < self.geometry.length_m:
+        if self.neutral_density_m3 < 0 or not 0 < self.monitor_backoff_m < self.design.length_m:
             raise ValueError("Invalid gas density or monitor position")
         src = self.source
-        if src is not None and (src.release_radius_m >= self.geometry.aperture_radius_m
+        if src is not None and (src.release_radius_m >= self.design.aperture_radius_m
                                 or src.release_start_m + src.release_length_m >= self.monitor.z_m):
             raise ValueError("Test source must lie inside the bore before the monitor")
 
     @property
     def monitor(self):
-        return ObservationPlane.axial("monitor", self.geometry.length_m - self.monitor_backoff_m,
-                                      radius_m=self.geometry.bore_radius_m)
+        return ObservationPlane.axial("monitor", self.design.length_m - self.monitor_backoff_m,
+                                      radius_m=self.design.bore_radius_m)
 
     def channels(self, instance):
         return {(instance, "cathode"): StaticDrive(self.cathode_v), (instance, "anode"): StaticDrive(self.anode_v)}
 
     def first_event_probability(self, length_m=None):
         """Straight path with constant gas and continually eligible energy."""
-        length = self.geometry.length_m if length_m is None else real64(length_m)
+        length = self.design.length_m if length_m is None else real64(length_m)
         return first_event_probability(self.neutral_density_m3, self.model.cross_section_m2, length)
 
     def independent_source(self):
@@ -138,7 +139,7 @@ class PrimaryStudy:
                 raise ValueError("Invalid collision state, parent or time.")
             last_time[row] = event.time_s
             x, y, z = placement.local_position(event.position_m)
-            if (not 0 < z < self.geometry.length_m or np.hypot(x, y) >= self.geometry.bore_radius_m
+            if (not 0 < z < self.design.length_m or np.hypot(x, y) >= self.design.bore_radius_m
                     or not self.neutral_density_m3 or not self.model.cross_section_m2):
                 raise ValueError("Collision requires nonzero gas and cross section inside the tube bore.")
             if event.ionized:
@@ -183,6 +184,7 @@ class PrimaryStudy:
 
     def summarize(self, release, events, terminal, *, placement=Placement()):
         """Count primary energy losses. Ion transport still requires actual products and a trace."""
+        from ...analysis.beam.population import event_totals
         all_events, ionizing_rows = self._checked_events(release, events, placement)
         release.rows_for(terminal, coverage="complete")
         if any(outcome not in {"collected", "other_wall", "back_bombardment", "flying", "escaped", "unreleased", "unknown"}
@@ -200,6 +202,13 @@ class PrimaryStudy:
             "events": all_events,
             "terminal": dict(terminal),
         }
+
+    @property
+    def drives(self):
+        return self.design.wiring("part").bind(self.channels("part"))
+
+    def project_geometry(self, project):
+        return project(self.design)
 
 
 def example_tube():

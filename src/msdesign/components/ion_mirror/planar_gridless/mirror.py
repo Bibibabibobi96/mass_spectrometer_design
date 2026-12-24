@@ -8,12 +8,13 @@ from ....geometry.measurement import Section
 from ....geometry.placement import Placement, scale_factor
 from ....geometry.shapes import ObservationPlane
 from ....geometry.solids import Boolean, Box, Moved
-from ....geometry.stack import AffineLength, stack_positions
+from ....geometry.stack import AffineLength, StackFace, stack_positions
 from ....physics.quantities import real64, vector
 
 
 @dataclass(frozen=True)
 class Plate:
+    geometric_inputs_only = True
     width_m: float
     length_m: float
     thickness_m: float
@@ -84,7 +85,7 @@ class PlanarGridlessMirror:
     groups: tuple[tuple[str, str], ...] | None = None
     grounded: tuple[str, ...] = ()
     anchor: str | None = None
-    face: str = field(default="front", metadata={"choices": ("front", "center", "back")})
+    face: StackFace = "front"
     length_m: float | None = None
     common_width_m: float | None = None
 
@@ -170,3 +171,6 @@ class PlanarGridlessMirror:
     def wiring(self, instance):
         return Wiring({(instance, g): Connection(0., {} if g in self.grounded else {(instance, g): 1.})
                        for g in self._groups().values()})
+
+    def project_geometry(self, project):
+        return replace(self, groups=None, grounded=())

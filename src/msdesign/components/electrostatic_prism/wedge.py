@@ -25,6 +25,7 @@ class PrismTransit:
 
 @dataclass(frozen=True)
 class RightAnglePrism:
+    geometric_inputs_only = True
     suggested_metrics = (
         ("injection", ("incidence_angle", "potential_step", "exit_direction")),
     )

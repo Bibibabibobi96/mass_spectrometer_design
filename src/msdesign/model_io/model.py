@@ -1,42 +1,19 @@
-"""Small editable scientific documents. Decode only a closed vocabulary of constructor inputs."""
+"""Editable documents. Only explicitly supported scientific inputs can be constructed."""
 from collections.abc import Mapping
-from dataclasses import fields
-from functools import cache
 from math import isfinite
-from types import MappingProxyType, UnionType
-from typing import get_args, get_origin, get_type_hints, Literal
+from types import MappingProxyType
 
 import numpy as np
 
+from ..physics.parameters import check_input, input_types
 from ..store.codecs.parameters import read_parameters, write_parameters
-from .definitions import Alignment, Assembly, Contents, Location, NAMES, TYPES
+from .types import model_type, type_name
 
 
 _FORMAT = "msdesign/1"
-_V2_FIELD = {Assembly: "platform", Alignment: "opposed"}
+_V2_FIELD = {"assembly": "platform", "alignment": "opposed"}
+_VERSIONS = {"assembly": 2, "alignment": 2, "gun_setup": 2, "primary_study": 2}
 _DTYPES = {"float64", "int64", "bool"}
-
-
-@cache
-def _inputs(cls):
-    hints = get_type_hints(cls)
-    return {f.name: hints[f.name] for f in fields(cls) if f.init}
-
-
-def _matches(x, hint):
-    kind, args = get_origin(hint), get_args(hint)
-    if kind is UnionType:
-        return any(_matches(x, t) for t in args)
-    if kind is Literal:
-        return x in args
-    if kind is tuple:
-        return type(x) is tuple and (
-            all(_matches(v, args[0]) for v in x) if args[-1] is ... else
-            len(x) == len(args) and all(_matches(v, t) for v, t in zip(x, args)))
-    if kind is Mapping:
-        return isinstance(x, Mapping) and all(_matches(k, args[0]) and _matches(v, args[1])
-                                              for k, v in x.items())
-    return hint is object or type(x) is hint or hint is float and type(x) is int
 
 
 def _scalar(v):
@@ -50,7 +27,7 @@ def document(model):
     definitions, seen = {}, {}
 
     def encode(v):
-        if type(v) in NAMES:
+        if (tag := type_name(type(v))) is not None:
             if id(v) in seen:
                 first = seen[id(v)]
                 if "ref" not in first:
@@ -59,10 +36,15 @@ def document(model):
                     first.clear()
                     first["ref"] = key
                 return first.copy()
-            node = {"type": NAMES[type(v)], "version": 2 if type(v) in _V2_FIELD else 1}
+            node = {"type": tag, "version": _VERSIONS.get(tag, 1)}
             seen[id(v)] = node
-            node["data"] = {k: NAMES[v.expected] if type(v) is Location and k == "expected"
-                            else encode(getattr(v, k)) for k in _inputs(type(v))}
+            data = node["data"] = {}
+            for key, hint in input_types(type(v)).items():
+                value = getattr(v, key)
+                check_input(f"{tag}.{key}", value, hint)
+                data[key] = type_name(value) if hint is type else encode(value)
+                if hint is type and data[key] is None:
+                    raise ValueError("Unsupported model reference type")
             return node
         if isinstance(v, Mapping):
             return {"pairs": [[encode(k), encode(x)] for k, x in v.items()]}
@@ -75,18 +57,39 @@ def document(model):
             return {"array": v.dtype.name, "values": v.tolist()}
         return _scalar(v.item() if isinstance(v, np.generic) else v)
 
-    if type(model) not in NAMES:
+    if type_name(type(model)) is None:
         raise TypeError("Select a supported scientific object or named contents")
     definitions["model"] = encode(model)
     return {"format": _FORMAT, "root": "model", "definitions": definitions}
 
 
 def _definitions(record):
-    if (set(record) != {"format", "root", "definitions"} or record["format"] != _FORMAT
+    if (type(record) is not dict or set(record) != {"format", "root", "definitions"} or record["format"] != _FORMAT
             or type(record["root"]) is not str or type(record["definitions"]) is not dict
             or record["root"] not in record["definitions"]):
         raise ValueError("Invalid or unsupported model format or root")
-    return record["definitions"]
+    definitions = record["definitions"]
+    if any(type(v) is not dict or type(v.get("type")) is not str or type(v.get("version")) is not int
+           for v in definitions.values()):
+        raise ValueError("Invalid model definition")
+    return definitions
+
+
+def _items(node):
+    """Validate the selection envelope only. Unselected values are opaque."""
+    try:
+        items = node["data"]["items"]
+        if type(items) is not dict or items.keys() != {"pairs"}:
+            raise ValueError("Invalid named items")
+        pairs = items["pairs"]
+    except (KeyError, TypeError) as error:
+        raise ValueError("Missing named items") from error
+    if type(pairs) is not list or not pairs or any(
+            type(p) is not list or len(p) != 2 or type(p[0]) is not str or not p[0].strip() for p in pairs):
+        raise ValueError("Invalid named items")
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise ValueError("Repeated item")
+    return pairs
 
 
 def restore(record, *, only=None):
@@ -99,17 +102,14 @@ def restore(record, *, only=None):
         if key not in done:
             active.add(key)
             node = definitions[key]
-            if type(node) is not dict or "type" not in node:
-                raise ValueError("Expected a scientific definition")
             if only is not None and key == record["root"]:
-                if node["type"] != NAMES[Contents] or type(only) not in (tuple, list):
+                if node["type"] != "contents" or type(only) not in (tuple, list):
                     raise ValueError("Select named items from Contents")
-                data = node["data"]
-                pairs = data["items"]["pairs"]
-                names = {k for k, _ in pairs}
-                if len(names) != len(pairs) or not set(only) <= names:
+                pairs = _items(node)
+                selected = [p for p in pairs if p[0] in only]
+                if not only or len(selected) != len(only):
                     raise ValueError("Missing or repeated item")
-                node = dict(node, data=dict(data, items={"pairs": [p for p in pairs if p[0] in only]}))
+                node = dict(node, data=dict(node["data"], items={"pairs": selected}))
             done[key] = decode(node)
             active.remove(key)
         return done[key]
@@ -136,22 +136,23 @@ def restore(record, *, only=None):
                 raise ValueError("Invalid numeric array")
             data.flags.writeable = False
             return data
-        if (v.keys() != {"type", "version", "data"} or v["type"] not in TYPES
-                or type(v["version"]) is not int or
-                (v["version"] != 1 and (v["version"] != 2 or TYPES[v["type"]] not in _V2_FIELD))):
+        if (v.keys() != {"type", "version", "data"} or type(v["type"]) is not str
+                or type(v["version"]) is not int):
             raise ValueError("Unknown model type or version")
-        cls = TYPES[v["type"]]
-        hints = _inputs(cls)
-        if cls in _V2_FIELD and v["version"] == 1:
-            hints = {k: t for k, t in hints.items() if k != _V2_FIELD[cls]}
+        tag = v["type"]
+        legacy = v["version"] == 1 and tag in _V2_FIELD
+        if not legacy and v["version"] != _VERSIONS.get(tag, 1):
+            raise ValueError("Unknown model type or version")
+        cls = model_type(tag)
+        hints = input_types(cls)
+        if legacy:
+            hints = {k: t for k, t in hints.items() if k != _V2_FIELD[tag]}
         if type(v["data"]) is not dict or v["data"].keys() != hints.keys():
-            raise ValueError(f"Unexpected or missing inputs for {v['type']}")
-        args = {k: decode(x) for k, x in v["data"].items()}
-        if cls is Location:
-            args["expected"] = TYPES.get(args["expected"])
-        for k, x in args.items():
-            if not _matches(x, hints[k]):
-                raise ValueError(f"Invalid input for {v['type']}.{k}")
+            raise ValueError(f"Unexpected or missing inputs for {tag}")
+        args = {}
+        for k, x in v["data"].items():
+            args[k] = model_type(x) if hints[k] is type and type(x) is str else decode(x)
+            check_input(f"{tag}.{k}", args[k], hints[k])
         return cls(**args)
 
     model = resolve(record["root"])
@@ -161,67 +162,33 @@ def restore(record, *, only=None):
 
 
 def save_model(path, model):
-    record = document(model)
-    restore(record)
-    write_parameters(path, record)
+    write_parameters(path, document(model))
 
 
 def open_model(path, *, only=None):
     return restore(read_parameters(path), only=only)
 
 
-def inspect_model(path):
-    """Return declared names and versions, even for an unknown scientific type."""
-    record = read_parameters(path)
-    return record["root"], {k: (v["type"], v["version"]) for k, v in _definitions(record).items()}
+class ModelDirectory:
+    """Declared structure of a single snapshot. No type resolution or attachment reads."""
 
+    def __init__(self, record, attachments):
+        definitions = _definitions(record)
+        self._record = record
+        self.format, self.root = record["format"], record["root"]
+        self.attachments = attachments
+        self.definitions = MappingProxyType({k: (v["type"], v["version"]) for k, v in definitions.items()})
+        root = definitions[self.root]
+        pairs = _items(root) if root["type"] == "contents" else [(None, root)]
+        items, references = {}, {}
+        for key, node in pairs:
+            if isinstance(node, dict) and node.keys() == {"ref"} and type(node["ref"]) is str:
+                references[key] = node["ref"]
+                node = definitions.get(node["ref"])
+            items[key] = (node.get("type"), node.get("version")) if isinstance(node, dict) else (None, None)
+        self.items = MappingProxyType(items)
+        self.references = MappingProxyType(references)
 
-def item_types(record):
-    """Names and declared types, without constructing other items or resolving attachments."""
-    definitions = _definitions(record)
-    root = definitions[record["root"]]
-    if root["type"] != NAMES[Contents]:
-        return {None: root["type"]}
-    pairs = root["data"]["items"]["pairs"]
-    result = {}
-    for k, node in pairs:
-        if type(k) is not str or k in result:
-            raise ValueError("Invalid or repeated item")
-        if isinstance(node, dict) and "ref" in node:
-            node = definitions[node["ref"]]
-        result[k] = node.get("type") if isinstance(node, dict) else None
-    return result
-
-
-_UNITS = {"m_s": "m/s", "m2": "m²", "s": "s", "m": "m", "v": "V", "rad": "rad", "k": "K",
-          "hz": "Hz", "j": "J", "kg": "kg", "c": "C"}
-
-
-def parameters(model):
-    """Editable inputs only. Metadata lives with the field, never in the GUI or the file."""
-    for f in fields(model):
-        if f.init:
-            unit = next((v for k, v in _UNITS.items() if f.name.endswith("_"+k)), None)
-            info = {"unit": unit, "label": f.name.replace("_", " ").capitalize(),
-                    "annotation": _inputs(type(model))[f.name], **f.metadata}
-            info.setdefault("display_unit", {"m": "mm", "s": "µs", "rad": "deg"}.get(info["unit"], info["unit"]))
-            yield f.name, getattr(model, f.name), info
-
-
-def differences(left, right, path=()):
-    """Yield paths of unequal independent inputs, ignoring file and definition names."""
-    if type(left) is type(right) and type(left) in NAMES:
-        if type(left) is Assembly:
-            for a, b in zip(left.mounts, right.mounts):
-                if a.name == b.name and tuple(left.uses(a.part)) != tuple(right.uses(b.part)):
-                    yield path+("shared_design", a.name)
-        for k in _inputs(type(left)):
-            yield from differences(getattr(left, k), getattr(right, k), path+(k,))
-    elif isinstance(left, Mapping) and isinstance(right, Mapping) and left.keys() == right.keys():
-        for k in left:
-            yield from differences(left[k], right[k], path+(k,))
-    elif type(left) is type(right) is tuple and len(left) == len(right):
-        for i, (a, b) in enumerate(zip(left, right)):
-            yield from differences(a, b, path+(i,))
-    elif type(left) is not type(right) or isinstance(left, (tuple, Mapping)) or not np.array_equal(left, right):
-        yield path
+    def read(self, only=None):
+        """Restore only the selection and its transitive dependencies from this snapshot."""
+        return restore(self._record, only=only)

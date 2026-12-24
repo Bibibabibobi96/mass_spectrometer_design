@@ -15,7 +15,7 @@ from msdesign.adapters.cadquery.queries import bounds_m
 from msdesign.adapters.cadquery.solids import source_members
 from msdesign.adapters.cadquery.step import geometry_relations
 from msdesign.assemblies.assembly import Alignment, Assembly, datums
-from msdesign.model_io import read_items
+from msdesign.model_io import inspect_model
 from msdesign.components.multipole import Multipole
 from msdesign.geometry.electrodes import physical_name
 
@@ -281,8 +281,7 @@ class Window(W.QMainWindow):
     def example_file(self, path):
         self.title()
         if self.confirm():
-            _, read = read_items(path)
-            self.load(Document.selected(read, "design", "drives"), path)
+            self.load(Document.selected(inspect_model(path), "design", "drives"), path)
 
     def actions(self):
         bar = self.addToolBar("Design")
@@ -348,7 +347,7 @@ class Window(W.QMainWindow):
         action(add, "External STEP member...", lambda: self.external(True))
         action(add, "Reconnect STEP source...", lambda: self.external(False))
         install = self.menuBar().addMenu("&Assembly")
-        for op in ("Move", "Align", "Freeze", "Linked copy", "Independent copy", "Rename", "Remove"):
+        for op in ("Move", "Align", "Freeze", "Linked copy", "Independent copy", "Detach", "Rename", "Remove"):
             action(install, op, lambda s=op: self.mount(s))
         action(edit, "Boolean tool...", lambda: self.special(boolean_part))
         action(edit, "Free part connections...", lambda: self.special(terminals))

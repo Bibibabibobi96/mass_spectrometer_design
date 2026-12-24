@@ -1,23 +1,41 @@
 """Hierarchical installation of independent designs, without a prescribed flight route."""
 
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, is_dataclass, replace
 from functools import cached_property
 from types import MappingProxyType
 
-from ..fields.wiring import PhaseLock, Wiring
-from ..geometry.layout import Instance, Layout
+import numpy as np
+
+from ..fields.wiring import DriveTable, PartialDrives, PhaseLock, Wiring
 from ..geometry.electrodes import BodySet, potential_groups
+from ..geometry.layout import Instance, Layout
 from ..geometry.placement import Placement, align
+from ..physics.parameters import input_types
 from ..physics.quantities import Channel, channel_key, real64, vector
+
+
+def geometry_only(design):
+    """Project only declared geometric inputs. Preserve shared definitions by identity."""
+    memo = {}
+
+    def project(value):
+        key = id(value)
+        if key not in memo:
+            if getattr(type(value), "geometric_inputs_only", False):
+                return value
+            if not hasattr(type(value), "project_geometry"):
+                raise TypeError("Select an editable physical design for a geometry delivery")
+            memo[key] = value, value.project_geometry(project)
+        return memo[key][1]
+
+    return project(design)
 
 
 def installed_design(design):
     """Expand a named installation only for operations on its physical children."""
-    child = getattr(design, "assembly", design)
-    if child is design:
-        return design
-    result = child() if callable(child) else child
-    if not isinstance(result, Assembly):
+    result = getattr(design, "assembly", design)
+    if result is not design and type(result) is not Assembly:
         raise TypeError("Expected a physical assembly")
     return result
 
@@ -28,6 +46,50 @@ def as_assembly(design, *, instance="part"):
     if isinstance(installed, Assembly):
         return installed
     return Assembly((Mount(instance, design),))
+
+
+def design_inputs(item, drives=None):
+    """Select an editable design and its independent settings, never overriding an operating point."""
+    design = getattr(item, "design", item)
+    if design is not item:
+        if drives is not None:
+            raise ValueError("The operating point already specifies its own supplies")
+        drives = item.drives
+    if drives is None:
+        return design, None
+    wiring = as_assembly(design).wiring()
+    if not wiring or type(drives) not in (DriveTable, PartialDrives):
+        raise ValueError("Select installed supply settings")
+    if drives.wiring is None:
+        wiring.settings(drives.channels)
+    elif drives.wiring != wiring:
+        raise ValueError("Select drives with matching installed wiring")
+    return design, drives.channels
+
+
+def _edit_links(design, replacements=None):
+    """Walk free mounts once per definition. Preserve internal aliases and untouched branches."""
+    detach = replacements is None
+    memo = {} if detach else replacements
+
+    def edit(part):
+        if id(part) not in memo:
+            if isinstance(part, Assembly):
+                mounts = tuple(m if (child := edit(m.part)) is m.part else replace(m, part=child)
+                               for m in part.mounts)
+                changed = detach or any(a is not b for a, b in zip(mounts, part.mounts))
+                result = replace(part, mounts=mounts) if changed else part
+            else:
+                result = replace(part) if detach else part
+            memo[id(part)] = result
+        return memo[id(part)]
+
+    return edit(design)
+
+
+def independent_design(design):
+    """Separate the free definitions from other uses without copying immutable scientific arrays."""
+    return _edit_links(design)
 
 
 def renamed_path(path, instance, name):
@@ -82,9 +144,15 @@ class Mount:
         if (type(self.name) is not str or self.name.strip() != self.name or not self.name
                 or "/" in self.name or self.name in {".", ".."} or type(self.placement) not in (Placement, Alignment)):
             raise ValueError("Mount requires one local name and placement or alignment")
-        params = getattr(type(self.part), "__dataclass_params__", None)
-        if params is None or not params.frozen:
-            raise ValueError("Mount requires an immutable design")
+        cls = type(self.part)
+        params = getattr(cls, "__dataclass_params__", None)
+        physical = callable(getattr(cls, "wiring", None)) or any(
+            hasattr(cls, key) for key in ("assembly", "electrodes", "frames"))
+        if not physical or params is None or not params.frozen:
+            raise ValueError("Mount requires an immutable physical design")
+
+    def project_geometry(self, project):
+        return replace(self, part=project(self.part))
 
 
 @dataclass(frozen=True)
@@ -158,14 +226,16 @@ class Assembly:
             pose, part = pose.compose(mount.placement), mount.part
         return Mount(key, part, pose) if installed else part
 
-    def uses(self, design, prefix=""):
-        """Preview the exact free installations affected by a shared edit."""
+    def _free(self, prefix=""):
         for m in self.mounts:
             path = prefix + m.name
-            if m.part is design:
-                yield path
-            elif isinstance(m.part, Assembly):
-                yield from m.part.uses(design, path + "/")
+            yield path, m.part
+            if isinstance(m.part, Assembly):
+                yield from m.part._free(path + "/")
+
+    def uses(self, design):
+        """Preview the exact free installations affected by a shared edit."""
+        return (path for path, part in self._free() if part is design)
 
     def renamed(self, instance, name):
         """Rename one free occurrence, including exact frame and terminal references at every ancestor."""
@@ -194,6 +264,10 @@ class Assembly:
                         tuple(PhaseLock(channel(t.reference), channel(t.follower), t.phase_rad) for t in self.locks),
                         channel(self.platform) if self.platform else None)
 
+    def detached(self, instance):
+        """Break the chosen link, retaining sharing within the separated branch."""
+        return self.with_part(instance, independent_design(self.extract(instance)))
+
     def with_part(self, instance, part, *, shared=False):
         """Replace one occurrence, or all explicit uses of one shared design."""
         name, sep, rest = instance.partition("/")
@@ -202,14 +276,7 @@ class Assembly:
             original = self.extract(instance)
             if instance not in self.uses(original):
                 raise ValueError("Edit named designs by their independent inputs")
-            memo = {id(original): part}
-
-            def changed(p):
-                if isinstance(p, Assembly) and id(p) not in memo:
-                    memo[id(p)] = replace(p, mounts=tuple(replace(m, part=changed(m.part)) for m in p.mounts))
-                return memo.get(id(p), p)
-
-            return changed(self)
+            return _edit_links(self, {id(original): part})
         if sep:
             if not isinstance(current, Assembly):
                 raise KeyError(instance)
@@ -300,3 +367,38 @@ class Assembly:
                         locks=(PhaseLock(scoped(t.reference), scoped(t.follower), t.phase_rad)
                                for t in self.locks))
         return w.referenced_to(scoped(self.platform)) if self.platform else w
+
+    def project_geometry(self, project):
+        return Assembly(tuple(project(m) for m in self.mounts), shared=None)
+
+    def _links(self):
+        groups = {}
+        for path, part in self._free():
+            groups.setdefault(id(part), []).append(path)
+        return {path: paths for paths in groups.values() for path in paths}
+
+
+def differences(left, right, path=()):
+    """Yield paths of unequal independent inputs, ignoring file and definition names."""
+    if left is right:
+        return
+    if isinstance(left, np.generic):
+        left = left.item()
+    if isinstance(right, np.generic):
+        right = right.item()
+    if type(left) is type(right) and is_dataclass(type(left)):
+        if isinstance(left, Assembly):
+            before, after = left._links(), right._links()
+            for name in before:
+                if name in after and before[name] != after[name]:
+                    yield path+("shared_design", name)
+        for k in input_types(type(left)):
+            yield from differences(getattr(left, k), getattr(right, k), path+(k,))
+    elif isinstance(left, Mapping) and isinstance(right, Mapping) and left.keys() == right.keys():
+        for k in left:
+            yield from differences(left[k], right[k], path+(k,))
+    elif type(left) is type(right) is tuple and len(left) == len(right):
+        for i, (a, b) in enumerate(zip(left, right)):
+            yield from differences(a, b, path+(i,))
+    elif type(left) is not type(right) or isinstance(left, (tuple, Mapping)) or not np.array_equal(left, right):
+        yield path

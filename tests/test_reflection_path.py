@@ -86,7 +86,7 @@ def test_right_angle_change_of_direction_uses_normal_energy_and_lateral_motion()
 def test_joint_distance_on_the_real_pulse_and_independent_centered_flights(middle, expected_mm):
     options = dict(potentials_v=(100., 70., middle, 0.))
     instrument, source = demonstration(**options)
-    trace = instrument.trace(source, tracer=trace_axial, stop_s=60e-6)
+    trace = trace_axial(source, stop_s=60e-6, **instrument.axial_inputs())
     trigger = instrument.drives.channels["oa", "repeller"].start_s
     frame = trace.snapshots_at([trigger], velocity_side="after")
     slopes = arrival_slope(instrument, source, tracer=trace_axial, stop_s=60e-6, base_trace=trace,
@@ -147,7 +147,7 @@ def test_arrival_exactly_at_switch_has_distinct_phase_even_with_identical_zone_l
 def test_finite_bunch_drift_from_moving_the_mirror_and_direct_reflight(middle, expected_mm):
     options = dict(potentials_v=(100., 70., middle, 0.))
     instrument, source = demonstration(**options)
-    trace = instrument.trace(source, tracer=trace_axial, stop_s=60e-6)
+    trace = trace_axial(source, stop_s=60e-6, **instrument.axial_inputs())
     snapshot = trace.snapshots_at([2e-6], velocity_side="after")
     settings = dict(motions=[{("mirror", "entrance"): (0, 0, 1)}], lower_m=[-.03],
                     upper_m=[.03], scales_m=[.01], rank_tolerance=1e-9)
@@ -164,7 +164,7 @@ def test_finite_bunch_drift_from_moving_the_mirror_and_direct_reflight(middle, e
     optimum = rms_distance(times, 2/speed, weights=source.weight)
     assert optimum.distance_m == pytest.approx(fit.step[0], abs=1e-13)
     rebuilt, _ = demonstration(drift_m=expected_mm/1000, **options)
-    actual = rebuilt.trace(source, tracer=trace_axial_reference, stop_s=60e-6).observation
+    actual = trace_axial_reference(source, stop_s=60e-6, **rebuilt.axial_inputs()).observation
     hit = actual.select(plane=("detector", "incident"), direction=-1, crossing=1)
     np.testing.assert_allclose(hit.time_s[hit.event_rows_in_birth_order()],
                                times + 2*fit.step[0]/speed, atol=1e-15, rtol=0.)
@@ -186,7 +186,7 @@ def test_equal_energy_pairs_retain_exact_conditional_delay_through_different_mir
     a = 6000*source.species.charge_to_mass_c_kg
     for voltage in (190., 210.):
         device, _ = demonstration(mirror_potentials_v=(0., voltage))
-        flight = device.trace(source, tracer=trace_axial_reference, stop_s=60e-6)
+        flight = trace_axial_reference(source, stop_s=60e-6, **device.axial_inputs())
         hit = flight.observation.select(plane=("detector", "incident"), direction=-1, crossing=1)
         t = hit.time_s[hit.event_rows_in_birth_order()]
         np.testing.assert_allclose(t[::2]-t[1::2], 200/a, rtol=0., atol=1e-15)
@@ -210,7 +210,7 @@ def test_conditional_lower_bound_uses_equal_speed_curves_and_original_weights():
         assert np.sqrt(variance)*1e9 == pytest.approx(9.969590335, abs=2e-7)
     for voltage in (200., 210.):
         device, _ = demonstration(mirror_potentials_v=(0., voltage), pulse_stop_s=50e-6)
-        obs = device.trace(src, tracer=trace_axial, stop_s=60e-6).observation
+        obs = trace_axial(src, stop_s=60e-6, **device.axial_inputs()).observation
         hit = obs.select(plane=("detector", "incident"), direction=-1, crossing=1)
         t = hit.time_s[hit.event_rows_in_birth_order()]
         within = conditional_moments(t, given=xi, edges=None, weights=w).within[0, 0]
@@ -292,7 +292,7 @@ def test_correlated_source_voltage_response_full_reflight_and_controlled_interac
     def fly(grid=0., back=0., *, tracer=trace_axial, stop=50e-6):
         device, _ = demonstration(source=source, pulse_stop_s=stop, potentials_v=(100., 70., 30.+grid, 0.),
                                   mirror_potentials_v=(0., 200.+back))
-        return device.trace(source, tracer=tracer, stop_s=60e-6)
+        return tracer(source, stop_s=60e-6, **device.axial_inputs())
 
     def times(flight):
         hit = flight.observation.select(**event)

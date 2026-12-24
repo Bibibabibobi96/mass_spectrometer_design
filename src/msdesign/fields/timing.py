@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from math import pi, sqrt
+from typing import Literal, get_args
 
 from ..physics.quantities import Channel, channel_key, real64
 from .drive import RFDrive, Segments, SumDrive, Sweep
@@ -98,18 +99,21 @@ class Timing:
         return real64(result)
 
 
+TriggerKind = Literal["causal", "retrospective"]
+
+
 @dataclass(frozen=True)
 class Trigger:
     """The selected event and when the evidence for that choice is available."""
 
-    kind: str
+    kind: TriggerKind
     observed_s: float
     available_s: float
 
     def __post_init__(self):
         object.__setattr__(self, "observed_s", real64(self.observed_s))
         object.__setattr__(self, "available_s", real64(self.available_s))
-        if self.kind not in ("causal", "retrospective") or self.observed_s > self.available_s:
+        if self.kind not in get_args(TriggerKind) or self.observed_s > self.available_s:
             raise ValueError("Specify trigger type and availability at or after observation")
 
 

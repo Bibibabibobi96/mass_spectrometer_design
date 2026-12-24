@@ -1,15 +1,12 @@
 """Place an OA and a single-reflection analyzer on the experiment clock."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 import numpy as np
 
-from ....analysis.beam.passage import directed_crossings, segment_times
 from ....components.orthogonal_accelerator.acceleration import Accelerator
 from ....components.ion_mirror.gridded import GriddedMirror
-from ....components.ion_mirror.reflection import reflect
-from ....components.orthogonal_accelerator.focusing import static_exit
 from ....fields.drive import PulseDrive, breaks_s
 from ....components.collector.collector import PlanarCollector
 from ....fields.wiring import DriveTable
@@ -25,6 +22,7 @@ from .housing import FlightTube
 
 def pulse_intervals(observation, *, pulse_start_s):
     """Four time contributions for the first complete single-reflection branch."""
+    from ....analysis.beam.passage import directed_crossings, segment_times
     path = ((("oa", "exit_grid"), 1), (("mirror", "entrance"), 1),
             (("mirror", "entrance"), -1), (("detector", "incident"), -1))
     result = segment_times(observation, directed_crossings(path), origin_s=real64(pulse_start_s))
@@ -92,6 +90,9 @@ class Instrument:
         span = transition(planes["oa", "exit_grid"], planes["mirror", "entrance"], margin_m=fringe_m)
         return FieldAccuracy(overall, (*oa, *mirror, Refinement((self.name, "drift"), span, drift)))
 
+    def project_geometry(self, project):
+        return replace(self, detector=project(self.detector), accelerator=project(self.accelerator))
+
 
 @dataclass(frozen=True)
 class OperatingPoint:
@@ -111,20 +112,15 @@ class OperatingPoint:
 
     def extraction_intervals(self, trace):
         """Check the selected single-pulse, single-visit branch on this exact axial flight."""
-        field, options = self.axial_inputs()
-        trace.require_conditions(field, stop_s=trace.stop_s, **options)
+        trace.require_conditions(stop_s=trace.stop_s, **self.axial_inputs())
         pulse = self.extraction_pulse
         result = pulse_intervals(trace.observation, pulse_start_s=pulse.start_s)
         if pulse.stop_s is not None and np.any(result.duration_s[:, 0] >= pulse.stop_s-pulse.start_s):
             raise ValueError("Selected arrivals did not exit during the extraction pulse")
         return result
 
-    def trace(self, source, *, tracer, stop_s):
-        """Ideal piecewise field for aligned OA and mirror, including the intervening field."""
-        field, options = self.axial_inputs()
-        return tracer(source, field, stop_s=stop_s, **options)
-
     def axial_inputs(self):
+        """Ideal aligned OA and mirror, including the intervening field, for either axial solver."""
         design = self.design
         oa, mirror = design.accelerator, design.mirror
         inputs = self.drives.channels
@@ -144,12 +140,15 @@ class OperatingPoint:
         boundaries = (*front, *back)
         field = AxialVoltages(np.r_[oa_edges, mirror_edges], boundaries)
         plate = mirror.backplate.placed(design.mirror_placement, instance="mirror")
-        return field, dict(planes=design.planes, end_electrodes=(plate,),
-                           stop_on=(("detector", "incident"), -1))
+        return dict(field=field, planes=design.planes, end_electrodes=(plate,),
+                    stop_on=(("detector", "incident"), -1))
 
     def plateau_responses(self, species, state, *, variable, order, velocity_gradient_s_inv):
         """Local coefficients at a specified OA state, with a field-free approach to the mirror."""
-        field, options = self.axial_inputs()
+        from ....components.orthogonal_accelerator.focusing import static_exit
+        from ....components.ion_mirror.reflection import reflect
+        options = self.axial_inputs()
+        field = options["field"]
         n = len(self.design.accelerator.planes)
         front, back = field.drives[:n], field.drives[n:]
         t = state.time_s
@@ -173,3 +172,6 @@ class OperatingPoint:
         if not field.edges_m[n-1] <= detector.z_m < field.edges_m[n]:
             raise ValueError("Detector must be in the external drift")
         return exit, visit, planes, breaks_s((front[-1], *back))
+
+    def project_geometry(self, project):
+        return project(self.design)

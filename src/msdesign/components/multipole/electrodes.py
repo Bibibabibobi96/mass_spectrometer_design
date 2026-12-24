@@ -361,6 +361,9 @@ class Multipole:
         dc = Ramp(a.start_s, a.stop_s, k*a.start_v, k*a.stop_v, a.shape)
         return self.group_drives(instance, rf, common_v=common_v, differential_v=dc)
 
+    def project_geometry(self, project):
+        return replace(self, connections=None)
+
 
 def round_rods(order, aperture_m, rod_radius_m, start_m, stop_m, *, angle_rad=0.):
     return Multipole(order, aperture_m, Round(rod_radius_m), (Segment("", start_m, stop_m),), angle_rad)

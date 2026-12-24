@@ -12,18 +12,28 @@ from ..physics.quantities import array64, boolean, real64
 from ..measurement.acquisition import ReadoutGroup
 
 
-def readout_group(design, name, inputs, *, instance="part", responses=()):
-    """Bind physical pickups or explicitly calibrated outputs without consulting drive wiring."""
+def readout_group(design, name, inputs, *, instance="part", responses=(), external=()):
+    """Resolve pickups on demand. An implicit process belongs to the calibrated physical owner."""
     group = ReadoutGroup(name, inputs)
-    assembly = as_assembly(design, instance=instance)
-    available = {(key, e.group) for key, (part, _) in assembly.instances.items()
-                 for e in getattr(part, "electrodes", ()) if len(e.terminals) == 1}
+    installed = as_assembly(design, instance=instance).instances
+    external = tuple(external)
+    available = set(external)
+    if (len(external) != len(available) or not available <= set(group.inputs)
+            or any(key in installed for key, _ in external)):
+        raise ValueError("Specify exact external inputs distinct from installed paths")
     for response in responses:
-        if response.scope.effects[0][0] not in assembly.instances:
-            raise ValueError("Response begins outside the installation")
-        available.update((response.scope.effects[-1][0], out.channel) for row in response.rows for out in row)
-    if not set(group.inputs) <= available:
-        raise ValueError("Unknown installed pickup or calibrated output")
+        effects = response.scope.effects
+        if any(key not in installed for key, _ in effects):
+            raise ValueError("Bind every calibrated process to an installed owner")
+        available.update((effects[-1][0], out.channel) for row in response.rows for out in row)
+    checked = set()
+    for key, channel in group.inputs:
+        if (key, channel) not in available and key in installed and key not in checked:
+            checked.add(key)
+            available.update((key, e.terminals[0]) for e in getattr(installed[key][0], "electrodes", ())
+                             if len(e.terminals) == 1)
+        if (key, channel) not in available:
+            raise ValueError(f"Unknown installed pickup or calibrated output: {key}/{channel}")
     return group
 
 

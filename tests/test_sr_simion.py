@@ -208,7 +208,7 @@ def test_changed_grid_voltage_and_pitch(projection):
         changed.require_field_support()
 
     def first_arrival(case):
-        obs = case.trace(source, tracer=trace_axial, stop_s=60e-6).observation
+        obs = trace_axial(source, stop_s=60e-6, **case.axial_inputs()).observation
         return obs.select(plane=("detector", "incident"), direction=-1).time_s[0]
 
     assert first_arrival(instrument) != pytest.approx(first_arrival(coaxial_example()), abs=1e-9)

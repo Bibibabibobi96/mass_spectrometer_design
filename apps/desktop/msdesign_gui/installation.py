@@ -3,14 +3,13 @@ from dataclasses import replace
 import json
 from math import degrees, radians
 from PySide6 import QtWidgets as W
-from msdesign.assemblies.assembly import Alignment, Assembly, Mount, datums
+from msdesign.assemblies.assembly import Alignment, Assembly, Mount, datums, independent_design
 from msdesign.components.part.part import Part
 from msdesign.components.multipole import AlongPath, Multipole
 from msdesign.geometry.curves import Arc, Line
 from msdesign.geometry.electrodes import Body, physical_name
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.solids import Boolean, ExactSolid, Moved
-from msdesign.model_io.model import document, restore
 
 from .editors import choice, edit, form, numbers, pose_dialog, scaled
 from .examples import SHAPES, shape_example
@@ -92,8 +91,10 @@ def change_mount(parent, doc, path, operation):
     mounts = list(a.mounts)
     i = next(i for i, m in enumerate(mounts) if m.name == key)
     m = mounts[i]
+    if operation == "Detach":
+        return replace(doc, design=doc.design.detached(path))
     if operation in ("Linked copy", "Independent copy"):
-        part = m.part if operation == "Linked copy" else restore(document(m.part))
+        part = m.part if operation == "Linked copy" else independent_design(m.part)
         return new_mount(parent, doc, part, operation + " at instrument root")
     if operation in ("Remove", "Rename"):
         info = list(affected(doc, path))

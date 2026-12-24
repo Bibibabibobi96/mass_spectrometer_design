@@ -1,5 +1,6 @@
 """Parallel, opposed mirror installation and two symmetric stripe profiles."""
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 
 from ....components.ion_mirror.planar_gridless import PlanarGridlessMirror
 from ....components.stripe_corrector import StripeCorrector, StripeProfile
@@ -48,7 +49,7 @@ class DualStripeAnalyzer:
         return DualStripeAnalyzer(self.mirror.scaled(f), f*self.entrance_z_m, f*self.center_y_m,
                                   self.outer.scaled(f), self.inner.scaled(f), f*self.drift_length_m)
 
-    def assembly(self, *, outer: StripeCorrector, inner: StripeCorrector, share_mirror_supplies: bool | None,
+    def build_assembly(self, *, outer: StripeCorrector, inner: StripeCorrector, share_mirror_supplies: bool | None,
                  negative: PlanarGridlessMirror | None = None):
         """Require physical stripe designs in the positive-z frame, never infer metal from widths."""
         if (share_mirror_supplies is not None and type(share_mirror_supplies) is not bool
@@ -71,6 +72,9 @@ class DualStripeAnalyzer:
             if share_mirror_supplies is not None:
                 shared.append(((key+"_opposite", "bias"), (key, "bias")))
         return Assembly(tuple(mounts), shared=None if share_mirror_supplies is None else tuple(shared))
+
+    def project_geometry(self, project):
+        return replace(self, mirror=project(self.mirror))
 
 
 @dataclass(frozen=True)
@@ -109,12 +113,14 @@ class AnalyzerDesign:
         linked = any(isinstance(c.opening_m, AffineLength) for c in (self.outer, self.inner))
         if linked != (self.common_opening_m is not None) or linked and real64(self.common_opening_m) <= 0:
             raise ValueError("A linked stripe requires one positive common opening")
-        self.assembly()
+        self.assembly
 
+    @cached_property
     def assembly(self):
-        return self.optics.assembly(outer=self.outer.build(self.optics.outer, self.common_opening_m),
-                                    inner=self.inner.build(self.optics.inner, self.common_opening_m),
-                                    share_mirror_supplies=self.share_mirror_supplies, negative=self.negative)
+        return self.optics.build_assembly(
+            outer=self.outer.build(self.optics.outer, self.common_opening_m),
+            inner=self.inner.build(self.optics.inner, self.common_opening_m),
+            share_mirror_supplies=self.share_mirror_supplies, negative=self.negative)
 
     def edit_plate(self, side, key, **changes):
         """A single-side edit explicitly detaches that side. Keep the opposite design intact."""
@@ -127,3 +133,7 @@ class AnalyzerDesign:
         else:
             raise ValueError("Choose positive or negative")
         return replace(self, optics=replace(self.optics, mirror=positive), negative=negative)
+
+    def project_geometry(self, project):
+        return replace(self, optics=project(self.optics), share_mirror_supplies=None,
+                       negative=None if self.negative is None else project(self.negative))

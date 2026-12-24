@@ -65,6 +65,7 @@ def gap_for_angle_m(species, *, axial_energy_j, difference_v, length_m, angle_ra
 
 @dataclass(frozen=True)
 class ParallelPlates:
+    geometric_inputs_only = True
     suggested_metrics = (
         ("steering", ("transverse_impulse", "uniformity", "fringe")),
     )

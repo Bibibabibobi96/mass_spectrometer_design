@@ -1,6 +1,6 @@
 """Neutral constituents in the local rest frame of the experiment, in SI."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import expm1, fsum, isclose
 
 from .kinematics import BOLTZMANN_J_K
@@ -13,7 +13,7 @@ class Gas:
     """One local Maxwellian. Zero temperature explicitly selects a cold target."""
 
     species: Species
-    density_m3: float
+    density_m3: float = field(metadata={"unit": "1/m³", "label": "Number density"})
     temperature_k: float
     velocity_m_s: tuple[float, float, float] = (0., 0., 0.)
 

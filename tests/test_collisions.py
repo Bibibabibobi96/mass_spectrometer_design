@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from msdesign.analysis.beam.transport import collision_work_j, cooling, drift, energy_balance, thermal_spread
-from msdesign.components.ionization_cell import AperturedTube, VolumeSource
+from msdesign.components.ionization_cell import AperturedTube
+from msdesign.components.ionization_cell.ionization import VolumeSource
 from msdesign.components.ion_processor import dual_pressure
 from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.drive import RFDrive

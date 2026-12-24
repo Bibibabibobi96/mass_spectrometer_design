@@ -4,7 +4,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ...analysis.optics.rays import sector_optics
 from ...fields.electric import UniformField
 from ...fields.query import RestrictedField
 from ...fields.samples import FieldSample, FieldStatus
@@ -16,6 +15,7 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class MagneticSector:
+    geometric_inputs_only = True
     suggested_metrics = (
         ("bending", ("normal_flux", "orbit_error", "dispersion")),
     )
@@ -62,6 +62,7 @@ class MagneticSector:
         return RestrictedField(field, faces)
 
     def optics(self, *, radius_m):
+        from ...analysis.optics.rays import sector_optics
         self.window.orbit(radius_m)
         return sector_optics(radius_m=radius_m, angle_rad=abs(self.window.sweep_rad),
                              radial_index=1, vertical_index=0, variable="momentum_fraction")

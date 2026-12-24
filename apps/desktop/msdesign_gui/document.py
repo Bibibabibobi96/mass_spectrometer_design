@@ -3,14 +3,11 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from types import MappingProxyType
 
-from msdesign.assemblies.assembly import Assembly, Mount, as_assembly, installed_design, renamed_path
-from msdesign.assemblies.designs.coaxial_oa_tof.instrument import OperatingPoint
-from msdesign.assemblies.designs.wehnelt_gun.design import GunSetup
+from msdesign.assemblies.assembly import Assembly, Mount, as_assembly, design_inputs, geometry_only, installed_design, renamed_path
 from msdesign.components.part.part import Part
-from msdesign.fields.wiring import DriveTable
 from msdesign.geometry.electrodes import Body, Electrode, potential_groups
 from msdesign.geometry.solids import external_members
-from msdesign.model_io import Contents, geometry_only, save_model, save_package
+from msdesign.model_io import Contents, save_model, save_package
 
 
 @dataclass(frozen=True)
@@ -29,21 +26,10 @@ class Document:
             if channels:
                 raise ValueError("A supply requires a design")
             return
-        for part, _ in self.assembly.instances.values():
-            if not hasattr(part, "bodies") and not hasattr(part, "electrodes"):
-                raise ValueError(f"{type(part).__name__} is not an editable physical design")
         if channels:
-            w = self.wiring
-            if channels.keys() == w.inputs:
-                w.bind(channels)
-                return
-            DriveTable(channels)
-            obsolete = channels.keys() - w.inputs
-            if obsolete:
-                raise ValueError(f"Unbind affected supplies before changing topology: {sorted(obsolete)}")
-            for lock in w.locks:
-                if {lock.reference, lock.follower} <= channels.keys():
-                    lock.require(channels)
+            self.wiring.settings(channels)
+        else:
+            self.assembly
 
     @cached_property
     def assembly(self):
@@ -113,9 +99,7 @@ class Document:
         if scope == "geometry":
             model = geometry_only(model)
         elif scope == "document" and self.channels:
-            settings = (self.table() if self.channels.keys() == self.wiring.inputs
-                        else DriveTable(self.channels))
-            model = Contents(dict(design=model, drives=settings))
+            model = Contents(dict(design=model, drives=self.wiring.settings(self.channels)))
         elif scope not in ("design", "document"):
             raise ValueError("Unknown delivery scope")
         if path.name.lower().endswith(".msd.zip"):
@@ -126,23 +110,11 @@ class Document:
             raise ValueError("Use .msd.json or .msd.zip")
 
     @classmethod
-    def selected(cls, read, key=None, drive_key=None):
+    def selected(cls, directory, key=None, drive_key=None):
         keys = (key, drive_key) if drive_key else (key,)
         if key is None:
-            design, drives = read(), None
+            design, drives = directory.read(), None
         else:
-            selected = read(keys).items
+            selected = directory.read(keys).items
             design, drives = selected[key], selected.get(drive_key)
-        if isinstance(design, GunSetup):
-            if drives is not None:
-                raise ValueError("A gun setup owns the bias selection")
-            return cls(design.design, design.bias.channels() if design.bias else None)
-        if isinstance(design, OperatingPoint):
-            if drives is not None:
-                raise ValueError("The operating point already contains drives")
-            design, drives = design.design, design.drives
-        if drives is not None:
-            if not isinstance(drives, DriveTable) or (drives.wiring is not None
-                    and drives.wiring != as_assembly(design).wiring()):
-                raise ValueError("Select drives with matching installed wiring")
-        return cls(design, drives.channels if drives is not None else None)
+        return cls(*design_inputs(design, drives))

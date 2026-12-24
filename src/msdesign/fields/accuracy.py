@@ -1,6 +1,7 @@
 """Spatial requirements in SI. No mesh settings, software or pass/fail tolerances."""
 
 from dataclasses import dataclass, field, replace
+from typing import Literal, get_args
 
 import numpy as np
 
@@ -9,15 +10,18 @@ from ..geometry.placement import Placement
 from ..physics.quantities import real64, vector
 
 
+Quantity = Literal["volume", "surface", "evaluation"]
+
+
 @dataclass(frozen=True)
 class Resolution:
     spacing_m: tuple[float, float, float]
-    quantity: str = "volume"
+    quantity: Quantity = "volume"
     axes: Placement = field(default_factory=Placement)
 
     def __post_init__(self):
         h = vector(self.spacing_m, 3)
-        if min(h) <= 0 or self.quantity not in ("volume", "surface", "evaluation"):
+        if min(h) <= 0 or self.quantity not in get_args(Quantity):
             raise ValueError("Specify three positive volume, surface or evaluation scales")
         if type(self.axes) is not Placement or np.any(self.axes.translation_m):
             raise ValueError("Use rotation only for scale direction")

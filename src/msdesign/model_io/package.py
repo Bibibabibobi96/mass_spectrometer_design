@@ -2,13 +2,14 @@
 from ..store.codecs.delivery import fingerprint, read_archive, unpack_files, write_archive
 from ..store.codecs.parameters import read_parameters
 from .definitions import Resource
-from .model import document, item_types, open_model, restore
+from .model import ModelDirectory, document, open_model, restore
 
 
-def read_items(path):
-    """Preview a document once. Select by name from this exact snapshot, without unpacking."""
-    record = read_archive(path)[0] if str(path).lower().endswith(".msd.zip") else read_parameters(path)
-    return item_types(record), lambda only=None: restore(record, only=only)
+def inspect_model(path):
+    """List JSON or ZIP declarations once and select from that exact snapshot."""
+    if str(path).lower().endswith(".zip"):
+        return ModelDirectory(*read_archive(path))
+    return ModelDirectory(read_parameters(path), ())
 
 
 def pin(path, *, name, revision):
@@ -47,7 +48,6 @@ def _resources(record):
 def save_package(path, model, *, files=None):
     """Only referenced and explicitly supplied files travel. Other resources stay external."""
     record = document(model)
-    restore(record)
     resources = _resources(record)
     files = {} if files is None else files
     if not files.keys() <= resources.keys():

@@ -1,6 +1,6 @@
 """One installed plate. The input is at z=0. Depth increases towards -z."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import atan2, cos, pi, sin, sqrt, tan
 
 import numpy as np
@@ -145,3 +145,6 @@ class MicrochannelPlate:
         if outside or np.linalg.norm(xy+u*step) < self.hole_radius_m:
             raise ValueError("Pore axis leaves the physical plate")
         return placement.position([start, end])
+
+    def project_geometry(self, project):
+        return replace(self, boundary=None, basis=None)

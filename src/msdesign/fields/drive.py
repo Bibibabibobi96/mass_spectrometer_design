@@ -1,14 +1,20 @@
 """Voltages on the absolute experiment clock. All intervals switch on their left edge."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from math import pi
-from typing import get_args
+from typing import Literal, get_args
 
 import numpy as np
 
 from ..physics.quantities import array64, immutable, integer, real64, real_fields as _values
 from ..physics.time import PulseTimes
+
+
+RampShape = Literal["linear", "cubic"]
+Carrier = Literal["sine", "cosine"]
+Interpolation = Literal["linear", "hold"]
+Outside = Literal["reject", "hold", "zero"]
 
 
 def _time(value):
@@ -93,11 +99,11 @@ class Ramp:
     stop_s: float
     start_v: float
     stop_v: float
-    shape: str
+    shape: RampShape
 
     def __post_init__(self):
         _values(self, "start_s", "stop_s", "start_v", "stop_v")
-        if self.start_s >= self.stop_s or type(self.shape) is not str or self.shape not in ("linear", "cubic"):
+        if self.start_s >= self.stop_s or type(self.shape) is not str or self.shape not in get_args(RampShape):
             raise ValueError("Specify increasing transition interval and linear or cubic shape")
 
     @property
@@ -116,12 +122,12 @@ class SampledDrive:
     """Offsets from an explicit origin. scale_v=None means samples already in volts."""
 
     time_s: np.ndarray
-    samples: np.ndarray
+    samples: np.ndarray = field(metadata={"unit": lambda x: "V" if x.scale_v is None else "1"})
     time_zero_s: float
     reference_v: float
     scale_v: float | None
-    interpolation: str
-    outside: str
+    interpolation: Interpolation
+    outside: Outside
     periods: int
 
     def __post_init__(self):
@@ -134,8 +140,8 @@ class SampledDrive:
             _values(self, "scale_v")
         if t.ndim != 1 or t.size < 2 or t.shape != y.shape or self.periods < 1:
             raise ValueError("Specify paired times and voltages and positive integer cycle count")
-        if (type(self.interpolation) is not str or self.interpolation not in ("linear", "hold")
-                or type(self.outside) is not str or self.outside not in ("reject", "hold", "zero")):
+        if (type(self.interpolation) is not str or self.interpolation not in get_args(Interpolation)
+                or type(self.outside) is not str or self.outside not in get_args(Outside)):
             raise ValueError("Specify interpolation and out-of-range policy")
         if not np.all(np.diff(self._knots) > 0) or not np.isfinite(self._knots).all():
             raise ValueError("Experiment sample times must increase strictly")
@@ -226,7 +232,7 @@ class RFDrive:
     frequency_hz: float | Sweep
     phase_rad: float = 0.0
     time_zero_s: float = 0.0
-    waveform: str = "sine"
+    waveform: Carrier = "sine"
     polarity: int = 1
     stop_s: float | None = None
 
@@ -249,7 +255,7 @@ class RFDrive:
             low = self.amplitude_v
         if low < 0 or self.polarity not in (-1, 1):
             raise ValueError("RF amplitude must be nonnegative with polarity ±1")
-        if type(self.waveform) is not str or self.waveform not in ("sine", "cosine"):
+        if type(self.waveform) is not str or self.waveform not in get_args(Carrier):
             raise ValueError("RF waveform must be sine or cosine")
 
     @classmethod

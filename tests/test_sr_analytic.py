@@ -37,7 +37,7 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
         with pytest.raises(TypeError):
             mapping[repeller] = 101.
     def ez(case, z):
-        return case.axial_inputs()[0].sample([0., 0., z], 3e-6).electric_v_m[2]
+        return case.axial_inputs()["field"].sample([0., 0., z], 3e-6).electric_v_m[2]
     assert ez(instrument, .001) == 6000. and ez(instrument, .15) == pytest.approx(-2000.)
     changes = {backplate: StaticDrive(240)}
     stronger = replace(instrument, drives=table.updated(changes))
@@ -56,7 +56,7 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
         table.updated({ring: StaticDrive(10)})
 
     def arrival(case):
-        trace = case.trace(source, tracer=trace_axial, stop_s=60e-6)
+        trace = trace_axial(source, stop_s=60e-6, **case.axial_inputs())
         return trace.observation.select(plane=("detector", "incident"), direction=-1).time_s
 
     original = arrival(instrument)
@@ -67,7 +67,7 @@ def test_voltage_candidates_keep_original_instrument_and_rederive_fields():
     np.testing.assert_array_equal(arrival(instrument), original)
     # The OA exit and the mirror entrance are the two boundaries of the same drift.
     biased = replace(instrument, drives=table.updated({("oa", "exit_grid"): StaticDrive(10)}))
-    field = biased.trace(source, tracer=trace_axial, stop_s=60e-6).field
+    field = trace_axial(source, stop_s=60e-6, **biased.axial_inputs()).field
     width = field.edges_m[4]-field.edges_m[3]
     assert field.sample([0., 0., field.edges_m[3]], 0.).electric_v_m[2] == pytest.approx(10/width)
     assert field.sample([0., 0., field.edges_m[-1]], 0.).electric_v_m[2] == pytest.approx(-2000.)
@@ -144,8 +144,8 @@ def test_two_stages_and_backplate(energy, turn_zone):
     species = ion(100.,1)
     source = release(-.1, np.sqrt(2*energy*species.charge_to_mass_c_kg))
     reference = ObservationPlane.axial("incident", -.1, "detector")
-    result = mirror.trace(source, drives=mirror.static_drives((0., 100., 200.)), tracer=trace_axial, stop_s=1e-4,
-                          upstream_m=.1, planes=(reference,))
+    result = trace_axial(source, stop_s=1e-4,
+                         **mirror.axial_inputs(drives=mirror.static_drives((0., 100., 200.)), upstream_m=.1, planes=(reference,)))
     if turn_zone is None:
         assert result.observation.ends[0].reason is StopReason.CONTACT
         assert result.observation.ends[0].boundary.target == ("mirror", "backplate")
@@ -167,9 +167,8 @@ def test_effective_radius(x, count):
     mirror = GriddedMirror(stages_m=(.08,))
     face = PlanarCollector(Cylinder(.01, .001)).planes[0]
     face = replace(face, center_m=(0., 0., -.1))
-    result = mirror.trace(release(-.1, 13891.388135, x=x), drives=mirror.static_drives((0.,160.)),
-                          tracer=trace_axial, stop_s=40e-6, upstream_m=.1,
-                          planes=(face,), stop_on=(face.key, -1))
+    result = trace_axial(release(-.1, 13891.388135, x=x), stop_s=40e-6,
+                         **mirror.axial_inputs(drives=mirror.static_drives((0.,160.)), upstream_m=.1, planes=(face,), stop_on=(face.key, -1)))
     assert len(result.observation.select(plane=("detector", "incident"), direction=-1).time_s) == count
     assert result.observation.ends[0].reason == (StopReason.PLANE if count else StopReason.DOMAIN_EXIT)
 
@@ -229,7 +228,7 @@ def test_oa_divided_energy_focus_and_signed_particle():
     positions = np.array([.001999, .002, .002001])
     time, speed = [], []
     for z in positions:
-        result = oa.trace(release(z, 0.), drives=drives, tracer=trace_axial, stop_s=20e-6)
+        result = trace_axial(release(z, 0.), stop_s=20e-6, **oa.axial_inputs(drives=drives))
         exit = result.observation.select(plane="exit_grid", direction=1)
         time.append(exit.time_s[0])
         speed.append(exit.velocity_m_s[0,2])
@@ -242,7 +241,7 @@ def test_oa_divided_energy_focus_and_signed_particle():
     assert theory.gap_times_s[0, 1] == pytest.approx(.005/np.sqrt(2*q_m*18))
     assert abs(np.polyfit(positions, np.array(time)+focus/np.array(speed),1)[0]) < 1e-12
     assert sample_focus([0.,1.], [1.,2.], [1.,.5], weights=[1.,1.])[0].distance_m == -1.
-    negative = oa.trace(release(.002, 500., charge=-1), drives=drives, tracer=trace_axial, stop_s=20e-6)
+    negative = trace_axial(release(.002, 500., charge=-1), stop_s=20e-6, **oa.axial_inputs(drives=drives))
     assert negative.turns[0].state.position_m[2] < .005
     assert not len(negative.observation.select(plane="intermediate_grid_1", direction=1).time_s)
 
@@ -253,7 +252,7 @@ def test_virtual_oa_focus_from_two_positive_accelerations(tracer):
     drives = {p.name: StaticDrive(v) for p, v in zip(oa.planes, (50., 30., 0.), strict=True)}
     # 1 mm remaining in the first gap, a1/a2=4, v2/v1=2 at the central birth.
     z = np.array([.0009999, .001, .0010001])
-    arrivals = [oa.trace(release(x, 0.), drives=drives, tracer=tracer, stop_s=4e-6)
+    arrivals = [tracer(release(x, 0.), stop_s=4e-6, **oa.axial_inputs(drives=drives))
                 .observation.select(plane="exit_grid", direction=1) for x in z]
     t = np.array([a.time_s[0] for a in arrivals])
     v = np.array([a.velocity_m_s[0, 2] for a in arrivals])
@@ -265,8 +264,8 @@ def test_cutoff_and_clock():
     from msdesign.tracing.snapshots import Snapshots
 
     instrument, source = demonstration()
-    long = instrument.trace(source, tracer=trace_axial, stop_s=60e-6)
-    check = instrument.trace(source, tracer=trace_axial_reference, stop_s=60e-6)
+    long = trace_axial(source, stop_s=60e-6, **instrument.axial_inputs())
+    check = trace_axial_reference(source, stop_s=60e-6, **instrument.axial_inputs())
     assert check.observation.method != long.observation.method
     for column in ("particle_id", "plane_index", "direction", "crossing"):
         np.testing.assert_array_equal(getattr(check.observation, column), getattr(long.observation, column))
@@ -293,7 +292,7 @@ def test_cutoff_and_clock():
     budget = error_budget(segments.duration_s, weights=segments.weights, coefficients=[1]*4)
     assert budget.sigma == pytest.approx(12.79274e-9, abs=1e-14)
     assert np.sqrt(sum(budget.variances)) > 30*budget.sigma
-    short = instrument.trace(source, tracer=trace_axial, stop_s=11e-6)
+    short = trace_axial(source, stop_s=11e-6, **instrument.axial_inputs())
     assert all(e.reason is StopReason.DURATION for e in short.observation.ends)
     arrivals = short.observation.select(plane=("detector", "incident"), direction=-1)
     assert transmission(source, arrivals) == 0.
@@ -306,9 +305,10 @@ def test_cutoff_and_clock():
     shifted = coaxial_example(pulse_start_s=2e-6+delay, pulse_stop_s=12e-6+delay)
     assert shifted.drives.channels["oa", "exit_grid"] == instrument.drives.channels["oa", "exit_grid"] == StaticDrive(0)
     delayed = replace(source,time_s=source.time_s+delay)
-    copy = shifted.trace(delayed,tracer=trace_axial,stop_s=60e-6+delay)
+    copy = trace_axial(delayed, stop_s=60e-6+delay, **shifted.axial_inputs())
     np.testing.assert_allclose(copy.observation.time_s-delay,long.observation.time_s,rtol=0,atol=1e-16)
-    late_birth = instrument.trace(replace(source,time_s=source.time_s+13e-6),tracer=trace_axial,stop_s=60e-6)
+    late_birth = trace_axial(replace(source,time_s=source.time_s+13e-6), stop_s=60e-6,
+                             **instrument.axial_inputs())
     assert not len(late_birth.observation.select(plane=("detector", "incident"),direction=-1).time_s)
     first = [s for s in long.segments if s.particle_id == 1]
     assert first[0].end_s == 2e-6 and first[0].acceleration_m_s2 == 0.
@@ -319,7 +319,7 @@ def test_cutoff_and_clock():
 def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
     instrument, source = demonstration()
     stop = 33.3558e-6
-    baseline = instrument.trace(source, tracer=trace_axial, stop_s=stop)
+    baseline = trace_axial(source, stop_s=stop, **instrument.axial_inputs())
     calls = []
 
     def counted(births, field, **conditions):
@@ -332,11 +332,11 @@ def test_slope_reuses_only_matching_baseline_and_reports_unobserved_ids():
 
     other = coaxial_example(potentials_v=(100., 70., 70., 0.))
     with pytest.raises(ValueError, match="(?i)drives"):
-        slope(other.trace(source, tracer=trace_axial, stop_s=stop))
+        slope(trace_axial(source, stop_s=stop, **other.axial_inputs()))
     with pytest.raises(ValueError, match="(?i)cutoff"):
-        slope(instrument.trace(source, tracer=trace_axial, stop_s=60e-6))
+        slope(trace_axial(source, stop_s=60e-6, **instrument.axial_inputs()))
     with pytest.raises(ValueError, match="(?i)population"):
-        slope(instrument.trace(replace(source, time_s=source.time_s+1e-6), tracer=trace_axial, stop_s=stop))
+        slope(trace_axial(replace(source, time_s=source.time_s+1e-6), stop_s=stop, **instrument.axial_inputs()))
     with pytest.raises(ValueError, match="(?i)Insufficient observation coverage"):
         ends = tuple(replace(e, complete=False) for e in baseline.observation.ends)
         slope(replace(baseline, observation=replace(baseline.observation, ends=ends)))
@@ -364,7 +364,7 @@ def test_retune_per_geometry_keeps_incomplete_search_out_of_final_comparison():
         observed = row.result.measurements
         assert min(observed, key=lambda p: observed[p].values) == (expected,)
         instrument, _ = demonstration(drift_m=row.effective, potentials_v=(100., 70., expected, 0.))
-        events = instrument.trace(source, tracer=trace_axial_reference, stop_s=60e-6).observation
+        events = trace_axial_reference(source, stop_s=60e-6, **instrument.axial_inputs()).observation
         time = events.select(plane=("detector", "incident"), direction=-1, crossing=1).time_s
         assert observed[(expected,)].values[0] == pytest.approx(np.ptp(time), abs=1e-12)
     rows, choice = focus_scan(source, limit=1, **options)
@@ -391,7 +391,8 @@ def test_clock_origin_preserves_near_critical_events(birth, tracer):
                            (200., StopReason.CONTACT),
                            (200.+1e-8, StopReason.CONTACT)):
         source = release(-.1, np.sqrt(2*energy*q_m), t=birth)
-        flight = mirror.trace(source, upstream_m=.1, drives=mirror.static_drives((0., 100., 200.)), tracer=tracer, stop_s=birth+100e-6)
+        flight = tracer(source, stop_s=birth+100e-6,
+                        **mirror.axial_inputs(upstream_m=.1, drives=mirror.static_drives((0., 100., 200.))))
         assert flight.observation.ends[0].reason is reason
     mirror = GriddedMirror(stages_m=(.08,))
     close_planes = tuple(ObservationPlane.axial(name, .01+offset) for name, offset in
@@ -517,7 +518,7 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
             on = {k: instrument.drives.voltages_v(3e-6)["oa", k] for k in off}
             drives = oa.pulse(on, off, start_s=t, stop_s=t+10e-6)
         table = instrument.drives.updated({("oa", k): v for k, v in drives.items()})
-        result = replace(instrument, drives=table).trace(source, tracer=trace_axial, stop_s=60e-6)
+        result = trace_axial(source, stop_s=60e-6, **replace(instrument, drives=table).axial_inputs())
 
         def state(pid, t):
             return next(s.state_at(t) for s in result.segments if s.particle_id == pid and s.start_s <= t <= s.end_s)
@@ -536,7 +537,7 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
     formal = replay(trace, first, control, basis=basis, check=PrefixCheck(source, keys, 0., 0.))
     arrival = formal.observation.select(plane=("detector", "incident"), direction=-1)
     assert set(arrival.particle_id) == set(births)
-    expected = instrument.trace(source, tracer=trace_axial, stop_s=60e-6).observation
+    expected = trace_axial(source, stop_s=60e-6, **instrument.axial_inputs()).observation
     np.testing.assert_array_equal(formal.observation.time_s, expected.time_s)
 
 
@@ -546,7 +547,7 @@ def test_arbitrary_axial_boundaries_and_dividers_have_one_source_of_voltage():
         oa = axial_accelerator(edges_m=edges)
         on = dict(zip((p.name for p in oa.planes), np.linspace(100., 0., n+1), strict=True))
         drives = oa.pulse(on, dict.fromkeys(on, 0), start_s=0., stop_s=1e-4)
-        shot = oa.trace(release(.001, 0.), drives=drives, tracer=trace_axial, stop_s=1e-5)
+        shot = trace_axial(release(.001, 0.), stop_s=1e-5, **oa.axial_inputs(drives=drives))
         exit = shot.observation.select(plane="exit_grid", direction=1)
         assert exit.velocity_m_s[0, 2]**2 == pytest.approx(2*95*ion(100., 1).charge_to_mass_c_kg)
         with pytest.raises(ValueError, match="finite aperture"):

@@ -17,6 +17,7 @@ _EXTRACTION = ((1, 0, 0), (0, 0, 1), (0, -1, 0))
 
 @dataclass(frozen=True, kw_only=True)
 class Rectilinear:
+    geometric_inputs_only = True
     suggested_metrics = (
         ("capture", ("rf_center", "trapping_depth", "cooling")),
         ("extraction", ("residual_rf", "extraction_impulse", "transmission")),

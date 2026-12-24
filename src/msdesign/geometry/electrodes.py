@@ -14,6 +14,7 @@ from .solids import Box, Extrude, Cylinder, EllipticCylinder, Frustum, Solid, bo
 
 @dataclass(frozen=True)
 class Body:
+    geometric_inputs_only = True
     name: str
     shape: Solid
     placement: Placement = field(default_factory=Placement)

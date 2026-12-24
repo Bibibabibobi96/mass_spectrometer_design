@@ -10,6 +10,7 @@ pytest.importorskip("PySide6")
 from PySide6 import QtCore as C, QtWidgets as W
 from PySide6.QtTest import QTest
 
+from msdesign.assemblies.assembly import geometry_only
 from msdesign.fields.drive import PulseDrive, StaticDrive
 from msdesign_gui.application import Window
 from msdesign_gui.editors import ControlPoints, Inputs, numbers
@@ -149,10 +150,18 @@ def test_editor(tmp_path):
         dialog.reject()
         assert numbers("-9 5", 2, .001) == (-.009, .005)
         assert numbers("5 9", 2, 1e-6) == (5e-6, 9e-6)
-        waveform = Inputs()
-        waveform.set_object(PulseDrive(7., 4e-6, 8e-6))
-        waveform.entries[("start_s",)][0].setText(1, "5")
-        pulse = waveform.candidate()
+        inputs = Inputs()
+        bare = geometry_only(split().design.extract("stage/front"))
+        inputs.set_object(bare)
+        inputs.entries[("group",)][0].setText(1, "bias")
+        wired = inputs.candidate()
+        assert wired.group == "bias" and bare.group is None
+        inputs.set_object(wired)
+        inputs.entries[("group",)][0].setText(1, "null")
+        assert inputs.candidate() == bare
+        inputs.set_object(PulseDrive(7., 4e-6, 8e-6))
+        inputs.entries[("start_s",)][0].setText(1, "5")
+        pulse = inputs.candidate()
         assert pulse.start_s == 5e-6
         win.load(split().assign({key: pulse}), None)
         ready()

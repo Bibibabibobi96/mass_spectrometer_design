@@ -94,8 +94,8 @@ def test_affine_extremum_short_reversals_and_loss():
     xyz[:, 2] = h
     births = ParticleRelease(species=particle, particle_id=[1, 2, 3], weight=np.ones(3),
                              position_m=xyz+[0., 0., .002], velocity_m_s=k*xyz, time_s=np.full(3, 1e-6))
-    trace = oa.trace(births, drives={p.name: StaticDrive(v) for p, v in zip(oa.planes, volts)},
-                     tracer=trace_axial_reference, stop_s=1e-5)
+    trace = trace_axial_reference(births, stop_s=1e-5,
+                                  **oa.axial_inputs(drives={p.name: StaticDrive(v) for p, v in zip(oa.planes, volts)}))
     assert [turn.particle_id for turn in trace.turns] == [1]
     times = trace.observation.select(plane="exit_grid", direction=1).time_s
     np.testing.assert_allclose(times, np.polynomial.polynomial.polyval(h, theory.time_s), rtol=0., atol=2e-15)

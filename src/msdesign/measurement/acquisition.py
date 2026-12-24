@@ -2,6 +2,7 @@
 
 from bisect import bisect_left
 from dataclasses import dataclass, replace
+from typing import Literal, get_args
 
 import numpy as np
 
@@ -95,17 +96,20 @@ class ReadoutGroup:
         return tuple(by_name[k] for k in self.inputs)
 
 
+Polarity = Literal[-1, 1]
+
+
 @dataclass(frozen=True)
 class Discriminator:
     threshold_v: float
     reset_v: float
-    polarity: int = 1
+    polarity: Polarity = 1
     interpolate: bool = True
 
     def __post_init__(self):
         real_fields(self, "threshold_v", "reset_v")
         object.__setattr__(self, "polarity", integer(self.polarity))
-        if (self.polarity not in (-1, 1) or type(self.interpolate) is not bool
+        if (type(self.polarity) is not int or self.polarity not in get_args(Polarity) or type(self.interpolate) is not bool
                 or self.polarity*(self.threshold_v-self.reset_v) <= 0):
             raise ValueError("Order trigger and reset levels in the chosen direction")
 

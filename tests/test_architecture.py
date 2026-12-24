@@ -51,7 +51,7 @@ def _check(source, target, families, where):
         assert external not in {"src", "apps", "research", "tests", "subprocess", "sqlite3", "multiprocessing"}, where
         if external == "msdesign":
             assert name.split(".")[0] in DESIGN | {"fields", "geometry", "visualization", "model_io"} or name in {
-                "adapters.cadquery.exchange", "adapters.cadquery.queries", "adapters.cadquery.solids",
+                "physics.parameters", "adapters.cadquery.exchange", "adapters.cadquery.queries", "adapters.cadquery.solids",
                 "adapters.cadquery.step", "adapters.desktop.file_stamp", "adapters.comsol.delivery", "adapters.simion.delivery",
                 "adapters.simion.geometry"}, where
         return
@@ -147,6 +147,8 @@ def _check(source, target, families, where):
     if other == "fields" and group == "timing":
         # A document can carry a control without deciding when to apply it.
         assert owner in DESIGN | {"fields", "compute", "model_io"}, where
+    if owner == "model_io" and first != "types":
+        assert other in {"model_io", "store"} or name in {"physics.parameters", "physics.quantities"}, where
     if owner == "model_io" and other == "store":
         assert item in {"codecs.parameters", "codecs.delivery"}, where
     if owner == "compute":

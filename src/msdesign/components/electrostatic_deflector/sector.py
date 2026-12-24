@@ -2,8 +2,8 @@
 
 from dataclasses import dataclass, replace
 from math import log1p, sqrt
+from typing import Literal, get_args
 
-from ...analysis.optics.rays import sector_optics
 from ...fields.accuracy import Refinement, Resolution
 from ...fields.query import RestrictedField
 from ...fields.radial import RadialField
@@ -15,8 +15,12 @@ from ...geometry.sector import SectorWindow
 from ...physics.quantities import integer, real64
 
 
+SectorShape = Literal["cylinder", "sphere"]
+
+
 @dataclass(frozen=True)
 class ElectricSector:
+    geometric_inputs_only = True
     suggested_metrics = (
         ("bending", ("radial_field", "orbit_error", "dispersion")),
     )
@@ -26,12 +30,12 @@ class ElectricSector:
 
     window: SectorWindow
     thickness_m: float
-    shape: str
+    shape: SectorShape
 
     def __post_init__(self):
         t = real64(self.thickness_m)
         w = self.window
-        if not 0 < t < w.inner_m or self.shape not in ("cylinder", "sphere"):
+        if not 0 < t < w.inner_m or self.shape not in get_args(SectorShape):
             raise ValueError("Specify an admissible wall thickness and cylinder or sphere")
         if self.shape == "sphere" and w.height_m >= 2*(w.inner_m-t):
             raise ValueError("Spherical electrodes must stay clear of both poles")
@@ -87,6 +91,7 @@ class ElectricSector:
         return RestrictedField(field, w.cuts(placement, instance))
 
     def optics(self, *, radius_m):
+        from ...analysis.optics.rays import sector_optics
         self.window.orbit(radius_m)
         n = 1 if self.shape == "sphere" else 2
         return sector_optics(radius_m=radius_m, angle_rad=abs(self.window.sweep_rad),

@@ -12,13 +12,14 @@ from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.fields.drive import StaticDrive, RFDrive, PulseDrive, Ramp, Sweep, SampledDrive, Segments
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.solids import ExactSolid
-from msdesign.model_io import Contents, read_items, save_package
+from msdesign.model_io import Contents, inspect_model, save_package
 from msdesign.model_io.model import document, restore
 
 from msdesign_gui.document import Document
 from msdesign_gui.examples import COMPONENTS, SHAPES, analyzer, crossed_source, lens, mounted, rods, shape_example, split, tandem
 from msdesign_gui.export import deliver
 from msdesign_gui.files import bind_step, verified_paths
+from msdesign_gui.installation import change_mount
 
 
 def test_free_installation_and_naming():
@@ -58,7 +59,7 @@ def test_linked_openings_and_fixed_divider(tmp_path):
     changed = d.edit_plate("positive", "b", slot_m=(.031, .09))
     assert changed.negative is d.optics.mirror
     assert dict(changed.optics.mirror.plates)["b"].slot_m[0] == .031
-    linked = replace(changed, common_opening_m=.005).assembly()
+    linked = replace(changed, common_opening_m=.005).assembly
     for path in ("outer", "inner", "outer_opposite", "inner_opposite"):
         assert linked.extract(path).gap_m == .005
     mirror = replace(COMPONENTS["Gridded mirror"](), stages_m=(.01, .02, .03), ring_counts=(1, 2, 3))
@@ -84,6 +85,9 @@ def test_opposed_guns_and_off_axis_extraction():
     channels = d.table().voltages_v(0.)
     assert channels["left/optics", "anode"] == channels["right/optics", "anode"] == 70.
     assert len(d.electrical()[-1]) == 12
+    detached = change_mount(None, d, "right", "Detach")
+    assert detached.design.extract("left") is not detached.design.extract("right")
+    assert detached.table().voltages_v(0.) == channels
 
 
 def test_supply_binding_and_selective_revision(tmp_path):
@@ -95,14 +99,23 @@ def test_supply_binding_and_selective_revision(tmp_path):
     assert partial.wiring.preview(partial.channels).voltages_v(0.) == {("stage/rear", "bias"): 12.}
     with pytest.raises(ValueError):
         partial.table()
+    draft = tmp_path / "incomplete.msd.json"
+    partial.save(draft)
+    snapshot = inspect_model(draft)
+    settings = snapshot.read(("drives",)).items["drives"]
+    assert settings.missing == {("stage/front", "bias")} and not hasattr(settings, "voltages_v")
+    opened = Document.selected(snapshot, "design", "drives")
+    assert opened.channels == partial.channels and opened.wiring == d.wiring
+    with pytest.raises(ValueError):
+        opened.table()
     key = "stage/rear", "platform"
     floating = Document(replace(d.design, platform=key), dict(d.channels) | {key: StaticDrive(-1000.)})
     assert list(floating.table().voltages_v(0.).values()) == [-988., -1009.]
     path = tmp_path/"instrument.msd.zip"
     save_package(path, Contents(dict(design=floating.design, drives=floating.table(), notes="source")))
-    items, read = read_items(path)
-    assert "notes" in items
-    opened = Document.selected(read, "design", "drives")
+    directory = inspect_model(path)
+    assert "notes" in directory.items
+    opened = Document.selected(directory, "design", "drives")
     assert opened.table().voltages_v(0.) == floating.table().voltages_v(0.)
     with pytest.raises(FileExistsError):
         opened.save(path)
@@ -111,11 +124,11 @@ def test_supply_binding_and_selective_revision(tmp_path):
     for scope in ("geometry", "design", "document"):
         dst = tmp_path/(scope+".msd.json")
         opened.save(dst, scope=scope)
-        _, read = read_items(dst)
+        directory = inspect_model(dst)
         if scope == "document":
-            assert Document.selected(read, "design", "drives").wiring == opened.wiring
+            assert Document.selected(directory, "design", "drives").wiring == opened.wiring
         else:
-            new = Document.selected(read)
+            new = Document.selected(directory)
             assert not new.channels
             assert len(new.assembly.solids("Model").members) == 3
             if scope == "geometry":

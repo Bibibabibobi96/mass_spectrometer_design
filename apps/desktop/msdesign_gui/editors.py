@@ -2,6 +2,7 @@
 from dataclasses import is_dataclass, replace
 from decimal import Decimal, InvalidOperation
 from math import degrees
+from typing import get_args
 import json
 
 import numpy as np
@@ -11,8 +12,7 @@ from matplotlib.figure import Figure
 
 from msdesign.geometry.curves import BSplineCurve
 from msdesign.geometry.placement import Placement
-from msdesign.model_io import parameters
-from msdesign.model_io.model import document, restore
+from msdesign.physics.parameters import parameters, updated_inputs
 
 
 def button(text, call):
@@ -223,16 +223,11 @@ class Inputs(W.QTreeWidget):
             item.setText(2, unit)
             item.setFlags(item.flags() | C.Qt.ItemIsEditable)
             options = ("true", "false") if isinstance(value, bool) else meta.get("choices")
-            if not options and name == "waveform":
-                options = ("sine", "cosine")
-            if not options and name == "shape" and isinstance(value, str) and value in ("linear", "cubic"):
-                options = ("linear", "cubic")
-            if not options and name == "interpolation":
-                options = ("linear", "hold")
-            if not options and name == "outside":
-                options = ("reject", "hold", "zero")
+            variants = get_args(meta.get("annotation"))
+            if str in variants and type(None) in variants:
+                item.setData(0, C.Qt.UserRole, True)
             if options:
-                item.setData(1, C.Qt.UserRole, list(options))
+                item.setData(1, C.Qt.UserRole, list(map(str, options)))
             self.entries[trail] = item, s, scale, value
 
         for k, v, meta in parameters(obj):
@@ -249,9 +244,9 @@ class Inputs(W.QTreeWidget):
             if raw == s:
                 continue
             try:
-                if isinstance(original, str):
-                    value = raw
-                elif original is None and raw != "null" and trail[-1] in ("group", "anchor", "material"):
+                if item.data(0, C.Qt.UserRole):
+                    value = None if raw == "null" else raw
+                elif isinstance(original, str):
                     value = raw
                 else:
                     value = _scaled(json.loads(raw), 1./scale)
@@ -264,16 +259,7 @@ class Inputs(W.QTreeWidget):
             except ValueError as exc:
                 raise ValueError(f"{item.text(0)}: use a number, true/false, null or a JSON array") from exc
 
-        def update(x, changes):
-            if not isinstance(changes, dict):
-                return changes
-            if isinstance(x, tuple):
-                return tuple(update(v, changes[i]) if i in changes else v for i, v in enumerate(x))
-            return replace(x, **{k: update(getattr(x, k), patch) for k, patch in changes.items()})
-
-        result = update(self.original, patches) if patches else self.original
-        restore(document(result))
-        return result
+        return updated_inputs(self.original, patches)
 
     def special(self, item, column):
         for trail, (row, _, scale, value) in self.entries.items():

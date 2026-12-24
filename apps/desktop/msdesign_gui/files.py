@@ -4,7 +4,7 @@ import numpy as np
 from PySide6 import QtWidgets as W
 from msdesign.adapters.cadquery.queries import bounds_m
 from msdesign.adapters.desktop import file_stamp
-from msdesign.model_io import pin, read_items
+from msdesign.model_io import inspect_model, pin
 
 from .document import Document
 from .editors import choice, form, numbers, scaled
@@ -42,11 +42,13 @@ def open_document(parent, path=None):
         if not raw:
             return None
         path = Path(raw)
-    items, read = read_items(path)
+    directory = inspect_model(path)
+    items = directory.items
     if None in items:
-        return Document.selected(read), path
-    designs = {f"{k}  /  {v}": k for k, v in items.items() if v and v not in ("drive_table", "resource")}
-    drives = {f"{k}  /  {v}": k for k, v in items.items() if v == "drive_table"}
+        return Document.selected(directory), path
+    supplies = {"drive_table", "partial_drives"}
+    designs = {f"{k}  /  {v}": k for k, (v, _) in items.items() if v and v != "resource" and v not in supplies}
+    drives = {f"{k}  /  {v}": k for k, (v, _) in items.items() if v in supplies}
     if not designs:
         raise ValueError("No editable design in the selected document")
     listing = W.QLabel(", ".join(items))
@@ -54,7 +56,7 @@ def open_document(parent, path=None):
     result = form(parent, "Open selected items",
                   [("Design", choice(list(designs))), ("Supplies", choice([*drives, "Without drives"])),
                    ("Original kept", listing)],
-                  lambda d, w, _: Document.selected(read, designs[d], drives.get(w)))
+                  lambda d, w, _: Document.selected(directory, designs[d], drives.get(w)))
     return (result, path) if result else None
 
 

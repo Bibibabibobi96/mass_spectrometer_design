@@ -7,7 +7,7 @@ import pytest
 
 from msdesign.analysis.detection.incidents import Incidents, Interactions
 from msdesign.analysis.detection.response import collection, independent_counts, linear_response, mixture_response, sample_outputs
-from msdesign.assemblies.assembly import Assembly, Mount
+from msdesign.assemblies.assembly import Assembly, Mount, geometry_only
 from msdesign.components.collector.collector import FaradayCup
 from msdesign.components.microchannel_plate.plate import Channels, MicrochannelPlate
 from msdesign.components.part.part import Part
@@ -17,7 +17,7 @@ from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.geometry.solids import Cylinder, bored
 from msdesign.measurement.response import JointResponse, Output, ResponseScope, ResponseTable, check_chain
-from msdesign.model_io import Contents, geometry_only, open_model, save_model
+from msdesign.model_io import Contents, open_model, save_model
 from msdesign.particles.release import ParticleRelease
 from msdesign.physics.species import ELEMENTARY_CHARGE_C as E, electron, ion
 from msdesign.tracing.motion import MotionOrigin
@@ -221,6 +221,8 @@ def test_blind_collector_floor_taper_step_and_separate_suppressor():
     inputs = (("cup", "collector"), ("suppressor", "bias"))
     group = readout_group(assembly, ("card", "diff"), inputs)
     assert group.inputs == inputs
+    incomplete = Assembly((*assembly.mounts, Mount("spare", geometry_only(ring))))
+    assert readout_group(incomplete, group.name, inputs) == group
     with pytest.raises(ValueError, match="pickup"):
         readout_group(assembly, group.name, (("missing", "collector"),))
     pickup = Weighting.installed(geo, inputs[0], problem="cup:vacuum")
@@ -264,6 +266,17 @@ def test_two_plates_share_design_and_preserve_local_axes_graded_terminals_and_de
         Weighting.installed(geo, ("first", "input"), problem="biased wall")
     sample = JointResponse(SCOPE, "incident", ((Output("anode", .1, E),),))
     readout_group(pair, ("card", "one"), (("first", "anode"),), responses=(sample,))
+    pickup = ("rack", "trigger")
+    inputs = (("first", "anode"), pickup)
+    args = pair, ("card", "one"), inputs
+    with pytest.raises(ValueError, match="Unknown"):
+        readout_group(*args, responses=(sample,))
+    assert readout_group(*args, responses=(sample,), external=(pickup,)).inputs == inputs
+    with pytest.raises(ValueError, match="external"):
+        readout_group(*args, external=inputs)
+    missing = replace(SCOPE, effects=(("missing", "conversion"), ("first", "gain")))
+    with pytest.raises(ValueError, match="installed owner"):
+        readout_group(*args, responses=(replace(sample, scope=missing),), external=(pickup,))
     with pytest.raises(ValueError):
         readout_group(pair, ("card", "one"), (("second", "anode"),), responses=(sample,))
     drives = w.bind({(k, t): StaticDrive(u+shift) for k, shift in [("first", 0.), ("second", 200.)]

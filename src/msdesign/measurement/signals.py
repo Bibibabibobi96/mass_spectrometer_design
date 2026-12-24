@@ -1,6 +1,7 @@
 """Measured quantities in experiment time. No equipment behavior or file access."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from typing import Literal, get_args
 
 import numpy as np
 
@@ -96,17 +97,20 @@ class Intervals:
         return replace(self, values=self.values/(self.stop_s-self.start_s), unit="A")
 
 
+ImpulseUnit = Literal["1/s", "V/C"]
+
+
 @dataclass(frozen=True, eq=False)
 class Impulse:
     """Piecewise linear response per input coulomb, zero outside declared support."""
     lag_s: np.ndarray
-    values: np.ndarray
-    unit: str
+    values: np.ndarray = field(metadata={"unit": lambda x: x.unit})
+    unit: ImpulseUnit
     scope: ResponseScope
 
     def __post_init__(self):
         lag = clock(self.lag_s)
-        if lag.size < 2 or lag[0] < 0 or self.unit not in ("1/s", "V/C") or type(self.scope) is not ResponseScope:
+        if lag.size < 2 or lag[0] < 0 or self.unit not in get_args(ImpulseUnit) or type(self.scope) is not ResponseScope:
             raise ValueError("Specify a causal calibrated current or voltage impulse with provenance")
         object.__setattr__(self, "lag_s", lag)
         object.__setattr__(self, "values", column64(self.values, lag.shape))

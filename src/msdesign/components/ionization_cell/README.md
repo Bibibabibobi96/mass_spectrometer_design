@@ -6,7 +6,7 @@
 
 `geometry.gas_field(gas, placement=..., instance=...)` 用指定气体和实际安装位姿给出孔内介质，管外另行指定。动态电离须另给分项截面、阈值及能量分配，不从固定原电子能损猜测。
 
-`PrimaryStudy` 显式组合结构、`ConstantLoss`、密度、两极电压、观测位置和可选独立源。上游供电子时留空 `source`，沿用原母群及全程轨迹。事件与产物用实验坐标，`summarize` 和 `cold_products` 传实际安装位姿核对孔内位置。独立源算例由 `independent_source()` 确认实际给定的源。用[模型读写](../../model_io/README.md)保存独立工况，缺少独立源不妨碍组合研究。
+`PrimaryStudy.design` 保留电离管结构，`drives` 给出该单件上的电势。工况显式组合`ConstantLoss`、密度、两极电压、观测位置和可选独立源。上游供电子时留空 `source`，沿用原母群及全程轨迹。事件与产物用实验坐标，`summarize` 和 `cold_products` 传实际安装位姿核对孔内位置。独立源算例由 `independent_source()` 确认实际给定的源。用[模型读写](../../model_io/README.md)保存独立工况，缺少独立源不妨碍组合研究。
 
 `summarize` 对每个母电子按时序核对管内位置、事件能量损失与末态。逐次累加电离事件权重得到 `weighted_yield` 的分子；每位发生过电离的母电子只计一次得到 `weighted_ionizing_parent_fraction` 的分子。均除以全部入射电子权重。举例说，两个等权电子中只有一个沿途发生两次电离，产额为 1，发生电离的母电子比例为 1/2。
 

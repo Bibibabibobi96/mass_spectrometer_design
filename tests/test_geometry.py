@@ -116,7 +116,7 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     with pytest.raises(ValueError, match="(?i)displacement"):
         case, source = demonstration()
         shifted = replace(case, design=replace(case.design, mirror_placement=Placement(translation_m=[.001, 0, .12])))
-        shifted.trace(source, tracer=trace_axial, stop_s=60e-6)
+        trace_axial(source, stop_s=60e-6, **shifted.axial_inputs())
 
 
 def test_step_packages_keep_named_instances_and_simion_uses_placed_millimetres(tmp_path):

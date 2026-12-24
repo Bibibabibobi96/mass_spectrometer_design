@@ -1,18 +1,16 @@
 """Piecewise axial OA fields and geometry."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 
 import numpy as np
 
-from ...analysis.statistics import moments
 from ...fields.timing import Trigger
 from ...fields.wiring import Wiring
 from ...fields.accuracy import Refinement, Resolution
 from ...geometry.extent import transition
 from ...geometry.measurement import Section
 from ...geometry.placement import Placement
-from ...tracing.snapshots import SampleStatus
 from ...fields.drive import PulseDrive, StaticDrive
 from ...fields.electric import AxialVoltages
 from ...geometry.electrodes import Body, Electrode, IdealGrid
@@ -114,12 +112,13 @@ class Accelerator:
             raise ValueError("Ideal axial model requires exactly the ordered plane drives")
         return tuple(drives[p.name] for p in self.planes)
 
-    def trace(self, source, *, drives, tracer, stop_s):
-        field = AxialVoltages(self.edges_m, self.axial_drives(drives))
-        return tracer(source, field, planes=self.planes, stop_s=stop_s)
+    def axial_inputs(self, drives):
+        return dict(field=AxialVoltages(self.edges_m, self.axial_drives(drives)), planes=self.planes)
 
     def extraction_trigger(self, snapshots, *, window_s, placement=Placement()):
         """Rank only first-zone particles by count, normalized spread, centering, then time."""
+        from ...tracing.snapshots import SampleStatus
+        from ...analysis.statistics import moments
         first, grid = self.planes[:2]
         widths = first.half_widths_m or (first.radius_m,)*2
         if (widths[0] is None or first.center_m[:2] != grid.center_m[:2]
@@ -149,6 +148,9 @@ class Accelerator:
                 best = score
         if best is not None:
             return Trigger("retrospective", best[-1], snapshots.time_s[candidates[-1]])
+
+    def project_geometry(self, project):
+        return replace(self, assignments=None)
 
 
 def axial_accelerator(*, edges_m, electrodes=(), required_bores=(), center_m=(0., 0.), half_width_m=None):

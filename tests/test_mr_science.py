@@ -122,7 +122,8 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
     assert variant.scaled(.6).widths_m(.009) == pytest.approx((.0126, .0072))
     assert mr.widths_m(.015) == pytest.approx((.024, .012))
     assert mr.outer.width_m(.015) == pytest.approx(.012)
-    from msdesign.model_io import geometry_only, open_model, save_model
+    from msdesign.assemblies.assembly import geometry_only
+    from msdesign.model_io import open_model, save_model
 
     record["dual_stripe"].update(y_span_mm=(-2., 30.), thickness_x_mm=24., beam_slot_width_mm=4.)
     record["dual_stripe"]["theory_profile"]["active_y_span_mm"] = (0., 30.)
@@ -169,7 +170,7 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
     assert len(outer.electrodes) == 1 and len(inner.electrodes) == 2
     with pytest.raises(ValueError, match="bridge"):
         replace(outer, slot_y_m=(0., .028)).electrodes
-    assembly = mr.assembly(outer=outer, inner=inner, share_mirror_supplies=True)
+    assembly = mr.build_assembly(outer=outer, inner=inner, share_mirror_supplies=True)
     installed = assembly.layout("test", planes=True)
     assert [plane.key for plane in installed.planes] == [("positive", "entrance"), ("negative", "entrance")]
     layout = installed.electrode_geometry
@@ -181,7 +182,7 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
     assert len(wiring.inputs) == 6 and wiring.rows["negative", "A"].gains == {}
     assert wiring.rows["negative", "E"].gains == {("positive", "E"): 1.}
     assert wiring.rows["outer_opposite", "bias"].gains == {("outer", "bias"): 1.}
-    assert len(mr.assembly(outer=outer, inner=inner, share_mirror_supplies=False).wiring().inputs) == 10
+    assert len(mr.build_assembly(outer=outer, inner=inner, share_mirror_supplies=False).wiring().inputs) == 10
     with pytest.raises(ValueError, match="share"):
         PlanarGridlessMirror((("a", Plate(.1, .2, .01, (.01, .1))), ("b", Plate(.1, .2, .01))),
                              (0.,), (("a", "A"), ("b", "B")))

@@ -6,10 +6,10 @@ import pytest
 from msdesign.analysis.beam.passage import ordered_arrivals
 from research.rf_ip_mr.run import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import (
-    Extraction, extraction_wiring, functional_checks, occupancy_trigger, outcomes, dual_pressure,
+    Extraction, extraction_wiring, dual_pressure,
     two_pressure_design,
 )
-from msdesign.components.ion_processor.capture import retained_ids
+from msdesign.components.ion_processor.capture import functional_checks, occupancy_trigger, outcomes, retained_ids
 from msdesign.components.ion_processor.confinement import axial_wells
 from msdesign.fields.timing import Timing
 from msdesign.geometry.shapes import ObservationPlane, check_connection

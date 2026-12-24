@@ -13,6 +13,7 @@ from .profile import NormalizedProfile, StripeProfile
 
 @dataclass(frozen=True)
 class StripeCorrector:
+    geometric_inputs_only = True
     suggested_metrics = (
         ("correction", ("slow_gradient", "transverse_field", "supply_response")),
     )

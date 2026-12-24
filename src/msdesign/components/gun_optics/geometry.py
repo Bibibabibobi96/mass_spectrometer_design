@@ -12,6 +12,7 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class Anode:
+    geometric_inputs_only = True
     gap_m: float = 0.012
     radius_m: float = 0.008
     aperture_m: float = 0.0015
@@ -26,6 +27,7 @@ class Anode:
 
 @dataclass(frozen=True)
 class WehneltOptics:
+    geometric_inputs_only = True
     suggested_metrics = (
         ("electron_optics", ("axis_potential", "convergence", "aperture")),
     )

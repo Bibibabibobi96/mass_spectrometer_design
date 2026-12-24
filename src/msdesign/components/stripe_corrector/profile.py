@@ -24,6 +24,7 @@ def _stripe_z_m(edge, y_m):
 
 @dataclass(frozen=True)
 class StripeProfile:
+    geometric_inputs_only = True
     lower: BSplineCurve
     upper: BSplineCurve
 
@@ -86,6 +87,7 @@ class StripeProfile:
 @dataclass(frozen=True)
 class NormalizedProfile:
     """Dimensionless local shape with independently adjustable axial and drift scales."""
+    geometric_inputs_only = True
     shape: StripeProfile = field(metadata={"unit": "1", "label": "Dimensionless profile"})
     length_m: float
     height_m: float

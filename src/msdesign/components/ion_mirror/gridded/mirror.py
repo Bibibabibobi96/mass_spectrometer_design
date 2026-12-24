@@ -21,6 +21,7 @@ from ....physics.quantities import integer, real64
 @dataclass(frozen=True, kw_only=True)
 class GriddedMirror:
     """Fixed dimensions and passive divider geometry, independent of endpoint voltages."""
+    geometric_inputs_only = True
     suggested_metrics = (
         ("reflection", ("potential_drop", "turning_margin", "flight_time")),
     )
@@ -155,7 +156,6 @@ class GriddedMirror:
         end = Body("backplate", plate, Placement(translation_m=(0., 0., self.edges_m[-1])))
         return (*solids, Electrode(end, end.name))
 
-    def trace(self, source, *, drives, tracer, stop_s, upstream_m=0., planes=(), stop_on=None):
-        field = self.field(drives, upstream_m=upstream_m)
-        return tracer(source, field, planes=(*self.planes, *planes), stop_s=stop_s,
-                      end_electrodes=(self.backplate,), stop_on=stop_on)
+    def axial_inputs(self, drives, *, upstream_m=0., planes=(), stop_on=None):
+        return dict(field=self.field(drives, upstream_m=upstream_m), planes=(*self.planes, *planes),
+                    end_electrodes=(self.backplate,), stop_on=stop_on)

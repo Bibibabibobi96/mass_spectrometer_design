@@ -10,7 +10,8 @@
 
 ```python
 from dataclasses import replace
-from msdesign.model_io import open_model, geometry_only, save_model, save_package
+from msdesign.assemblies.assembly import geometry_only
+from msdesign.model_io import open_model, save_model, save_package
 
 local = open_model("MR-original.msd.json")
 device = local.items["design"]
@@ -57,7 +58,7 @@ save_model("revision.msd.json", local.updated(design=new, revision="widened-1"))
 
 [DualStripeAnalyzer](geometry.py) 保存一个平面无栅镜设计、两镜实际入口的正半间距、纵向中心、正侧外内两组理论轮廓和名义漂移长度。平行镜绕 y 轴旋转半周安装到另一侧。`widths_m(y)` 检查所求截面的四个区间不重叠且位于镜间，再按外、内顺序给出每组单程总宽。相同 y 下另一侧的对称复制在这里计一次。旧图中的 set_1 对应外组，set_2 对应内组。改变一条边只替换所在轮廓。
 
-`assembly(outer=..., inner=..., share_mirror_supplies=...)` 必须另给正侧两个实物设计，镜组是否共用供电必须明确。负侧条带与对应正侧同供电。可将返回的分析器、两个独立棱镜与探测器按各自位姿安装到同一装配中。不得从这份分析器结构推定棱镜屏蔽、源、终止条件或镜内场。改变接线和镜倾角后需重新判断对称性及宽度。
+`DualStripeAnalyzer.build_assembly(outer=..., inner=..., share_mirror_supplies=...)` 必须另给正侧两个实物设计，镜组是否共用供电必须明确。负侧条带与对应正侧同供电。可将返回的分析器、两个独立棱镜与探测器按各自位姿安装到同一装配中。不得从这份分析器结构推定棱镜屏蔽、源、终止条件或镜内场。改变接线和镜倾角后需重新判断对称性及宽度。
 
 ## 几何和数值证据
 

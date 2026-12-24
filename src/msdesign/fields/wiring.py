@@ -39,7 +39,7 @@ class PhaseLock:
             raise ValueError("Phase lock needs two distinct inputs")
         object.__setattr__(self, "phase_rad", real64(self.phase_rad))
 
-    def require(self, channels):
+    def require(self, channels, *, partial=False):
         def carrier(d):
             if (type(d) is Segments and len(d.pieces) == 2 and type(d.pieces[0]) is RFDrive
                     and d.pieces[0].stop_s == d.switches_s[0] and type(d.pieces[1]) in (SampledDrive, Ramp)
@@ -48,6 +48,10 @@ class PhaseLock:
             return d
 
         a, b = (carrier(channels.get(k)) for k in (self.reference, self.follower))
+        if partial and (a is None or b is None):
+            if any(d is not None and type(d) is not RFDrive for d in (a, b)):
+                raise ValueError("A locked supply requires an RF carrier")
+            return
         if (type(a) is not RFDrive or type(b) is not RFDrive
                 or a.frequency_hz != b.frequency_hz or a.time_zero_s != b.time_zero_s
                 or a.waveform != b.waveform
@@ -84,19 +88,24 @@ class Wiring:
     def bind(self, channels):
         return DriveTable(channels, self)
 
+    def settings(self, channels):
+        """Validate a partial selection before determining any visible rows."""
+        if not isinstance(channels, Mapping):
+            raise ValueError("Specify drives by channel")
+        return self.bind(channels) if channels.keys() == self.inputs else PartialDrives(channels, self)
+
     def preview(self, channels):
         """Only fully determined rows of an unfinished circuit. Never supply missing voltages."""
-        keys = set(channels)
-        if not keys <= self.inputs:
-            raise ValueError("Unknown independent input")
-        if keys == self.inputs:
-            return self.bind(channels)
+        table = self.settings(channels)
+        if isinstance(table, DriveTable):
+            return table
+        keys = table.channels.keys()
         rows = {k: row for k, row in self.rows.items() if row.gains.keys() <= keys}
         if not rows:
             return None
         used = {k for row in rows.values() for k in row.gains}
         locks = tuple(t for t in self.locks if {t.reference, t.follower} <= used)
-        return Wiring(rows, locks).bind({k: channels[k] for k in used})
+        return Wiring(rows, locks).bind({k: table.channels[k] for k in used})
 
     def input_order(self, groups):
         """Supplies in installed first-use order, including before binding a waveform."""
@@ -152,6 +161,42 @@ class Wiring:
         return cls(rows, constraints + tuple(locks))
 
 
+def _checked_channels(channels, wiring, *, partial=False):
+    if not isinstance(channels, Mapping):
+        raise ValueError("Specify drives by channel")
+    items = {channel_key(k): d for k, d in channels.items()}
+    if any(type(d) not in get_args(Drive) for d in items.values()):
+        raise ValueError("Explicit voltage waveform required, use StaticDrive(0) for ground")
+    if wiring is not None or partial:
+        if type(wiring) is not Wiring:
+            raise ValueError("Expected fixed wiring")
+        inputs = wiring.inputs
+        if partial:
+            if extra := items.keys() - inputs:
+                raise ValueError(f"Unbind unknown independent inputs: {sorted(extra)}")
+            if inputs == items.keys():
+                raise ValueError("Use a bound table for complete settings")
+        elif items.keys() != inputs:
+            raise ValueError(f"Wiring and inputs differ {sorted(inputs ^ items.keys())}")
+        for lock in wiring.locks:
+            lock.require(items, partial=partial)
+    return MappingProxyType(items)
+
+
+@dataclass(frozen=True)
+class PartialDrives:
+    """Unfinished installed settings. No group voltage or execution interface."""
+    channels: Mapping[Channel, Drive]
+    wiring: Wiring
+
+    def __post_init__(self):
+        object.__setattr__(self, "channels", _checked_channels(self.channels, self.wiring, partial=True))
+
+    @property
+    def missing(self):
+        return self.wiring.inputs - self.channels.keys()
+
+
 @dataclass(frozen=True)
 class DriveTable:
     """Direct voltages, or one nonrecursive layer of named linear connections."""
@@ -160,20 +205,7 @@ class DriveTable:
     wiring: Wiring | None = None
 
     def __post_init__(self):
-        if not isinstance(self.channels, Mapping):
-            raise ValueError("Specify drives by channel")
-        items = {channel_key(k): d for k, d in self.channels.items()}
-        if any(type(d) not in get_args(Drive) for d in items.values()):
-            raise ValueError("Explicit voltage waveform required, use StaticDrive(0) for ground")
-        object.__setattr__(self, "channels", MappingProxyType(items))
-        if self.wiring is not None:
-            if type(self.wiring) is not Wiring:
-                raise ValueError("Expected fixed wiring")
-            missing = self.wiring.inputs ^ items.keys()
-            if missing:
-                raise ValueError(f"Wiring and inputs differ {sorted(missing)}")
-            for lock in self.wiring.locks:
-                lock.require(items)
+        object.__setattr__(self, "channels", _checked_channels(self.channels, self.wiring))
 
     @property
     def groups(self):

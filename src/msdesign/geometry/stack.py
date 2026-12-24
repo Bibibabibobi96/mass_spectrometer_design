@@ -1,6 +1,7 @@
 """Anchored axial dimensions. One optional free gap absorbs a fixed length constraint."""
 from dataclasses import dataclass
 from math import fsum
+from typing import Literal, get_args
 
 from ..physics.quantities import real64
 
@@ -20,12 +21,15 @@ class AffineLength:
         return real64(self.gain * real64(length_m) + self.offset_m)
 
 
+StackFace = Literal["front", "center", "back"]
+
+
 def stack_positions(thicknesses_m, gaps_m, *, anchor=0, face="front", length_m=None):
     """Return starts and actual gaps relative to the named plate's chosen face."""
     sizes = tuple(map(real64, thicknesses_m))
     gaps = [None if g is None else real64(g) for g in gaps_m]
     if (len(sizes) != len(gaps)+1 or min(sizes) <= 0 or not 0 <= anchor < len(sizes)
-            or face not in ("front", "center", "back")):
+            or face not in get_args(StackFace)):
         raise ValueError("Invalid stack sizes, reference plate or face")
     if gaps.count(None) != int(length_m is not None):
         raise ValueError("Fixed stack length requires exactly one compensating gap")

@@ -96,6 +96,7 @@ def _projection_parameters(part, point):
 @dataclass(frozen=True)
 class Centerline:
     """An oriented geometric datum. Planar paths lie in local XY, section +z is forward."""
+    geometric_inputs_only = True
 
     path: Path
 

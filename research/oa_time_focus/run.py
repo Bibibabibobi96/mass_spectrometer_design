@@ -150,7 +150,7 @@ def focus_scan(source, *, drifts_m, start_v, bounds_v, step_v, resolution_v, lim
     def tune(drift_m, *, fresh):
         def measure(point):
             instrument = coaxial_example(drift_m=drift_m, potentials_v=(100., 70., point[0], 0.))
-            flight = instrument.trace(source, tracer=trace_axial, stop_s=stop_s)
+            flight = trace_axial(source, stop_s=stop_s, **instrument.axial_inputs())
             arrivals = Incidents(observation=flight.observation, plane=("detector", "incident"), crossing=1)
             source.require_same_births(arrivals.source)
             totals = arrivals.totals
@@ -187,7 +187,7 @@ def operating_scan(sources, *, candidates, stop_s, minimum_transmission, max_tub
         records, sigmas, fractions, requirements = [], [], [], []
         for source in groups.values():
             source.require_population()
-            flight = instrument.trace(source, tracer=tracer, stop_s=stop_s)
+            flight = tracer(source, stop_s=stop_s, **instrument.axial_inputs())
             arrival = Incidents(observation=flight.observation, plane=("detector", "incident"),
                                 crossing=1, gate_s=(float(min(source.time_s)), stop_s), end_on=("domain_exit",))
             source.require_same_births(arrival.source)
@@ -222,7 +222,7 @@ def run_case(*, pitch_m=None, stop_s=60e-6, plane=("detector", "incident"), dire
     instrument, source = demonstration(**parameters)
     source.require_population()
     pulse = instrument.extraction_pulse
-    result = instrument.trace(source, tracer=tracer, stop_s=stop_s)
+    result = tracer(source, stop_s=stop_s, **instrument.axial_inputs())
     arrival = result.observation.select(plane=plane, direction=direction, crossing=crossing)
     totals = arrival_totals(source, arrival)
     if totals.parents.count != totals.events.count:

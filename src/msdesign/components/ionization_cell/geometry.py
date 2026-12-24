@@ -14,6 +14,7 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class AperturedTube:
+    geometric_inputs_only = True
     suggested_metrics = (
         ("ionization", ("electron_energy", "overlap", "extraction")),
     )

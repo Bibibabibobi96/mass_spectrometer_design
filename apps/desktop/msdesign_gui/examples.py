@@ -149,7 +149,7 @@ COMPONENTS = {
     "U-shaped guide": lambda: guide(pi), "Quarter bend": lambda: guide(pi/2),
     "Lens": lens, "Orthogonal accelerator": lambda: coaxial_design().accelerator,
     "Gridded mirror": lambda: coaxial_design().mirror, "Planar mirror": lambda: analyzer().optics.mirror,
-    "Stripe": lambda: analyzer().assembly().extract("outer"), "Prism": lambda: RightAnglePrism(.01, .002, .003),
+    "Stripe": lambda: analyzer().assembly.extract("outer"), "Prism": lambda: RightAnglePrism(.01, .002, .003),
     "Processor": two_pressure_design, "Plates": lambda: ParallelPlates(.005, .01, .02, .001),
     "Electric sector": lambda: ElectricSector(SectorWindow(.09, .11, .03, pi/2), .001, "cylinder"),
     "Magnetic reference": lambda: MagneticSector(SectorWindow(.09, .11, .03, pi/2)),

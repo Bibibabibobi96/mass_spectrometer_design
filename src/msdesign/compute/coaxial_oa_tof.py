@@ -24,7 +24,7 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
     delta = real64(delta)
     if delta/2 <= 0 or crossing is None:
         raise ValueError("Specify positive finite perturbation and unique crossing")
-    axial_field, options = instrument.axial_inputs()
+    options = instrument.axial_inputs()
     by_scale = []
     original_ids = set(source.particle_id.tolist())
     method = None
@@ -39,8 +39,8 @@ def arrival_slope(instrument, source, *, tracer, stop_s, delta_z_m=None, delta_v
         if step == 0. and base_trace is not None:
             trace = base_trace
         else:
-            trace = tracer(births, axial_field, stop_s=stop_s, **options)
-        trace.require_conditions(axial_field, stop_s=stop_s, **options)
+            trace = tracer(births, stop_s=stop_s, **options)
+        trace.require_conditions(stop_s=stop_s, **options)
         if method is not None and trace.observation.method != method:
             raise ValueError("Reference and perturbation require same tracer")
         method = trace.observation.method

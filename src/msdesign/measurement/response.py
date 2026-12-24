@@ -1,7 +1,8 @@
 """Calibrations and correlated output samples. No particle, file or instrument dependencies."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import product
+from typing import Literal, get_args
 
 import numpy as np
 
@@ -39,6 +40,9 @@ def check_chain(*scopes):
         covered.update(current.effects)
 
 
+Denominator = Literal["incident", "successful", "triggered"]
+
+
 @dataclass(frozen=True, eq=False)
 class ResponseTable:
     """Scalar quantity on rectangular axes. One table, one denominator and one work point."""
@@ -46,8 +50,8 @@ class ResponseTable:
     axes: tuple[tuple[str, str, tuple[float, ...]], ...]
     quantity: str
     unit: str
-    denominator: str
-    values: np.ndarray
+    denominator: Denominator
+    values: np.ndarray = field(metadata={"unit": lambda x: x.unit})
     valid: np.ndarray | None = None
 
     def __post_init__(self):
@@ -63,7 +67,7 @@ class ResponseTable:
                 or any(not name.strip() or not unit.strip() or not k or np.any(np.diff(k) <= 0)
                        for name, unit, k in axes)
                 or values.shape != tuple(len(k) for _, _, k in axes)
-                or self.denominator not in ("incident", "successful", "triggered")):
+                or self.denominator not in get_args(Denominator)):
             raise ValueError("Require a measured scalar at every specified coordinate and a denominator")
         if self.quantity == "probability" and (self.denominator != "incident" or self.unit != "1"
                 or np.any((values < 0) | (values > 1))):
@@ -116,13 +120,13 @@ class Output:
 class JointResponse:
     """One row per observation. An empty row is an observed zero, never a missing record."""
     scope: ResponseScope
-    denominator: str
+    denominator: Denominator
     rows: tuple[tuple[Output, ...], ...]
 
     def __post_init__(self):
         rows = tuple(map(tuple, self.rows))
         if (not rows or type(self.scope) is not ResponseScope
-                or self.denominator not in ("incident", "successful", "triggered")
+                or self.denominator not in get_args(Denominator)
                 or any(type(v) is not Output for row in rows for v in row)
                 or self.denominator == "successful" and not all(rows)):
             raise ValueError("Specify whole correlated observations and the population sampled")

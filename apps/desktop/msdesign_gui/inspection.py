@@ -8,8 +8,7 @@ from msdesign.components.ion_mirror.planar_gridless import PlanarGridlessMirror
 from msdesign.components.multipole import Multipole
 from msdesign.components.stripe_corrector.corrector import StripeCorrector
 from msdesign.geometry.electrodes import physical_name
-from msdesign.assemblies.assembly import datums
-from msdesign.model_io import differences
+from msdesign.assemblies.assembly import datums, differences
 
 
 def input_changes(current, other):

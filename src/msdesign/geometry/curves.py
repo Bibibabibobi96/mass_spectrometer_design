@@ -200,6 +200,7 @@ class Polynomial:
 
 @dataclass(frozen=True)
 class Path:
+    geometric_inputs_only = True
     segments: tuple[Line | Arc | Polynomial | BSplineCurve | Helix, ...]
 
     def __post_init__(self):

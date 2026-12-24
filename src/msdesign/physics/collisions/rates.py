@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import erf, exp, expm1, pi, sqrt
+from typing import Literal, get_args
 
 import numpy as np
 
@@ -15,13 +16,16 @@ from ..species import Species, electron
 PROCESSES = ("elastic", "excitation", "exchange", "ionization")
 
 
+EnergyFrame = Literal["cm", "target"]
+
+
 @dataclass(frozen=True)
 class CrossSection:
     """Linear partial cross section on a closed energy interval. No extrapolation."""
 
     energy_j: tuple[float, ...]
     area_m2: tuple[float, ...]
-    frame: str
+    frame: EnergyFrame
     process: str
     reference: str
     projectile: Species
@@ -34,7 +38,7 @@ class CrossSection:
             raise ValueError("Specify source projectile and neutral target for tabulated data")
         e, s = tuple(map(real64, self.energy_j)), tuple(map(real64, self.area_m2))
         if (len(e) < 2 or len(e) != len(s) or min(e) < 0 or min(s) < 0 or min(np.diff(e)) <= 0
-                or self.frame not in ("cm", "target")):
+                or self.frame not in get_args(EnergyFrame)):
             raise ValueError("Specify energy frame, increasing nonnegative energies and aligned nonnegative partial cross sections")
         object.__setattr__(self, "energy_j", e)
         object.__setattr__(self, "area_m2", s)

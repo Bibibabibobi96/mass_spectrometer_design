@@ -1,5 +1,5 @@
 """Planar and recessed collectors. The sensitive face is at local z=0 with normal +z."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ...fields.wiring import Connection, Wiring
 from ...geometry.electrodes import Body, Electrode
@@ -45,6 +45,9 @@ class PlanarCollector:
 
     def wiring(self, instance):
         return _wiring(instance, self.grounded)
+
+    def project_geometry(self, project):
+        return replace(self, grounded=None)
 
 
 def _ground(grounded):
@@ -105,3 +108,6 @@ class FaradayCup:
 
     def wiring(self, instance):
         return _wiring(instance, self.grounded)
+
+    def project_geometry(self, project):
+        return replace(self, grounded=None)

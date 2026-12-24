@@ -11,6 +11,7 @@ from ....physics.quantities import real64
 
 @dataclass(frozen=True)
 class FlightTube:
+    geometric_inputs_only = True
     radius_m: float
     wall_m: float
     cap_m: float
