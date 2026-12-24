@@ -1,7 +1,6 @@
 """Drive installed electrodes in a bounded domain. Read stored fields and native particle states."""
 
 from dataclasses import dataclass
-from functools import partial
 import json
 from pathlib import Path
 
@@ -21,7 +20,7 @@ from ...tracing.motion import MotionOrigin, SampledTrack
 from ...tracing.snapshots import Snapshots
 from ...tracing.terminal import TrackEnd
 from ..gas import ElasticBath
-from .batch import _batch, _run_model, _settings
+from .batch import _run_model, _settings
 from .geometry import GRID_RENDER_RTOL, _ids
 from .voltages import boundary_expression, voltage_settings
 from .terminal import WallBinding, _check_birth, _end
@@ -236,8 +235,8 @@ def _run_drive(scope, bin_dir, version, settings, model, operation, check):
     # Bind the original keys. Reopening retains the actual saved descriptions.
     native = {k: physical_name(v) if isinstance(v, tuple) and k.startswith(("label.", "input.")) else v
               for k, v in settings.items()}
-    return _run_model(scope, bin_dir, version, operation=operation, parameters=settings,
-                      build=partial(_batch, settings=native), readback=check, input_model=model,
+    return _run_model(scope, bin_dir, version, settings=native, parameters=settings,
+                      readback=check, input_model=model,
                       space_bytes=256 << 20, source_name="DriveRun")
 
 
@@ -431,8 +430,12 @@ def _domain(settings, geometry, grids, nodes, definition, bounds_m, mesh_level, 
 
 def static_samples(work):
     """Read a published stationary solution or a new probe extraction in SI."""
-    data = json.loads((Path(work)/"static.json").read_text(encoding="ascii"))
-    cfg = _settings(Path(work), "static-solve", "static-read")
+    work = Path(work)
+    return _static_samples(work, _settings(work, "static-solve", "static-read"))
+
+
+def _static_samples(work, cfg):
+    data = json.loads((work/"static.json").read_text(encoding="ascii"))
     points = np.array([row.split(",") for row in cfg["probes"].split(";")], dtype=float)
     sample = array64(data["field"])
     if sample.shape != (4, 1, len(points)):
@@ -453,17 +456,23 @@ def solve_static(scope, bin_dir, version, geometry_work, geometry, voltages_v, *
     for key, tag in nodes.items():
         cfg[tag], cfg["label."+tag] = f"{real64(voltages_v[key])}[V]", key
     _domain(cfg, geometry, grids, nodes, definition, bounds_m, mesh_level, accuracy, probes_m, shape)
-    return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "static-solve", static_samples)
+    return _run_drive(scope, bin_dir, version, cfg, work/"geometry.mph", "static-solve",
+                      lambda w: _static_samples(w, cfg))
+
+
+def _reprobe(cfg, probes_m):
+    if probes_m is not None:
+        lo = np.fromstring(cfg["origin"], sep=",")
+        cfg["probes"] = _probe_list(probes_m, lo, lo + np.fromstring(cfg["size"], sep=","))
 
 
 def read_static(scope, bin_dir, version, work, *, probes_m=None):
     """Reopen and verify the saved model without running a study."""
     work = Path(work)
     cfg = _settings(work, "static-solve")
-    if probes_m is not None:
-        lo = np.fromstring(cfg["origin"], sep=",")
-        cfg["probes"] = _probe_list(probes_m, lo, lo + np.fromstring(cfg["size"], sep=","))
-    return _run_drive(scope, bin_dir, version, cfg, work/"static.mph", "static-read", static_samples)
+    _reprobe(cfg, probes_m)
+    return _run_drive(scope, bin_dir, version, cfg, work/"static.mph", "static-read",
+                      lambda w: _static_samples(w, cfg))
 
 
 def solve_electrodes(scope, bin_dir, version, geometry_work, geometry, drives, source, *,
@@ -498,9 +507,7 @@ def read_electrodes(scope, bin_dir, version, work, source, *, probes_m=None, tri
     """Re-sample a saved solution at original or explicit locations. Never solve."""
     work = Path(work)
     cfg = _bound(work, source)
-    if probes_m is not None:
-        lo = np.fromstring(cfg["origin"], sep=",")
-        cfg["probes"] = _probe_list(probes_m, lo, lo + np.fromstring(cfg["size"], sep=","))
+    _reprobe(cfg, probes_m)
     return _run_drive(scope, bin_dir, version, cfg, work/"drive.mph", "electrode-read",
                       lambda w: _result(w, cfg, source, trial=trial))
 
@@ -516,6 +523,23 @@ def electrode_result(work, source, *, trial=None):
     """Read the recorded arrays from a solve or a re-opened solution, without COMSOL."""
     work = Path(work)
     return _result(work, _bound(work, source, "electrode-read"), source, trial=trial)
+
+
+# These crossings use requested output frames and their own interpolation intervals.
+EXTRACTION_METHOD = "comsol_output_frame_linear_v1"
+
+
+def read_trajectories(work, source, *, trial):
+    result = electrode_result(work, source, trial=trial)
+    if result.tracks is None:
+        raise ValueError("Cannot interpolate crossings across unrecorded collision events")
+    return result
+
+
+def require_tracks(work, source, tracks, *, trial):
+    if type(tracks) is not ElectrodeResult or tracks.tracks is None or Path(work).name != trial:
+        raise ValueError("Require collision-free COMSOL frames for the selected trial")
+    MotionOrigin(source, trial).require_same(tracks.origin)
 
 
 def _result(work, cfg, source, *, trial=None):

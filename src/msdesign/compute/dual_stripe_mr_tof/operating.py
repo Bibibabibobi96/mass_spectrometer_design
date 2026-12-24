@@ -2,7 +2,7 @@
 from dataclasses import asdict, replace
 
 from ...assemblies.models.prism_injection import HANDOFF_METHOD
-from ...store.assets import asset, published_asset, reconciled_inputs, verify_inputs
+from ...store.assets import Inputs, asset, published_asset, reconciled_inputs, verify_inputs
 from ...store.index import Candidate, snapshot
 from ...store.workpoints import (
     candidate_attempts, digest, find_point, point_chain, record_analysis, record_point,
@@ -46,11 +46,11 @@ def _check_prerequisite(root, chain, checked, *, identify, offline):
         checked[attempt] = work
 
 
-def operating_point(problem=None, *, run, resume=None, start_from=None, stop_after=None,
+def operating_point(problem=None, *, root, resume=None, start_from=None, stop_after=None,
                     measure=None, stage_inputs=None, check_inputs=None, offline_stage=None,
                     identify=None):
     """Supply resolved problem data. Pass measure explicitly only for new measurements."""
-    chain = list(reversed(_read_chain(run.root,resume))) if resume else []
+    chain = list(reversed(_read_chain(root,resume))) if resume else []
     parent = chain[-1] if chain else None
     start = STAGES.index(parent.stage)+1 if parent else 0
     end = STAGES.index(stop_after) if stop_after else len(STAGES)-1
@@ -72,22 +72,22 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
     if end < start-int(parent is not None) or (start_from and end < start):
         raise ValueError("Reversed stage window")
     checked = {}
-    identify = run.inputs.identify if identify is None else identify
+    identify = Inputs(root).identify if identify is None else identify
     if parent and end>=start:
-        _check_prerequisite(run.root,chain[-1:] if offline else chain,checked,identify=identify,
+        _check_prerequisite(root,chain[-1:] if offline else chain,checked,identify=identify,
                             offline=offline)
     for stage in STAGES[start:end+1]:
         prev = parent.ref if parent else None
         if stage_inputs is not None:
             inputs = snapshot(stage_inputs(stage, problem))
         contract = digest(inputs if stage_inputs is None else [prev,inputs])
-        cached = find_point(run.root, contract, stage)
+        cached = find_point(root, contract, stage)
         if cached is not None:
             parent = cached
             if parent.parent != prev:
                 raise ValueError("Forked operating point")
             chain.append(parent)
-            _check_prerequisite(run.root,[parent],checked,identify=identify,offline=offline)
+            _check_prerequisite(root,[parent],checked,identify=identify,offline=offline)
             continue
         if measure is None:
             raise ValueError(f"No {stage} result, specify measurement method")
@@ -97,13 +97,13 @@ def operating_point(problem=None, *, run, resume=None, start_from=None, stop_aft
             raise ValueError(f"No usable {stage} measurement after {prev} at {result}")
         ident = result.get("attempt")
         if ident and ident not in checked:
-            checked[ident] = asset(run.root, ident, kind="fly")
-        parent = record_point(run.root, contract, stage, prev, inputs, result)
+            checked[ident] = asset(root, ident, kind="fly")
+        parent = record_point(root, contract, stage, prev, inputs, result)
         chain.append(parent)
     return parent
 
 
-def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
+def tune_prism(target, policy, *, run, field_id, upstream, fly, analyze):
     """Run a bounded prism search, recovering recorded flights before proposing another.
 
     Bind the candidate and attempt in the same reservation transaction.
@@ -122,6 +122,7 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
             raise ValueError("Candidate analysis mismatches trial or conditions")
 
     verified = {}
+    submitted = None
     while True:
         trials, attempts, results = [], {}, {}
         blocked_admission = False
@@ -150,6 +151,12 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
                 state = "unknown"
             trials.append(PrismTrial(pair, field_id, state))
 
+        if submitted is not None:
+            pair, work = submitted
+            if work.parent != run.root or attempts.get(pair) != (work.name, "published"):
+                raise ValueError("Motion result does not match the submitted candidate")
+            verified[work.name] = work
+            submitted = None
         for pair in results:
             ident, _ = attempts[pair]
             if ident not in verified:
@@ -171,8 +178,5 @@ def tune_prism(target, policy, *, run, field_id, upstream, request, analyze):
             return decision, results.get(pair)
         if blocked_admission:
             return replace(decision, action="stop", reason="previous_admission_failed"), None
-        native_request = request(pair)
-        if native_request.kind != "fly":
-            raise ValueError("Prism candidate requires tracking request")
-        work = run.submit(native_request, upstream=upstream, candidate=Candidate(search, pair))
-        verified[work.name] = work
+        scope = run.scope("fly", upstream=upstream, candidate=Candidate(search, pair))
+        submitted = pair, fly(scope, pair)

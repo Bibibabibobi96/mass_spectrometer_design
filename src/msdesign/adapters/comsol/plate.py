@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import asdict
-from functools import partial
 from pathlib import Path
 
 from ...fields.plates import Plate
@@ -62,8 +61,8 @@ def sample_plate(scope, bin_dir, version, *, plate, mesh_level=None, input_model
             raise ValueError("Native mesh level mismatch")
         return data
 
-    return _run_model(scope, bin_dir, version, operation=settings["operation"], parameters={**asdict(plate), "mesh_level": mesh_level},
-                      build=partial(_batch, settings=settings), readback=readback,
+    return _run_model(scope, bin_dir, version, settings=settings, readback=readback,
+                      parameters={**asdict(plate), "mesh_level": mesh_level},
                       input_model=input_model, space_bytes=space_bytes, source_name="PlateRun")
 
 

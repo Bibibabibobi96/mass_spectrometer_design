@@ -15,7 +15,7 @@
 
 Python 负责组织与读取，Java 负责模型 API。`compiled_class(scope, bin_dir, version, source_name)` 按源码、编译器和版本匹配已发布的编译试次，源码和字节码共同封存。没有独立可写的编译缓存。独立编译只传 `run.scope("compile")`。`run_geometry`、`sample_plate` 和 `extract_particles` 需要调用方传入 `run.scope(kind, compile_first=True)`，新建几何取 `prepare`，平板求解取 `solve`，重开或提取取 `read`。动作不符在编译前拒绝。单独生成编译请求时传 `identify=run.inputs.identify`，生成重开命令时传 `inputs=run.inputs`。旧 LiveLink 调用和服务器配置不属于本包的启动条件。
 
-[批处理入口](batch.py)按 Java 类和动作确定试次类型与完整产物，启动前核对实际写入的 `operation`。`PlateRun` 只负责静态平板，`GeometryRun` 只负责建域和几何读回。同为 `particle-read`，`ParticleRun` 提取样本和摘要，`TerminalRun` 提取终态。只按主进程日志计求解启动次数，按动作核对加载、启动、指定模型保存、完成的顺序及次数。加载原有模型再求解时，先清掉旧的结果表数据和缓存图。结果表不得兼作该入口的原始输入。不得把模板附带的旧表当作本次实测值。批处理日志用于独立核查，转发的同一启动不能重复计数。
+[批处理入口](batch.py)按 Java 类与设置中的 `operation` 确定试次类型与完整产物。动作、输入模型、属性文件和读回共用本次设置。准备时和接收产物前分别核对落盘的全部属性及输入副本身份。原生完成凭据与这两次检查各自独立。`PlateRun` 只负责静态平板，`GeometryRun` 只负责建域和几何读回。同为 `particle-read`，`ParticleRun` 提取样本和摘要，`TerminalRun` 提取终态。只按主进程日志计求解启动次数，按动作核对加载、启动、指定模型保存、完成的顺序及次数。加载原有模型再求解时，先清掉旧的结果表数据和缓存图。结果表不得兼作该入口的原始输入。不得把模板附带的旧表当作本次实测值。批处理日志用于独立核查，转发的同一启动不能重复计数。
 
 每个 Java 入口独占一次批处理进程。建模或求解时只显式保存该动作要求的模型，只读时不保存。加载、求解启动与完成凭据必须按实际动作依次出现，加载耗时须为非负整数纳秒。使用 [`-nosave`](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_ref_running.38.31.html) 避免退出时再次保存。6.4 实测显式移除模型时曾发生进程崩溃，交由进程退出释放。这消除了多余的清理调用，厂商内部崩溃原因未明。已有文件但无完成凭据时保留失败记录，独立重开只能证明已保存解的可读性与读回内容。
 
@@ -24,6 +24,8 @@ Python 负责组织与读取，Java 负责模型 API。`compiled_class(scope, bi
 路径、编译、许可证、模型求解和提取错误分别处理。日志里定位第一处失败的 feature、选择和实际解，不要靠更换工作目录、重复启动或增加网格密度掩盖问题。
 
 ## 已安装实体的瞬态驱动
+
+已有实体模型的 `drive.json` 与 `input.properties` 可直接[离线提取穿面](../../compute/README.md#求场飞行与补提取)。`drive` 读取的是实验时钟上的粒子输出帧，可能比求解器内部步点稀疏。无法从碰撞计数推知两帧之间的速度跳变，带气体的碰撞记录不得作为连续轨迹插值。它们仍可用 `electrode_result` 读取。
 
 从 [drive](drive.py) 调用。输入只取已建的原生几何、同一份安装后 `ElectrodeSet`、`DriveTable` 和原出生母群。不传部件或装配对象，不按仪器名称分支。平行参考间隙与实体共用电压、时间步、场力耦合和求解器设置。
 

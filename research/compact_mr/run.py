@@ -22,6 +22,7 @@ from msdesign.compute.dual_stripe_mr_tof import operating_point, tune_prism
 from msdesign.compute.flight import extract, trace
 from msdesign.analysis.beam.passage import terminal_counts
 from msdesign.adapters import simion
+from msdesign.adapters.simion import trajectories
 from msdesign.adapters.simion.regional import region_files, response_settings_v
 from msdesign.store.assets import input_reader
 from msdesign.store.codecs.parameters import read_parameters as load
@@ -157,7 +158,7 @@ def stage_inputs(stage, config, *, identify, sealed=None, executable=None):
         applicable = ("first_prism",stage) if stage == "second_prism" else (stage,)
         versions = {key: config["field_versions"][key] for key in applicable}
         resolved["field_versions"] = versions
-        resolved["programs"] = simion.programs(True)
+        resolved["programs"] = simion.programs(True, identify=identify)
         if executable is not None:
             resolved["executable"] = [str(Path(executable).resolve()),identify(executable)]
     if stage in ("second_prism","stripe_focus"):
@@ -290,7 +291,7 @@ def measure(stage, inputs, parent, previous_work, *, run=None, recent=None):
     if previous_work is None or previous_work.name != ident:
         raise ValueError("No matching verified stripe trial")
     tracks = recent.get(ident) if recent is not None else None
-    obs = extract(previous_work, source, [plane], tracer=simion, tracks=tracks)
+    obs = extract(previous_work, source, [plane], reader=trajectories, tracks=tracks)
     arrivals = obs.select(plane=plane,direction=-1)
     focus = return_detection.detector_focus(arrivals, offset_m=offset, reference_ids=source.particle_id,
                                     birth_axis=inputs["birth_axis"])
@@ -349,13 +350,13 @@ def _native(stage, inputs, parent, run, recent, result):
             return response_settings_v(weights, settings_v=settings if pair == tuple(inputs["prism_v"]) else None)
         response(policy.seed_v)
 
-        def request(pair):
-            return simion.flight_request(run.inputs,source,namespace="mr/"+parent.ref,
-                                         regions=field_regions(response(pair)),**options)
+        def fly(scope, pair):
+            return simion.fly(scope, source, namespace="mr/"+parent.ref,
+                              regions=field_regions(response(pair)), **options)
 
         def analyze(pair,path):
             tracks = simion.read_trajectories(path,source,trial=path.name)
-            observation = extract(path,source,planes,tracer=simion,tracks=tracks)
+            observation = extract(path,source,planes,reader=trajectories,tracks=tracks)
             data = evidence(path,field_regions(response(pair)),observation)
             try:
                 state = measure_prism_handoff(tracks.tracks[reference], stage=stage, **handoff)
@@ -364,7 +365,7 @@ def _native(stage, inputs, parent, run, recent, result):
             trial = proposals.PrismTrial(pair,field_id,"valid",state.turn_y_m,state.angle_rad)
             return trial,dict(data,prism_v=pair,settings_v=response(pair),**asdict(state))
         decision,data = tune_prism(target,policy,run=run,field_id=field_id,upstream=parent.ref,
-                                   request=request,analyze=analyze)
+                                   fly=fly, analyze=analyze)
         if data is None or decision.action not in ("measured","qualified"):
             raise ValueError(f"No usable P2 measurement {decision}")
         return dict(data, angle_error_rad=data["angle_rad"]-target.angle_rad,
@@ -372,8 +373,9 @@ def _native(stage, inputs, parent, run, recent, result):
                     qualified=True if decision.action=="qualified" else None)
 
     field = field_regions(settings)
-    flight = trace(source,run=run,tracer=simion,planes=planes,namespace="mr",regions=field,
-                   with_tracks=True,upstream=parent.ref,**options)
+    flight = trace(source, scope=run.scope("fly", upstream=parent.ref), method=simion.fly,
+                   reader=trajectories, planes=planes, namespace="mr", regions=field,
+                   with_tracks=True, **options)
     track = flight.tracks.tracks[reference]
     result = evidence(flight.work,field,flight.observation)
     if stage=="first_prism":
@@ -406,6 +408,6 @@ def study(run, base, scale, *, executable=None, stop_after=None, resume=None, st
     def measure_stage(stage, inputs, parent, previous_work):
         native = run if stage in NATIVE_STAGES else None
         return measure(stage, inputs, parent, previous_work, run=native, recent=recent)
-    return operating_point(config,run=run,measure=measure_stage,stage_inputs=resolve,identify=identify,
+    return operating_point(config,root=run.root,measure=measure_stage,stage_inputs=resolve,identify=identify,
                            check_inputs=check_archived_inputs,offline_stage="detector_measurement",
                            stop_after=stop_after,resume=resume,start_from=start_from)

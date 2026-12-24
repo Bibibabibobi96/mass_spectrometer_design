@@ -3,4 +3,8 @@
 
 def write_settings(work, settings):
     with (work / "input.properties").open("x", encoding="ascii") as output:
-        output.writelines(f"{key}={value}\n" for key, value in settings.items())
+        for key, value in settings.items():
+            line = f"{key}={value}"
+            if not key or "=" in key or "\n" in line or "\r" in line:
+                raise ValueError("Require one COMSOL property per line")
+            output.write(line + "\n")

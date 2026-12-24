@@ -30,11 +30,18 @@ def check_idle(prefixes, *, pid=None):
         raise RuntimeError(f"Original process still running {pid}")
 
 
-def _admit(kind, *, busy, failed, grant, spent):
+def _check_repeat(fresh, retry_of):
+    if type(fresh) is not bool:
+        raise ValueError("Specify an independent repeat explicitly")
+    if retry_of is not None and (fresh or type(retry_of) is not str or not retry_of.strip()):
+        raise ValueError("An explicit retry requires a trial ID and excludes independent repeat")
+
+
+def _admit(kind, *, busy, failed, retry_of, grant, spent):
     if busy:
         raise RuntimeError("Check native evidence for pending trials")
-    if failed:
-        raise RuntimeError("Review failed trials before explicit retry")
+    if failed != retry_of:
+        raise RuntimeError("Review failed trials and name the latest matching trial for explicit retry")
     if kind not in ("fly", "solve"):
         return 0
     if grant is None:
@@ -117,10 +124,11 @@ class Run:
             if volume["shortfall"]:
                 raise OSError(f"Insufficient free space on {volume}")
 
-    def scope(self, kind: str, *, compile_first=False, candidate=None, upstream=None, fresh=False) -> Submission:
+    def scope(self, kind: str, *, compile_first=False, candidate=None, upstream=None, fresh=False,
+              retry_of=None, space=None) -> Submission:
         """Delegate only the named sequence. Consume each permission before attempting it."""
-        if (kind not in KINDS or type(compile_first) is not bool or type(fresh) is not bool
-                or kind == "compile" and compile_first):
+        _check_repeat(fresh, retry_of)
+        if kind not in KINDS or type(compile_first) is not bool or kind == "compile" and compile_first:
             raise ValueError("Explicit operation scope required")
         expected = "compile" if compile_first else kind
 
@@ -130,7 +138,8 @@ class Run:
                 raise PermissionError("Unauthorized or already submitted request")
             expected = None
             if op.kind == kind:
-                return self.submit(op, candidate=candidate, upstream=upstream, fresh=fresh)
+                return self.submit(op, candidate=candidate, upstream=upstream, fresh=fresh,
+                                   retry_of=retry_of, space=space)
             work = self.submit(op)  # Only the prerequisite compile can reach here.
             expected = kind
             return work
@@ -141,12 +150,13 @@ class Run:
         """Finish one recorded operation. No reservation, subprocess or fallback to another attempt."""
         return publish(self.root, ident, kind)
 
-    def submit(self, op: Operation, *, fresh=False, upstream=None, candidate=None, space=None):
-        if type(op) is not Operation or type(fresh) is not bool:
-            raise TypeError("Specify complete native request and independent repeat policy")
+    def submit(self, op: Operation, *, fresh=False, retry_of=None, upstream=None, candidate=None, space=None):
+        if type(op) is not Operation:
+            raise TypeError("Specify a complete native request")
+        _check_repeat(fresh, retry_of)
         op.check_inputs()
         ident, status = reserve(self.root, op.method, op.kind, op.key, upstream,
-                                fresh=fresh, admit=_admit, candidate=candidate)
+                                fresh=fresh, retry_of=retry_of, admit=_admit, candidate=candidate)
         if status == "published":
             return asset(self.root, ident)
         if status == "finished":

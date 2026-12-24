@@ -85,7 +85,7 @@ def test_named_tune_recovers_analysis_and_reuses_result(tmp_path, monkeypatch):
     def key(pair):
         return str(pair)
 
-    def request(pair):
+    def fly(scope, pair):
         calls.append(("fly", pair))
         def prepare(work):
             return [sys.executable, "-c", """from pathlib import Path
@@ -93,8 +93,8 @@ Path('fly_started').write_bytes(b'started\\n')
 Path('fly_completed').write_bytes(b'completed\\n')
 Path('trajectory.jsonl').write_bytes(b'test data')
 """]
-        return Operation(method="fixture", kind="fly", key=key(pair), prepare=prepare, exclusive=(), check_inputs=lambda: None,
-                         observe=lambda *_: Evidence(True, "fly", 1), collect=lambda _: Files(("trajectory.jsonl",)))
+        return scope.send(Operation(method="fixture", kind="fly", key=key(pair), prepare=prepare, exclusive=(), check_inputs=lambda: None,
+                         observe=lambda *_: Evidence(True, "fly", 1), collect=lambda _: Files(("trajectory.jsonl",))))
 
     submit = run.submit
     def interrupt(*args, **kwargs):
@@ -108,8 +108,11 @@ Path('trajectory.jsonl').write_bytes(b'test data')
 
     def control():
         return tune_prism(target, policy, run=run, field_id="field", upstream="p1",
-                          request=request, analyze=analyze)
+                          fly=fly, analyze=analyze)
 
+    with pytest.raises(ValueError, match="submitted candidate"):
+        tune_prism(target, policy, run=run, field_id="field", upstream="p1",
+                   fly=lambda scope, pair: tmp_path/"unbound", analyze=analyze)
     monkeypatch.setattr(run, "submit", interrupt)
     with pytest.raises(RuntimeError, match="interrupted"):
         control()
@@ -127,7 +130,7 @@ Path('trajectory.jsonl').write_bytes(b'test data')
     # A new target can use a previous observation, with no second launch or analysis.
     changed = replace(target, position_m=.002)
     revised, previous = tune_prism(changed, policy, run=run, field_id="field", upstream="p1",
-                                   request=request, analyze=analyze)
+                                   fly=fly, analyze=analyze)
     assert revised.action == "qualified" and revised.voltages_v == policy.seed_v
     assert (revised.flights, revised.fit_points) == (0, 1)
     assert previous["attempt"] != result["attempt"]
@@ -160,7 +163,7 @@ def test_rejected_prism_reservation_creates_no_phantom_candidate(tmp_path):
 
     def control():
         return tune_prism(target,policy,run=run,field_id="field",upstream="p1",
-                          request=lambda pair: replace(pending, kind="fly", key=str(pair)), analyze=None)
+                          fly=lambda scope, pair: scope.send(replace(pending, kind="fly", key=str(pair))), analyze=None)
 
     pending = Operation(method="fixture", kind="read", key="pending", prepare=prepare, exclusive=(), check_inputs=lambda: None,
                         observe=lambda *_: Evidence(False), collect=lambda _: Files(("signal",)))

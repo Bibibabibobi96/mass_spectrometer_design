@@ -332,14 +332,17 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
                 (work/("field."+ext)).write_bytes(b"fixture")
         return work
 
-    run = SimpleNamespace(inputs=SimpleNamespace(identify=lambda _: "fixture"), submit=native)
-    def recorded(work, source, planes, **kwargs):
+    from msdesign.execution.runner import Run
+    run = Run(tmp_path)
+    monkeypatch.setattr(run, "inputs", SimpleNamespace(identify=lambda _: "fixture"))
+    monkeypatch.setattr(run, "submit", native)
+    def recorded(work, source, reader, tracks, planes, max_bracket_s):
         ends = tuple(TrackEnd(pid, StopReason.DOMAIN_EXIT, complete=True) for pid in source.particle_id)
         rows = [(source.particle_id[0], k*1e-5, planes[0].center_m, planes[0].normal, 0, 1, k)
                 for k in (1, 2)]
         return Observation.from_crossings(source, planes, rows, ends, method=str(work))
 
-    monkeypatch.setattr(flight, "extract", recorded)
+    monkeypatch.setattr(flight, "_observe", recorded)
     (tmp_path/"offline.exe").write_bytes(b"fixture")
     seed = tmp_path / "seed.iob"
     seed.write_bytes(b"seed")

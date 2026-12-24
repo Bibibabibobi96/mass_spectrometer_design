@@ -5,11 +5,12 @@ from time import perf_counter
 import numpy as np
 
 from msdesign.adapters import simion
+from msdesign.adapters.simion import trajectories
 from msdesign.adapters.simion.geometry import plate_gem
 from msdesign.adapters.simion.probes import read_field_samples
 from msdesign.analysis.beam.passage import terminal_counts
 from msdesign.analysis.beam.comparison import paired_arrivals
-from msdesign.compute.flight import prepare_basis, trace
+from msdesign.compute.flight import trace
 from msdesign.compute.scan import scan
 from msdesign.fields.electric import AxialField
 from msdesign.fields.plates import Plate
@@ -31,8 +32,8 @@ PLANES = (ObservationPlane.axial("entrance", 0.002), ObservationPlane.axial("exi
 def prepare(run, *, executable, namespace="static-aba", pitch_m=.00025, executable_identity=None):
     """Adjust one native array independently at each scan point."""
     gem = plate_gem(pitch_m=pitch_m, width_m=WIDTH_M, gap_m=GAP_M, backing_m=.001)
-    return prepare_basis(gem, {("plates", "lower"): 0., ("plates", "upper"): 0.},
-                         solver=simion, run=run, executable=executable, convergence=CONVERGENCE_V,
+    return simion.prepare_basis(run.scope("prepare"), gem, {("plates", "lower"): 0., ("plates", "upper"): 0.},
+                         executable=executable, convergence=CONVERGENCE_V,
                          namespace=f"{namespace}/plate", executable_identity=executable_identity)
 
 
@@ -94,8 +95,9 @@ def run_case(run, seed_iob, *, executable, namespace="static-aba", pitch_m=.0002
     fixed = simion.sweep_inputs(run.inputs, seed_iob, basis, executable=executable, executable_identity=binary)
 
     def measure(voltage, *, fresh):
-        flight = trace(source, run=run, tracer=simion, planes=planes, namespace=namespace, fresh=fresh,
-                       upstream=basis.parent.name, duration_s=duration_s, max_step_s=max_step_s,
+        flight = trace(source, scope=run.scope("fly", upstream=basis.parent.name, fresh=fresh),
+                       method=simion.fly, reader=trajectories, planes=planes, namespace=namespace,
+                       duration_s=duration_s, max_step_s=max_step_s,
                        voltages_v={("plates", "lower"): voltage, ("plates", "upper"): 0.},
                        probes_m=SAMPLE_POINTS_M if compare_reference else (), **fixed)
         check = (_against_reference(source, flight.observation, flight.work, voltage, duration_s)

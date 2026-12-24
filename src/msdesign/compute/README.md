@@ -4,9 +4,11 @@
 
 ## 求场、飞行与补提取
 
-[flight.py](flight.py) 的 `prepare_basis` 请求基础响应。两种请求都把 `run.inputs` 交给适配器确定输入身份。求场只接收 `prepare`，追踪只接收 `fly`。`trace(source, run=..., tracer=..., namespace=..., planes=..., **conditions)` 用本次母群和条件生成请求，通过 `run.submit` 获取试次，缺少相符记录时可能启动 Fly。结果 `Flight` 的 `work` 定位试次，`observation` 给出观测。`tracks` 默认是 `None`，指定 `with_tracks=True` 才交付配套轨迹，补提取共用这一次读取。使用已发布试次的标识绑定轨迹与观测，换观测面不改变运动试次。按需取状态用 `Snapshots.from_motion(flight.tracks, times_s, …)`。同一 `ReplayPass` 中的轨迹、快照和观测若带运动来源，须能确认来自同一试次，终态相同不足以证明。
+直接调用已选能力。例如 `simion.prepare_basis(run.scope("prepare"), projection, voltages, …)` 返回响应文件。COMSOL 的 `solve_electrodes` 同时返回工作区和场与运动记录。已有内存轨迹可直接交给 `observe_tracks`。求场、耦合、采样和运动方法按实际需要选用，各自只接收[相应的提交范围](../execution/README.md#单次原生请求)。
 
-已有轨迹只想换面，用 `extract(work, source, planes, tracer=...)`。已有两张观测表只想重选方向或次数，用 `read_observations` 和 `select`。新提取和重读都核对试次对应、母群、方法和请求的面，要求完整双向覆盖。被动面不能控制运动。
+[flight.trace](flight.py) 组合一次返回已发布工作区的运动方法与离线观测。调用形式为 `trace(source, scope=scope, method=method, reader=reader, planes=planes, **conditions)`。方法仅收到 `method(scope, source, **conditions)`。首个动作可能命中可复用试次，也可能启动实际计算。结果 `Flight` 的 `work` 定位试次，`observation` 给出观测。`tracks` 默认是 `None`，指定 `with_tracks=True` 才交付配套轨迹，补提取共用这一次读取。使用已发布试次的标识绑定轨迹与观测，换观测面不改变运动试次。按需取状态用 `Snapshots.from_motion(flight.tracks, times_s, …)`。同一 `ReplayPass` 中的轨迹、快照和观测若带运动来源，须能确认来自同一试次，终态相同不足以证明。
+
+已有轨迹只想换面，用 `extract(work, source, planes, reader=reader, tracks=...)`。读取器选 `adapters.simion.trajectories` 或 `adapters.comsol.drive`。读取器提供提取版本、读取轨迹和核对已读轨迹的能力。公共穿面算法只处理已绑定试次、按出生顺序排列的完整 SI 轨迹。可指定 `max_bracket_s` 限制插值两端的时间间隔。更改上限只影响派生观测的复用，不能用宽松结果回答更严格的问题。间隔达标也不能证明未漏过区间内的多次往返。已有两张观测表只想重选方向或次数，用 `read_observations` 和 `select`。新提取和重读都核对试次对应、母群、方法和请求的面，要求完整双向覆盖。被动面不能控制运动。
 
 **补提取会写入派生观测。** 计算层选择是否补提取，存储层负责[观测两表的定位与发布](../store/codecs/observations.py)。 已有目录中两表配套、试次、母群与方法相符而面或覆盖不足时，`extract` 从留存轨迹补提取并保留原副本。输入冲突或读取失败时停止，原目录不动。首次提取或换面没有对应副本时，调用方仍须由原试次确定实际出生。SIMION 步点记录飞行时长，无法单独证明实验时钟上的出生时刻。
 
@@ -44,13 +46,13 @@
 
 ## 从工作点继续
 
-[MR 计算](dual_stripe_mr_tof/operating.py)中 `operating_point` 是推进入口。`resume` 指定从哪个工作点继续，`start_from` 指定进入位置，省略 `stop_after` 时可能一直推进到探测器测量。只要求恢复历史时不要调用它。只推进到 P2 时传 `stop_after="second_prism"`。先读已有链，确认连续性与实际受影响的输入，再解析当前阶段需要的原件。读到漂移周期不需要下游六区场。
+[MR 计算](dual_stripe_mr_tof/operating.py)中 `operating_point(..., root=...)` 在已初始化的批次中推进工作点，本身不接收执行器。`resume` 指定从哪个工作点继续，`start_from` 指定进入位置，省略 `stop_after` 时可能一直推进到探测器测量。只要求恢复历史时不要调用它。只推进到 P2 时传 `stop_after="second_prism"`。先读已有链，确认连续性与实际受影响的输入，再解析当前阶段需要的原件。读到漂移周期不需要下游六区场。
 
 **工作点使用同一份确定输入。** 输入解析器只接收阶段和工况，离线核对时另给封存记录。测量函数接收阶段、确定输入、前置工作点与已核对的前置试次位置。没有对应试次时位置为 `None`。禁止按批次目录结构拼路径，也不向解析器传 `Run`。 `operating_point` 先把当前阶段的小型记录固定为只读映射和元组，再据此确定身份、调用 `measure` 和保存。`Point.inputs` 和 `Point.result` 在新算与重读时都深层只读。调整电压等生效量时从基准另建请求。
 
 仅查看已有工作点用 `read_point(root, ref)`。它在同一只读事务内核对工作点链，不构造 `Run`，索引缺失时不创建。读到摘要只证明链中记录相符，不能证明原生资产仍可用于续算。
 
-从 P1 推进 P2 时还需要同工况及场代次、已发布的相关试次、完成凭据和完好的原始结果。P2 默认只测一次。联调时棱镜部件给建议电压，研究提供候选请求与分析。`tune_prism` 先恢复已绑定的试次与分析，再安排必要的 Fly，在预留事务内绑定候选。修改搜索上限不重置历史。试次、上游或请求键冲突时停止，禁止按同名或最新试次代替。
+从 P1 推进 P2 时还需要同工况及场代次、已发布的相关试次、完成凭据和完好的原始结果。P2 默认只测一次。联调时棱镜部件给建议电压，研究提供 `fly(scope, pair)` 和独立的分析函数。`tune_prism` 先恢复已绑定的试次与分析，再安排必要的 Fly，在预留事务内绑定候选。修改搜索上限不重置历史。试次、上游或请求键冲突时停止，禁止按同名或最新试次代替。
 
 旧版曾从失效 P1 推进。另一个边界是候选已预留、空间检查却未通过。此时先核对试次是否启动及候选关联，不能假定释放空间后必然自动恢复。[续算反例](../../../tests/test_resume.py)覆盖的场景之外仍需实证。
 

@@ -1,9 +1,11 @@
-"""Extract from saved tracks only when matching analysis is absent."""
+"""Combine one selected motion calculation with passive observations of the saved motion."""
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..physics.quantities import boolean
+from ..invocations.operation import Submission
+from ..physics.quantities import boolean, real64
 from ..store.codecs.observations import ObservationCoverageMismatch, find_observations, publish_observations
+from ..tracing.crossings import observe_tracks
 from ..tracing.observations import Observation, recording_planes
 
 
@@ -14,41 +16,45 @@ class Flight:
     tracks: object | None
 
 
-def prepare_basis(gem, voltages, *, solver, run, convergence, namespace, space=None, **options):
-    op, name = solver.basis_request(run.inputs, gem, voltages, convergence, namespace=namespace, **options)
-    if op.kind != "prepare":
-        raise ValueError("Field request action mismatch")
-    work = run.submit(op, space=space)
-    return work / name
+def _selection(planes, max_bracket_s):
+    if max_bracket_s is not None:
+        max_bracket_s = real64(max_bracket_s)
+        if max_bracket_s <= 0:
+            raise ValueError("Positive interpolation bracket required")
+    return recording_planes(planes), max_bracket_s
 
 
-def trace(source, *, run, tracer, planes, namespace, fresh=False, upstream=None,
-          with_tracks=False, space=None, **options) -> Flight:
-    """Only passive observation planes belong here. They cannot change native motion."""
-    fresh, with_tracks = boolean(fresh), boolean(with_tracks)
-    planes = recording_planes(planes)
-    op = tracer.flight_request(run.inputs, source, namespace=namespace, **options)
-    if op.kind != "fly":
-        raise ValueError("Tracking request action mismatch")
-    work = run.submit(op, fresh=fresh, upstream=upstream, space=space)
-    tracks = tracer.read_trajectories(work, source, trial=work.name) if with_tracks else None
-    obs = extract(work, source, planes, tracer=tracer, tracks=tracks)
+def trace(source, *, scope: Submission, method, reader, planes, with_tracks=False,
+          max_bracket_s=None, **conditions) -> Flight:
+    """Select the actual motion method outside. Observation changes never enter its request."""
+    with_tracks = boolean(with_tracks)
+    selection = _selection(planes, max_bracket_s)
+    work = method(scope, source, **conditions)
+    tracks = reader.read_trajectories(work, source, trial=work.name) if with_tracks else None
+    obs = _observe(work, source, reader, tracks, *selection)
     return Flight(work, obs, tracks)
 
 
-def extract(work, source, planes, *, tracer, tracks=None):
-    """Offline extraction uses immutable tracks by trial ID. Planes do not affect Fly."""
-    planes = recording_planes(planes)
-    method = tracer.EXTRACTION_METHOD
+def extract(work, source, planes, *, reader, tracks=None, max_bracket_s=None):
+    """Extract passive observations offline without a submission capability."""
+    return _observe(work, source, reader, tracks, *_selection(planes, max_bracket_s))
+
+
+def _observe(work, source, reader, tracks, planes, max_bracket_s):
+    method = reader.EXTRACTION_METHOD
+    if max_bracket_s is not None:
+        method += f"/bracket_s={max_bracket_s!r}"
     try:
         existing = find_observations(work, source, planes, method)
     except ObservationCoverageMismatch:
         existing = None
+    if tracks is not None:
+        reader.require_tracks(work, source, tracks, trial=work.name)
     if existing is not None:
-        if tracks is not None:
-            tracer.require_tracks(work, source, tracks, trial=work.name)
         return existing
-    obs = tracer.read_flight(work, source, planes, tracks=tracks, trial=work.name)
+    if tracks is None:
+        tracks = reader.read_trajectories(work, source, trial=work.name)
+    obs = observe_tracks(source, tracks.tracks, planes, method=method, max_bracket_s=max_bracket_s)
     if obs.method != method or not obs.covers(planes):
         raise ValueError("New observations differ in method, plane or coverage")
     publish_observations(work, source, obs)

@@ -6,7 +6,6 @@ import json
 import math
 import re
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 from typing import Iterator
 
@@ -78,8 +77,7 @@ def extract_particles(scope, bin_dir, version, input_model, *, solution, dataset
             raise ValueError("Sample window or numbering mismatch")
         return "particles.jsonl"
 
-    work, name = _run_model(scope, bin_dir, version, operation=settings["operation"],
-                            parameters=settings, build=partial(_batch, settings=settings),
+    work, name = _run_model(scope, bin_dir, version, settings=settings,
                             readback=readback, source_name="ParticleRun",
                             input_model=input_model, space_bytes=space_bytes, output_bytes=output_bytes)
     return work / name

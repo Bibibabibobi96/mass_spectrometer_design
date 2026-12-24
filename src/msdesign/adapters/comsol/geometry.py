@@ -206,17 +206,15 @@ def projection(geometry, *, ideal_grids=(), sources=None, placed_steps=None, mea
 
 def run_geometry(scope, bin_dir, version, *, geometry, ideal_grids=(), sources=None,
                  placed_steps=None, measurements=None, sample_atol_m=None, input_model=None, space_bytes=None):
-    from functools import partial
     from .batch import _run_model
 
-    action = "build" if input_model is None else "read"
     projected = projection(geometry, ideal_grids=ideal_grids, sources=sources,
                            placed_steps=placed_steps, measurements=measurements, sample_atol_m=sample_atol_m)
     bound = BoundFiles(scope.inputs.identify)
-    imports = _check_steps(projected[0], bound) if input_model is None else {}
+    settings, imports = _geometry_settings(projected, input_model, bound)
     inputs = {k: v for k, v in projected[0].items() if not k.endswith((".label", ".group_label"))}
-    return _run_model(scope, bin_dir, version, operation=f"geometry-{action}", bound=bound,
-                      parameters=(inputs, imports), build=partial(geometry_batch, projected=projected),
+    return _run_model(scope, bin_dir, version, settings=settings, bound=bound,
+                      parameters=(inputs, imports),
                       readback=lambda work: verify_geometry(work/"geometry.json", projected),
                       input_model=input_model, space_bytes=space_bytes, source_name="GeometryRun")
 
@@ -233,17 +231,19 @@ def _check_steps(settings, bound=None):
     return imports
 
 
+def _geometry_settings(projected, input_model, bound=None):
+    values = projected[0]
+    if input_model is None:
+        return dict(values, operation="geometry-build"), _check_steps(values, bound)
+    settings = {k: v for k, v in values.items() if k.endswith((".edge_check", ".edge_hull", ".vertices_m"))}
+    return dict(settings, operation="geometry-read"), {}
+
+
 def geometry_batch(bin_dir, bytecode, work, projected, *, input_model=None, input_identity=None,
                  inputs=None):
     from .batch import _batch
 
-    if input_model is None:
-        values, _ = projected
-        _check_steps(values)
-        settings = dict(values, operation="geometry-build")
-    else:
-        settings = {k: v for k, v in projected[0].items() if k.endswith((".edge_check", ".edge_hull", ".vertices_m"))}
-        settings["operation"] = "geometry-read"
+    settings, _ = _geometry_settings(projected, input_model)
     return _batch(bin_dir, bytecode, work, settings=settings,
                   input_model=input_model, input_identity=input_identity, inputs=inputs)
 

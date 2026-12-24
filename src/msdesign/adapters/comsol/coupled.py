@@ -1,12 +1,11 @@
 """Bidirectional thermal emission in a prepared COMSOL model, one study per solve."""
-from functools import partial
 import json
 from pathlib import Path
 
 import numpy as np
 
 from ...physics.quantities import array64, boolean, immutable, integer, real64
-from .batch import _batch, _run_model, _settings
+from .batch import _run_model, _settings
 
 
 def _evaluate(scope, bin_dir, version, model, cfg, operation, axis=None):
@@ -23,8 +22,8 @@ def _evaluate(scope, bin_dir, version, model, cfg, operation, axis=None):
     settings = dict(cfg, operation=operation)
     if axis is not None:
         settings["stations"] = ",".join(map(str, axis))
-    return _run_model(scope, bin_dir, version, operation=operation, parameters=settings,
-                      build=partial(_batch, settings=settings), readback=readback, input_model=model,
+    return _run_model(scope, bin_dir, version, settings=settings,
+                      readback=readback, input_model=model,
                       space_bytes=256 << 20, source_name="CoupledRun")
 
 

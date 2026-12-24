@@ -426,7 +426,17 @@ def test_mzml_profile_centroid_and_compressed_stream(tmp_path):
     c = CentroidSpectrum(MASS, s.x[1:2], [7.], s.unit, "height", (SOURCE,), "bench", -1,
                          coordinates=s.coordinates, processing=("picked",))
     path = tmp_path/"scan.mzML"
-    write_spectra(path, [s, c], run="test")
+    import weakref
+
+    def scans():
+        profile = replace(s, values=s.values.copy())
+        first = weakref.ref(profile.values)
+        yield profile
+        del profile
+        yield c
+        assert first() is None  # The writer released the previous intensity array.
+
+    write_spectra(path, scans(), run="test", count=2, sources=(SOURCE.source,))
     assert validate(str(path))[0]
     hit = read_spectrum(path, "index=1", source="file")
     assert isinstance(hit, CentroidSpectrum) and hit.measure == "height" and hit.polarity == -1
@@ -435,6 +445,13 @@ def test_mzml_profile_centroid_and_compressed_stream(tmp_path):
         peaks.measure(hit, background=0., max_gap=1.)
     with pytest.raises(ValueError):
         write_spectra(tmp_path/"bad.mzML", [replace(s, flags=(("clipped", [1]),))], run="test")
+    with pytest.raises(ValueError, match="source identities"):
+        write_spectra(tmp_path/"bad.mzML", iter([s]), run="test", count=1, sources=("other",))
+    with pytest.raises(ValueError, match="More spectra"):
+        write_spectra(tmp_path/"bad.mzML", iter([s, c]), run="test", count=1, sources=(SOURCE.source,))
+    assert not (tmp_path/"bad.mzML").exists()
+    with pytest.raises(FileExistsError):
+        write_spectra(path, [s], run="test")
     gz = tmp_path/"stream.gz"
     gz.write_bytes(gzip.compress(path.read_bytes()))
     a, b = spectra(gz, source="gz")

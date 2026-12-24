@@ -2,7 +2,6 @@
 
 from base64 import b64encode
 from dataclasses import asdict, dataclass
-from functools import partial
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -15,7 +14,7 @@ from ...physics.species import ELEMENTARY_CHARGE_C
 from ...tracing.observations import Observation
 from ...tracing.terminal import (Attribution, BoundaryEvent, BoundaryKind, Loss, ParticleStatus,
                                  State, StopReason, TrackEnd, boundary_key)
-from .batch import _batch, _model_request
+from .batch import _model_request
 
 
 def _tag(value):
@@ -120,8 +119,7 @@ def terminal_request(inputs, bin_dir, bytecode, version, input_model, source, *,
         label = f"{i}  {wall.kind.value}  {' / '.join(wall.target)}  {wall.action}"
         settings[f"label{i}"] = b64encode(label.encode()).decode()
         settings[f"wall{i}"] = ",".join((wall.tag, wall.action, *map(str, wall.faces)))
-    return _model_request(inputs, bin_dir, bytecode, version, operation=settings["operation"],
-                          parameters=settings, build=partial(_batch, settings=settings),
+    return _model_request(inputs, bin_dir, bytecode, version, settings=settings,
                           input_model=input_model, space_bytes=space_bytes)
 
 

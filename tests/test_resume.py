@@ -61,34 +61,34 @@ def test_window_and_rejection(tmp_path):
         calls.append(stage)
         return dict(valid=True,accepted=True,qualified=None)
     with pytest.raises(ValueError):
-        operating_point({"s":1},run=run,start_from="second_prism",measure=measure)
+        operating_point({"s":1},root=run.root,start_from="second_prism",measure=measure)
     assert not calls
     def mutate(stage, inputs, parent, previous_work):
         inputs["grid"]["pitch"][0] = 8.
     config = {"grid": {"pitch": [1.]}}
     with pytest.raises(TypeError):
-        operating_point(config, run=run, measure=mutate, stop_after="oa_focus")
+        operating_point(config, root=run.root, measure=mutate, stop_after="oa_focus")
     result = dict(valid=True, accepted=True, fit={"volts": [20.]})
-    point = operating_point(config, run=run, measure=lambda *_: result, stop_after="oa_focus")
+    point = operating_point(config, root=run.root, measure=lambda *_: result, stop_after="oa_focus")
     config["grid"]["pitch"][0] = 3.
     result["fit"]["volts"].clear()
     assert point == read_point(tmp_path, point.ref)
     assert point.inputs["grid"]["pitch"] == (1.,) and point.result["fit"]["volts"] == (20.,)
     with pytest.raises(TypeError):
         point.result["fit"]["volts"] = (0.,)
-    p1 = operating_point({"s":1},run=run,measure=measure,stop_after="first_prism")
+    p1 = operating_point({"s":1},root=run.root,measure=measure,stop_after="first_prism")
     assert len(calls)==4
     with pytest.raises(ValueError):
-        operating_point({"s":.6},run=run,resume=p1.ref,measure=measure)
+        operating_point({"s":.6},root=run.root,resume=p1.ref,measure=measure)
     with pytest.raises(ValueError):
-        operating_point(run=run,resume=p1.ref,measure=lambda *_:dict(valid=False,accepted=False))
+        operating_point(root=run.root,resume=p1.ref,measure=lambda *_:dict(valid=False,accepted=False))
     with transaction(tmp_path):
         # A concurrent writer reservation must not prevent this read.
         assert read_point(tmp_path,p1.ref)==p1
     window = dict(resume=p1.ref,start_from="second_prism",stop_after="second_prism")
-    p2 = operating_point(run=run,measure=measure,**window)
+    p2 = operating_point(root=run.root,measure=measure,**window)
     assert p2.parent==p1.ref and len(calls)==5
-    assert operating_point(run=Run(tmp_path),**window)==p2
+    assert operating_point(root=tmp_path,**window)==p2
     with transaction(tmp_path) as db:
         db.execute("UPDATE points SET result='{}' WHERE ref=?",(p1.ref,))
     with pytest.raises(ValueError):
@@ -107,7 +107,7 @@ def test_direct_dependencies_reuse_prefix_and_resolve_only_requested_stages(tmp_
         measured.append(stage)
         return dict(valid=True,accepted=True)
 
-    options = dict(run=run,stage_inputs=stage_inputs,measure=measure)
+    options = dict(root=run.root,stage_inputs=stage_inputs,measure=measure)
     oa = operating_point({"oa_focus": 10},stop_after="oa_focus",**options)
     assert resolved == measured == ["oa_focus"]
     first = operating_point({"oa_focus": 10,"mirror": 20},stop_after="mirror",**options)
@@ -219,6 +219,8 @@ def _reserve(root, op):
 
 def test_read_scope_rejects_other_actions_before_reservation_and_expires_on_failure(tmp_path):
     run = Run(tmp_path, limits={"fly": 2, "solve": 2})
+    with pytest.raises(ValueError):
+        run.scope("read", compile_first=True, retry_of="")
     scope = run.scope("read", compile_first=True)
     for kind in ("solve", "fly", "read", "prepare"):
         with pytest.raises(PermissionError):
@@ -302,6 +304,25 @@ def test_candidate_binds_exact_request_and_independent_scan_parameters(tmp_path)
         db.execute("UPDATE candidates SET upstream='wrong' WHERE attempt=?", (new.name,))
     wrong = candidate_attempts(tmp_path, "alignment", evaluation="area")[-1]
     assert wrong.attempt is wrong.status is wrong.analysis is None
+
+
+def test_independent_repeat_cannot_retry_a_failed_request(tmp_path):
+    run = Run(tmp_path, limits={"fly": 1, "solve": 0})
+    op = _op("fly")
+    ident = _reserve(tmp_path, op)
+    run.reconcile(ident, op, started=False, evidence="no process")
+    with pytest.raises(RuntimeError, match="failed trials"):
+        run.scope("fly", fresh=True).send(op)
+    with pytest.raises(ValueError):
+        run.submit(op, fresh=True, retry_of=ident)
+    with pytest.raises(RuntimeError, match="failed trials"):
+        run.submit(op, upstream="other", retry_of=ident)
+    retry = run.scope("fly", retry_of=ident).send(op)
+    assert attempt(tmp_path, retry.name)["retry_of"] == ident
+    assert attempt(tmp_path, ident)["status"] == "not_started"
+    assert run.submit(op) == retry
+    with pytest.raises(RuntimeError, match="failed trials"):
+        run.submit(op, retry_of=ident)
 
 
 def test_native_recovery_and_exact_generation(tmp_path, monkeypatch):
@@ -638,7 +659,7 @@ def test_summary_survives_but_broken_attempt_never_resumes(tmp_path,damage):
         return dict(valid=True,accepted=True,attempt=ident if stage=="first_prism" else None,
                     mode="native", field=str(optional if damage=="unbound" else field),
                     dependencies={} if damage=="appeared" else bindings)
-    p1 = operating_point({"model":"fixture"},run=run,measure=measure,stop_after="first_prism")
+    p1 = operating_point({"model":"fixture"},root=run.root,measure=measure,stop_after="first_prism")
     if damage=="empty":
         (path/"signal.dat").write_bytes(b"")
     elif damage=="trajectory":
@@ -653,9 +674,9 @@ def test_summary_survives_but_broken_attempt_never_resumes(tmp_path,damage):
     elif damage=="appeared":
         with transaction(tmp_path) as db:
             db.execute("UPDATE attempts SET evidence=?", (encode({"dependencies": bindings}),))
-        existing = operating_point({"model":"fixture"},run=run,measure=measure,stop_after="first_prism")
+        existing = operating_point({"model":"fixture"},root=run.root,measure=measure,stop_after="first_prism")
         assert existing == p1
         optional.write_bytes(b"new")
     assert read_point(tmp_path,p1.ref)==p1
     with pytest.raises(ValueError,match=p1.parent):
-        operating_point(run=Run(tmp_path),resume=p1.ref,measure=measure,stop_after="second_prism")
+        operating_point(root=tmp_path,resume=p1.ref,measure=measure,stop_after="second_prism")

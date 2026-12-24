@@ -8,6 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
+
 _GEOMETRY_ONLY_PREFIX = "; MSDesign geometry only: "
 _BATCH_ARGS = ("--quiet", "--nogui", "--noprompt")
 
@@ -97,6 +99,20 @@ def _absolute(path):
 def _write(path, text):
     with path.open("x", encoding="ascii", newline="\n") as stream:
         stream.write(text)
+
+
+def write_births(path, source):
+    """Write the native release in particle order with bounded auxiliary memory."""
+    charge = _number(source.species.charge_c / ELEMENTARY_CHARGE_C)
+    mass = _number(source.species.mass_kg / ATOMIC_MASS_KG)
+    with path.open("x", encoding="ascii", newline="\n") as stream:
+        stream.write("particles {\n coordinates = 0,\n")
+        for birth, position, velocity in zip(source.time_s, source.position_m, source.velocity_m_s, strict=True):
+            pos = ",".join(map(_number, position * 1e3))
+            vel = ",".join(map(_number, velocity * 1e-3))
+            stream.write(f" standard_beam {{ n=1, tob={_number(birth * 1e6)}, mass={mass}, charge={charge},"
+                         f" cwf=1, position=vector({pos}), velocity=vector({vel}) }},\n")
+        stream.write("}\n")
 
 
 def _resource(work, filename, output=None):

@@ -8,7 +8,8 @@ from pathlib import Path
 SCIENCE = {"physics", "geometry", "particles", "fields", "tracing", "measurement", "analysis"}
 DESIGN = {"components", "assemblies"}
 ATTEMPT_WRITES = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
-                  "msdesign.store.index.reserve", "msdesign.store.index.update_attempt"}
+                  "msdesign.store.index.initialize", "msdesign.store.index.reserve",
+                  "msdesign.store.index.update_attempt"}
 ALLOWED = {
     "physics": set(),
     "geometry": {"physics"},
@@ -25,7 +26,7 @@ ALLOWED = {
     "model_io": {"physics", "geometry", "particles", "fields", "measurement", "store"} | DESIGN,
     "execution": {"invocations", "store"},
     "adapters": (SCIENCE - {"analysis"}) | {"invocations"},
-    "compute": SCIENCE | DESIGN | {"invocations", "execution", "store"},
+    "compute": SCIENCE | DESIGN | {"invocations", "store"},
 }
 
 
@@ -152,6 +153,8 @@ def _check(source, target, families, where):
     if owner == "model_io" and other == "store":
         assert item in {"codecs.parameters", "codecs.delivery"}, where
     if owner == "compute":
+        if other == "invocations":
+            assert item == "operation.Submission", where
         if other == "assemblies":
             assert group in {"assembly", "models"} or (
                 group == "designs" and item.split(".")[1:2] == [first]), where
@@ -204,7 +207,7 @@ def test_module_dependencies():
                   for p in (project / "research").rglob("*.py")})
     names = {".".join(name.split(".")[:i]) for name in files for i in range(1, name.count(".")+2)}
     names.update(ATTEMPT_WRITES)
-    names.add("msdesign.adapters.desktop.file_stamp")
+    names.update({"msdesign.adapters.desktop.file_stamp", "msdesign.invocations.operation.Submission"})
     families = {owner: {p.name for p in (root / owner).iterdir() if p.is_dir() and p.name != "__pycache__"}
                 for owner in DESIGN | {"adapters"}}
     families["assemblies"].update(p.name for p in (root/"assemblies/designs").iterdir()

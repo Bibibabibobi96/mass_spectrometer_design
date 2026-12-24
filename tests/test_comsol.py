@@ -68,8 +68,8 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     from research.comsol_particles.compare import extract_candidate
 
     class Run(BatchRun):
-        def submit(self, op, *, fresh=False, candidate=None, upstream=None):
-            assert not fresh and candidate is upstream is None
+        def submit(self, op, **options):
+            assert not any(options.values())
             if op.kind == "compile":
                 return tmp_path
             assert op.kind == "read" and op.peak_bytes >= solved.stat().st_size + 2534168224
@@ -343,8 +343,8 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     from research.comsol_particles import run_geometry as study
 
     class Run(BatchRun):
-        def submit(self, op, *, fresh=False, candidate=None, upstream=None):
-            assert not fresh and candidate is upstream is None
+        def submit(self, op, **options):
+            assert not any(options.values())
             if op.kind == "compile":
                 return bytecode.parent
             assert op.kind == "prepare"
@@ -431,8 +431,8 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
 
     class Run(BatchRun):
 
-        def submit(self, op, *, fresh=False, candidate=None, upstream=None):
-            assert not fresh and candidate is upstream is None
+        def submit(self, op, **options):
+            assert not any(options.values())
             if op.kind == "compile":
                 return bytecode.parent
             work = tmp_path / str(len(calls))
@@ -440,6 +440,10 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
             calls.append((op.kind, op.key, (work / "input.properties").read_text()))
             if op.kind == "solve":
                 op.collect(work)
+                if len(calls) == 1:
+                    (work/"input.properties").write_text(calls[-1][2].replace("left_v=87.0", "left_v=99.0"))
+                    with pytest.raises(ValueError, match="settings changed"):
+                        op.collect(work)
             return work
 
     run = Run(tmp_path)
@@ -891,6 +895,23 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     a, b, reused = scan((1, 2, 1), lambda _, fresh: read())
     result = a.result
     assert result is reused.result and result is not b.result
+
+    from msdesign.compute.flight import extract
+    from msdesign.tracing.observations import ObservationPlane
+    work = tmp_path/"published"
+    work.mkdir()
+    for name in ("input.properties", "drive.json"):
+        (work/name).write_bytes((tmp_path/name).read_bytes())
+    planes = (ObservationPlane("probe", (.2473, 0, 0), normal=(1, 0, 0)),)
+    crossing = extract(work, src, planes, reader=drive)
+    assert crossing.method == drive.EXTRACTION_METHOD and crossing.origin.trial == work.name
+    np.testing.assert_allclose(crossing.time_s, [5.2473])
+    with pytest.raises(ValueError, match="bracket"):
+        extract(work, src, planes, reader=drive, max_bracket_s=1e-6)
+    (work/"drive.json").unlink()
+    assert extract(work, src, planes, reader=drive).time_s.tolist() == crossing.time_s.tolist()
+    with pytest.raises(ValueError, match="trial"):
+        extract(work, src, planes, reader=drive, tracks=result)
     for points in (result.time_s, result.probes_m, result.potential_v, result.field_v_m):
         with pytest.raises(ValueError):
             points.setflags(write=True)
@@ -1047,6 +1068,8 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     rows[-1, 0, -2:] = 2
     measured = read()
     assert measured.tracks is None and [r.counts[-1] for r in measured.collisions] == [0, 2]
+    with pytest.raises(ValueError, match="collision"):
+        drive.read_trajectories(tmp_path, src, trial=tmp_path.name)
     snapshots = Snapshots.from_motion(measured, [5., 5.5, 6.], velocity_side="recorded")
     with pytest.raises(ValueError, match="(?i)interpolate"):
         Snapshots.from_motion(measured, [5.25], max_gap_s=1.)

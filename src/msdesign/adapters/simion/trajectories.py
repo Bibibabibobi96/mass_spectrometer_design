@@ -202,7 +202,7 @@ EXTRACTION_METHOD = "simion_accepted_step_linear_v11"
 
 
 def require_tracks(work, source, tracks, *, trial=None):
-    if (tracks.work != Path(work).absolute()
+    if (type(tracks) is not FlightTracks or tracks.work != Path(work).absolute()
             or trial is not None and tracks.tracks and tracks.tracks[0].origin.trial != trial):
         raise ValueError("Trajectory differs from selected trial")
     source.require_same_births(tracks.source)

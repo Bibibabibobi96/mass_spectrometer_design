@@ -90,7 +90,10 @@ def initialize(root, limits=None):
             id TEXT PRIMARY KEY, kind TEXT, key TEXT, status TEXT, charge INTEGER,
             created TEXT DEFAULT CURRENT_TIMESTAMP, pid INTEGER, exit_code INTEGER,
             prepare_s REAL, process_s REAL, command TEXT, upstream TEXT, evidence TEXT,
-            method TEXT, products TEXT, copies TEXT, charged_kind TEXT, starts INTEGER, completed INTEGER)""")
+            method TEXT, products TEXT, copies TEXT, charged_kind TEXT, starts INTEGER, completed INTEGER,
+            retry_of TEXT)""")
+        if "attempts" in tables and "retry_of" not in {row[1] for row in db.execute("PRAGMA table_info(attempts)")}:
+            db.execute("ALTER TABLE attempts ADD COLUMN retry_of TEXT")
         db.execute("CREATE INDEX IF NOT EXISTS lookup ON attempts(kind,key,status)")
         db.execute("CREATE TABLE IF NOT EXISTS frozen_inputs(path TEXT PRIMARY KEY,digest TEXT,stamp TEXT)")
         db.execute("""CREATE TABLE IF NOT EXISTS points(
@@ -120,9 +123,10 @@ def attempt(root, ident):
     return row
 
 
-def reserve(root, method, kind, key, upstream, *, fresh, admit, candidate: Candidate | None = None):
+def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, candidate: Candidate | None = None):
     """Match, check admission against one consistent ledger and bind a candidate atomically."""
     with transaction(root) as db:
+        new_trial = fresh or retry_of is not None
         match = (method, kind, key, upstream)
         where = "method=? AND kind=? AND key=? AND upstream IS ?"
         if candidate is not None:
@@ -132,26 +136,27 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, candidate: Candi
             if bound:
                 status = db.execute(f"SELECT status FROM attempts WHERE id=? AND {where}",
                                     (bound["attempt"], *match)).fetchone()
-                if fresh or tuple(bound)[1:] != match or not status or status[0] not in ("published", "finished"):
+                if new_trial or tuple(bound)[1:] != match or not status or status[0] not in ("published", "finished"):
                     raise ValueError("Candidate bound to another request, independent or unfinished trial")
                 return bound["attempt"], status[0]
-        hit = None if fresh else db.execute(f"""SELECT id,status FROM attempts WHERE {where}
+        hit = None if new_trial else db.execute(f"""SELECT id,status FROM attempts WHERE {where}
             AND status IN ('published','finished') ORDER BY rowid LIMIT 1""", match).fetchone()
         if hit:
             ident, status = hit
         else:
             busy = db.execute("""SELECT 1 FROM attempts WHERE status IN
                 ('reserved','running','unknown','finished') LIMIT 1""").fetchone()
-            failed = db.execute(f"""SELECT 1 FROM attempts WHERE {where}
-                AND status IN ('failed','not_started') LIMIT 1""", match).fetchone()
+            latest = db.execute(f"SELECT id,status FROM attempts WHERE {where} ORDER BY rowid DESC LIMIT 1",
+                                match).fetchone()
+            failed = latest["id"] if latest and latest["status"] in ("failed", "not_started") else None
             grant = db.execute("SELECT * FROM authorization WHERE root=?", (str(root.resolve()),)).fetchone()
             spent, = db.execute("SELECT coalesce(sum(charge),0) FROM attempts WHERE coalesce(charged_kind,kind)=?",
                                 (kind,)).fetchone()
-            charge = admit(kind, busy=bool(busy), failed=bool(failed) and not fresh,
+            charge = admit(kind, busy=bool(busy), failed=failed, retry_of=retry_of,
                            grant=dict(grant) if grant else None, spent=spent)
             ident, status = uuid4().hex[:12], "reserved"
-            db.execute("""INSERT INTO attempts(id,method,kind,key,upstream,status,charge)
-                       VALUES(?,?,?,?,?,?,?)""", (ident, *match, status, charge))
+            db.execute("""INSERT INTO attempts(id,method,kind,key,upstream,status,charge,retry_of)
+                       VALUES(?,?,?,?,?,?,?,?)""", (ident, *match, status, charge, retry_of))
         if candidate is not None:
             db.execute("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?)", (*slot, ident, *match, hit is not None))
         return ident, status

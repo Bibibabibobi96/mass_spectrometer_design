@@ -7,6 +7,7 @@ from math import ceil, pi
 import numpy as np
 
 from msdesign.adapters import simion
+from msdesign.adapters.simion import trajectories
 from msdesign.adapters.simion.geometry import native_gem
 from msdesign.adapters.simion.probes import sample_pa
 from msdesign.adapters.simion.voltages import drive_samples
@@ -20,7 +21,7 @@ from msdesign.analysis.statistics import moments
 from msdesign.components.multipole import Round, round_rods
 from msdesign.fields.multipole import MultipoleField
 from msdesign.components.multipole.transport import exit_statistics
-from msdesign.compute.flight import prepare_basis, trace
+from msdesign.compute.flight import trace
 from msdesign.fields.drive import RFDrive
 from msdesign.fields.response import GridDomain, ResponseBasis
 from msdesign.geometry.shapes import ObservationPlane
@@ -175,7 +176,7 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
                                               [center_m-.000035, center_m+.000045, z0]],
                                   velocity_m_s=[[0., 0., speed], [0., 0., speed]])
     binary = run.inputs.identify(executable)
-    field = prepare_basis(gem, unit, solver=simion, run=run, executable=executable,
+    field = simion.prepare_basis(run.scope("prepare"), gem, unit, executable=executable,
                           convergence=CONVERGENCE_V, namespace=f"{namespace}/basis", executable_identity=binary)
     fixed = simion.sweep_inputs(run.inputs, seed_iob, field, executable=executable, executable_identity=binary)
     reference = None
@@ -187,11 +188,11 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
                                    problem=fixed["dependencies"][str(field.resolve())])
 
     def measure(rf, *, fresh):
-        flight = trace(source, run=run, tracer=simion, planes=planes,
-                       namespace=f"{namespace}/fly", upstream=field.parent.name,
+        flight = trace(source, scope=run.scope("fly", upstream=field.parent.name, fresh=fresh),
+                       method=simion.fly, reader=trajectories, planes=planes, namespace=f"{namespace}/fly",
                        drives=geometry.group_drives("rf_quad", rf), drive_record=compare_reference,
                        duration_s=duration_s, max_step_s=max_step_s,
-                       with_tracks=compare_reference, fresh=fresh, **fixed)
+                       with_tracks=compare_reference, **fixed)
         result = dict(work=str(flight.work), amplitude_v=rf.amplitude_v, phase_rad=rf.phase_rad, polarity=rf.polarity,
                       frequency_hz=rf.frequency_hz, time_zero_s=rf.time_zero_s, waveform=rf.waveform)
         selected = flight.observation.select(plane=exit_plane, direction=1)

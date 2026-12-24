@@ -141,26 +141,37 @@ def _result_files(source, operation, input_model):
     return spec
 
 
-def _model_request(inputs, bin_dir, bytecode, version, *, operation, parameters, build,
-                   input_model, space_bytes, readback=None, output_bytes=0, bound=None):
+def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model, space_bytes,
+                   readback=None, parameters=None, output_bytes=0, bound=None):
     bound = bound or BoundFiles(inputs.identify)
     stamp = bound.identify(input_model) if input_model is not None else None
-    source = Path(bytecode).stem
+    bytecode = Path(bytecode).resolve(strict=True)
+    source, operation = bytecode.stem, settings["operation"]
     kind, names = _result_files(source, operation, input_model)
+    if parameters is None:
+        parameters = settings
     key = batch_key(bin_dir, bytecode, version, operation, parameters, input_identity=stamp,
                     identify=bound.identify)
     if input_model is not None:
         space_bytes = max(space_bytes or 0, Path(input_model).stat().st_size + output_bytes)
 
+    expected = {k: str(v) for k, v in settings.items()}
+    if stamp is not None:
+        expected["input_identity"] = stamp
+
+    def check_settings(work):
+        if _settings(work, operation) != expected:
+            raise ValueError("COMSOL settings changed before publication")
+
     def prepare(work):
         bound.check()
-        batch = build(bin_dir, bytecode, work, input_model=input_model, input_identity=stamp,
-                      inputs=inputs)
-        _settings(work, operation)
+        batch = _batch(bin_dir, bytecode, work, settings=settings, input_model=input_model,
+                       input_identity=stamp, inputs=inputs, names=names)
+        check_settings(work)
         return batch.argv
 
     def collect(work):
-        _settings(work, operation)
+        check_settings(work)
         if readback:
             readback(work)
         return Files(("input.properties", "process.log", "batch.log", *names), ("input.mph",) if stamp else ())
@@ -172,8 +183,8 @@ def _model_request(inputs, bin_dir, bytecode, version, *, operation, parameters,
                      peak_bytes=space_bytes or 0, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check)
 
 
-def _run_model(scope: Submission, bin_dir, version, *, operation, parameters, build, readback,
-               input_model, space_bytes, source_name, output_bytes=0, bound=None):
+def _run_model(scope: Submission, bin_dir, version, *, settings, readback, input_model, space_bytes,
+               source_name, parameters=None, output_bytes=0, bound=None):
     """Check one result on first publication or read it once from the selected generation."""
     checked = None
 
@@ -181,15 +192,15 @@ def _run_model(scope: Submission, bin_dir, version, *, operation, parameters, bu
         nonlocal checked
         checked = readback(work)
 
-    kind, _ = _result_files(source_name, operation, input_model)
+    kind, _ = _result_files(source_name, settings["operation"], input_model)
     if type(scope) is not Submission or scope.kind != kind:
         raise PermissionError("COMSOL action outside submission scope")
     bound = bound or BoundFiles(scope.inputs.identify)
     if input_model is not None:
         bound.identify(input_model)
     bytecode = compiled_class(scope, bin_dir, version, source_name)
-    op = _model_request(scope.inputs, bin_dir, bytecode, version, operation=operation,
-                        parameters=parameters, build=build, readback=validate, input_model=input_model,
+    op = _model_request(scope.inputs, bin_dir, bytecode, version, settings=settings,
+                        parameters=parameters, readback=validate, input_model=input_model,
                         bound=bound, space_bytes=space_bytes, output_bytes=output_bytes)
     work = scope.send(op)
     if checked is None and kind == "solve" and not op.observe(work, 0).complete:
@@ -206,10 +217,12 @@ def _batch(
     input_model: Path | str | None,
     input_identity: str | None = None,
     inputs=None,
+    names=None,
 ) -> Batch:
     executable = (Path(bin_dir) / "comsolbatch.exe").resolve(strict=True)
     bytecode = Path(bytecode).resolve(strict=True)
-    _, names = _result_files(bytecode.stem, settings["operation"], input_model)
+    if names is None:
+        _, names = _result_files(bytecode.stem, settings["operation"], input_model)
     work = Path(work).resolve()
     work.mkdir(parents=True, exist_ok=True)
     if any(work.iterdir()):
