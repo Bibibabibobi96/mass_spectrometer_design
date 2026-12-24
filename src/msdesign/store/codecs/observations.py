@@ -10,10 +10,10 @@ from ...geometry.shapes import ObservationPlane
 from ...particles.release import ParticleRelease
 from ...physics.species import Species
 from ...tracing.motion import MotionOrigin
-from ...tracing.observations import Observation
+from ...tracing.observations import Observation, resolve_plane_index
 from ...tracing.terminal import BoundaryEvent, State, TrackEnd
 from .births import birth_columns, units
-from .tables import particle_columns, vector_column
+from .tables import particle_columns, read_matching, vector_column
 
 _FORMAT_VERSION = 5  # Source kind, reference role and weight basis travel with both tables.
 _METADATA = b"msdesign.observations"
@@ -123,7 +123,7 @@ def write_observations(path, source, obs, *, attempt=None):
         raise
 
 
-def _read(pq, file, role):
+def _read(pq, file, role, *, plane_index=None):
     with pq.ParquetFile(file) as reader:
         metadata = json.loads((reader.schema_arrow.metadata or {}).get(_METADATA, "{}"))
         release = metadata.get("release", {})
@@ -133,17 +133,17 @@ def _read(pq, file, role):
                 or metadata.get("clock") != "experiment"
                 or not metadata.get("result_id")):
             raise ValueError(f"Unknown table role, version, units or clock in {file.name}")
-        return metadata, particle_columns(reader.read())
+        data = reader.read() if plane_index is None else read_matching(
+            reader, lambda batch: batch["plane_index"].to_numpy() == plane_index)
+        return metadata, particle_columns(data)
 
 
-def read_observations(path, *, attempt=None, source=None, planes=None, method=None):
+def read_observations(path, *, attempt=None, source=None, planes=None, method=None, plane=None):
+    """Optionally project one plane. Preserve all births, stops and any recorded selection."""
     import pyarrow.parquet as pq
 
     directory = Path(path)
     particle_meta, particles = _read(pq, directory / "particles.parquet", "particles")
-    event_meta, events = _read(pq, directory / "events.parquet", "events")
-    if particle_meta != event_meta:
-        raise ValueError("Population and events differ in result or metadata")
     if attempt is not None and particle_meta.get("attempt") != attempt:
         raise ValueError("Observation differs from original trial")
     ends = tuple(TrackEnd(pid, reason, complete=complete, stop_s=stop, loss=loss, status=status,
@@ -159,8 +159,17 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
         source = stored
     else:
         stored.require_same_births(source)
-    spec = particle_meta["observation"]
-    spec["planes"] = [ObservationPlane(**plane) for plane in spec["planes"]]
+    spec = particle_meta["observation"].copy()
+    spec["planes"] = [ObservationPlane(**p) for p in spec["planes"]]
+    index = None
+    if plane is not None:
+        index = resolve_plane_index(spec["planes"], plane)
+        if planes is not None or spec["selected_plane"] not in (None, index):
+            raise ObservationCoverageMismatch("Cannot change plane selection or claim full coverage")
+        spec["selected_plane"] = index
+    event_meta, events = _read(pq, directory / "events.parquet", "events", plane_index=index)
+    if particle_meta != event_meta:
+        raise ValueError("Population and events differ in result or metadata")
     trial = particle_meta["attempt"]
     obs = Observation(**spec, **events, ends=ends, source=source,
                       origin=MotionOrigin(source, trial) if trial is not None else None)

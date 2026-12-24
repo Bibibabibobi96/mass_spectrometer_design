@@ -17,10 +17,18 @@ def xyz(values, *, allow_absent=False):
     return points
 
 
+def project(values, axes):
+    """Use the same three-term dot product for a single vector and every tile size."""
+    if values.ndim == 1:
+        return values @ axes
+    result = values[..., None, :] @ axes
+    return result[..., 0] if result.ndim == values.ndim else result[..., 0, :]
+
+
 def projection_roundoff(values, axes, origin=0.):
     """Include cancellation in a rotated axis itself, excluding unrelated coordinates."""
     scale = np.abs(np.asarray(values, dtype=float)) + np.abs(origin)
-    return 8*np.finfo(float).eps * (scale @ np.not_equal(axes, 0.))
+    return 8*np.finfo(float).eps * project(scale, np.not_equal(axes, 0.))
 
 
 def scale_factor(value):
@@ -68,19 +76,19 @@ class Placement:
         return hash((tuple(self.rotation.flat), tuple(self.translation_m)))
 
     def position(self, values, *, allow_absent=False):
-        return xyz(values, allow_absent=allow_absent) @ self.rotation.T + self.translation_m
+        return project(xyz(values, allow_absent=allow_absent), self.rotation.T) + self.translation_m
 
     def vector(self, values):
-        return xyz(values) @ self.rotation.T
+        return project(xyz(values), self.rotation.T)
 
     def local_position(self, values, *, allow_absent=False):
-        return (xyz(values, allow_absent=allow_absent) - self.translation_m) @ self.rotation
+        return project(xyz(values, allow_absent=allow_absent) - self.translation_m, self.rotation)
 
     def local_roundoff_m(self, values):
         return projection_roundoff(values, self.rotation, self.translation_m)
 
     def local_vector(self, values, *, allow_absent=False):
-        return xyz(values, allow_absent=allow_absent) @ self.rotation
+        return project(xyz(values, allow_absent=allow_absent), self.rotation)
 
     def compose(self, child):
         """Apply the child's placement first, then this placement."""

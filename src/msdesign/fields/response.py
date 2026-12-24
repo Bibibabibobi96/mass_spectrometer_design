@@ -15,7 +15,7 @@ from ..geometry.shapes import ObservationPlane, box_faces
 from ..physics.quantities import Channel, array64, channel_key, immutable, real64
 from .coverage import Coverage
 from .drive import StaticDrive
-from .grid import missing_cuts, nodes_at
+from .grid import batch_nodes, interpolate, missing_cuts, nodes_at
 from .query import Region, sample_regions
 from .samples import FieldSample, FieldStatus
 from .wiring import DriveTable, Wiring
@@ -150,7 +150,8 @@ class GridDomain:
         faces = box_faces(self.axes_m, self.placement, self.name) if window is None else window.active_faces
         return Region(tuple(faces),
                       partial(self._sample, drives=drives),
-                      tuple(s.placed(self.placement) for s in self.solids), self._cuts)
+                      tuple(s.placed(self.placement) for s in self.solids), self._cuts,
+                      batch=partial(self._batch, drives=drives), channels=len(self.per_volt))
 
     @cached_property
     def regions(self):
@@ -162,6 +163,36 @@ class GridDomain:
     def _nodes(self, position_m):
         point = self.placement.local_position(position_m)
         return nodes_at(self.axes_m, point, self.placement.local_roundoff_m(position_m))
+
+    def _batch(self, positions, times, quantity, *, drives):
+        magnetic = self.magnetic_t is not None
+        if quantity != ("magnetic_t" if magnetic else "electric_v_m"):
+            return None
+        local = self.placement.local_position(positions)
+        inside, nodes = batch_nodes(self.axes_m, local, self.placement.local_roundoff_m(positions))
+        status = np.where(inside, "valid", "outside")
+        values = np.full_like(positions, np.nan)
+        if not inside.any():
+            return values, status
+
+        rows = np.flatnonzero(inside)
+        terms = [interpolate(self.magnetic_t if magnetic else self.fixed_v_m, nodes, rows)]
+        if drives:
+            for key, volts in drives.series_v(times[rows]).items():
+                delta = volts - self.reference_v[key]
+                active = np.flatnonzero(delta)
+                if len(active):
+                    term = np.zeros_like(terms[0])
+                    term[active] = delta[active, None] * interpolate(self.per_volt[key], nodes, rows[active])
+                    terms.append(term)
+        result = terms[0]
+        if len(terms) > 1:
+            entries = zip(*(a.flat for a in terms), strict=True)
+            result = np.fromiter(map(fsum, entries), float, result.size).reshape(result.shape)
+        missing = np.isnan(result).any(axis=1)
+        status[rows[missing]] = "missing"
+        values[rows[~missing]] = self.placement.vector(result[~missing])
+        return values, status
 
     def _sample(self, position_m, time_s, *, drives):
         nodes = self._nodes(position_m)
@@ -297,4 +328,3 @@ class SampledField:
 
     def sample(self, position_m, time_s):
         return sample_regions(self.regions, position_m, time_s)
-

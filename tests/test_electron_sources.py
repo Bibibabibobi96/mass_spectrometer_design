@@ -462,6 +462,10 @@ def test_supply_spatial_temperature_and_space_charge_references():
     assert child_langmuir(.001, 100.) == pytest.approx(2333.95194)
     assert langmuir_fry(.001, 100, 2500, j/1e4).minimum_m == 0.
     solution = langmuir_fry(.001, 100, 2500, j)
+    # A common barrier responds to the total current, even when births arrive in two batches.
+    with pytest.raises(ValueError):
+        langmuir_fry(.001, 100, 2500, [j/2, j/2])
+    assert solution.transmitted_a_m2 < 2*langmuir_fry(.001, 100, 2500, j/2).transmitted_a_m2
     vt = k*2500/e
     assert planar_transmission(2500, 0.) == 1.
     assert planar_transmission(2500, -vt*np.log(2.)) == pytest.approx(.5)

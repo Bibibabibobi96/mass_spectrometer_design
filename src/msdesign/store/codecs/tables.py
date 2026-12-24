@@ -83,10 +83,22 @@ def write_particle_table(path, table, kind, *, version=1, **metadata):
                 writer.write_table(batch)
 
 
+def read_matching(reader, mask, *, groups=None, columns=None):
+    """Discard out-of-scope rows before joining batches. Keep file order and empty schemas."""
+    import pyarrow as pa
+
+    parts = []
+    for batch in reader.iter_batches(batch_size=MOTION_ROWS, row_groups=groups, columns=columns):
+        keep = mask(batch)
+        if keep.any():
+            parts.append(batch if keep.all() else batch.filter(keep))
+    return pa.Table.from_batches(parts) if parts else reader.read_row_groups([], columns=columns)
+
+
 def read_particle_table(path, kind, *, version=1, columns=None, expected=None, select=None, window_s=None):
     import pyarrow.parquet as pq
 
-    with pq.ParquetFile(path, pre_buffer=True) as file:
+    with pq.ParquetFile(path, pre_buffer=select is None) as file:
         if columns is not None and not set(columns) <= set(file.schema_arrow.names):
             raise ValueError("Missing particle observation columns")
         m = json.loads((file.schema_arrow.metadata or {}).get(b"msdesign", "{}"))
@@ -114,9 +126,12 @@ def read_particle_table(path, kind, *, version=1, columns=None, expected=None, s
             if (not stats or not stats.has_min_max or
                     np.searchsorted(values, stats.min) < np.searchsorted(values, stats.max, side="right")):
                 groups.append(i)
-        data = file.read_row_groups(groups, columns=columns)
-        mask = np.isin(data[key].to_numpy(), values)
-        if window_s is not None:
-            t = data["time_s"].to_numpy()
-            mask &= (window_s[0] <= t) & (t <= window_s[1])
-        return data.filter(mask), m
+
+        def matching(data):
+            mask = np.isin(data[key].to_numpy(), values)
+            if window_s is not None:
+                t = data["time_s"].to_numpy()
+                mask &= (window_s[0] <= t) & (t <= window_s[1])
+            return mask
+
+        return read_matching(file, matching, groups=groups, columns=columns), m

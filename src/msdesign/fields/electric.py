@@ -23,6 +23,20 @@ class UniformField:
         if type(self.value) is not FieldSample or self.value.status is not FieldStatus.VALID:
             raise ValueError("Specify known uniform field components")
 
+    @cached_property
+    def regions(self):
+        return (Region((), self._constant, batch=self._batch),)
+
+    def _constant(self, position_m, time_s):
+        return self.value
+
+    def _batch(self, positions, times, quantity):
+        value = getattr(self.value, quantity)
+        shape = times.shape if quantity == "potential_v" else positions.shape
+        if value is None:
+            return np.full(shape, np.nan), "missing"
+        return np.broadcast_to(value, shape), "valid"
+
     def sample(self, position_m, time_s):
         vector(position_m, 3)
         real64(time_s)
@@ -40,12 +54,20 @@ def _axial_value(field, zone, position_m, time_s):
     return FieldSample(FieldStatus.VALID, (0., 0., field.ez_at(zone, time_s)))
 
 
+def _axial_batch(field, zone, positions, times, quantity):
+    if quantity == "electric_v_m":
+        values = np.zeros_like(positions)
+        values[:, 2] = field.ez_at(zone, times)
+        return values, "valid"
+
+
 def _regions(field):
     e = field.edges_m
     # Descending priority gives a stationary point on an interface to its right.
     return tuple(Region((ObservationPlane(str(i), (0., 0., e[i]), "axial", normal=(0., 0., -1.)),
                          ObservationPlane.axial(str(i+1), e[i+1], "axial")),
-                        partial(_axial_value, field, i)) for i in reversed(range(len(e)-1)))
+                        partial(_axial_value, field, i), batch=partial(_axial_batch, field, i))
+                 for i in reversed(range(len(e)-1)))
 
 
 def _sample(field, position_m, time_s):
@@ -88,7 +110,10 @@ class AxialField:
         return _interpolate(self.edges_m, self._volts, position_m)
 
     def ez_at(self, zone, time_s):
-        real64(time_s)
+        if np.isscalar(time_s):
+            real64(time_s)
+        else:
+            array64(time_s)
         return self.ez_v_m[zone]
 
     def __eq__(self, other):
@@ -137,4 +162,3 @@ class AxialVoltages:
     def __eq__(self, other):
         return (type(other) is AxialVoltages and np.array_equal(self.edges_m, other.edges_m)
                 and self.drives == other.drives)
-

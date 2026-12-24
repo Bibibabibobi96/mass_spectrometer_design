@@ -40,6 +40,12 @@ def write_grid(path, grid, *, frame, basis, layout="blocks"):
 
 def read_grid(path, *, frame, basis, quantity, region=None):
     """Read an exact local xyz box. Keep the original pose, coordinates and missing nodes."""
+    grid, = iter_grid_regions(path, frame=frame, basis=basis, quantity=quantity, regions=(region,))
+    return grid
+
+
+def iter_grid_regions(path, *, frame, basis, quantity, regions):
+    """Read requested boxes in order, sharing the file and its component chunk caches."""
     import h5py
 
     with h5py.File(path, "r") as f:
@@ -49,22 +55,23 @@ def read_grid(path, *, frame, basis, quantity, region=None):
             raise ValueError("Field map revision, frame, source, quantity or unit mismatch")
         axes = [f[f"axes_m/{axis}"] for axis in "xyz"]
         shape = tuple(map(len, axes))
-        region = (slice(None),)*3 if region is None else tuple(region)
-        if len(region) != 3 or any(
-                not isinstance(s, slice) or s.step not in (1, None) or
-                s.start is not None and not 0 <= s.start < n or
-                s.stop is not None and not 0 < s.stop <= n
-                for s, n in zip(region, shape)):
-            raise ValueError("Specify contiguous in-domain xyz range")
-        local = tuple(a[s] for a, s in zip(axes, region, strict=True))
-        if min(map(len, local)) < 2:
-            raise ValueError("Field map needs two nodes per axis")
-        values = np.empty((*map(len, local), 3))
-        for i, axis in enumerate("xyz"):
-            data = f[f"{quantity}/{axis}"]
-            if data.shape != shape or data.dtype != "float64" or axes[i].dtype != "float64":
-                raise ValueError("Map axes or components differ from float64 grid")
-            data.read_direct(values, source_sel=region, dest_sel=np.s_[..., i])
-        return GridDomain(m["name"], local, placement=Placement(m["rotation"], m["translation_m"]),
-                          problem=m.get("problem"),
-                          **{quantity: values})
+        components = [f[f"{quantity}/{axis}"] for axis in "xyz"]
+        if any(a.ndim != 1 or a.dtype != "float64" for a in axes) or any(
+                d.shape != shape or d.dtype != "float64" for d in components):
+            raise ValueError("Map axes or components differ from float64 grid")
+        pose = Placement(m["rotation"], m["translation_m"])
+        for region in regions:
+            region = (slice(None),)*3 if region is None else tuple(region)
+            if len(region) != 3 or any(
+                    not isinstance(s, slice) or s.step not in (1, None) or
+                    s.start is not None and not 0 <= s.start < n or
+                    s.stop is not None and not 0 < s.stop <= n
+                    for s, n in zip(region, shape)):
+                raise ValueError("Specify contiguous in-domain xyz range")
+            local = tuple(a[s] for a, s in zip(axes, region, strict=True))
+            if min(map(len, local)) < 2:
+                raise ValueError("Field map needs two nodes per axis")
+            values = np.empty((*map(len, local), 3))
+            for i, data in enumerate(components):
+                data.read_direct(values, source_sel=region, dest_sel=np.s_[..., i])
+            yield GridDomain(m["name"], local, placement=pose, problem=m.get("problem"), **{quantity: values})

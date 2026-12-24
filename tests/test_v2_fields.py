@@ -12,7 +12,7 @@ from msdesign.fields.multipole import MultipoleField
 from msdesign.fields.drive import PulseDrive, RFDrive, StaticDrive, SumDrive
 from msdesign.fields.wiring import DriveTable
 from msdesign.fields.electric import UniformField
-from msdesign.fields.query import Region, sample_regions
+from msdesign.fields.query import Region, measure, measure_blocks, sample_regions
 from msdesign.fields.samples import FieldSample, FieldStatus
 from msdesign.fields.coverage import Coverage, FieldWindow
 from msdesign.geometry.extent import Extent
@@ -24,7 +24,7 @@ from msdesign.tracing.terminal import BoundaryKind, Loss, StopReason
 
 
 def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path):
-    from msdesign.store.codecs.grids import read_grid, write_grid
+    from msdesign.store.codecs.grids import iter_grid_regions, read_grid, write_grid
 
     pose = Placement([[0,-1,0],[1,0,0],[0,0,1]], (.02,-.01,0))
     axes = ([0.,.002,.005], [-.001,.001], [0.,.01])
@@ -45,6 +45,10 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
     gap = replace(magnet, magnetic_t=values)
     assert gap.sample(p, 0).status is FieldStatus.MISSING
     assert magnet.sample(p, 0).status is FieldStatus.VALID
+    q = pose.position((.003, .001, .01))
+    reading = measure(gap, [p, q], 0., quantity="magnetic_t", condition="installed")
+    assert list(reading.status) == ["missing", "valid"]
+    np.testing.assert_array_equal(reading.values[1], magnet.sample(q, 0).magnetic_t)
     with pytest.raises(ValueError):
         ResponseBasis((magnet,))
     electric = GridDomain.from_samples("static", axes, points, electric_v_m=points, placement=pose, problem="plates:1")
@@ -57,17 +61,65 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
         assert local.problem == domain.problem
         assert local.placement == pose and local.sample(p, 0).status == domain.sample(p, 0).status
         np.testing.assert_equal(getattr(local, quantity), getattr(domain, quantity)[:2])
+        for box, part in zip((slice(1, 3), slice(0, 2)), iter_grid_regions(
+                path, quantity=quantity, regions=[np.s_[1:, :, :], np.s_[:2, :, :]], **binding), strict=True):
+            np.testing.assert_equal(getattr(part, quantity), getattr(domain, quantity)[box])
         with pytest.raises(ValueError, match="(?i)in-domain"):
             read_grid(path, quantity=quantity, region=np.s_[:4, :, :], **binding)
         with pytest.raises(ValueError, match="(?i)source"):
             read_grid(path, quantity=quantity, frame="assembly", basis="other")
 
 
+def test_paired_tiles_keep_nodes_clock_order_and_small_residuals():
+    a, b, c = (("lens", k) for k in "abc")
+    one = np.ones((2, 2, 2, 3))
+    gap = one.copy()
+    gap[1, 0, 0] = np.nan
+    grid = GridDomain("joint", ([0., 1.],)*3, 1e16*one, {a: one, b: -1e16*one, c: gap},
+                      reference_v={a: 1., b: 0., c: -2.})
+    drives = DriveTable({a: StaticDrive(2.), b: StaticDrive(1.), c: PulseDrive(3., 1., 2., -2.)})
+    field = ResponseBasis((grid,)).driven_by(drives)
+    p = np.array([[0., 0., 0.], [1., 0., 0.], [.5, 0., 0.], [2., 0., 0.]])
+    p = np.tile(p, (2, 1, 1))[:, ::-1]
+    t = np.array([[1., 1., 2., 1.], [1., 2., 1., 2.]])
+    options = dict(condition="pulse", quantity="electric_v_m")
+    full = measure(field, p, t, **options)
+    np.testing.assert_equal(full.values[..., 0], [[np.nan, np.nan, 1., 4.], [np.nan, 1., np.nan, 1.]])
+    singles = [field.sample(q, s) for q, s in zip(p.reshape(-1, 3), t.flat)]
+    assert list(full.status.flat) == [x.status for x in singles]
+    for size in (1, 3, 4, 8):
+        pieces = list(measure_blocks(field, p, t, block_size=size, max_work_bytes=4096, **options))
+        assert all(x.valid.size <= size for x in pieces)
+        assert len(pieces) > 1
+        for key in ("positions_m", "time_s", "status", "values"):
+            values = np.concatenate([getattr(x, key).ravel() for x in pieces])
+            np.testing.assert_array_equal(values, getattr(full, key).ravel())
+    with pytest.raises(ValueError):
+        measure(field, p, t[0], **options)
+    with pytest.raises(ValueError):
+        next(measure_blocks(field, p, t, max_work_bytes=1, **options))
+
+
+def test_batch_failure_does_not_retry_or_reassign_the_region():
+    from types import SimpleNamespace
+    def fail(points, times, quantity):
+        raise ArithmeticError("failed evaluation")
+
+    known = FieldSample(FieldStatus.VALID, (1., 0., 0.))
+    fine = Region((ObservationPlane.axial("edge", 0.),), lambda p, t: FieldSample(FieldStatus.MISSING))
+    coarse = Region((), lambda p, t: known)
+    field = SimpleNamespace(regions=(fine, coarse))
+    args = dict(positions_m=[[0., 0., 0.], [0., 0., 1.]], time_s=0., quantity="electric_v_m", condition="test")
+    assert measure(field, **args).status.tolist() == ["missing", "valid"]
+    field.regions = (replace(fine, batch=fail), coarse)
+    with pytest.raises(ArithmeticError, match="failed evaluation"):
+        measure(field, **args)
+
+
 def test_installed_boundaries_and_stencils_survive_round_trip():
     from scipy.spatial.transform import Rotation
 
     from msdesign.fields.multipole import MultipoleField
-    from msdesign.fields.query import measure
     from msdesign.geometry.electrodes import Body
     from msdesign.geometry.solids import Cylinder
     from msdesign.geometry.shapes import boundary_distance_m, normal_component
@@ -1062,7 +1114,10 @@ def test_independent_inputs_generate_joint_settings_and_one_background():
     groups = ResponseBasis((GridDomain("full", ([0, 1],)*3, 5*one, {x: 2*one, y: -one}),))
     for basis in modes, groups:
         active = basis.driven_by(table)
-        assert [active.sample([.2]*3, t).electric_v_m[0] for t in (0, 1, 2, 3)] == pytest.approx([18,24,18,24])
+        series = measure(active, np.full((4, 3), .2), np.arange(4), quantity="electric_v_m", condition="wired")
+        expected = [active.sample([.2]*3, t).electric_v_m[0] for t in (0, 1, 2, 3)]
+        assert expected == pytest.approx([18,24,18,24])
+        np.testing.assert_array_equal(series.values[:, 0], expected)
     assert table.updated({v: StaticDrive(0)}).voltages_v(1.) == {x: 12, y: 8}
     assert table.voltages_v(1.) == {x: 15, y: 11}
     with pytest.raises(ValueError):

@@ -78,7 +78,9 @@ def polynomial_crossings(surfaces, curve, lo, hi, *, degree):
         else:
             points = path[::factor]
             values = face.signed_distance_m(points)
-            scale = np.max(np.abs(points) @ np.abs(face.normal)) + np.max(abs(values))
+            i = face.coordinate_axis
+            span = (np.abs(points) @ np.abs(face.normal) if i is None else abs(points[:, i]*face.normal[i]))
+            scale = np.max(span) + np.max(abs(values))
         for a, b in _brackets(values, 32*_EPS*scale):
             u = hi if a == b else brentq(lambda u: face.signed_distance_m(curve(u)[0]),
                                           parameter(a), parameter(b), xtol=np.nextafter(0., 1.))

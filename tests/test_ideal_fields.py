@@ -41,6 +41,12 @@ def test_field_evidence_is_aligned_per_quantity_and_per_side():
         row = measure(ax, [[0., 0., .5], [0., 0., 1.5]], 0., quantity="potential_v", condition="axial")
         assert row.status.tolist() == status
     assert known.potential_v([0., 0., .5], 0.) == 2.
+    args = dict(quantity="electric_v_m", condition="interface")
+    for sign, ez in ((-1., 2.), (1., 0.)):
+        side = measure(known, [0., 0., 1.], 0., towards=(0., 0., sign), **args)
+        assert side.side and side.values.tolist() == [0., 0., ez]
+    with pytest.raises(ValueError):
+        measure(known, [0., 0., 1.], 0., towards=(0., 0., 0.), **args)
 
     p = np.column_stack((np.linspace(1., 3., 13), np.zeros((13, 2))))
     field = RadialField(1., 4., 0., 3.)
@@ -226,6 +232,8 @@ def test_manufactured_gradients_and_boundary_only_convergence():
 
 @pytest.mark.parametrize("order", [1, 2, 3, 4, 6])
 def test_multipole_phase_pose_and_effective_action_are_distinct(order):
+    from msdesign.fields.query import measure
+
     pose = Placement([[0, -1, 0], [1, 0, 0], [0, 0, 1]], [3., 2., 1.])
     field = MultipoleField(order, 2., 0., 3., RFDrive(8., 2.), placement=pose)
     angle = pi/(3*order)
@@ -241,6 +249,10 @@ def test_multipole_phase_pose_and_effective_action_are_distinct(order):
     assert effective_force_n(field, UNIT, point) == pytest.approx(force)
     outside = pose.position((2., 0., 1.))
     assert field.sample(outside, .125).status is FieldStatus.OUTSIDE
+    batch = measure(field, [point, outside, point], [.125, .125, 0.], quantity="electric_v_m", condition="rf")
+    assert batch.status.tolist() == ["valid", "outside", "valid"]
+    np.testing.assert_allclose(batch.values[0], expected, rtol=1e-14, atol=1e-14)
+    np.testing.assert_equal(batch.values[2], np.zeros(3))
     with pytest.raises(ValueError):
         field.potential_v(outside, .125)
     for drive in (StaticDrive(8.), RFDrive(8., 2., stop_s=.5)):

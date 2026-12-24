@@ -93,7 +93,7 @@ def read_trajectories(work, source, *, trial=None, with_fields=False):
     incidents = [set() for _ in tracks]
     last_step = [None] * len(tracks)
     with (work / "trajectory.jsonl").open(newline="", encoding="ascii") as handle:
-        reader = map(json.loads, handle)
+        reader = map(json.JSONDecoder().decode, handle)
         expected_columns = ("kind", "ion", "tof_us", "x_mm", "y_mm", "z_mm",
                             "vx_mm_us", "vy_mm_us", "vz_mm_us", "instance", "splat")
         header = next(reader, ())
@@ -101,11 +101,11 @@ def read_trajectories(work, source, *, trial=None, with_fields=False):
             raise ValueError("SIMION trajectory columns or units mismatch")
         for record in reader:
             if (not isinstance(record, list) or len(record) != len(header)
-                    or any(type(record[k]) is not int for k in (1, 9, 10))
-                    or any(type(v) not in (int, float) for v in record[2:9])):
+                    or type(record[1]) is not int or type(record[9]) is not int or type(record[10]) is not int
+                    or not set(map(type, record[2:9])) <= {int, float}):
                 raise ValueError("Wrong SIMION trajectory column count")
             kind, number = record[:2]
-            i = int(number) - 1
+            i = number - 1
             if not 0 <= i < len(tracks):
                 raise ValueError("SIMION ion ordinal differs from the release cohort")
             track = tracks[i]

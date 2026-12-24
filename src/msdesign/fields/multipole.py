@@ -5,6 +5,8 @@ from functools import cached_property
 from math import hypot
 from typing import get_args
 
+import numpy as np
+
 from ..geometry.placement import Placement
 from ..geometry.shapes import ObservationPlane, cylinder_faces
 from ..physics.quantities import circle_direction, integer, real64
@@ -89,13 +91,13 @@ class MultipoleField:
         if not k:
             return 1/self.radius_m, (0., 0., 0.)
         radius = self.radius_m+k*(z-self.z_min_m)
-        d = hypot(radius, k*x, k*y)
+        d = hypot(radius, k*x, k*y) if np.ndim(x) == 0 else np.hypot(radius, np.hypot(k*x, k*y))
         h = k*k/(d*(d+radius))
         return (1+hypot(1., k))/(d+radius), (x*h, y*h, k/d)
 
     @cached_property
     def regions(self):
-        return (Region(self.faces, self._analytic, open_faces=self.faces[2:]),)
+        return (Region(self.faces, self._analytic, open_faces=self.faces[2:], batch=self._batch),)
 
     def _require_domain(self, position_m):
         if not self.regions[0].covers(position_m):
@@ -103,34 +105,40 @@ class MultipoleField:
 
     def potential_v(self, position_m, time_s):
         self._require_domain(position_m)
-        x, y, z = self.placement.local_position(position_m)
-        w, t = complex(x, y)*self.harmonic_scale(x, y, z)[0], real64(time_s)
-        return sum(m.drive.voltage_v(t)*(m.phase*w**m.order).real for m in self.modes)
+        return self._evaluate(position_m, real64(time_s), potential=True)
 
-    def _electric(self, position_m, time_s):
-        x, y, z = self.placement.local_position(position_m)
+    def _evaluate(self, positions, time, *, potential=False):
+        x, y, z = self.placement.local_position(positions).T
         scale, (gx, gy, gz) = self.harmonic_scale(x, y, z)
-        w = complex(x, y)*scale
+        xy = complex(x, y) if np.ndim(x) == 0 else x+1j*y
+        w = xy*scale
+        if potential:
+            return sum(m.drive.voltage_v(time)*(m.phase*w**m.order).real for m in self.modes)
         derivative = sum(m.phase*m.order*w**(m.order-1) *
-                         (1. if time_s is None else m.drive.voltage_v(time_s))
+                         (1. if time is None else m.drive.voltage_v(time))
                          for m in self.modes)*scale
-        dilation = (derivative*complex(x, y)).real
-        return self.placement.vector((-derivative.real+dilation*gx,
-                                      derivative.imag+dilation*gy, dilation*gz))
+        dilation = (derivative*xy).real
+        components = (-derivative.real+dilation*gx, derivative.imag+dilation*gy, dilation*gz)
+        return self.placement.vector(components if np.ndim(x) == 0 else np.stack(components, axis=-1))
+
+    def _batch(self, positions, times, quantity):
+        if quantity != "magnetic_t":
+            time = times[0] if np.all(times == times[0]) else times
+            return self._evaluate(positions, time, potential=quantity == "potential_v"), "valid"
 
     def unit_electric_per_m(self, position_m):
         self._require_domain(position_m)
         if self.additional:
             raise ValueError("A single unit response requires one spatial mode")
-        return self._electric(position_m, None)
+        return self._evaluate(position_m, None)
 
     def electric_v_m(self, position_m, time_s):
         self._require_domain(position_m)
-        return self._electric(position_m, real64(time_s))
+        return self._evaluate(position_m, real64(time_s))
 
     def _analytic(self, position_m, time_s):
         # Only the integrator may extend the selected branch to locate its first exit.
-        return FieldSample(FieldStatus.VALID, self._electric(position_m, time_s))
+        return FieldSample(FieldStatus.VALID, self._evaluate(position_m, time_s))
 
     def sample(self, position_m, time_s):
         return sample_regions(self.regions, position_m, time_s)

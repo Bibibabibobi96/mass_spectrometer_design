@@ -14,6 +14,9 @@ from ..physics.quantities import array64, integer, real64, vector
 from .samples import FieldSample, FieldStatus, GasSample, Readings
 
 
+_TILE_BYTES = 8 << 20
+
+
 class Field(Protocol):
     """Known time discontinuities and a point query suffice for a continuous region."""
 
@@ -23,45 +26,111 @@ class Field(Protocol):
     def sample(self, position_m, time_s) -> FieldSample: ...
 
 
-def measure(field: Field, positions_m, time_s, *, quantity, condition):
-    """Query one requested quantity on one block. Never infer potential from a vector map."""
-    if quantity not in ("potential_v", "electric_v_m", "magnetic_t"):
-        raise ValueError("Unknown field quantity")
-    p, clock = xyz(positions_m), array64(time_s)
-    if clock.shape not in ((), p.shape[:-1]):
-        raise ValueError("Specify a snapshot or one time per position")
-    times = np.broadcast_to(clock, p.shape[:-1])
-    scalar = quantity == "potential_v"
-    values = np.full(times.shape if scalar else p.shape, np.nan)
-    status = np.empty(times.shape, dtype=f"U{max(map(len, FieldStatus))}")
-    # Restrictions clip the domain but leave the selected field's reference unchanged.
+def _points(field, regions, points, times, quantity, towards, values, status):
+    """Resolve ownership before evaluating a region. Missing values never fall through."""
     base = field
     while isinstance(base, RestrictedField):
         base = base.field
-    potential = getattr(base, "potential_v", None)
-    for i in np.ndindex(times.shape):
-        sample = field.sample(p[i], times[i])
-        status[i] = sample.status.value
-        if sample.status == FieldStatus.VALID:
-            value = getattr(sample, quantity)
-            if scalar and value is None and potential is not None:
-                value = potential(p[i], times[i])
-            if value is None:
-                status[i] = "missing"
+    potential = getattr(base, "potential_v", None) if quantity == "potential_v" else None
+    pending = np.arange(len(points))
+    for region in regions:
+        if not len(pending):
+            break
+        p = points[pending]
+        if towards is not None:
+            mask = np.array([region.covers(x, towards) for x in p])
+        else:
+            mask = np.broadcast_to(region.covers(p), (len(p),))
+        rows, pending = pending[mask], pending[~mask]
+        for solid in region.solids:
+            if not len(rows):
+                break
+            if towards is None:
+                inside = solid.contains(points[rows])
             else:
-                values[i] = value
-    return Readings(quantity, condition, p, clock, values, status)
+                faces = solid.faces
+                inside = np.array([inside_faces(faces, x, towards, open_faces=faces) for x in points[rows]])
+            status[rows[inside]] = "solid"
+            rows = rows[~inside]
+        if not len(rows):
+            continue
+        if region.batch is not None:
+            result = region.batch(points[rows], times[rows], quantity)
+            if result is not None:
+                data, flags = result
+                if np.shape(data) != (len(rows), *values.shape[1:]) or np.shape(flags) not in ((), rows.shape):
+                    raise ValueError("Align batch results to selected points")
+                values[rows], status[rows] = data, flags
+                continue
+        for i in rows:
+            sample = region.sample(points[i], times[i])
+            status[i] = sample.status.value
+            if sample.status == FieldStatus.VALID:
+                value = getattr(sample, quantity)
+                if value is None and potential is not None:
+                    value = potential(points[i], times[i])
+                if value is None:
+                    status[i] = "missing"
+                else:
+                    values[i] = value
 
 
-def measure_blocks(field, positions_m, time_s, *, quantity, condition, block_size):
-    """Read the leading axis by slice, including when backed by a mapped dataset."""
-    n = integer(block_size)
-    if n < 1 or not len(positions_m) or np.ndim(time_s) and len(time_s) != len(positions_m):
-        raise ValueError("Require aligned nonempty blocks and a positive block size")
-    for start in range(0, len(positions_m), n):
-        block = slice(start, start+n)
-        yield measure(field, positions_m[block], time_s[block] if np.ndim(time_s) else time_s,
-                      quantity=quantity, condition=condition)
+def _tile_size(regions, budget):
+    # Estimate temporary SI vectors, corner indices, masks and channel contributions.
+    return integer(budget) // (1024 + 64*max(r.channels for r in regions))
+
+
+def measure(field: Field, positions_m, time_s, *, quantity, condition, towards=None):
+    """Snapshot or paired times. An optional direction selects the spatial limit, never a force law."""
+    if quantity not in ("potential_v", "electric_v_m", "magnetic_t"):
+        raise ValueError("Unknown field quantity")
+    p, clock = xyz(positions_m), array64(time_s)
+    shape = p.shape[:-1]
+    if not p.size or clock.shape not in ((), shape):
+        raise ValueError("Specify a snapshot or one time per position")
+    if towards is not None:
+        towards = vector(towards, 3)
+        if not any(towards):
+            raise ValueError("Specify a nonzero direction")
+    regions = regions_of(field)
+    points = p.reshape(-1, 3)
+    times = np.broadcast_to(clock, shape).reshape(-1)
+    values = np.full(len(points) if quantity == "potential_v" else points.shape, np.nan)
+    status = np.full(len(points), "outside", dtype=f"U{max(map(len, FieldStatus))}")
+    size = max(1, _tile_size(regions, _TILE_BYTES))
+    for start in range(0, len(points), size):
+        part = slice(start, start+size)
+        _points(field, regions, points[part], times[part], quantity, towards, values[part], status[part])
+    return Readings(quantity, condition, p, clock, values.reshape(shape + values.shape[1:]),
+                    status.reshape(shape), side=None if towards is None else f"towards {towards}")
+
+
+def measure_blocks(field, positions_m, time_s, *, quantity, condition, block_size=None,
+                   max_work_bytes=None, towards=None):
+    """Slice in row order without loading a mapped volume. Limits count points, not planes.
+
+    max_work_bytes budgets one temporary tile, excluding retained input and previous results.
+    """
+    p = positions_m if hasattr(positions_m, "shape") else xyz(positions_m)
+    t = time_s if hasattr(time_s, "shape") else array64(time_s)
+    shape = p.shape[:-1]
+    if not shape or min(shape) < 1 or p.shape[-1:] != (3,) or t.shape not in ((), shape):
+        raise ValueError("Require aligned nonempty blocks")
+    budget = _TILE_BYTES if max_work_bytes is None else max_work_bytes
+    n = _tile_size(regions_of(field), budget)
+    if block_size is not None:
+        n = min(n, integer(block_size))
+    if n < 1:
+        raise ValueError("Specify a positive point limit or sufficient workspace")
+    axis = len(shape)-1
+    while axis and shape[axis] <= n:
+        n //= shape[axis]
+        axis -= 1
+    for prefix in np.ndindex(shape[:axis]):
+        for start in range(0, shape[axis], n):
+            key = (*prefix, slice(start, start+n))
+            yield measure(field, p[key], t[key] if t.shape else t, quantity=quantity,
+                          condition=condition, towards=towards)
 
 
 class GasProvider(Protocol):
@@ -73,13 +142,17 @@ class GasProvider(Protocol):
 
 @dataclass(frozen=True)
 class Region:
-    """Intersection of inward half-spaces. A trial query stays on this branch."""
+    """A trial stays on one branch. Optional batch(points, times, quantity) returns
+    aligned values and status, or None for a quantity only the point path supports.
+    """
 
     faces: tuple[Surface, ...]
     sample: Callable[..., FieldSample | GasSample]
     solids: tuple[Body, ...] = ()
     cuts: tuple[Surface, ...] | Callable[..., tuple[Surface, ...]] = ()
     open_faces: tuple[Surface, ...] = ()
+    batch: Callable | None = None
+    channels: int = 0
 
     def __post_init__(self):
         object.__setattr__(self, "faces", tuple(self.faces))
@@ -88,6 +161,7 @@ class Region:
             object.__setattr__(self, "cuts", tuple(self.cuts))
         object.__setattr__(self, "open_faces", tuple(self.open_faces))
         if (not set(self.open_faces).issubset(self.faces) or not callable(self.sample)
+                or self.batch is not None and not callable(self.batch) or integer(self.channels) < 0
                 or any(type(body) is not Body for body in self.solids)
                 or any(not isinstance(f, Surface) for f in self.faces)
                 or not callable(self.cuts) and any(not isinstance(f, Surface) for f in self.cuts)):

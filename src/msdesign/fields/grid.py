@@ -27,6 +27,36 @@ def nodes_at(axes, point, error):
                  for cell in product(*choices))
 
 
+def batch_nodes(axes, points, errors):
+    """Pair each coordinate with a bracket, collapsing a represented node to itself."""
+    inside = np.ones(len(points), dtype=bool)
+    choices = []
+    for axis, x, error in zip(axes, points.T, errors.T, strict=True):
+        j = np.searchsorted(axis, x)
+        hi = np.minimum(j, len(axis)-1)
+        lo = np.maximum(j-1, 0)
+        node = np.where(abs(axis[hi]-x) <= error, hi, lo)
+        exact = abs(axis[node]-x) <= error
+        for step in (-1, 1):
+            k = (node+step).clip(0, len(axis)-1)
+            if np.any(exact & (k != node) & (abs(axis[k]-x) <= error)):
+                raise ValueError("Coordinate precision cannot distinguish grid nodes")
+        inside &= exact | (hi != lo)
+        lo, hi = np.where(exact, node, lo), np.where(exact, node, hi)
+        f = np.divide(x-axis[lo], axis[hi]-axis[lo], out=np.zeros_like(x), where=lo != hi)
+        choices.append(((lo, 1-f), (hi, f)))
+    shape = tuple(map(len, axes))
+    nodes = tuple((np.ravel_multi_index(tuple(i for i, _ in cell), shape), prod(w for _, w in cell))
+                  for cell in product(*choices))
+    return inside, nodes
+
+
+def interpolate(data, nodes, rows):
+    """Keep xyz product order. Inactive channels never read a missing neighbour."""
+    flat = data.reshape(-1, 3)
+    return sum(w[rows, None] * np.take(flat, i[rows], axis=0) for i, w in nodes)
+
+
 def missing_cuts(missing):
     """Indices of interior faces at which stencil validity can change."""
     for i in range(missing.ndim):

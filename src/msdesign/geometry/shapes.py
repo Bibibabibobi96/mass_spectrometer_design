@@ -7,7 +7,7 @@ from math import atan2
 import numpy as np
 
 from ..physics.quantities import real64, vector
-from .placement import Placement, projection_roundoff, scale_points, unit_vector, xyz
+from .placement import Placement, project, projection_roundoff, scale_points, unit_vector, xyz
 
 
 @dataclass(frozen=True)
@@ -88,22 +88,36 @@ class ObservationPlane:
                        radius_m=None if self.radius_m is None else self.radius_m * factor,
                        half_widths_m=None if self.half_widths_m is None else np.multiply(self.half_widths_m, factor))
 
+    @cached_property
+    def coordinate_axis(self):
+        """Index only for an exactly axis-aligned plane. Never snap a small tilt."""
+        if self.normal.count(0.) == 2:
+            return next(i for i, v in enumerate(self.normal) if v)
+
     def signed_distance_m(self, positions):
         points = xyz(positions)
-        if self.normal == (0., 0., 1.):
-            return points[..., 2] - self.center_m[2]
-        return (points - self.center_m) @ self.normal
+        i = self.coordinate_axis
+        if i is not None:
+            return (points[..., i] - self.center_m[i])*self.normal[i]
+        return project(points - self.center_m, self.normal)
+
+    @cached_property
+    def _height_axis(self):
+        return np.cross(self.normal, self.width_axis)
 
     def in_aperture(self, positions):
         """Test the transverse projection, including the aperture edge, independent of depth."""
         delta = xyz(positions) - self.center_m
         if self.width_axis is not None:
-            u, v = self.width_axis, np.cross(self.normal, self.width_axis)
+            u, v = self.width_axis, self._height_axis
             a, b = self.half_widths_m
-            return ((np.abs(delta @ u)-a <= projection_roundoff(positions, u, self.center_m)) &
-                    (np.abs(delta @ v)-b <= projection_roundoff(positions, v, self.center_m)))
+            return ((np.abs(project(delta, u))-a <= projection_roundoff(positions, u, self.center_m)) &
+                    (np.abs(project(delta, v))-b <= projection_roundoff(positions, v, self.center_m)))
         if self.radius_m is not None:
-            r = np.linalg.norm(np.cross(delta, self.normal), axis=-1)
+            if self.normal[:2] == (0., 0.) and abs(self.normal[2]) == 1.:
+                r = np.linalg.norm(delta[..., :2], axis=-1)
+            else:
+                r = np.linalg.norm(np.cross(delta, self.normal), axis=-1)
             err = self.radial_roundoff_m(positions)
             return (self.inner_radius_m-r <= err) & (r-self.radius_m <= err)
         return np.ones(delta.shape[:-1], dtype=bool)
@@ -143,7 +157,7 @@ class RoundSide:
 
     def radial_m(self, positions):
         delta = xyz(positions) - self.base.center_m
-        return delta - np.expand_dims(delta @ self.base.normal, -1) * self.base.normal
+        return delta - np.expand_dims(project(delta, self.base.normal), -1) * self.base.normal
 
     @property
     def slope(self):
@@ -191,7 +205,7 @@ class RadialSurface:
         delta = xyz(positions)-self.center_m
         if self.axis is None:
             return delta
-        return delta - np.expand_dims(delta @ self.axis, -1)*self.axis
+        return delta - np.expand_dims(project(delta, self.axis), -1)*self.axis
 
     def signed_distance_m(self, positions):
         d = np.linalg.norm(self.radial_m(positions), axis=-1)-self.radius_m
@@ -297,25 +311,35 @@ def boundary_distance_m(face: Surface, points):
         err = projection_roundoff(points, axes, face.center_m)
         return _zero_within_roundoff(face.signed_distance_m(points), err)
     plane = face.base if isinstance(face, RoundSide) else face
-    err = projection_roundoff(points, plane.normal, plane.center_m)
+    i = plane.coordinate_axis
+    if i is None:
+        err = projection_roundoff(points, plane.normal, plane.center_m)
+    else:
+        err = 8*np.finfo(float).eps*(abs(np.asarray(points, dtype=float)[..., i])+abs(plane.center_m[i]))
     if isinstance(face, RoundSide):
         err = (plane.radial_roundoff_m(points) + abs(face.slope)*err) / np.hypot(1., face.slope)
     return _zero_within_roundoff(face.signed_distance_m(points), err)
 
 
 def normal_component(direction, normal):
-    return _zero_within_roundoff(np.dot(direction, normal), projection_roundoff(direction, normal))
+    return _zero_within_roundoff(project(np.asarray(direction), normal), projection_roundoff(direction, normal))
 
 
 def inside_faces(faces, point, towards=None, *, open_faces=()):
     """Intersect inward regions. At shared faces use the side entered without moving the point."""
+    inside = True
     for face in faces:
         d = boundary_distance_m(face, point)
-        if d == 0 and towards is not None:
-            d = normal_component(towards, normal_at(face, point))
-        if d > 0 or (d == 0 and face in open_faces):
-            return False
-    return True
+        if isinstance(d, np.ndarray):
+            if towards is not None:
+                raise ValueError("Select a directed side at one point at a time")
+            inside = inside & (d < 0 if face in open_faces else d <= 0)
+        else:
+            if d == 0 and towards is not None:
+                d = normal_component(towards, normal_at(face, point))
+            if d > 0 or (d == 0 and face in open_faces):
+                return False
+    return inside
 
 
 def cylinder_faces(base, length_m, *, top_radius_m=None):
@@ -364,4 +388,3 @@ def check_connection(upstream, downstream, *, position_tolerance_m, angular_tole
                 or not downstream.in_aperture(points + offset_m).all()):
             raise ValueError("Specified rays miss interface apertures")
     return residual, angle
-

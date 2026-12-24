@@ -6,8 +6,10 @@ from math import fsum
 from types import MappingProxyType
 from typing import get_args
 
+import numpy as np
+
 from ..geometry.electrodes import physical_name
-from ..physics.quantities import Channel, channel_key, real64
+from ..physics.quantities import Channel, array64, channel_key, real64
 from .drive import Drive, PulseDrive, RFDrive, Ramp, SampledDrive, Segments, StaticDrive, breaks_s
 
 
@@ -270,6 +272,21 @@ class DriveTable:
         t = real64(time_s)
         return self._connect({key: d.amplitude_v if type(d) is StaticDrive else real64(d.voltage_v(t))
                               for key, d in self.channels.items()})
+
+    def series_v(self, times_s):
+        """One drive table at paired instants. Keep the scalar wiring sum for each row."""
+        times = array64(times_s)
+        if times.ndim != 1 or not len(times):
+            raise ValueError("Require a nonempty time series")
+        if np.all(times == times[0]):
+            return {k: np.broadcast_to(v, times.shape) for k, v in self.voltages_v(times[0]).items()}
+        if self.wiring is None:
+            return {k: array64(d.voltage_v(times)) for k, d in self.channels.items()}
+        values = {k: np.empty_like(times) for k in self.groups}
+        for i, t in enumerate(times):
+            for k, v in self.voltages_v(t).items():
+                values[k][i] = v
+        return values
 
     def response_settings(self, reference_v, steps_v):
         """Physical electrode settings for baseline and one changed input per solve."""

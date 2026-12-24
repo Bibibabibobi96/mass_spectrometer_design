@@ -271,9 +271,15 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path
     assert incomplete.state_at(.5, max_gap_s=2.) is None
     with pytest.raises(ValueError, match="(?i)incomplete tracks"):
         list(sampled_crossings(incomplete, ObservationPlane.axial("probe", 1.)))
-    assert not list(sampled_crossings(track, ObservationPlane.axial("turn", 2.)))
     monitor = ObservationPlane.axial("monitor", 1.)
-    assert [row[-1] for row in sampled_crossings(track, monitor, max_bracket_s=1.)] == [1,-1]
+    for size in (1, 2, 3, 8192):
+        assert not list(sampled_crossings(track, ObservationPlane.axial("turn", 2.), block_size=size))
+        events = sampled_crossings(track, monitor, max_bracket_s=1., block_size=size)
+        assert [(t, sign) for t, _, _, sign in events] == [(.5, 1), (1.5, -1)]
+    line = SampledTrack([0., .5, 1., 2.], [[0, 0, z] for z in (0., 1., 1., 2.)],
+                        [[0, 0, 1]]*4, TrackEnd(17, StopReason.DURATION, complete=True, stop_s=2.))
+    with pytest.raises(ValueError, match="consecutive zeros"):
+        list(sampled_crossings(line, monitor, block_size=1))
     from msdesign.tracing.crossings import observe_tracks
     with pytest.raises(ValueError, match="bracket"):
         observe_tracks(group, [track], [monitor], method="linear", max_bracket_s=.99)
@@ -283,6 +289,23 @@ def test_jump_sides_gap_limit_and_no_interpolation_through_a_reflection(tmp_path
         replace(track.end, stop_s=1.)
     with pytest.raises(ValueError):
         replace(track.end, loss=Loss.ABSORBED)
+
+
+def test_common_track_window_preserves_request_order_and_empty_rows(tmp_path):
+    from msdesign.store.codecs.tracks import read_track_windows, write_tracks
+    from msdesign.tracing.motion import MotionOrigin, SampledTrack
+
+    ids = [2**53+1, 23, 2**53]
+    group = particles.ParticleRelease(physics.ion(100, 1), ids, [1]*3, [0, 2, 0], [[0]*3]*3, [[0]*3]*3)
+    origin = MotionOrigin(group, "window")
+    ends = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=3.) for pid in ids)
+    tracks = tuple(SampledTrack([t, 3.], [[0]*3]*2, [[0]*3]*2, end, origin=origin)
+                   for t, end in zip(group.time_s, ends))
+    path = tmp_path / "tracks.parquet"
+    write_tracks(path, group, tracks, frame="lab", basis="free")
+    parts = read_track_windows(path, group, frame="lab", basis="free", ends=tuple(t.end for t in tracks),
+                               particle_ids=ids[::-1], window_s=(0., 1.), quantities="position")
+    assert [(p.particle_id, p.rows.tolist()) for p in parts] == [(ids[2], [0]), (23, []), (ids[0], [0])]
 
 
 def test_transmission_counting():
@@ -449,6 +472,11 @@ def test_parquet_offline(tmp_path, monkeypatch):
     assert loaded_obs.planes == obs.planes
     selected = loaded_obs.select(plane="exit", direction=1)
     assert transmission(loaded_release, selected) == 0.25
+    _, projected = read_observations(data, source=release, plane="exit")
+    assert not projected.unfiltered_two_way and projected.ends == obs.ends
+    np.testing.assert_array_equal(projected.select(plane="exit", direction=1).particle_id, selected.particle_id)
+    with pytest.raises(ValueError):
+        read_observations(data, plane="exit", planes=obs.planes)
     with pytest.raises(ValueError, match="(?i)unknown.*ID 23.*domain_exit"):
         final_transmission(release, selected)
     loss = replace(ends[1], reason=StopReason.CONTACT, loss=Loss.ABSORBED)
