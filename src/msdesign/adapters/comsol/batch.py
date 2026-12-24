@@ -146,7 +146,7 @@ def _result_files(source, operation, input_model):
     return spec
 
 
-def _growth(kind, settings, copied, output_bytes):
+def _growth(kind, settings, copied, output_bytes, class_bytes):
     """The model copy, extracted tables and solver workspace coexist."""
     frames = len(str(settings.get("particle_times", settings.get("times", ""))).split()) or 1
     probes = str(settings["probes"]).count(";")+1 if settings.get("probes") else 0
@@ -154,6 +154,7 @@ def _growth(kind, settings, copied, output_bytes):
     # Text width, additional events and Java metadata are estimates even for fixed sample counts.
     tables = max(output_bytes, 32*frames*(10*probes + 16*births))
     parts = [Growth("Input MPH", copied, retained=0),
+             Growth("Java class", class_bytes, retained=0),
              Growth("Private configuration and preferences", 9 << 20, "estimated", retained=0),
              Growth("Settings, logs and tables", tables + (1 << 20) +
                     sum(len(k)+len(str(v))+3 for k, v in settings.items()), "estimated")]
@@ -182,7 +183,8 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
                     identify=bound.identify)
     copied = 0 if input_model is None else bound.watch(input_model)[2]
     # Do not transfer solver estimates across meshes, input models or solver settings.
-    scale = hashlib.sha256(json.dumps((version, cores, stamp, bound.identify(bytecode), settings),
+    class_id = bound.identify(bytecode)
+    scale = hashlib.sha256(json.dumps((version, cores, stamp, class_id, settings),
                                       sort_keys=True, allow_nan=False).encode()).hexdigest()
 
     expected = {k: str(v) for k, v in settings.items()}
@@ -196,7 +198,7 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
     def prepare(work):
         bound.check()
         batch = _batch(bin_dir, bytecode, work, settings=settings, input_model=input_model,
-                       input_identity=stamp, inputs=inputs, names=names, cores=cores)
+                       input_identity=stamp, class_id=class_id, inputs=inputs, names=names, cores=cores)
         check_settings(work)
         return batch.argv
 
@@ -216,13 +218,20 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
             outputs.append(("field", None, (settings_file, *names)))
             if not operation.startswith("static-"):
                 outputs.append(("motion", None, (settings_file, *names)))
-        return Files((settings_file, "process.log", "batch.log", *names), ("input.mph",) if stamp else (), outputs)
+        copies = (bytecode.name, "input.mph") if stamp else (bytecode.name,)
+        products = (settings_file, "process.log", "batch.log", *names)
+        # Keep the vendor status with the logs, separate from the scientific outputs.
+        status = work/f"{bytecode.name}.status"
+        if status.is_file():
+            products += (status.name,)
+        return Files(products, copies, outputs)
 
     # Earlier model consumers did not bind the staged MPH to its producer.
     revision = "v3" if input_model is not None else "v2"
     return Operation(method=f"comsol.{source}.{operation}.{revision}", kind=kind, key=key, prepare=prepare,
                      observe=partial(_observe, operation=operation), collect=collect,
-                     growth=_growth(kind, settings, copied, output_bytes), scale=scale, allowance=space_bytes,
+                     growth=_growth(kind, settings, copied, output_bytes, bound.watch(bytecode)[2]),
+                     scale=scale, allowance=space_bytes,
                      cores=cores, exclusive=EXCLUSIVE_PROCESSES,
                      check_inputs=bound.check, inputs=bound.identities)
 
@@ -283,6 +292,7 @@ def _batch(
     settings: dict[str, str | int | float],
     input_model: Path | str | None,
     input_identity: str | None = None,
+    class_id: str | None = None,
     inputs=None,
     names=None,
     cores=_CORES,
@@ -301,6 +311,12 @@ def _batch(
         inputs.stage_copy(input_model, work/"input.mph", expected=input_identity)
         if input_identity is not None:
             settings = {**settings, "input_identity": input_identity}
+    # COMSOL writes .status beside -inputfile, including on read-only runs.
+    local_class = work/bytecode.name
+    if inputs is None:
+        desktop_copy(bytecode, local_class)
+    else:
+        inputs.stage_copy(bytecode, local_class, expected=class_id)
     write_settings(work, settings)
     # Only the trusted local model class needs file access. Leave application preferences intact.
     preferences = work / "preferences"
@@ -311,7 +327,7 @@ def _batch(
         str(executable), "-np", str(cores), "-autosave", "off", "-tmpdir", str(work),
         "-configuration", str(work/"configuration"), "-data", str(work/"data"),
         "-recoverydir", str(work/"recovery"),
-        "-prefsdir", str(preferences), "-migrateprefs", "off", "-inputfile", str(bytecode),
+        "-prefsdir", str(preferences), "-migrateprefs", "off", "-inputfile", str(local_class),
         # Each one-shot Java process saves only the requested model and owns its lifetime.
         "-nosave",
         "-batchlog", str(log),

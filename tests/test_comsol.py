@@ -73,6 +73,7 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
             if op.kind == "compile":
                 return tmp_path
             assert op.kind == "read" and op.growth[0].peak == solved.stat().st_size
+            assert op.growth[1].peak == particles.stat().st_size
             assert any(p.peak >= 2534168224 and p.basis == "estimated" for p in op.growth)
             work = tmp_path / "particles"
             op.prepare(work)
@@ -80,6 +81,8 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
             info = work/"particles-info.json"
             layout = dict(time_rows=2, particle_slots=1, window_samples=3484)
             (work/"particles.jsonl").write_bytes(b"data")
+            status = work/"ParticleRun.class.status"
+            status.write_bytes(b"1\r\nError")
             (work/"process.log").write_bytes(b"MSDESIGN_COMSOL_LOAD_NS=32\n")
             assert not op.observe(work, 0).complete
             for duration in (b"", b"?", b"-1"):
@@ -91,7 +94,9 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
             with pytest.raises(ValueError, match="(?i)numbering"):
                 op.collect(work)
             info.write_text(json.dumps(dict(layout, id_basis="release_slot")))
-            assert "particles-info.json" in op.collect(work).products
+            files = op.collect(work)
+            assert "particles-info.json" in files.products and set(files.copies) == {particles.name, "input.mph"}
+            assert status.name in files.products and all(status.name not in names for _, _, names in files.outputs)
             op.check_inputs()
             solved.write_bytes(b"replaced model")
             with pytest.raises(ValueError, match="(?i)changed"):
@@ -111,6 +116,13 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     assert "-study" not in run.argv
     assert "operation=plate-solve" in (run.cwd / "input.properties").read_text()
     reader = plate_run(bin_dir, bytecode, tmp_path / "plate-read", input_model=solved, inputs=Inputs())
+    for task in run, reader:
+        local = Path(task.argv[task.argv.index("-inputfile")+1])
+        assert local == task.cwd/bytecode.name and not local.samefile(bytecode)
+        assert local.read_bytes() == bytecode.read_bytes()
+        local.with_suffix(".class.status").write_text(task.cwd.name)
+    assert not bytecode.with_suffix(".class.status").exists()
+    assert (run.cwd/"PlateRun.class.status").read_text() == run.cwd.name
     assert "operation=plate-read" in (reader.cwd / "input.properties").read_text()
     assert reader.model is None
 
