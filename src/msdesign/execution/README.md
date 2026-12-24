@@ -71,7 +71,11 @@
 
 原生试次分开记准备至命令就绪 `prepare_s`、启动至等待结束 `process_s`、核对原生证据和封存 `collect_s`、确认原件并发布 `publish_s`。适配器报告的内部解算时间属于进程内阶段。只读旧记录不补不存在的字段。旧 MR 九次 Fly 共 319.275 s，调用共 1711.854 s。差额含多类开销，不能直接归因于哈希或外部程序。[旧试次口径](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/multi_reflection_tof/docs/PROJECT.md#L56)
 
-`msdesign.execution.space_preview({path: peak_bytes}, reserved=reserved, keep_free=minimum)` 按卷合并路径到字节数的映射。所需可用量为新增峰值、未落盘预留及最低留空之和。同一卷的不同路径共享空间；按实际重叠时段估计工作副本、输出和发布增量。
+`msdesign.execution.space_preview({path: peak_bytes}, reserved=reserved, keep_free=minimum)` 按卷合并路径到字节数的映射。所需可用量为新增峰值、未落盘预留及最低留空之和。同一卷的不同路径共享空间，按实际重叠时段估计工作副本、输出和发布增量。
+
+**容量设计边界。** 沿用现有调度，按卷只计一次同一承诺和留空要求，已落盘部分不再预留，未实际释放不算可用。分别说明新增峰值与长期增量，区分确定量、上限、同类实测估计和未知。缺少估计不能当作零增量，首次试验另定范围或预算。现有预览只核算已提供的数值，不能证明软件临时用量齐全。
+
+空间不足先查可用成果、避免复制，再在允许范围内降低并发、调整已确认科学等价的批量或等待。仍不足时报告缺口及可选操作。不得自行清理、改变指定的并发验证条件，或减少样本、精度、观测和保留范围。
 
 ## 资源观测与可用上限
 
