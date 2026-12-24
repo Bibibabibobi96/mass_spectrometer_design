@@ -9,6 +9,18 @@ from ...geometry.placement import Placement
 _UNITS = {"fixed_v_m": "V/m", "magnetic_t": "T"}
 
 
+def grid_bytes(shape, *, layout="blocks"):
+    """Raw SI payload and estimated file size. Edge chunks can include padding."""
+    from math import prod
+    shape = tuple(map(int, shape))
+    if layout not in ("blocks", "contiguous") or len(shape) != 3 or min(shape) < 2:
+        raise ValueError("Specify a three-dimensional map layout")
+    raw = 8*(sum(shape)+3*prod(shape))
+    chunks = prod((n+31)//32 for n in shape) if layout == "blocks" else 1
+    padded = prod(min(32, n) for n in shape)*chunks if layout == "blocks" else prod(shape)
+    return raw, 8*sum(shape)+24*padded+512*chunks+(32 << 10)
+
+
 def write_grid(path, grid, *, frame, basis, layout="blocks"):
     """Save one static map without discarding obstacles or drive responses."""
     import h5py

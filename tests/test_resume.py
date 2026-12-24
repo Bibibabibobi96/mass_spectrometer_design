@@ -8,7 +8,7 @@ from msdesign.assemblies.models.return_detection import detector_focus
 from msdesign.compute.dual_stripe_mr_tof import operating_point, read_point
 from msdesign.execution import Run
 from msdesign.execution.runner import _admit, native_cost
-from msdesign.invocations.operation import Evidence, Files, Operation
+from msdesign.invocations.operation import Evidence, Files, Growth, Operation
 from msdesign.store.assets import asset
 from msdesign.store.index import attempt, batch_id, encode, read_index, reserve, transaction
 
@@ -471,7 +471,163 @@ def test_process_observation_is_optional_and_outside_the_request(tmp_path, monke
     assert partial["coverage"] == "partial" and partial["peak_rss_bytes"] is None
 
 
-def test_resources_bound_new_work_without_subtracting_resident_memory_twice():
+def test_write_growth_is_not_a_bound_or_a_scientific_key():
+    from msdesign.execution import estimate, forecast
+    from msdesign.store.codecs.grids import grid_bytes
+    from msdesign.store.codecs.tables import particle_bytes
+
+    raw, padded = grid_bytes((512, 512, 512))
+    assert padded > raw == (3 << 30) + 3*512*8
+    assert particle_bytes(samples=10**9)[0] == 72*10**9
+    parts = (Growth("copy", 10, retained=0), Growth("output", 3, "bounded"),
+             Growth("scratch", None, "unknown", final=0))
+    assert estimate(parts).peak is None
+    assert estimate(parts, allowance=13).peak is None
+    failed = ("lost", "failed", dict(observed=40, plan=20, coverage="partial"))
+    assert estimate(parts, samples=[failed]).peak is None
+    with pytest.raises(ValueError):
+        estimate(parts, samples=[failed], allowance=20)
+    assert estimate(parts, samples=[failed], allowance=50).exploratory
+    sample = ("saved", "published", dict(observed=45, plan=50, final=13, coverage="sampled"))
+    one = estimate(parts, samples=[sample, failed])
+    assert one.typical == 45 and one.bound is None
+    assert estimate(parts[:2]).bound == 13
+    assert (one.peak, one.final, one.retained, one.example) == (45, 13, 3, "saved")
+    shared = estimate([Growth("base", 100, final=50)])
+    assert forecast(one, 4, concurrent=2, shared=[shared]).peak == 50+2*45+2*13
+    assert forecast(one, 4, concurrent=1, shared=[shared]).retained == 62
+    assert forecast(one, None).peak is None
+    assert forecast(estimate(parts), 0).peak == 0
+
+
+def test_one_volume_decision_across_dispatchers_and_stages(tmp_path, monkeypatch):
+    from msdesign.execution import ownership, space, Space, SpaceError
+
+    monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"host")
+    monkeypatch.setattr(space, "_volume", lambda p: ("second" if p == "other" else "d", 100, 10))
+    a = Space(keep_free={"d": 20, "alias": 30}, budget=80)
+    b = Space()
+    view, = a.preview({"d": 60, "data": 60, "temp": 60})
+    assert view["keep_free"] == 30 and view["shortfall"] == 110
+    assert not (tmp_path/"host").exists()
+    with pytest.raises(SpaceError), a.study({"d": 50, "other": 110}):
+        pytest.fail()
+    assert not b.progress()
+    with a.study({"d": 60}):
+        assert b.preview({"d": 20})[0]["shortfall"] == 10
+        with a.writing("d", Growth("block", 30)):
+            assert b.preview({"d": 1})[0]["reserved"] == 60
+        assert b.preview({"d": 1})[0]["reserved"] == 30
+        with pytest.raises(SpaceError), a.writing("d", Growth("block", 51)):
+            pytest.fail()
+    token = b._claim({"d": 60})
+    with pytest.raises(RuntimeError, match="alive"):
+        b.reconcile(token, evidence="Premature", stopped=True)
+    for current in (10, 30, 10):
+        b._update(token, "d", 60, trial="sample", observed=current, credit=current)
+        assert a.preview({"d": 10})[0]["reserved"] == 60-current
+    b._update(token, "d", 60, trial="sample", observed=65)
+    with pytest.raises(SpaceError), a.writing("d", Growth("next", 1)):
+        pytest.fail()
+    b._end(token)
+    assert not b.progress()
+    file = tmp_path/"data"
+    with a.writing(file, Growth("archive", 40, "bounded")):
+        file.write_bytes(b"abc")
+    assert a.used == 33
+    (tmp_path/"host"/"space.sqlite").rename(tmp_path/"saved.sqlite")
+    with pytest.raises(RuntimeError, match="Recover"):
+        b.preview({"d": 1})
+
+
+@pytest.fixture
+def private_volume(tmp_path, monkeypatch):
+    from msdesign.execution import ownership, space
+    monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"host")
+    monkeypatch.setattr(space, "_volume", lambda p: (str(tmp_path.stat().st_dev), 1 << 30, 0))
+
+
+def test_disk_refusal_reuse_and_evidence_after_publication_interruption(tmp_path, monkeypatch, private_volume):
+    from msdesign.execution import NativeJob, Space, SpaceError
+    from msdesign.execution.resources import Resources
+    from msdesign.store.index import decode
+    from msdesign.execution import runner
+
+    space = Space(budget=8192)
+    run = Run(tmp_path/"batch", storage=space, sample_interval_s=.01)
+    op = replace(_op(), growth=(Growth("output", 9000),), scale="fixture")
+    full = Resources(1, 5, 5)
+    with pytest.raises(SpaceError):
+        run.submit(op)
+    with pytest.raises(RuntimeError, match="disk_budget"):
+        run.independent([NativeJob(op, 1, 1)], slots={"fixture": 1}, budget=full, available=lambda: full)
+    full = Resources(2, 5, 5)
+    each = NativeJob(replace(op, growth=(Growth("copy", 5000),)), 1, 1, fresh=True)
+    with space.study({run.root: 8192}), pytest.raises(SpaceError):
+        run.independent([each, each], maximum=2, verified=2, exact=True,
+                        slots={"fixture": 2}, budget=full, available=lambda: full)
+    assert not run.reservations and not space.progress()
+    with monkeypatch.context() as m:
+        def interrupt(*args):
+            raise OSError(28, "Publication disk full")
+        m.setattr(runner, "publish", interrupt)
+        with pytest.raises(OSError, match="disk full"):
+            run.submit(replace(op, growth=(Growth("output", 4096),)))
+    ident, = run.reservations
+    row = attempt(run.root, ident)
+    disk = decode(row["usage"])["disk"]
+    assert row["status"] == "finished" and disk["final"] == 5
+    assert disk["token"] in space.progress()
+    destination = run.publish_finished(ident, kind="read")
+    assert not space.progress() and space.used == 5
+    with monkeypatch.context() as m:
+        m.setattr(space, "preview", lambda _: pytest.fail("reuse touched admission"))
+        assert run.submit(op) == destination
+    assert run.reservations == (ident,)
+
+
+def test_disk_failure_before_and_after_start_preserves_distinct_facts(tmp_path, private_volume):
+    from msdesign.store.index import decode
+
+    def full(work):
+        (work/"part").write_bytes(b"abc")
+        raise OSError(28, "Disk full")
+
+    run = Run(tmp_path, limits={"fly": 1, "solve": 0})
+    op = replace(_op("fly"), growth=(Growth("data", 10),), scale="raw")
+    with pytest.raises(OSError):
+        run.submit(replace(op, prepare=full))
+    program = "open('part','wb').write(b'a'*4096); raise OSError(28,'Disk full')"
+    with pytest.raises(RuntimeError, match="failed"):
+        run.submit(replace(op, key="another", prepare=lambda _: [sys.executable, "-c", program],
+                           observe=lambda *_: Evidence(False, "fly", 1)))
+    a, b = (attempt(tmp_path, i) for i in run.reservations)
+    assert (a["status"], a["charge"], b["status"], b["charge"]) == ("not_started", 0, "failed", 1)
+    assert decode(a["usage"])["disk"]["final"] == 3 and not run.space.progress()
+    assert (tmp_path/"work"/b["id"]/"part").stat().st_size == 4096
+    plan = run.space.estimate(tmp_path, op)
+    assert plan.peak is None and plan.observed >= 4096
+
+
+def test_solver_workspace_history_needs_comparable_headroom(tmp_path, private_volume, monkeypatch):
+    from msdesign.execution import Space, SpaceError, runner
+    from msdesign.execution.resources import Resources
+
+    op = replace(_op("solve"), growth=(Growth("matrix", None, "unknown"),), scale="fixed")
+    policy = Space(exploration={op.method: 4096})
+    run = Run(tmp_path, limits={"fly": 0, "solve": 1}, storage=policy)
+    room = lambda: Resources(2, 4096, 8192)
+    monkeypatch.setattr(runner, "local_budget", room)
+    with pytest.raises(SpaceError):
+        run.submit(replace(op, method="other"))
+    assert not run.reservations
+    run.submit(op)
+    assert policy.estimate(tmp_path, op, available=room).typical == 5
+    assert policy.estimate(tmp_path, op, available=room, instances=2).exploratory
+    assert policy.estimate(tmp_path, op, available=lambda: Resources(2, 2048, 8192)).exploratory
+
+
+def test_resources_bound_new_work_without_subtracting_resident_memory_twice(tmp_path):
     from msdesign.execution.resources import Resources, Timing, capacity
     from msdesign.execution.local import Local, _credit
     # An idle sibling's resident pages cannot pay for growth in the next worker.
@@ -497,7 +653,7 @@ def test_resources_bound_new_work_without_subtracting_resident_memory_twice():
         Local(workers=2, each=Resources(1, 10, 12))
     options = dict(workers=2, verified=2, each=Resources(1, 10, 12),
                    available=lambda: Resources(2, 20, 24))
-    with Local(**options, volumes=lambda: disks) as local, pytest.raises(RuntimeError, match="disk"):
+    with Local(**options, space={tmp_path: 1 << 60}) as local, pytest.raises(RuntimeError, match="disk"):
         list(local.run(abs, [(0, -1), (1, -2)]))
     assert local.progress().submitted == 0
 
@@ -861,7 +1017,7 @@ def test_saved_model_survives_failed_extraction_without_republishing_or_resignin
         run.inputs.identify(work/"signal.dat")
 
 
-def test_wait_limit_keeps_live_writer_and_blocks_early_recovery(tmp_path, monkeypatch):
+def test_wait_limit_keeps_live_writer_and_blocks_early_recovery(tmp_path, monkeypatch, private_volume):
     import subprocess
     with pytest.raises(ValueError):
         Run(tmp_path, wait_s=float("nan"))
@@ -884,7 +1040,7 @@ for _ in range(500):
     time.sleep(.01)
 p.write_bytes(b'final')
 """
-    op = replace(_op(), prepare=lambda _: [sys.executable, "-c", program],
+    op = replace(_op(), prepare=lambda _: [sys.executable, "-c", program], growth=(Growth("file", 4096),),
                  observe=lambda w, _: Evidence((w/"signal.dat").exists()))
     with pytest.raises(subprocess.TimeoutExpired):
         run.submit(op)
@@ -894,6 +1050,7 @@ p.write_bytes(b'final')
     assert row["status"] == "unknown" and '"coverage":"partial"' in row["usage"]
     cost = native_cost(tmp_path, [ident])
     assert cost.unresolved == (ident,) and cost.process_s is None
+    assert next(iter(run.space.progress().values()))["trial"] == ident
     try:
         with pytest.raises(RuntimeError, match="(?i)Original process"):
             run.reconcile(ident, op, started=True, evidence="partial", complete=True)
@@ -904,6 +1061,7 @@ p.write_bytes(b'final')
         assert launched[0].wait(timeout=10) == 0
     saved = run.reconcile(ident, op, started=True, evidence="stopped", complete=True)
     assert (saved/"signal.dat").read_bytes() == b"final" and len(launched) == 1
+    assert not run.space.progress() and run.space.used == 5
 
 
 def test_reconcile_requires_matching_request_and_keeps_completion_evidence(tmp_path):

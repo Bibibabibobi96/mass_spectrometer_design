@@ -47,6 +47,30 @@ class Files:
         object.__setattr__(self, "outputs", tuple((k, m, tuple(files)) for k, m, files in self.outputs))
 
 
+@dataclass(frozen=True, slots=True)
+class Growth:
+    """One concurrent contribution on a destination. Unknown peaks require an explicit basis or allowance."""
+    name: str
+    peak: int | None
+    basis: str = "known"
+    final: int | None = None
+    retained: int | None = None
+
+    def __post_init__(self):
+        if (not self.name or self.basis not in {"known", "bounded", "estimated", "unknown"}
+                or (self.peak is None) != (self.basis == "unknown")):
+            raise ValueError("Specify growth and its basis")
+        previous = self.peak
+        for key in ("peak", "final", "retained"):
+            value = getattr(self, key)
+            if value is None:
+                object.__setattr__(self, key, previous)
+            elif type(value) is not int or value < 0 or previous is not None and value > previous:
+                raise ValueError("Expected nonnegative peak >= final >= retained")
+            else:
+                previous = value
+
+
 @dataclass(frozen=True, kw_only=True)
 class Operation:
     """The adapter supplies one action and its matching evidence and output readers."""
@@ -58,14 +82,18 @@ class Operation:
     collect: Callable[[Path], Files]
     exclusive: tuple[str, ...]
     check_inputs: Callable[[], None]
-    peak_bytes: int = 0
+    growth: tuple[Growth, ...] = ()
+    scale: str = ""
+    allowance: int | None = None
     cores: int = 1
     inputs: tuple[tuple[str, str | tuple[int, ...] | None], ...] = ()
 
     def __post_init__(self):
-        if (type(self.cores) is not int or self.cores < 1 or self.kind not in KINDS
+        object.__setattr__(self, "growth", tuple(self.growth))
+        if (type(self.cores) is not int or self.cores < 1 or self.kind not in KINDS or not isinstance(self.scale, str)
                 or any(not isinstance(s, str) or not s.strip() for s in (self.method, self.key))
-                or type(self.peak_bytes) is not int or self.peak_bytes < 0
+                or self.allowance is not None and (type(self.allowance) is not int or self.allowance <= 0)
+                or self.exclusive and not self.growth or any(type(g) is not Growth for g in self.growth)
                 or not all(map(callable, (self.prepare, self.observe, self.collect, self.check_inputs)))):
             raise ValueError("Bind native action, method, inputs, command, receipt and artifacts")
         names = tuple(self.exclusive)

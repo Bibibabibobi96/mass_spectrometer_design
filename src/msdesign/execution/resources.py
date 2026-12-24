@@ -86,10 +86,16 @@ def capacity(ready, *, available: Resources, each: Resources, active=Resources(0
         if cap is not None:
             left = min(left, cap - used - owed)
         limits[field] = max(0, left) // cost
+    total = 0
     for v in volumes:
+        total += v["peak"]
         left = _count(v["free"]) - _count(v["reserved"]) - _count(v["keep_free"])
-        if _count(v["peak"]) or left < 0:
+        if v.get("exclusive") or v.get("pressure") or v.get("shortfall"):
+            limits["disk"] = 0
+        elif _count(v["peak"]) or left < 0:
             limits["disk"] = min(limits.get("disk", ready), max(0, left) // max(1, v["peak"]))
+        if total and v.get("budget_left") is not None:
+            limits["disk_budget"] = max(0, v["budget_left"]) // total
     n = min(limits.values())
     return Capacity(n, tuple(k for k, value in limits.items() if value == n))
 

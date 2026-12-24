@@ -1,9 +1,44 @@
 """Optional process-tree sampling. Observation never owns or terminates a process."""
+import os
+import stat
 from time import perf_counter
 import subprocess
 
 
-def observed_wait(proc, usage, *, interval_s, timeout):
+def workspace_sample(work):
+    """Only the fresh, private trial. Never follow links, scan a batch or open the payload."""
+    size = allocated = 0
+    with os.scandir(work) as files:
+        for file in files:
+            try:
+                s = file.stat(follow_symlinks=False)
+                if getattr(s, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    continue
+                if stat.S_ISDIR(s.st_mode):
+                    sub, used = workspace_sample(file.path)
+                    size += sub
+                    allocated += used
+                    continue
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(s.st_mode):
+                continue
+            size += s.st_size
+            if os.name == "nt":
+                # DirEntry on Windows lacks link counts. Skip sparse, compressed and resident-sized data.
+                if s.st_size < 4096 or s.st_file_attributes & (stat.FILE_ATTRIBUTE_SPARSE_FILE |
+                        stat.FILE_ATTRIBUTE_COMPRESSED | stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    continue
+                try:
+                    s = os.stat(file.path, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+            if s.st_nlink == 1:
+                allocated += min(s.st_size, getattr(s, "st_blocks", 0)*512 if os.name != "nt" else s.st_size)
+    return size, allocated
+
+
+def observed_wait(proc, usage, *, interval_s, timeout, sample=None):
     """Keep the latest CPU and I/O counters per observed lifetime, never sum individual peaks."""
     import psutil
     started = perf_counter()
@@ -12,6 +47,8 @@ def observed_wait(proc, usage, *, interval_s, timeout):
     counters = {}
     root = None
     while True:
+        if sample:
+            sample()
         try:
             if root is None:
                 root = psutil.Process(proc.pid)

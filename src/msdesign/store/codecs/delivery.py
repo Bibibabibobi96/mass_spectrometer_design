@@ -36,6 +36,12 @@ def _copy(source, target, size, digest):
         raise ValueError("Delivery resource mismatch")
 
 
+def archive_bytes(record, files):
+    """ZIP_STORED with no comments, same-volume rename, including room for ZIP64 headers."""
+    data = len(json.dumps(record, allow_nan=False, indent=2).encode()) + sum(size for _, size, _ in files.values())
+    return data + 512 + sum(192+2*len(_member(n).encode()) for n in files)
+
+
 def write_archive(path, record, files):
     path = Path(path)
     if path.exists():

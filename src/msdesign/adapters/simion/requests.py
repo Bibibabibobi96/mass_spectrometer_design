@@ -7,7 +7,7 @@ from dataclasses import asdict, is_dataclass
 from functools import partial
 from hashlib import sha256
 from importlib.resources import files
-from math import ceil, prod
+from math import ceil
 from pathlib import Path
 from textwrap import fill
 from types import MappingProxyType
@@ -19,14 +19,14 @@ from ...fields.electric import UniformField
 from ...fields.response import GridDomain
 from ...geometry.electrodes import physical_name
 from ...geometry.extent import Extent
-from ...invocations.operation import Files, InputFiles, Operation, Submission
+from ...invocations.operation import Files, Growth, InputFiles, Operation, Submission
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, channel_key, integer, real64, vector
 from ...tracing.contacts import ballistic_entries
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy, file_stamp
 from .evidence import observe, pa_files
 from .geometry import GemProjection, numbered_voltages
-from .grid import GridProjection, array_spec, grid_problem, owners, profiles
+from .grid import GridProjection, array_growth, array_spec, grid_problem, owners, profiles
 from .gas import HS1
 from .regional import region_paths, stage_regions
 from .terminal import voltage_nodes
@@ -592,7 +592,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
     if parent:
         key = _digest((key, TRANSFER, parent, dependencies))
     dimensions = text.split("pa_define(", 1)[1].split(",", 3)[:3]
-    size = (2 + len(voltages)) * (56 + 8*prod(map(int, dimensions))) + len(text)
+    growth = array_growth(dimensions, 2 + len(voltages), text, getattr(gem, "surface", None) == "fractional")
     names = ("process.log", "geometry.gem", "field.json", "field.pa#", *(f"field.pa{i}" for i in range(len(voltages)+1)))
     if combined:
         names += ("field.pa+",)
@@ -616,7 +616,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
 
     return Operation(method="simion.refine.v2", kind="prepare", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="refine"),
-                     collect=collect, peak_bytes=size, cores=cores,
+                     collect=collect, growth=growth, scale=_digest((bound.identify(executable), text, len(voltages))), cores=cores,
                      exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check, inputs=bound.identities), "field.pa0"
 
 
@@ -775,18 +775,33 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     copied = tuple("carrier"+p.suffix for p in parts)
     copied += tuple(extra)
     copies = sum(bound.watch(p)[2] for p in (*parts, *extra.values()))
-    copies += sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
+    regional_bytes = sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
     step = options["max_step_s"]
     if options.get("interface_step_s") is not None:
         step = options["interface_step_s"] = _interface_step(options["interface_step_s"], step, internal)
-    steps = options.get("max_steps_per_particle") or ceil(options["duration_s"]/step)
-    samples = len(source.particle_id) * (2 + steps)
-    peak = copies + 256*(samples + len(options.get("probes_m", ())))
-
+    # Smaller native steps, contact and repeated force callbacks can all increase output.
+    steps = int(options.get("max_steps_per_particle") or ceil(options["duration_s"]/step))
+    count = len(source.particle_id)
+    samples = count * (2 + steps)
+    growth = [Growth("Working copies", copies, retained=0),
+              Growth("Workbench, births and probes", (128 << 10)+512*(count+len(probes)), "estimated"),
+              Growth("Trajectory JSONL", 256*samples, "estimated")]
+    if windows or collision_pas:
+        growth.append(Growth("IOB template", bound.watch(options["seed_iob"])[2], retained=0))
+    if regional_bytes:
+        growth.append(Growth("Reachable regional PA0", regional_bytes, "estimated", retained=0))
     if hs1 is not None:
-        peak += 65536 + 256*samples
+        growth.append(Growth("Collision records", 65536 + 256*samples, "estimated"))
     if drive_record:
-        peak += int(samples)*(len(groups)+10)*32*10
+        growth.append(Growth("Drive JSONL", samples*(len(groups)+10)*32*10, "estimated"))
+    if magnetic_field is not None and "local_t" in options["magnetic_field"]:
+        values = options["magnetic_field"]["local_t"]
+        growth.append(Growth("Lua magnetic map", 32*int(values.size), "estimated"))
+    cost_key = _digest((binary, scripts, count, steps, step, options["duration_s"], quality, copies,
+                     len(probes), regional_bytes, len(windows), len(collision_pas), drive_record,
+                     len(groups) if drive_record else 0, options.get("interface_step_s"), module,
+                     options.get("max_steps_per_particle"), source.species, options.get("program"),
+                     hs1.settings(source) if hs1 else None, magnetic_field is not None))
 
     options.pop("workbench_m", None)
     options.update(origin_m=origin_m, scale=scale, quality=quality, bounds=bounds, probes_m=probes,
@@ -822,4 +837,5 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
 
     return Operation(method="simion.driven.v4" if drives is not None else "simion.fly.v4", kind="fly", key=f"{namespace}/{key}",
                      prepare=materialize, observe=partial(observe, action="fly"), collect=collect,
-                     peak_bytes=peak, exclusive=EXCLUSIVE_PROCESSES, check_inputs=check_inputs, inputs=bound.identities)
+                     growth=tuple(growth), scale=cost_key, exclusive=EXCLUSIVE_PROCESSES,
+                     check_inputs=check_inputs, inputs=bound.identities)

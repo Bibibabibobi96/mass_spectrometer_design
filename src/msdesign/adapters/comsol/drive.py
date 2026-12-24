@@ -254,9 +254,9 @@ def _run_drive(scope, bin_dir, version, settings, model, operation, check):
             raise ValueError("Expected compiled DriveRun")
         return _model_request(scope.inputs, bin_dir, scope.bytecode, version, settings=native,
                               parameters=settings, readback=check, input_model=model,
-                              space_bytes=256 << 20, cores=scope.cores)
+                              space_bytes=None, cores=scope.cores)
     work, result = _run_model(scope, bin_dir, version, settings=native, parameters=settings,
-                              readback=check, input_model=model, space_bytes=256 << 20, source_name="DriveRun")
+                              readback=check, input_model=model, space_bytes=None, source_name="DriveRun")
     # A fresh result was validated before publication moved the workspace.
     if isinstance(result, ElectrodeResult) and result.work != work.absolute():
         result = replace(result, work=work.absolute())

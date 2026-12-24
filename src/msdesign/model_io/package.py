@@ -1,5 +1,5 @@
 """Selective delivery. File IO and byte checks belong to store."""
-from ..store.codecs.delivery import fingerprint, read_archive, unpack_files, write_archive
+from ..store.codecs.delivery import archive_bytes, fingerprint, read_archive, unpack_files, write_archive
 from ..store.codecs.parameters import read_parameters
 from .definitions import Resource
 from .model import ModelDirectory, document, open_model, restore
@@ -45,15 +45,23 @@ def _resources(record):
     return found
 
 
-def save_package(path, model, *, files=None):
-    """Only referenced and explicitly supplied files travel. Other resources stay external."""
+def _delivery(model, files):
     record = document(model)
     resources = _resources(record)
     files = {} if files is None else files
     if not files.keys() <= resources.keys():
         raise ValueError("Unselected attachment")
-    write_archive(path, record, {name: (p, resources[name].size, resources[name].sha256)
-                                 for name, p in files.items()})
+    return record, {name: (p, resources[name].size, resources[name].sha256) for name, p in files.items()}
+
+
+def package_bytes(model, *, files=None):
+    """Bound archive growth without opening any attachment."""
+    return archive_bytes(*_delivery(model, files))
+
+
+def save_package(path, model, *, files=None):
+    """Only referenced and explicitly supplied files travel. Other resources stay external."""
+    write_archive(path, *_delivery(model, files))
 
 
 def open_package(path, *, extract_to=None):

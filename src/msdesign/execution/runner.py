@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from math import isfinite
 from multiprocessing import parent_process
 from pathlib import Path
-import shutil
 import subprocess
 from threading import Condition
 from time import perf_counter
@@ -14,9 +13,10 @@ from typing import NamedTuple
 from ..invocations.operation import KINDS, Evidence, Files, Operation, Submission
 from ..store.assets import Inputs, asset, publish, seal, staging_directory
 from ..store.index import attempt, attempt_costs, decode, encode, initialize, reserve, update_attempt
-from .monitoring import observed_wait
+from .monitoring import observed_wait, workspace_sample
+from .space import Space, SpaceError
 from .ownership import check_idle, claim_dispatch, drain, launch, workstation
-from .resources import Resources, capacity, local_budget
+from .resources import Capacity, Resources, capacity, local_budget
 
 
 class NativeCost(NamedTuple):
@@ -148,30 +148,8 @@ def _collect(op, work):
     return seal(work, files.products, files.copies, files.outputs)
 
 
-def space_preview(space, *, reserved=None, keep_free=None):
-    """Sum peak growth, pending reservations and free-space margin per volume in bytes without scanning or deletion."""
-    volumes = {}
-    for key, amounts in (("peak", space), ("reserved", reserved), ("keep_free", keep_free)):
-        for path, size in (amounts or {}).items():
-            folder = Path(path).resolve()
-            while not folder.exists():
-                if folder.parent == folder:
-                    raise FileNotFoundError(folder)
-                folder = folder.parent
-            device = folder.stat().st_dev
-            if device not in volumes:
-                volumes[device] = dict(path=str(folder), free=shutil.disk_usage(folder).free,
-                                       peak=0, reserved=0, keep_free=0)
-            if type(size) is not int or size < 0:
-                raise ValueError(f"Specify peak growth or reserved bytes for {path}")
-            volumes[device][key] += size
-    for v in volumes.values():
-        v["shortfall"] = max(0, v["peak"] + v["reserved"] + v["keep_free"] - v["free"])
-    return list(volumes.values())
-
-
 class Run:
-    def __init__(self, root, *, limits=None, reserved=None, keep_free=None, wait_s=None, sample_interval_s=None):
+    def __init__(self, root, *, limits=None, storage=None, wait_s=None, sample_interval_s=None):
         if parent_process() is not None:
             raise PermissionError("Only the main owner may open a native run")
         for seconds in (wait_s, sample_interval_s):
@@ -191,17 +169,13 @@ class Run:
         self._running = {}
         self._limiting = ()
         self._reservations = []
-        self.reserved, self.keep_free = reserved, keep_free
+        self.space = storage or Space()
+        self._paused_for_disk = False
 
     @property
     def reservations(self):
         """Newly reserved trial IDs in submission order. Reused work is excluded."""
         return tuple(self._reservations)
-
-    def check_space(self, space):
-        for volume in space_preview(space, reserved=self.reserved, keep_free=self.keep_free):
-            if volume["shortfall"]:
-                raise OSError(f"Insufficient free space on {volume}")
 
     def scope(self, kind: str, *, compile_first=False, candidate=None, upstream=None, fresh=False,
               retry_of=None, space=None, cores=None) -> Submission:
@@ -231,7 +205,9 @@ class Run:
 
     def publish_finished(self, ident, *, kind):
         """Finish one recorded operation. No reservation, subprocess or fallback to another attempt."""
-        return publish(self.root, ident, kind)
+        result = publish(self.root, ident, kind)
+        self._release(ident)
+        return result
 
     def progress(self):
         with self._lock:
@@ -258,18 +234,21 @@ class Run:
             self._stopped = True
             self._lock.notify_all()
 
-    def _space(self, job):
-        space = dict(job.space or {})
-        space[self.root] = space.get(self.root, 0) + job.operation.peak_bytes
-        return space
+    def _amounts(self, job, plan):
+        amounts = dict(job.space or {})
+        if plan.peak is None:
+            raise SpaceError(f"Missing growth basis or exploration allocation: {plan.parts}")
+        if plan.peak:
+            amounts[self.root] = amounts.get(self.root, 0) + plan.peak
+        return amounts
 
-    def preview(self, job, *, instances, slots, budget, available=local_budget):
-        """An upper bound, never permission to start. Reserve remaining growth on every volume."""
+    def preview(self, job, *, instances, slots, budget, available=local_budget, _plan=None):
+        """A current upper bound for new work, not authorization to start."""
         op = job.operation
+        plan = _plan or self.space.estimate(self.root, op, instances=instances, available=available)
         with self._lock:
             live = tuple((r.job, r.usage.get("last_memory", (0, 0))) for r in self._running.values())
         other = sum(j.operation.program == op.program for j, _ in live)
-        reserved = dict(self.reserved or {})
         cores = rss = commit = growth = future_commit = 0
         for j, (resident, private) in live:
             cores += j.operation.cores
@@ -277,23 +256,51 @@ class Run:
             commit += private or 0
             growth += max(0, j.memory_bytes-resident)
             future_commit += max(0, j.commit_bytes-(private or 0))
-            for path, size in self._space(j).items():
-                reserved[path] = reserved.get(path, 0) + size
-        volumes = space_preview(self._space(job), reserved=reserved, keep_free=self.keep_free)
-        # The current system sample already excludes resident and committed bytes.
+        if plan.peak is None:
+            return Capacity(0, ("disk_unknown",))
+        amounts = self._amounts(job, plan)
+        volumes = self.space.preview(amounts, exploratory=plan.exploratory) if amounts else ()
         active = Resources(cores, rss, commit)
         pending = Resources(0, growth, future_commit)
         return capacity(max(0, slots.get(op.program, 0)-other), available=available(), each=job.resources,
-                        verified=instances, running=len(live), active=active, pending=pending,
-                        budget=budget, volumes=volumes)
+                        verified=1 if plan.exploratory else instances, running=len(live), active=active,
+                        pending=pending, budget=budget, volumes=volumes)
 
-    def independent(self, jobs, *, slots, budget, maximum=1, verified=1, probe=False, available=local_budget):
+    def independent(self, jobs, *, slots, budget, maximum=1, verified=1, probe=False, available=local_budget,
+                    exact=False):
         """Submit an approved sequence. Stop new admissions on error and drain healthy siblings."""
-        if (type(probe) is not bool or not isinstance(budget, Resources) or not budget.cores
+        if (type(probe) is not bool or type(exact) is not bool or not isinstance(budget, Resources) or not budget.cores
                 or any(type(n) is not int or n < 1 for n in (maximum, verified, *slots.values()))):
             raise ValueError("Specify positive program, instance and core ceilings")
         limit = maximum if probe else min(maximum, verified)
-        return self._dispatch(jobs, limit, dict(slots), budget, available)
+        if not exact:
+            return self._dispatch(jobs, limit, dict(slots), budget, available)
+        # One explicit simultaneous group. Never silently turn a comparison into sequential repeats.
+        jobs = tuple(jobs)
+        if (len(jobs) != maximum or limit != maximum
+                or not all(j.fresh and j.resources.memory_bytes and j.resources.commit_bytes for j in jobs)):
+            raise ValueError("Exact concurrency requires one authorized group of independent repeats")
+        amounts, remaining = {}, dict(slots)
+        for j in jobs:
+            op = j.operation
+            plan = self.space.estimate(self.root, op, instances=limit, available=available)
+            if remaining.get(op.program, 0) < 1 or plan.exploratory and maximum > 1:
+                raise RuntimeError("Insufficient slots or unmeasured operation in exact group")
+            remaining[op.program] -= 1
+            for path, size in self._amounts(j, plan).items():
+                amounts[path] = amounts.get(path, 0) + size
+        total = Resources(sum(j.operation.cores for j in jobs), sum(j.memory_bytes for j in jobs),
+                          sum(j.commit_bytes for j in jobs))
+        volumes = self.space.preview(amounts) if amounts and self.space.in_study else ()
+        room = capacity(1, available=available(), each=total, budget=budget, volumes=volumes)
+        if not room.additional:
+            error = SpaceError if any(k.startswith("disk") for k in room.limiting) else RuntimeError
+            raise error(f"Insufficient resources for exact concurrency: {room.limiting}")
+        with (self.space.study(amounts) if amounts and not self.space.in_study else nullcontext()):
+            result = self._dispatch(jobs, limit, dict(slots), budget, available, exact=True)
+            if len(result) != maximum:
+                raise RuntimeError("Exact concurrency interrupted")
+            return result
 
     def submit(self, op: Operation, *, fresh=False, retry_of=None, upstream=None, candidate=None, space=None):
         job = NativeJob(op, 0, 0, space, upstream, candidate, fresh, retry_of)
@@ -302,7 +309,7 @@ class Run:
             raise RuntimeError("Native run stopped")
         return results[0]
 
-    def _dispatch(self, jobs, limit, slots, budget, available):
+    def _dispatch(self, jobs, limit, slots, budget, available, exact=False):
         if parent_process() is not None:
             raise PermissionError("Only the main owner may submit native operations")
         with self._lock:
@@ -318,13 +325,13 @@ class Run:
             managed = bool(first.operation.exclusive)
             with (workstation(self.root) if managed else nullcontext()):
                 with (ThreadPoolExecutor(limit) if limit > 1 else nullcontext()) as pool:
-                    return self._schedule(first, jobs, slots, budget, limit, available, pool, managed)
+                    return self._schedule(first, jobs, slots, budget, limit, available, pool, managed, exact)
         finally:
             with self._lock:
                 self._busy.release()
                 self._busy = False
 
-    def _schedule(self, job, jobs, slots, budget, limit, available, pool, managed):
+    def _schedule(self, job, jobs, slots, budget, limit, available, pool, managed, exact):
         pending, results = {}, []
 
         def receive():
@@ -349,18 +356,19 @@ class Run:
                                 and not job.fresh and not r.job.fresh for _, r in pending.values())
                 if pending and (duplicate or self._paused or len(pending) == limit
                                 or any(f.done() for f in pending)):
+                    if exact:
+                        raise RuntimeError("Exact concurrency not achieved")
                     receive()
                     continue
-                reuse_only = False
-                if slots is not None:
-                    room = self.preview(job, instances=limit, slots=slots, budget=budget, available=available)
-                    self._limiting = room.limiting
-                    reuse_only = not room.additional
-                    if self._paused or self._stopped:
-                        continue
-                launched = self._start(job, reuse_only=reuse_only)
+                try:
+                    launched = self._start(job, limit, slots, budget, available)
+                except SpaceError:
+                    self._limiting = ("disk",)
+                    if not pending or exact:
+                        raise
+                    launched = None
                 if launched is None:
-                    if not pending:
+                    if not pending or exact:
                         raise RuntimeError(f"No native capacity: {self._limiting}")
                     receive()
                     continue
@@ -381,6 +389,8 @@ class Run:
                     pending[future] = len(results), launched
                     handoff.set_result(launched)
                     results.append(None)
+                    if exact and any(r.proc.poll() is not None for _, r in pending.values()):
+                        raise RuntimeError("Exact concurrency not achieved")
                 job = None if self._stopped else next(jobs, None)
         finally:
             errors = []
@@ -396,24 +406,50 @@ class Run:
     def _idle(self, op):
         check_idle(op.exclusive, siblings=tuple(r.group for r in self._running.values() if r.group))
 
-    def _start(self, job, *, reuse_only):
+    def _start(self, job, limit, slots, budget, available):
         op = job.operation
         op.check_inputs()
-        ident, status = reserve(self.root, op.method, op.kind, op.key, job.upstream, active=self._running,
-                                reuse_only=reuse_only, inputs=op.inputs,
-                                fresh=job.fresh, retry_of=job.retry_of, admit=_admit, candidate=job.candidate)
-        if ident is None:
-            return None
-        if status == "published":
-            return asset(self.root, ident)
-        if status == "finished":
-            return self.publish_finished(ident, kind=op.kind)
+        match = self.root, op.method, op.kind, op.key, job.upstream
+        options = dict(active=self._running, inputs=op.inputs, fresh=job.fresh, retry_of=job.retry_of,
+                       admit=_admit, candidate=job.candidate)
+        ident, status = reserve(*match, **options, lookup=True)
+        if ident:
+            if job.candidate is not None:
+                ident, status = reserve(*match, **options)
+            return (asset(self.root, ident) if status == "published"
+                    else self.publish_finished(ident, kind=op.kind))
+        if self._paused_for_disk:
+            raise SpaceError("Review incomplete disk observation")
+        plan = self.space.estimate(self.root, op, instances=limit, available=available or local_budget)
+        if slots is not None:
+            room = self.preview(job, instances=limit, slots=slots, budget=budget, available=available, _plan=plan)
+            self._limiting = room.limiting
+            if not room.additional or self._paused or self._stopped:
+                return None
+        amounts = self._amounts(job, plan)
+        token = self.space._claim(amounts, root=self.root, exploratory=plan.exploratory)
+        usage = {}
+        try:
+            if token:
+                usage["disk"] = dict(token=token, scale=op.scale, plan=plan.peak, example=plan.example,
+                                     method=1, observed=0, coverage="stages", samples=0, exploratory=plan.exploratory,
+                                     conditions=plan.conditions, final_plan=plan.final, retained_plan=plan.retained,
+                                     parts=[(g.name, g.peak, g.basis) for g in plan.parts])
+            ident, status = reserve(*match, **options, usage=encode(usage) if usage else None)
+        except BaseException:
+            self.space._end(token, unused=True)
+            raise
+        if status != "reserved":
+            self.space._end(token, unused=True)
+            return (asset(self.root, ident) if status == "published"
+                    else self.publish_finished(ident, kind=op.kind))
         self._reservations.append(ident)
         work = staging_directory(self.root, ident)
         start = perf_counter()
         proc = None
         try:
-            self.check_space(self._space(job))
+            if token:
+                self._sample(work, usage, initial=True)
             work.parent.mkdir(exist_ok=True)
             if work.parent.resolve() != work.parent:
                 raise ValueError("Linked work directory")
@@ -421,13 +457,18 @@ class Run:
             argv = list(map(str, op.prepare(work)))
             self._idle(op)
             op.check_inputs()
+            if token:
+                self._sample(work, usage)
+                if any(v["shortfall"] or v["pressure"] for v in self.space.preview(dict.fromkeys(amounts, 0))):
+                    raise SpaceError("Review disk pressure after preparation")
             update_attempt(self.root, ident, status, "running", command=subprocess.list2cmdline(argv),
                            prepare_s=perf_counter()-start)
             status = "running"
             t = perf_counter()
             with (work / "process.log").open("xb") as stream:
                 proc, group, created = launch(argv, work, stream, ident, bool(op.exclusive))
-            usage = dict(cores=op.cores, created_s=created) if op.exclusive else {}
+            if op.exclusive:
+                usage.update(cores=op.cores, created_s=created)
             update_attempt(self.root, ident, status, status, pid=proc.pid, usage=encode(usage) if usage else None)
             running = _Running(job, ident, proc, group, t, usage)
             with self._lock:
@@ -435,42 +476,93 @@ class Run:
             return running
         except BaseException:
             if proc is None:
-                update_attempt(self.root, ident, status, "not_started", charge=0)
+                if token:
+                    self._final_sample(work, usage)
+                update_attempt(self.root, ident, status, "not_started", charge=0, usage=encode(usage) if usage else None)
+                if token:
+                    self._release(ident)
             else:
                 update_attempt(self.root, ident, status, "unknown", pid=proc.pid)
             raise
 
+    def _sample(self, work, usage, *, finishing=False, initial=False):
+        disk = usage["disk"]
+        if initial:
+            size = credit = 0
+        else:
+            size, credit = workspace_sample(work)
+        dev = str(self.root.stat().st_dev)
+        disk["observed"] = max(disk["observed"], size)
+        if finishing:
+            disk["final"] = size
+        if not disk.get("device") or finishing or disk.get("current") != (size, credit):
+            disk["device"] = dev
+            self.space._update(disk["token"], dev, disk["plan"], trial=work.name,
+                               observed=size, credit=credit, finishing=finishing)
+            disk["current"] = size, credit
+
+    def _final_sample(self, work, usage):
+        try:
+            self._sample(work, usage, finishing=True)
+        except Exception as error:
+            usage["disk"].update(coverage="partial", error=str(error))
+            self._paused_for_disk = True
+
     def _wait(self, running):
-        if self.sample_interval_s is None:
+        disk = running.usage.get("disk")
+        def sample():
+            try:
+                self._sample(staging_directory(self.root, running.ident), running.usage)
+                disk["samples"] += 1
+                if disk["coverage"] == "stages":
+                    disk["coverage"] = "sampled"
+            except Exception as error:
+                disk.update(coverage="partial", error=str(error))
+                self._paused_for_disk = True
+
+        if self.sample_interval_s is None and not disk:
             code = running.proc.wait(timeout=self.wait_s)
         else:
-            code = observed_wait(running.proc, running.usage, interval_s=self.sample_interval_s, timeout=self.wait_s)
+            code = observed_wait(running.proc, running.usage, interval_s=self.sample_interval_s or 1.,
+                                 timeout=self.wait_s, sample=sample if disk else None)
             running.usage.pop("last_memory", None)
         drain(running.group, None if self.wait_s is None else running.start + self.wait_s, running.usage)
         return code, perf_counter() - running.start
 
+    def _release(self, ident):
+        row = attempt(self.root, ident)
+        disk = decode(row["usage"]).get("disk") if row["usage"] else None
+        if disk and row["status"] in ("published", "failed", "not_started"):
+            self.space._settle(disk, ident)
+
     def _finish(self, running, future=None):
+        try:
+            return self._complete(running, future)
+        finally:
+            with self._lock:
+                self._running.pop(running.ident)
+            if "disk" in running.usage:
+                self._release(running.ident)
+
+    def _complete(self, running, future):
         job, ident, proc, group, _, usage = running
         op, status = job.operation, "running"
         work = staging_directory(self.root, ident)
         try:
             code, elapsed = future.result() if future else self._wait(running)
         except BaseException:
+            if "disk" in usage:
+                usage["disk"]["coverage"] = "partial"
             partial = encode(dict(usage, coverage="partial")) if usage else None
             update_attempt(self.root, ident, status, "unknown", pid=proc.pid, usage=partial)
             raise
-        finally:
-            with self._lock:
-                self._running.pop(ident)
         timing = dict(exit_code=code, process_s=elapsed)
-        if usage:
-            timing["usage"] = encode(usage)
         collect_start = perf_counter()
         try:
             self._idle(op)
             state, facts, saved = _outcome(op, work, code)
         except Exception:
-            update_attempt(self.root, ident, status, "unknown", **timing)
+            update_attempt(self.root, ident, status, "unknown", usage=encode(usage) if usage else None, **timing)
             raise
         try:
             if state != "finished":
@@ -482,14 +574,21 @@ class Run:
                 facts.update(_saved(op, work, saved))
             raise
         finally:
+            if "disk" in usage:
+                self._final_sample(work, usage)
+            if usage:
+                timing["usage"] = encode(usage)
             timing["collect_s"] = perf_counter() - collect_start
             update_attempt(self.root, ident, status, state, **timing, **facts)
-        return self.publish_finished(ident, kind=op.kind)
+        return publish(self.root, ident, op.kind)
 
     def reconcile(self, ident, op: Operation, *, started, evidence, complete=False, upstream=None):
         """Reconcile after manual process and evidence checks using original criteria. Never launch."""
         with (workstation(self.root, recovering=True) if op.exclusive else nullcontext()):
-            return self._reconcile(ident, op, started, evidence, complete, upstream)
+            result = self._reconcile(ident, op, started, evidence, complete, upstream)
+            if not complete:
+                self._release(ident)
+            return result
 
     def _reconcile(self, ident, op, started, evidence, complete, upstream):
         row = attempt(self.root, ident)
@@ -521,6 +620,12 @@ class Run:
                 facts.update(_saved(op, work, saved))
             if not started:
                 facts.update(charge=0, starts=0)
+        if "disk" in usage:
+            disk = dict(usage["disk"], coverage="partial")
+            if work.is_dir():
+                current, _ = workspace_sample(work)
+                disk.update(final=current, observed=max(current, disk["observed"]))
+            facts["usage"] = encode(dict(usage, disk=disk))
         update_attempt(self.root, ident, row["status"], state, evidence=evidence, **facts)
         if complete:
             return self.publish_finished(ident, kind=op.kind)

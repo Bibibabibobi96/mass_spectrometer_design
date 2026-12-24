@@ -6,7 +6,7 @@ import json
 
 import numpy as np
 
-from ...invocations.operation import Files, Operation
+from ...invocations.operation import Files, Growth, Operation
 from ...physics.quantities import array64, immutable
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES
 from .evidence import observe
@@ -43,7 +43,8 @@ def sample_pa(scope, executable, field, points_m):
 
     op = Operation(method="simion.sample.v1", kind="read", key=key, prepare=prepare, collect=collect,
                    observe=partial(observe, action="sample"), exclusive=EXCLUSIVE_PROCESSES,
-                   check_inputs=bound.check, peak_bytes=512*len(points), inputs=bound.identities)
+                   check_inputs=bound.check, inputs=bound.identities, scale=_digest((bound.identify(executable), script, len(points))),
+                   growth=(Growth("Probe input and JSON", len(script)+512*len(points)+4096, "estimated"),))
     work = scope.send(op)
     return samples if samples is not None else read_field_samples(work, points)
 

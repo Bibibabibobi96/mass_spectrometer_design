@@ -719,6 +719,9 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
     work = tmp_path/"work"
     work.mkdir()
     op.prepare(work)
+    sizes = {part.name: part.peak for part in op.growth}
+    assert sizes["Working copies"] == sum((work/p).stat().st_size for p in op.collect(work).copies)
+    assert sizes["IOB template"] == (work/"structure.iob").stat().st_size == seed.stat().st_size
     assert (work/"window2.pa0").read_bytes() == arrays["outer"].read_bytes()
     assert (work/"window2.pa-surf").read_bytes() == b"surf"
     header = (work/"config.lua").read_text().splitlines()[1]

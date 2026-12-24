@@ -72,7 +72,8 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
             assert not any(options.values())
             if op.kind == "compile":
                 return tmp_path
-            assert op.kind == "read" and op.peak_bytes >= solved.stat().st_size + 2534168224
+            assert op.kind == "read" and op.growth[0].peak == solved.stat().st_size
+            assert any(p.peak >= 2534168224 and p.basis == "estimated" for p in op.growth)
             work = tmp_path / "particles"
             op.prepare(work)
             assert "block_frames=3484\n" in (work/"input.properties").read_text()

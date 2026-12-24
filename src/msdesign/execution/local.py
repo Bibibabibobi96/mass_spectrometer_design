@@ -11,6 +11,7 @@ from typing import NamedTuple
 
 from .ownership import claim_dispatch
 from .resources import Resources, capacity, local_budget
+from .space import Space, SpaceError
 
 
 def _pack(value):
@@ -86,7 +87,7 @@ class Local:
     """Use one scope per study. Only pass the bound run operation to computation."""
 
     def __init__(self, *, each=None, verified=1, workers=None, maximum=None, probe=False,
-                 budget=None, available=local_budget, volumes=tuple, timing=None, journal=None, verify=None):
+                 budget=None, available=local_budget, space=None, storage=None, timing=None, journal=None, verify=None):
         if (type(probe) is not bool or type(verified) is not int or
                 any(type(n) is not int or n < 1 for n in (verified, workers, maximum) if n is not None)):
             raise ValueError("Positive worker counts required")
@@ -96,7 +97,9 @@ class Local:
         if (workers or self.limit > 1 or budget is not None or each is not None) and (not each or not each.cores):
             raise ValueError("Specify the full per-worker resource cost")
         self.each, self.exact, self.budget = each, workers, budget
-        self.available, self.volumes = available, volumes
+        self.available, self.space = available, dict(space or {})
+        self.storage = storage or Space()
+        self._writes = {}
         self.timing, self.journal, self.verify = timing, journal, verify
         self._lock = Condition()
         self._pause = self._stop = self._busy = False
@@ -165,7 +168,7 @@ class Local:
                          None if current.commit_bytes is None else current.commit_bytes + private)
         active = Resources(r.cores * running, other_rss, other_commit)
         pending = Resources(0, (r.memory_bytes or 0)*running, (r.commit_bytes or 0)*running)
-        volumes = (dict(v, reserved=v["reserved"] + running*v["peak"]) for v in self.volumes())
+        volumes = self.storage.preview(self.space) if self.space else ()
         room = capacity(n-running, available=free, each=r, verified=n, running=running,
                         active=active, pending=pending, budget=self.budget, volumes=volumes)
         self._limiting = room.limiting
@@ -187,7 +190,7 @@ class Local:
         if not n:
             return 0
         room = self._room(n, len(self._pending))
-        if not room or self.exact and self._pool is None and room < n:
+        if not room or self.exact and room < n-len(self._pending):
             return None
         if self._pool is not None:
             return n
@@ -197,6 +200,32 @@ class Local:
         if tuple(map(int, threadpoolctl.__version__.split(".")[:2])) < (3, 6):
             raise RuntimeError("Use threadpoolctl >= 3.6 to detect SciPy OpenBLAS workers")
         return min(n, room)
+
+    def _accept(self, key, item, n):
+        options = dict(needs_check=self.verify is not None)
+        if self.journal is not None and self.space:
+            saved = self.journal.claim(key, item, reuse_only=True, **options)
+            if saved is not None:
+                return None, saved
+        width = self._admit_width(n)
+        if self.space and width is not None:
+            if key in self._writes:
+                raise ValueError("Duplicate active writer")
+            try:
+                self._writes[key] = self.storage._claim(self.space)
+            except SpaceError:
+                self._limiting = ("disk",)
+                if not self._pending or self.exact:
+                    raise
+                return None, None
+        try:
+            saved = self.journal.claim(key, item, reuse_only=width is None, **options) if self.journal else None
+        except BaseException:
+            self.storage._end(self._writes.pop(key, None), unused=True)
+            raise
+        if saved is not None:
+            self.storage._end(self._writes.pop(key, None), unused=True)
+        return width, saved
 
     def _take(self):
         future = next(iter(wait(self._pending, return_when=FIRST_COMPLETED).done))
@@ -228,9 +257,7 @@ class Local:
                         if stopped:
                             break
                         if not self._pause and (not n or len(self._pending) < n):
-                            width = self._admit_width(n)
-                            old = None if self.journal is None else self.journal.claim(
-                                key, item, needs_check=self.verify is not None, reuse_only=width is None)
+                            width, old = self._accept(key, item, n)
                             if old is not None:
                                 break
                             if width is not None:
@@ -297,6 +324,8 @@ class Local:
             self.journal.confirm(key, value)
 
     def _finish(self, row, *, unknown=False):
+        token = self._writes.pop(row.key, None)
+        stopped = not unknown
         try:
             if row.error is None:
                 check = self.verify is not None and self.journal is not None
@@ -309,6 +338,9 @@ class Local:
         except Exception as error:
             self.stop()
             row, unknown = row._replace(value=None, error=error), True
+        finally:
+            if stopped:
+                self.storage._end(token)
         with self._lock:
             self._active -= 1
             self._unknown += unknown

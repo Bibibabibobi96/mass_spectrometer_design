@@ -315,7 +315,7 @@ def publish(root, ident, kind):
             if work.exists() and path.exists():
                 raise FileExistsError(path)
             _verify(work if work.exists() else path, row["products"])
-        except (OSError, ValueError) as exc:
+        except (FileNotFoundError, ValueError) as exc:
             db.execute("UPDATE attempts SET status='failed' WHERE id=?", (ident,))
             failure = exc
         else:

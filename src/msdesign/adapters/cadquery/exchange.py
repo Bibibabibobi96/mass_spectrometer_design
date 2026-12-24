@@ -50,6 +50,14 @@ def _index(name, groups, split):
                 scope=scope, members=members)
 
 
+def step_bytes(solids, *, mode):
+    """Plan from the built topology. Spline complexity and STEP entity lengths remain estimates."""
+    if mode not in ("assembly", "package", "parts") or not solids:
+        raise ValueError("Specify solids and STEP delivery mode")
+    body = sum(4096*(1+len(s.Faces())+len(s.Edges())) for s in solids.values())
+    return (1 << 16)+body+(body+len(solids)*(1 << 16) if mode == "parts" else 0)
+
+
 def write_step(path, name, solids, groups, *, mode):
     """Write to a fresh destination. Never publish a partial package."""
     path = Path(path)

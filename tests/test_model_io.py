@@ -33,7 +33,7 @@ from msdesign.geometry.solids import Cylinder
 from msdesign.geometry.stack import AffineLength
 from msdesign.model_io import (
     Adjustment, Contents, inspect_model, open_model, open_package,
-    open_reference, pin, save_model, save_package,
+    open_reference, package_bytes, pin, save_model, save_package,
 )
 from msdesign.physics.parameters import parameters, updated_inputs
 from msdesign.store.codecs.parameters import read_parameters, write_parameters
@@ -312,7 +312,10 @@ def test_selection_pins_and_version_errors(tmp_path, monkeypatch):
     archive = tmp_path / "delivery.msd.zip"
     with pytest.raises(ValueError, match="Unselected"):
         save_package(archive, batch.select("design"), files={ref.name: file})
-    save_package(archive, batch.select("design", "external"), files={ref.name: file})
+    payload = batch.select("design", "external")
+    planned = package_bytes(payload, files={ref.name: file})
+    save_package(archive, payload, files={ref.name: file})
+    assert archive.stat().st_size <= planned
     save_model(file, replace(design, grounded=False))
     with pytest.raises(ValueError, match="revision"):
         open_reference(ref, file)

@@ -405,6 +405,17 @@ def geometry_request(inputs, projection, *, executable, cores=1):
     return _convert(inputs, projection, executable, None, cores)
 
 
+def array_growth(shape, count, gem, fractional):
+    from ...invocations.operation import Growth
+    size = 56 + 8*prod(map(int, shape))
+    parts = [Growth("PA arrays", count*size), Growth("GEM", len(gem)),
+             Growth("Scripts, metadata and PA0 trailer", len(gem)+(64 << 10), "estimated")]
+    if fractional:
+        # Sidecars depend on surface intersections. One PA is a planning proxy, not a bound.
+        parts.append(Growth("Fractional surface", size, "estimated"))
+    return tuple(parts)
+
+
 def _convert(inputs, projection, executable, collision, cores=1):
     from hashlib import sha256
     from ...invocations.operation import Operation
@@ -439,4 +450,5 @@ def _convert(inputs, projection, executable, collision, cores=1):
     return Operation(method="simion.gem2pa.v1", kind="prepare", key=key, prepare=prepare,
                      observe=lambda work, code: observe(work, code, action="gem2pa"),
                      collect=collect, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check,
-                     cores=cores, peak_bytes=56 + 8*prod(shape) + len(gem), inputs=bound.identities)
+                     cores=cores, inputs=bound.identities, scale=key,
+                     growth=array_growth(shape, 1, gem, getattr(projection, "surface", None) == "fractional"))

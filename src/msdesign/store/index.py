@@ -132,6 +132,8 @@ def initialize(root, limits=None):
             outputs TEXT, inputs TEXT)""")
         db.execute("CREATE INDEX IF NOT EXISTS lookup ON attempts(kind,key,status)")
         db.execute("CREATE INDEX IF NOT EXISTS states ON attempts(status)")
+        db.execute("""CREATE INDEX IF NOT EXISTS by_scale ON attempts(method,json_extract(usage,'$.disk.scale'))
+                      WHERE usage IS NOT NULL""")
         db.execute("""CREATE TABLE IF NOT EXISTS frozen_inputs(
             path TEXT PRIMARY KEY, digest TEXT, stamp TEXT, retired INTEGER NOT NULL DEFAULT 0)""")
         db.execute("""CREATE TABLE IF NOT EXISTS points(
@@ -175,6 +177,16 @@ def attempt_costs(root, idents):
             yield row
 
 
+def space_samples(root, method, scale):
+    """Only explicitly comparable, observed trial summaries. No workspace reads."""
+    with read_index(root) as db:
+        for ident, status, data in db.execute("""
+                SELECT id,status,json_extract(usage,'$.disk') FROM attempts
+                WHERE method=? AND usage IS NOT NULL AND json_extract(usage,'$.disk.scale')=?""",
+                (method, scale)):
+            yield ident, status, json.loads(data)
+
+
 def outstanding(root):
     with read_index(root) as db:
         return tuple(r[0] for r in db.execute(
@@ -182,9 +194,9 @@ def outstanding(root):
 
 
 def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, candidate: Candidate | None = None,
-            active=(), reuse_only=False, inputs=()):
+            active=(), lookup=False, inputs=(), usage=None):
     """Match, check admission against one consistent ledger and bind a candidate atomically."""
-    with transaction(root) as db:
+    with (read_index(root) if lookup else transaction(root)) as db:
         new_trial = fresh or retry_of is not None
         match = (method, kind, key, upstream)
         where = "method=? AND kind=? AND key=? AND upstream IS ?"
@@ -205,7 +217,7 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, c
             if hit["fresh"] is None:
                 raise ValueError("Historical repeat status unknown, select the original binding explicitly")
             ident, status = hit["id"], hit["status"]
-        elif reuse_only:
+        elif lookup:
             return None, None
         else:
             paths = {Path(p) for p, _ in inputs}
@@ -223,9 +235,10 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, c
                            grant=dict(grant) if grant else None, spent=spent)
             ident, status = uuid4().hex[:12], "reserved"
             repeat = latest["fresh"] if retry_of else fresh
-            db.execute("""INSERT INTO attempts(id,method,kind,key,upstream,status,charge,retry_of,fresh,inputs)
-                       VALUES(?,?,?,?,?,?,?,?,?,?)""", (ident, *match, status, charge, retry_of, repeat, encode(inputs)))
-        if candidate is not None:
+            db.execute("""INSERT INTO attempts(id,method,kind,key,upstream,status,charge,retry_of,fresh,inputs,usage)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                       (ident, *match, status, charge, retry_of, repeat, encode(inputs), usage))
+        if candidate is not None and not lookup:
             db.execute("INSERT INTO candidates VALUES(?,?,?,?,?,?,?,?,?)", (*slot, ident, *match, hit is not None))
         return ident, status
 

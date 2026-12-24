@@ -24,7 +24,7 @@ def _evaluate(scope, bin_dir, version, model, cfg, operation, axis=None):
         settings["stations"] = ",".join(map(str, axis))
     return _run_model(scope, bin_dir, version, settings=settings,
                       readback=readback, input_model=model,
-                      space_bytes=256 << 20, source_name="CoupledRun")
+                      space_bytes=None, source_name="CoupledRun")
 
 
 def solve_emission(scope, bin_dir, version, model, *, richardson_a_m2_k2, iterations,

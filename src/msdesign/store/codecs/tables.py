@@ -11,6 +11,15 @@ import numpy as np
 MOTION_ROWS = 8192
 
 
+def particle_bytes(*, births=0, samples=0, events=0, ends=0):
+    """Fixed numeric payload and Parquet planning estimate including variable terminal evidence."""
+    if any(type(n) is not int or n < 0 for n in (births, samples, events, ends)):
+        raise ValueError("Expected nonnegative record counts")
+    raw = 72*(births+samples)+88*events+8*ends
+    groups = (samples+MOTION_ROWS-1)//MOTION_ROWS
+    return raw, raw + raw//4 + 512*ends + (groups+1)*(16 << 10)
+
+
 def vector_column(pa, values):
     return pa.FixedSizeListArray.from_arrays(pa.array(values.ravel()), 3)
 

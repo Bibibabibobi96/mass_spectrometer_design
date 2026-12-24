@@ -10,7 +10,7 @@ from functools import partial
 from importlib.resources import files
 from pathlib import Path
 
-from ...invocations.operation import Evidence, Files, Operation, Submission
+from ...invocations.operation import Evidence, Files, Growth, Operation, Submission
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy
 from .properties import write_settings
 
@@ -48,6 +48,8 @@ def compile_request(bin_dir, *, version, source_name, identify):
         return Files((java, bytecode))
 
     return Operation(method=f"comsol.compile.{source_name}.v1", kind="compile", key=signature.hexdigest(),
+                     growth=(Growth("Java source", len(source)), Growth("Compiler output", 1 << 20, "estimated")),
+                     scale=signature.hexdigest(),
                      prepare=prepare, observe=partial(_observe, operation="compile"),
                      collect=collect, exclusive=EXCLUSIVE_PROCESSES, check_inputs=bound.check, inputs=bound.identities)
 
@@ -144,6 +146,26 @@ def _result_files(source, operation, input_model):
     return spec
 
 
+def _growth(kind, settings, copied, output_bytes):
+    """The model copy, extracted tables and solver workspace coexist."""
+    frames = len(str(settings.get("particle_times", settings.get("times", ""))).split()) or 1
+    probes = str(settings["probes"]).count(";")+1 if settings.get("probes") else 0
+    births = str(settings["birth"]).count(";")+1 if settings.get("birth") else 0
+    # Text width, additional events and Java metadata are estimates even for fixed sample counts.
+    tables = max(output_bytes, 32*frames*(10*probes + 16*births))
+    parts = [Growth("Input MPH", copied, retained=0),
+             Growth("Private configuration and preferences", 9 << 20, "estimated", retained=0),
+             Growth("Settings, logs and tables", tables + (1 << 20) +
+                    sum(len(k)+len(str(v))+3 for k, v in settings.items()), "estimated")]
+    if kind == "read":
+        parts.append(Growth("Model read scratch", copied, "estimated", final=0))
+    else:
+        parts.append(Growth("Saved model", None, "unknown"))
+        if kind == "solve":
+            parts.append(Growth("Solver scratch", None, "unknown", final=0))
+    return tuple(parts)
+
+
 def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model, space_bytes,
                    readback=None, parameters=None, output_bytes=0, bound=None, cores=None):
     bound = bound or BoundFiles(inputs.identify)
@@ -158,8 +180,10 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
         parameters = (parameters, {"-np": cores})
     key = batch_key(bin_dir, bytecode, version, operation, parameters, input_identity=stamp,
                     identify=bound.identify)
-    if input_model is not None:
-        space_bytes = max(space_bytes or 0, Path(input_model).stat().st_size + output_bytes)
+    copied = 0 if input_model is None else bound.watch(input_model)[2]
+    # Do not transfer solver estimates across meshes, input models or solver settings.
+    scale = hashlib.sha256(json.dumps((version, cores, stamp, bound.identify(bytecode), settings),
+                                      sort_keys=True, allow_nan=False).encode()).hexdigest()
 
     expected = {k: str(v) for k, v in settings.items()}
     if stamp is not None:
@@ -198,7 +222,8 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
     revision = "v3" if input_model is not None else "v2"
     return Operation(method=f"comsol.{source}.{operation}.{revision}", kind=kind, key=key, prepare=prepare,
                      observe=partial(_observe, operation=operation), collect=collect,
-                     peak_bytes=space_bytes or 0, cores=cores, exclusive=EXCLUSIVE_PROCESSES,
+                     growth=_growth(kind, settings, copied, output_bytes), scale=scale, allowance=space_bytes,
+                     cores=cores, exclusive=EXCLUSIVE_PROCESSES,
                      check_inputs=bound.check, inputs=bound.identities)
 
 

@@ -15,6 +15,6 @@ python -m research.comsol_particles.compare PARTICLES_JSONL LEGACY_DIR
 
 需要实际在另一目录打开平板 MPH 时，主调度者核账并确认空闲后可调用 `python -m research.comsol_particles.run_plate BATCH BIN VERSION --input-model SOLVED_MPH`。这可能编译 Java 并启动 COMSOL 读取。已有相同记录时可直接复用。切勿把 `--mesh-level` 当作读回参数，它会请求新求解。
 
-[平板入口](run_plate.py) 只接受已有批次。新求解另需明确 `space_bytes` 和求解授权，输入模型和新网格互斥。切换输出目录不表示可重新求解。模型内容变化后不能只凭文件名复用。
+[平板入口](run_plate.py) 只接受已有批次。新求解须有求解授权，输入模型和新网格互斥。切换输出目录不表示可重新求解。模型内容变化后不能只凭文件名复用。
 
-[几何入口](run_geometry.py) 传 `geometry=instrument.layout.electrode_geometry` 和 `ideal_grids=instrument.ideal_grids`。新建时给出估计新增峰值 `space_bytes`，重开时指定已保存的 `input_model`。已安装的 STEP 分件传 `placed_steps`。按[建域与读回](../../src/msdesign/adapters/comsol/modeling.md#几何改动)核对独立域、组、理想栅及参考量，缺少独立依据的量保留为待验。
+[几何入口](run_geometry.py) 传 `geometry=instrument.layout.electrode_geometry` 和 `ideal_grids=instrument.ideal_grids`。重开时指定已保存的 `input_model`。新建或求解缺少可比依据时，使用[单项探索额度](../../src/msdesign/execution/README.md#预览和派发)。`space_bytes` 指定该操作的总安排量，包含输入副本、配置、结果和临时用盘。已安装的 STEP 分件传 `placed_steps`。按[建域与读回](../../src/msdesign/adapters/comsol/modeling.md#几何改动)核对独立域、组、理想栅及参考量，缺少独立依据的量保留为待验。
