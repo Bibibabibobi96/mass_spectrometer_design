@@ -48,19 +48,20 @@ class LocalResults:
             raise ValueError("Expected a stable nonnegative study position")
         inputs = encode(item)
         with (read_index(self.root) if reuse_only else transaction(self.root)) as db:
-            row = db.execute("SELECT item,status,value,needs_check FROM local_calls WHERE study=? AND position=?",
-                             (self.study, key)).fetchone()
-            if row is not None:
+            if not reuse_only:
+                token = uuid4().hex
+                inserted = db.execute("""INSERT INTO local_calls VALUES(?,?,?,?,'unconfirmed','null',?)
+                    ON CONFLICT(study,position) DO NOTHING""", (self.study, key, inputs, token, needs_check))
+            if reuse_only or not inserted.rowcount:
+                row = db.execute("SELECT item,status,value,needs_check FROM local_calls WHERE study=? AND position=?",
+                                 (self.study, key)).fetchone()
+                if row is None:
+                    return None
                 if inputs != row[0] or needs_check != row[3]:
                     raise ValueError(f"Changed local work at position {key}")
                 if row[1] not in ("produced", "completed"):
                     raise RuntimeError(f"Local work {key} is {row[1]}, inspect before continuing")
                 return row[1], decode(row[2])
-            if reuse_only:
-                return None
-            token = uuid4().hex
-            db.execute("INSERT INTO local_calls VALUES(?,?,?,?,'unconfirmed','null',?)",
-                       (self.study, key, inputs, token, needs_check))
         self._claims[key] = token, needs_check
         return None
 

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 from statistics import median_high
+from threading import RLock
 from uuid import uuid4
 
 from ..invocations.operation import Growth
@@ -15,7 +16,7 @@ from ..store.index import attempt, decode, has_index, outstanding, snapshot, spa
 from ..store.locations import directory
 from . import ownership
 from .monitoring import workspace_sample
-from .resources import _count, local_budget
+from .resources import _count, additional_bytes, local_budget
 
 _GIB = 1 << 30
 
@@ -150,7 +151,7 @@ def _volumes(space, reserved, keep_free):
             if kind != "peak" and dev not in result:
                 continue
             v = result.setdefault(dev, dict(path=str(Path(path).absolute()), device=dev, free=free, default=floor,
-                                             peak=0, reserved=0, keep_free=floor))
+                                             peak=0, reserved=0, keep_free=floor, pressure=False))
             v["free"] = min(v["free"], free)
             if kind == "keep_free":
                 v[kind] = max(v[kind], _count(size))
@@ -160,32 +161,44 @@ def _volumes(space, reserved, keep_free):
 
 
 class SpaceError(RuntimeError):
-    """Pre-dispatch refusal. No scientific attempt has been registered."""
+    """Insufficient or uncertain space. Check the operation record for any work already admitted."""
 
 
-def _balance(rows, volumes, owner):
+def _balance(rows, volumes, owner, study):
     # A complete study holds only its unused portion in addition to live children.
-    for dev, v in volumes.items():
-        allocated = {}
-        for row in rows.values():
-            if row["study"] or dev not in row["volumes"]:
-                continue
-            part = row["volumes"][dev]
-            v["reserved"] += part["remaining"]
-            v["keep_free"] = max(v["keep_free"], part["floor"])
-            parent = row["parent"]
-            allocated[parent] = allocated.get(parent, 0)+part["peak"]
-        for key, row in rows.items():
-            if row["study"] and dev in row["volumes"]:
-                part = row["volumes"][dev]
-                unused = max(0, part["remaining"]-allocated.get(key, 0))
+    allocated = {}
+    held = 0
+    for row in rows.values():
+        if row["study"]:
+            continue
+        for dev, part in row["volumes"].items():
+            if row["owner"] == owner:
+                held += part["peak"]
+            key = row["parent"], dev
+            allocated[key] = allocated.get(key, 0)+part["peak"]
+            if dev in volumes:
+                v = volumes[dev]
+                v["pressure"] |= row["risk"]
+                v["reserved"] += part["remaining"]
                 v["keep_free"] = max(v["keep_free"], part["floor"])
-                if key != owner:
-                    v["reserved"] += unused
-                else:
+    for key, row in rows.items():
+        if not row["study"]:
+            continue
+        for dev, part in row["volumes"].items():
+            unused = max(0, part["remaining"]-allocated.get((key, dev), 0))
+            if key == study:
+                held += unused
+            if dev in volumes:
+                v = volumes[dev]
+                v["keep_free"] = max(v["keep_free"], part["floor"])
+                if key == study:
                     v["included"] = unused
+                else:
+                    v["reserved"] += unused
+    for v in volumes.values():
         v["after"] = v["free"]-v["keep_free"]-v["reserved"]-max(v.get("included", 0), v["peak"])
         v["shortfall"] = max(0, -v["after"])
+    return held
 
 
 def space_preview(space, *, reserved=None, keep_free=None):
@@ -200,6 +213,7 @@ class Space:
         self.budget = None if budget is None else _count(budget)
         self.used = _count(used)
         self._id, self._study = uuid4().hex, None
+        self._lock = RLock()
 
     def estimate(self, root, op, *, instances=1, available=local_budget):
         samples = tuple(space_samples(root, op.method, op.scale)) if op.scale and has_index(root) else ()
@@ -227,21 +241,18 @@ class Space:
         floors = _policy().get("keep_free", {})
         for dev, v in volumes.items():
             v["keep_free"] = max(v["keep_free"], _count(floors.get(dev, 0)))
-        _balance(rows, volumes, self._study)
-        active = sum(p["peak"] for row in rows.values() if row["owner"] == self._id and not row["study"]
-                     for p in row["volumes"].values())
+        held = _balance(rows, volumes, self._id, self._study)
         alone = any(not r["study"] and (exploratory or r["exploratory"]) for r in rows.values())
-        left = None if self.budget is None else self.budget-self.used-active
-        shortfall = 0 if left is None else max(0, sum(amounts.values())-left)
+        left = None if self.budget is None else self.budget-self.used-held
+        shortfall = 0 if left is None else max(0, additional_bytes(volumes.values())-left)
         for v in volumes.values():
             v["exclusive"] = alone
-            v["pressure"] = any(r["risk"] and v["device"] in r["volumes"] for r in rows.values())
             v["budget_left"] = left
             v["budget_shortfall"] = shortfall
         return tuple(volumes.values())
 
     def preview(self, amounts, *, exploratory=False):
-        with commitments(ownership._directory()) as rows:
+        with self._lock, commitments(ownership._directory()) as rows:
             return self._check(rows, amounts, exploratory=exploratory)
 
     def preview_restore(self, impact, destination, *, scratch):
@@ -259,6 +270,11 @@ class Space:
             return snapshot(rows)
 
     @property
+    def binding(self):
+        """Runtime budget and optional outer reservation, independent of the scientific request."""
+        return self._id, self._study
+
+    @property
     def in_study(self):
         return self._study is not None
 
@@ -268,7 +284,7 @@ class Space:
         import psutil
         token = token or uuid4().hex
         created = psutil.Process().create_time()
-        with commitments(ownership._directory(), write=True) as rows:
+        with self._lock, commitments(ownership._directory(), write=True) as rows:
             if token in rows:
                 raise SpaceError("Existing space commitment")
             volumes = self._check(rows, amounts, exploratory=exploratory)
@@ -280,6 +296,7 @@ class Space:
                 if v["budget_shortfall"]:
                     raise SpaceError(f"Study disk budget exceeded by {v['budget_shortfall']} bytes")
             rows[token] = dict(owner=self._id, parent=self._study, study=study, pid=os.getpid(), created=created,
+                               budgeted=self.budget is not None,
                                root=str(root) if root else None, trial=None, risk=False, exploratory=exploratory,
                                volumes={v["device"]: dict(peak=v["peak"], remaining=v["peak"],
                                                          floor=v["keep_free"], path=v["path"]) for v in volumes})
@@ -288,46 +305,38 @@ class Space:
     @contextmanager
     def study(self, amounts):
         """Optional complete commitment. Ordinary scans claim only the next independent work."""
-        if self._study or not amounts:
-            raise ValueError("Specify one complete study")
-        self._study = self._claim(amounts, study=True)
+        with self._lock:
+            if self._study or not amounts:
+                raise ValueError("Specify one complete study")
+            self._study = self._claim(amounts, study=True)
         try:
             yield self
         finally:
-            token, self._study = self._study, None
-            self._end(token)
+            with self._lock:
+                self._end(self._study)
+                self._study = None
 
-    def _settle(self, disk, ident):
-        token = disk["token"]
-        row = self.progress().get(token)
-        if row is None:
-            return
-        if row["trial"] not in (None, ident):
-            raise ValueError("Mismatched storage and trial")
-        if row["owner"] != self._id:
-            self.reconcile(token, evidence="Verified terminal trial", stopped=True)
-            return
-        self._end(token, disk=disk)
-
-    def _end(self, token, *, disk=None, unused=False):
+    def _end(self, token, *, disk=None, unused=False, trial=None):
         if token is None:
             return
-        charged = 0
-        with commitments(ownership._directory(), write=True) as rows:
-            row = rows.pop(token)
-            if row["owner"] != self._id:
-                raise ValueError("Different space owner")
-            if row["study"]:
+        # Make the handoff from in-flight to spent indivisible for callers sharing this budget.
+        with self._lock:
+            with commitments(ownership._directory(), write=True) as rows:
+                if trial:
+                    if token not in rows:
+                        return
+                    row = rows[token]
+                    if row["root"] != trial[0] or row["trial"] not in (None, trial[1]):
+                        raise ValueError("Mismatched storage and trial")
+                foreign = rows[token]["owner"] != self._id
+                if not foreign:
+                    charged = _debit(rows, token, disk, unused)
+                elif not trial:
+                    raise ValueError("Different space owner")
+            if not foreign:
+                self.used += charged
                 return
-            for dev, part in row["volumes"].items():
-                value = 0 if unused else part["peak"]
-                if disk and dev == disk.get("device") and "final" in disk:
-                    value += disk["final"]-max(disk["plan"], row.get("observed", 0))
-                if row["parent"] in rows and dev in rows[row["parent"]]["volumes"]:
-                    pool = rows[row["parent"]]["volumes"][dev]
-                    pool["remaining"] = max(0, pool["remaining"]-value)
-                charged += value
-        self.used += charged
+        self.reconcile(token, evidence="Verified terminal trial", stopped=True)
 
     @contextmanager
     def transfer(self, token, amounts, destination, payload):
@@ -340,9 +349,7 @@ class Space:
             disk["final"] = size
             if not check:
                 return
-            self._update(token, dev, payload, trial=None, observed=size, credit=size)
-            if any(v["shortfall"] or v["pressure"] for v in self.preview(dict.fromkeys(amounts, 0))):
-                raise SpaceError("Review disk pressure during transfer")
+            self._update(token, dev, payload, trial=None, observed=size, credit=size, check=amounts)
 
         try:
             yield written
@@ -367,9 +374,9 @@ class Space:
                 disk = dict(device=_volume(path)[0], plan=plan.peak, final=size)
             self._end(token, disk=disk)
 
-    def _update(self, token, dev, plan, *, trial, observed=0, credit=0, finishing=False):
+    def _update(self, token, dev, plan, *, trial, observed=0, credit=0, finishing=False, check=None):
         """Only credit current, attributable allocation against its own request."""
-        with commitments(ownership._directory(), write=True) as rows:
+        with self._lock, commitments(ownership._directory(), write=True) as rows:
             row = rows[token]
             if row["owner"] != self._id or row["trial"] not in (None, trial):
                 raise ValueError("Different space owner or trial")
@@ -382,19 +389,30 @@ class Space:
             need = max(previous, observed)
             part["peak"] += need-previous
             part["remaining"] = part["peak"]-need + (0 if finishing else max(0, need-credit))
+            if check:
+                view = self._check(rows, dict.fromkeys(check, 0), exploratory=False)
+        if check and any(v["shortfall"] or v["pressure"] or v["budget_shortfall"] for v in view):
+            raise SpaceError("Review disk pressure before continuing")
 
-    def reconcile(self, token, *, evidence, stopped):
+    def _recovery_record(self, token):
+        row = self.progress().get(token)
+        if row and row["owner"] != self._id and row.get("budgeted") and _alive(row):
+            raise SpaceError("Use the original live space budget for recovery")
+        return row
+
+    def reconcile(self, token, *, evidence, stopped, missing_ok=False):
         """Explicit evidence for unregistered or stopped writers. Never resolve a scientific trial here."""
-        import psutil
         if stopped is not True or not evidence.strip():
             raise ValueError("Confirm writers, descendants and remaining work")
-        old = self.progress()[token]
+        old = self._recovery_record(token)
+        if old is None:
+            if missing_ok:
+                return
+            raise KeyError(token)
         if not old["trial"] or old["pid"] != os.getpid():
-            try:
-                if psutil.Process(old["pid"]).create_time() == old["created"]:
-                    raise RuntimeError("Space owner still alive")
-            except psutil.NoSuchProcess:
-                pass
+            import psutil
+            if _alive(old):
+                raise RuntimeError("Space owner still alive")
             for proc in psutil.process_iter(["ppid"]):
                 try:
                     if proc.info["ppid"] == old["pid"] and proc.create_time() >= old["created"]:
@@ -403,6 +421,7 @@ class Space:
                     pass
         if any(_volume(p["path"])[0] != dev for dev, p in old["volumes"].items()):
             raise RuntimeError("Verify original volumes")
+        disk = None
         if old["root"]:
             root = Path(old["root"]).resolve(strict=True)
             if old["trial"]:
@@ -413,10 +432,40 @@ class Space:
                 if row["status"] != "not_started" and not work.is_dir():
                     raise RuntimeError("Check original workspace")
                 usage = decode(row["usage"]) if row["usage"] else {}
+                disk = usage.get("disk")
+                if not disk or disk["token"] != token:
+                    raise RuntimeError("Mismatched space commitment")
                 ownership.check_idle((), pid=row["pid"], created=usage.get("created_s"), work=work)
             elif outstanding(root):
                 raise RuntimeError("Check pending native work before releasing space")
-        with commitments(ownership._directory(), write=True) as rows:
-            if snapshot(rows[token]) != old or any(r["parent"] == token for r in rows.values()):
-                raise RuntimeError("Outstanding or changed workspace")
-            del rows[token]
+        with self._lock:
+            with commitments(ownership._directory(), write=True) as rows:
+                if snapshot(rows[token]) != old or any(r["parent"] == token for r in rows.values()):
+                    raise RuntimeError("Outstanding or changed workspace")
+                charged = _debit(rows, token, disk)
+            if old["owner"] == self._id:
+                self.used += charged
+
+
+def _alive(row):
+    import psutil
+    try:
+        return psutil.Process(row["pid"]).create_time() == row["created"]
+    except psutil.NoSuchProcess:
+        return False
+
+
+def _debit(rows, token, disk, unused=False):
+    row = rows.pop(token)
+    if row["study"] or unused:
+        return 0
+    pools = rows.get(row["parent"], {}).get("volumes", {})
+    charged = 0
+    for dev, part in row["volumes"].items():
+        value = part["peak"]
+        if disk and dev == disk.get("device") and "final" in disk:
+            value += disk["final"]-max(disk["plan"], row.get("observed", 0))
+        if dev in pools:
+            pools[dev]["remaining"] = max(0, pools[dev]["remaining"]-value)
+        charged += value
+    return charged

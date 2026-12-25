@@ -242,9 +242,24 @@ class Run:
 
     def publish_finished(self, ident, *, kind):
         """Finish one recorded operation. No reservation, subprocess or fallback to another attempt."""
-        result = publish(self.root, ident, kind)
-        self._release(ident)
-        return result
+        usage = self._recovery_usage(attempt(self.root, ident))
+        return self._publish_finished(ident, kind, usage)
+
+    def _recovery_usage(self, row):
+        usage = decode(row["usage"]) if row["usage"] else {}
+        if disk := usage.get("disk"):
+            self.space._recovery_record(disk["token"])
+        return usage
+
+    def _publish_finished(self, ident, kind, usage):
+        try:
+            path = publish(self.root, ident, kind)
+        except BaseException:
+            if "disk" in usage:
+                self._release(ident)
+            raise
+        self._release(ident, usage)
+        return path
 
     def progress(self):
         with self._lock:
@@ -396,13 +411,7 @@ class Run:
                         raise RuntimeError("Exact concurrency not achieved")
                     receive()
                     continue
-                try:
-                    launched = self._start(job, limit, slots, budget, available)
-                except SpaceError:
-                    self._limiting = ("disk",)
-                    if not pending or exact:
-                        raise
-                    launched = None
+                launched = self._start(job, limit, slots, budget, available, wait_for_disk=bool(pending) and not exact)
                 if launched is None:
                     if not pending or exact:
                         raise RuntimeError(f"No native capacity: {self._limiting}")
@@ -433,16 +442,16 @@ class Run:
             while pending:
                 try:
                     receive()
-                except Exception as exc:
+                except BaseException as exc:
                     errors.append(exc)
             if errors:
-                raise ExceptionGroup("Native operations failed while draining", errors)
+                raise BaseExceptionGroup("Native operations failed while draining", errors)
         return tuple(results)
 
     def _idle(self, op):
         check_idle(op.exclusive, siblings=tuple(r.group for r in self._running.values() if r.group))
 
-    def _start(self, job, limit, slots, budget, available):
+    def _start(self, job, limit, slots, budget, available, *, wait_for_disk):
         op = job.operation
         ident, status, published = _lookup(self.root, job)
         match = self.root, op.method, op.kind, op.key, job.upstream
@@ -450,7 +459,7 @@ class Run:
                        admit=_admit, candidate=job.candidate)
         if ident:
             if job.candidate is not None:
-                ident, status = reserve(*match, **options)
+                ident, status = reserve(*match, **options, expected=ident)
             return published if published is not None else self.publish_finished(ident, kind=op.kind)
         if self._paused_for_disk:
             raise SpaceError("Review incomplete disk observation")
@@ -461,7 +470,13 @@ class Run:
             if not room.additional or self._paused or self._stopped:
                 return None
         amounts = self._amounts(job, plan)
-        token = self.space._claim(amounts, root=self.root, exploratory=plan.exploratory)
+        try:
+            token = self.space._claim(amounts, root=self.root, exploratory=plan.exploratory)
+        except SpaceError:
+            self._limiting = ("disk",)
+            if not wait_for_disk:
+                raise
+            return None
         usage = {}
         try:
             if token:
@@ -495,9 +510,7 @@ class Run:
             self._idle(op)
             op.check_inputs()
             if token:
-                self._sample(work, usage)
-                if any(v["shortfall"] or v["pressure"] for v in self.space.preview(dict.fromkeys(amounts, 0))):
-                    raise SpaceError("Review disk pressure after preparation")
+                self._sample(work, usage, check=amounts)
             update_attempt(self.root, ident, status, "running", command=subprocess.list2cmdline(argv),
                            prepare_s=perf_counter()-start)
             status = "running"
@@ -519,12 +532,12 @@ class Run:
                     self._final_sample(work, usage)
                 update_attempt(self.root, ident, status, "not_started", charge=0, usage=encode(usage) if usage else None)
                 if token:
-                    self._release(ident)
+                    self._release(ident, usage)
             else:
                 update_attempt(self.root, ident, status, "unknown", pid=proc.pid)
             raise
 
-    def _sample(self, work, usage, *, finishing=False, initial=False):
+    def _sample(self, work, usage, *, finishing=False, initial=False, check=None):
         disk = usage["disk"]
         if initial:
             size = credit = 0
@@ -534,10 +547,10 @@ class Run:
         disk["observed"] = max(disk["observed"], size)
         if finishing:
             disk["final"] = size
-        if not disk.get("device") or finishing or disk.get("current") != (size, credit):
+        if check or finishing or disk.get("current") != (size, credit):
             disk["device"] = dev
             self.space._update(disk["token"], dev, disk["plan"], trial=work.name,
-                               observed=size, credit=credit, finishing=finishing)
+                               observed=size, credit=credit, finishing=finishing, check=check)
             disk["current"] = size, credit
 
     def _final_sample(self, work, usage):
@@ -568,22 +581,28 @@ class Run:
         drain(running.group, None if self.wait_s is None else running.start + self.wait_s, running.usage)
         return code, perf_counter() - running.start
 
-    def _release(self, ident):
-        row = attempt(self.root, ident)
-        disk = decode(row["usage"]).get("disk") if row["usage"] else None
-        if disk and row["status"] in ("published", "failed", "not_started"):
-            self.space._settle(disk, ident)
+    def _release(self, ident, terminal=None):
+        if terminal is None:
+            row = attempt(self.root, ident)
+            if row["status"] not in ("published", "failed", "not_started") or not row["usage"]:
+                return
+            terminal = decode(row["usage"])
+        if disk := terminal.get("disk"):
+            self.space._end(disk["token"], disk=disk, trial=(str(self.root), ident))
 
     def _finish(self, running, future=None):
+        terminal = None
         try:
-            return self._complete(running, future)
+            result = self._complete(running, future)
+            terminal = running.usage
+            return result
         finally:
             if running.job.operation.read_only:
                 release_readers(running.readers, running.proc, running.group)
             with self._lock:
                 self._running.pop(running.ident)
             if "disk" in running.usage:
-                self._release(running.ident)
+                self._release(running.ident, terminal)
 
     def _complete(self, running, future):
         job, ident, proc, group, _, usage, _ = running
@@ -626,10 +645,7 @@ class Run:
     def reconcile(self, ident, op: Operation, *, started, evidence, complete=False, upstream=None):
         """Reconcile after manual process and evidence checks using original criteria. Never launch."""
         with (workstation(self.root, recovering=True) if op.exclusive else nullcontext()):
-            result = self._reconcile(ident, op, started, evidence, complete, upstream)
-            if not complete:
-                self._release(ident)
-            return result
+            return self._reconcile(ident, op, started, evidence, complete, upstream)
 
     def _reconcile(self, ident, op, started, evidence, complete, upstream):
         row = attempt(self.root, ident)
@@ -640,7 +656,7 @@ class Run:
         if type(started) is not bool or type(complete) is not bool or not evidence.strip() or (complete and not started):
             raise ValueError("Native evidence required")
         work = staging_directory(self.root, ident)
-        usage = decode(row["usage"]) if row["usage"] else {}
+        usage = self._recovery_usage(row)
         check_idle(op.exclusive, pid=row["pid"], ident=ident, created=usage.get("created_s"),
                    work=work if op.exclusive else None)
         state, facts, saved = _outcome(op, work, row["exit_code"])
@@ -666,7 +682,9 @@ class Run:
             if work.is_dir():
                 current, _ = workspace_sample(work)
                 disk.update(final=current, observed=max(current, disk["observed"]))
-            facts["usage"] = encode(dict(usage, disk=disk))
+            usage = dict(usage, disk=disk)
+            facts["usage"] = encode(usage)
         update_attempt(self.root, ident, row["status"], state, evidence=evidence, **facts)
         if complete:
-            return self.publish_finished(ident, kind=op.kind)
+            return self._publish_finished(ident, op.kind, usage)
+        self._release(ident, usage)

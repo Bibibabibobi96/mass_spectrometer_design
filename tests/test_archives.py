@@ -70,7 +70,8 @@ def test_selection_uses_explicit_content_and_local_owners_only(fixture, tmp_path
         raw.refresh()
     selection = _selection(root, items)
     assert selection.selected == ("raw",) and selection.payload_bytes == 21 and len(selection.files) == 3
-    plan = m.preview_archive(root, selection, target, scratch={root: 10})
+    plan = m.preview_archive(root, selection, target, scratch={root: 4, str(root): 6})
+    assert plan.scope["scratch"] == ((str(root), 10),)
     assert len(plan.changes) == 4 and plan.scope["content_bytes"] == 21 + selection.description_bytes
     assert plan.volumes[0]["peak"] == plan.scope["bytes"] > plan.scope["storage_bytes"] + 10
     assert plan.scope["storage_bytes"] >= plan.scope["content_bytes"]
@@ -319,9 +320,21 @@ def test_bounded_decisions_recheck_every_step_and_replay_receipt_only(fixture, m
 
 
 def test_recheck_before_admission_and_shared_risk(fixture, tmp_path):
+    from msdesign.execution.local import Local
+
     root, target, items = fixture
     selection = _selection(root, items)
     plan = m.preview_archive(root, selection, target)
+    storage = m.Space(budget=plan.scope["bytes"])
+    constrained = m.preview_archive(root, selection, target, space=storage)
+    with Local(storage=storage, space={root: 8192}) as local:
+        assert next(local.run(abs, [(0, -1)])).result() == 1
+    for other in (None, m.Space()):
+        with pytest.raises(m.SpaceError, match="previewed"):
+            m.create_archive(constrained, _once(constrained), space=other)
+    with pytest.raises(ValueError, match="Insufficient headroom"):
+        m.create_archive(constrained, _once(constrained), space=storage)
+    assert operation_status(root, constrained.id) is None and storage.used == 8192
     limited = m.Approval("small", (plan.key,), expires=time()+30, limit=plan.scope["bytes"]-1)
     with pytest.raises(PermissionError), m._operation(plan, lambda _: limited):
         pytest.fail()
@@ -407,7 +420,8 @@ def test_changed_after_read_preserves_the_last_proof_and_stops(fixture):
 def test_interrupted_handoff_preserves_proven_effects_without_retry(fixture, monkeypatch, stop):
     root, target, items = fixture
     choice = _selection(root, items)
-    plan = m.preview_archive(root, choice, target, migrate=True)
+    storage = m.Space()
+    plan = m.preview_archive(root, choice, target, migrate=True, space=storage)
     folder = plan.changes[0].parent
     seen = []
 
@@ -428,7 +442,9 @@ def test_interrupted_handoff_preserves_proven_effects_without_retry(fixture, mon
     with monkeypatch.context() as mp, pytest.raises(OSError, match="interrupted"):
         if stop == "recipe":
             mp.setattr(m, "checkpoint", interrupt_recipe)
-        m.create_archive(plan, _once(plan), progress=interrupt)
+        m.create_archive(plan, _once(plan), progress=interrupt, space=storage)
+    if stop in ("prepared", "published", "registered"):
+        assert storage.used == plan.scope["bytes"]
     interrupted = operation_status(root, plan.id)
     assert interrupted["state"] == "unknown" and not m.Space.progress()
     assert m.create_archive(plan, lambda _: pytest.fail("automatic replay")) == interrupted
@@ -532,7 +548,8 @@ def test_publish_rechecks_digest_scope_and_racing_target(fixture):
 
 def test_verification_interrupted_inside_member_does_not_certify_or_copy_again(fixture, monkeypatch):
     root, target, items = fixture
-    plan = m.preview_archive(root, _selection(root, items), target)
+    storage = m.Space()
+    plan = m.preview_archive(root, _selection(root, items), target, space=storage)
     member = next(iter(plan.review.files))
 
     def partial_read(path):
@@ -542,7 +559,8 @@ def test_verification_interrupted_inside_member_does_not_certify_or_copy_again(f
 
     with monkeypatch.context() as mp, pytest.raises(OSError, match="verification"):
         mp.setattr("msdesign.store.archives.fingerprint", partial_read)
-        m.create_archive(plan, _once(plan))
+        m.create_archive(plan, _once(plan), space=storage)
+    assert storage.used == plan.scope["bytes"]-plan.scope["storage_bytes"]+plan.scope["unit"]
     m.reconcile(root, plan.id, stopped_by="interrupted test read has closed")
     again = m.preview_resume(root, plan.id)
     assert member not in again.scope["copy"] and member in again.scope["verify"]

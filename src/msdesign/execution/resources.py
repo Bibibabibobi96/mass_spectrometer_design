@@ -1,4 +1,5 @@
 """Local budget arithmetic. No reservation, scheduling or native permission."""
+from bisect import bisect_right
 from dataclasses import dataclass
 from math import ceil, isfinite
 import os
@@ -65,6 +66,11 @@ class Capacity(NamedTuple):
     limiting: tuple[str, ...]
 
 
+def additional_bytes(volumes, count=1):
+    """A study's unassigned bytes can only cover growth on their own volume."""
+    return sum(max(0, count*v["peak"]-v.get("included", 0)) for v in volumes)
+
+
 def capacity(ready, *, available: Resources, each: Resources, active=Resources(0, 0, 0),
              pending=Resources(0, 0, 0), budget=None, volumes=(), verified=1, running=0):
     """Upper bound for additional identical jobs. Include internal threads in each.cores.
@@ -86,19 +92,22 @@ def capacity(ready, *, available: Resources, each: Resources, active=Resources(0
         if cap is not None:
             left = min(left, cap - used - owed)
         limits[field] = max(0, left) // cost
-    total = 0
+    volumes = tuple(volumes)
     budget_left = None
     for v in volumes:
-        total += _count(v["peak"])
+        peak = _count(v["peak"])
         left = _count(v["free"]) - _count(v["reserved"]) - _count(v["keep_free"])
         if v.get("exclusive") or v.get("pressure") or v.get("shortfall"):
             limits["disk"] = 0
-        elif v["peak"] or left < 0:
-            limits["disk"] = min(limits.get("disk", ready), max(0, left) // max(1, v["peak"]))
+        elif peak or left < 0:
+            limits["disk"] = min(limits.get("disk", ready), max(0, left) // max(1, peak))
         if v.get("budget_left") is not None:
             budget_left = v["budget_left"] if budget_left is None else min(budget_left, v["budget_left"])
-    if total and budget_left is not None:
-        limits["disk_budget"] = max(0, budget_left) // total
+    if budget_left is not None:
+        # Beyond the existing ceiling only a tie matters. Each volume exhausts its share separately.
+        counts = range(min(limits.values())+2)
+        fit = bisect_right(counts, budget_left, key=lambda n: additional_bytes(volumes, n))
+        limits["disk_budget"] = max(0, fit-1)
     n = min(limits.values())
     return Capacity(n, tuple(k for k, value in limits.items() if value == n))
 

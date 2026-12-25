@@ -533,7 +533,7 @@ def test_native_workstation_keeps_pending_root_and_observes_lifetimes(tmp_path, 
 def test_native_dispatch_preserves_work_and_separates_reuse_from_capacity(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from unittest.mock import patch
-    from msdesign.execution import NativeJob
+    from msdesign.execution import NativeJob, SpaceError
     from msdesign.execution.resources import Resources
 
     run = Run(tmp_path, limits={"fly": 4, "solve": 0})
@@ -557,10 +557,10 @@ def test_native_dispatch_preserves_work_and_separates_reuse_from_capacity(tmp_pa
         assert run.progress().state == "running"
         with pytest.raises(RuntimeError, match="already dispatching"):
             run.submit(job.operation)
-        raise PermissionError("No license")
+        raise SpaceError("Preparation exhausted scratch")
 
     refused = replace(job, operation=replace(_op("fly", "denied"), prepare=deny))
-    with pytest.raises(PermissionError, match="license"):
+    with pytest.raises(SpaceError, match="scratch"):
         run.independent([replace(job, fresh=True), refused], **options)
     assert [attempt(tmp_path, k)["status"] for k in run.reservations[-2:]] == ["published", "not_started"]
     assert native_cost(tmp_path, run.reservations).fly_charged == 3
@@ -643,6 +643,7 @@ def test_write_growth_is_not_a_bound_or_a_scientific_key():
 
 def test_one_volume_decision_across_dispatchers_and_stages(tmp_path, monkeypatch):
     from msdesign.execution import ownership, space, Space, SpaceError
+    from msdesign.execution.resources import capacity, Resources
 
     monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"host")
     monkeypatch.setattr(space, "_volume", lambda p: ("second" if p == "other" else "d", 100, 10))
@@ -655,6 +656,16 @@ def test_one_volume_decision_across_dispatchers_and_stages(tmp_path, monkeypatch
     with pytest.raises(SpaceError), a.study({"d": 50, "other": 110}):
         pytest.fail()
     assert not b.progress()
+    shared = Space(budget=80)
+    with shared.study({"d": 60}):
+        assert shared.preview({"other": 30})[0]["budget_shortfall"] == 10
+        volumes = shared.preview({"d": 10, "other": 10})
+        room = capacity(6, available=Resources(6, 6, 6), each=Resources(1, 1, 1), verified=6, volumes=volumes)
+        assert room == (2, ("disk_budget",))
+        with pytest.raises(SpaceError, match="budget"):
+            shared._claim({"other": 21})
+        shared._end(shared._claim({"d": 10, "other": 20}))
+        assert shared.preview({"d": 50})[0]["budget_shortfall"] == 0
     with a.study({"d": 60}):
         assert b.preview({"d": 20})[0]["shortfall"] == 10
         with a.writing("d", Growth("block", 30)):
@@ -720,7 +731,10 @@ def test_disk_refusal_reuse_and_evidence_after_publication_interruption(tmp_path
     disk = decode(row["usage"])["disk"]
     assert row["status"] == "finished" and disk["final"] == 5
     assert disk["token"] in space.progress()
-    destination = run.publish_finished(ident, kind="read")
+    with pytest.raises(SpaceError, match="original live"):
+        Run(run.root).publish_finished(ident, kind="read")
+    assert attempt(run.root, ident)["status"] == "finished"
+    destination = Run(run.root, storage=space).publish_finished(ident, kind="read")
     assert not space.progress() and space.used == 5
     with monkeypatch.context() as m:
         m.setattr(space, "preview", lambda _: pytest.fail("reuse touched admission"))
@@ -814,18 +828,21 @@ def _separate(value):
             return next(local.run(abs, [(0, -1)]))
     if value == "native":
         Run(None)
+    if value == "interrupt":
+        raise KeyboardInterrupt
     return value
 
 
-def test_local_crash_preserves_owners_and_never_retries(tmp_path):
+def test_local_crash_preserves_owners_and_never_retries(tmp_path, private_volume):
     from msdesign.execution.local import Local
     from msdesign.execution.resources import Resources
     from msdesign.store.workpoints import LocalResults, local_results
     contract = tmp_path, "stages", {"method": "test-v1", "design": "A"}
     settings = dict(each=Resources(1, 200 << 20, 600 << 20), available=lambda: Resources(2, 2**30, 2**31))
     journal = LocalResults(*contract)
-    with Local(workers=1, journal=journal, **settings) as local:
+    with Local(workers=1, journal=journal, space={tmp_path: 16}, **settings) as local:
         rows = list(local.run(_separate, enumerate([0, "nested", "native", "crash", 4])))
+    assert not local.storage.progress() and local.storage.used == 64
     assert [row[2] for row in local_results(*contract)] == ["completed", "failed", "failed", "unknown"]
     assert rows[0].result() == 0 and isinstance(rows[1].error, RuntimeError)
     assert isinstance(rows[2].error, PermissionError) and local.progress().unknown == 1
@@ -842,6 +859,11 @@ def test_local_crash_preserves_owners_and_never_retries(tmp_path):
         got = {r.key: r for r in local.run(_separate, [(0, 0), (4, 4), (5, 5)])}
     assert got[0].recovered and got[5].result() == 5 and local.progress().submitted == 2
     assert sum(v for _, _, status, v in local_results(*contract) if status == "completed") == 9
+    with Local(journal=continued, workers=2, verified=2, space={tmp_path: 16}, **settings) as local:
+        with pytest.raises(KeyboardInterrupt):
+            list(local.run(_separate, [(6, "interrupt"), (7, "interrupt")]))
+    assert [r[2] for r in local_results(*contract)[-2:]] == ["unknown", "unknown"]
+    assert local.progress().outstanding == 0 and not local.storage.progress() and local.storage.used == 32
 
 
 def test_interrupted_publication_remains_unconfirmed(tmp_path):
@@ -940,7 +962,8 @@ def test_capacity_drop_stops_new_dispatch_and_early_exit_keeps_ready_work(tmp_pa
         with pytest.raises(RuntimeError, match="capacity"):
             next(stream)
     assert len(local_results(*spec)) == 2
-    with Local(journal=LocalResults(*spec, continue_existing=True), **settings) as local:
+    with Local(journal=LocalResults(*spec, continue_existing=True),
+               **dict(settings, available=lambda: pytest.fail("recovery requested resources"))) as local:
         assert next(local.run(abs, [(0, -5)])).recovered
     with Local(journal=LocalResults(*spec, continue_existing=True), each=settings["each"],
                verified=2, available=lambda: room) as local, pytest.raises(RuntimeError, match="capacity"):
@@ -1030,6 +1053,12 @@ def test_candidate_binds_exact_request_and_independent_scan_parameters(tmp_path)
     new = run.submit(request, candidate=separate, fresh=True, upstream="layout")
     assert new != path
     assert run.submit(request, candidate=separate, upstream="layout") == new
+    with pytest.raises(ValueError, match="changed before binding"):
+        reserve(tmp_path, request.method, request.kind, request.key, "layout", candidate=separate,
+                fresh=False, admit=_admit, expected=path.name)
+    with pytest.raises(ValueError, match="changed before binding"):
+        reserve(tmp_path, request.method, request.kind, request.key, "layout", candidate=replace(candidate, case={}),
+                fresh=False, admit=_admit, expected=new.name)
     a, b, c = candidate_attempts(tmp_path, "alignment", evaluation="area")
     assert (a.reused, b.reused, c.reused) == (False, True, False)
     assert a.request_key == b.request_key == c.request_key == request.key
@@ -1164,6 +1193,32 @@ def test_saved_model_survives_failed_extraction_without_republishing_or_resignin
         run.inputs.identify(work/"signal.dat")
 
 
+def test_interrupted_observers_account_for_every_process_before_return(tmp_path, monkeypatch, private_volume):
+    from threading import Barrier
+    from msdesign.execution import NativeJob
+    from msdesign.execution.resources import Resources
+
+    run = Run(tmp_path)
+    wait, pair = run._wait, Barrier(2, timeout=10)
+
+    def interrupt(running):
+        wait(running)
+        pair.wait()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(run, "_wait", interrupt)
+    jobs = [NativeJob(replace(_op(key=k), growth=(Growth("out", 4096),)), 1, 1) for k in ("a", "b")]
+    room = Resources(2, 1 << 30, 2 << 30)
+    with pytest.raises(BaseExceptionGroup) as errors:
+        run.independent(jobs, maximum=2, verified=2, slots={"fixture": 2}, budget=room, available=lambda: room)
+    assert len(errors.value.exceptions) == 2 and not run.progress().active
+    assert len(run.space.progress()) == 2
+    for ident, job in zip(run.reservations, jobs, strict=True):
+        assert attempt(tmp_path, ident)["status"] == "unknown"
+        run.reconcile(ident, job.operation, started=True, evidence="Test process exited before interruption")
+    assert not run.space.progress() and run.space.used == 10
+
+
 def test_wait_limit_keeps_live_writer_and_blocks_early_recovery(tmp_path, monkeypatch, private_volume):
     import subprocess
     with pytest.raises(ValueError):
@@ -1247,17 +1302,19 @@ def test_reconcile_requires_matching_request_and_keeps_completion_evidence(tmp_p
     assert attempt(tmp_path, ident)["charge"] == 1
 
 
-def test_recovery_never_signs_a_substituted_result(tmp_path, monkeypatch):
+def test_recovery_never_signs_a_substituted_result(tmp_path, monkeypatch, private_volume):
     run = Run(tmp_path)
     with monkeypatch.context() as m:
         m.setattr("msdesign.execution.runner.publish", lambda *_: sys.exit(1))
         with pytest.raises(SystemExit):
-            run.submit(_op())
+            run.submit(replace(_op(), growth=(Growth("output", 4096),)))
+    assert len(run.space.progress()) == 1
     work, = tmp_path.glob("work/*")
     (work/"signal.dat").write_bytes(b"substituted")
     with pytest.raises(ValueError, match="(?i)changed"):
         run.submit(_op())
     assert attempt(tmp_path, work.name)["status"] == "failed"
+    assert not run.space.progress() and run.space.used == 5
     with pytest.raises(RuntimeError, match="(?i)failed trials"):
         run.submit(_op())
 

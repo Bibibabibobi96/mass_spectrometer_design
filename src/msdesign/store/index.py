@@ -258,7 +258,7 @@ def variants(root, method, kind, key, upstream):
 
 
 def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, candidate: Candidate | None = None,
-            active=(), lookup=False, inputs=(), usage=None):
+            active=(), lookup=False, inputs=(), usage=None, expected=None):
     """Match, check admission against one consistent ledger and bind a candidate atomically."""
     with (read_index(root) if lookup else transaction(root)) as db:
         new_trial = fresh or retry_of is not None
@@ -269,6 +269,8 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, c
             bound = db.execute("""SELECT attempt,method,kind,request_key,upstream FROM candidates
                                   WHERE search=? AND parameters=? AND scenario=?""", slot).fetchone()
             if bound:
+                if expected is not None and bound["attempt"] != expected:
+                    raise ValueError("Candidate evidence changed before binding")
                 if _withdrawn(db, bound["attempt"]):
                     raise FileNotFoundError("Bound candidate withdrawn. Restore or read independent results")
                 status = db.execute(f"SELECT status FROM attempts WHERE id=? AND {where}",
@@ -286,6 +288,8 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, c
                 if lookup:
                     return None, "withdrawn"
                 raise FileNotFoundError("Published product withdrawn. Review recovery before computing")
+        if expected is not None and (not hit or hit["id"] != expected):
+            raise ValueError("Candidate evidence changed before binding")
         if hit:
             if hit["fresh"] is None:
                 raise ValueError("Historical repeat status unknown, select the original binding explicitly")

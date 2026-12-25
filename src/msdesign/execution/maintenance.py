@@ -22,7 +22,7 @@ from ..store.disposal import (apply_member, check_budget, directory_id, inspect_
                               protect_alternatives, watch)
 from .ownership import _exclusive
 from .resources import _count
-from .space import Space, allocation_unit, volume_free
+from .space import Space, SpaceError, allocation_unit, volume_free
 
 
 _ARCHIVE_WRITES = {"archive", "migrate", "restore", "register", "resume"}
@@ -55,6 +55,7 @@ class Plan:
     changes: tuple[Path, ...]
     volumes: tuple
     blockers: tuple[str, ...]
+    space_binding: tuple | None = None
 
     key: str = field(init=False)
 
@@ -66,7 +67,10 @@ def _plan(owner, action, review, selected, facts, *, destination=None, target=No
           changes=(), scratch=None, space=None, blockers=(), operation=None, indexes=None):
     owner = Path(owner).resolve(strict=True)
     reasons = list(blockers)
-    amounts = {Path(p).absolute(): _count(n) for p, n in (scratch or {}).items()}
+    amounts = {}
+    for path, size in (scratch or {}).items():
+        key = Path(path).absolute()
+        amounts[key] = amounts.get(key, 0) + _count(size)
     scope = dict(owner=batch_id(owner, require_owner=True), action=action, selected=selected,
                  facts=_key(facts), scratch=sorted((str(p), n) for p, n in amounts.items()))
     if target is not None:
@@ -92,7 +96,7 @@ def _plan(owner, action, review, selected, facts, *, destination=None, target=No
         reasons.append("Insufficient headroom or conflicting reservation")
     scope["bytes"] = sum(amounts.values())
     return Plan(operation or uuid4().hex, action, owner, snapshot(scope), review, destination, tuple(changes),
-                snapshot(volumes), tuple(dict.fromkeys(reasons)))
+                snapshot(volumes), tuple(dict.fromkeys(reasons)), space.binding if space and amounts else None)
 
 
 def preview_archive(owner, selection, destination, *, migrate=False, scratch=None, space=None):
@@ -108,6 +112,10 @@ def _selection_facts(selection):
     return selection.recipe(), sorted(_impact(r) for r in selection.reviews)
 
 
+def _allocated(size, unit):
+    return (size+unit-1)//unit*unit
+
+
 def _creation(owner, selection, destination, action, scratch, space, saved):
     if UUID(hex=selection.id).hex != selection.id:
         raise ValueError("Invalid archive identity")
@@ -119,7 +127,7 @@ def _creation(owner, selection, destination, action, scratch, space, saved):
         description = selection.description_bytes
         sizes.append(description)
     unit = allocation_unit(destination.path)
-    remaining = sum((size+unit-1)//unit*unit for size in sizes)
+    remaining = sum(_allocated(size, unit) for size in sizes)
     estimates = index_allowances(owner, selection.roots, selection.items, description_bytes=description)
     plan = _plan(owner, action, selection, selection.selected, _selection_facts(selection),
                  destination=destination, target=target, changes=changes, scratch=scratch, space=space,
@@ -399,6 +407,8 @@ def _exit(owner, action, destination, devices, *, items=(), paths=(), required=(
 
 
 def _refresh(plan, space, devices):
+    if plan.space_binding and (space is None or space.binding != plan.space_binding):
+        raise SpaceError("Use the previewed space budget and study or preview again")
     r = plan.review
     scope = plan.scope
     scratch = dict(scope.get("scratch", ()))
@@ -580,9 +590,7 @@ def reconcile(owner, ident, *, stopped_by):
         if (not entry or marker and marker != _ticket(owner, ident)
                 or not marker and entry["state"] != "pending"):
             raise ValueError("No matching interrupted owner")
-        token = "maintenance/" + ident
-        if token in Space.progress():
-            Space().reconcile(token, evidence=stopped_by, stopped=True)
+        Space().reconcile("maintenance/"+ident, evidence=stopped_by, stopped=True, missing_ok=True)
         if entry["state"] in ("running", "unknown") and "members" in entry["scope"]:
             i = entry["result"].get("confirmed", 0)
             if i < len(entry["scope"]["members"]) and "inspection" not in entry["result"]:
@@ -690,7 +698,7 @@ def _publish(op, written, job, saved, remember, report):
 
         def copying(size):
             boundary = size == file.stamp[2] or size % (64*1024*1024) == 0
-            written(total+size, check=boundary)
+            written(total+_allocated(size, unit), check=boundary)
             if boundary:
                 op.before_step()
             report("copying", name, size)
@@ -700,7 +708,7 @@ def _publish(op, written, job, saved, remember, report):
                 op.before_step()
                 copied = copy_member(stage, name, file, plan.id, selection.expected.get(name), copying)
                 remember(name, copied)
-                total += (file.stamp[2]+unit-1)//unit*unit
+                total += _allocated(file.stamp[2], unit)
                 report("copied", name, file.stamp[2])
             if "verified/"+name not in saved:
                 op.before_step()
@@ -709,9 +717,10 @@ def _publish(op, written, job, saved, remember, report):
         op.before_step()
         prepared = None
         if "ready" not in saved:
+            total = plan.scope["storage_bytes"]
+            written(total, check=False)
             prepared = prepare_manifest(stage, selection, saved, plan.id)
             remember("ready", (prepared.version, prepared.stamp))
-            total = plan.scope["storage_bytes"]
         op.confirm(prepared=saved["ready"][0], verified_bytes=selection.payload_bytes)
         report("prepared")
         op.before_step()

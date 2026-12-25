@@ -7,10 +7,9 @@ from pathlib import Path
 
 SCIENCE = {"physics", "geometry", "particles", "fields", "tracing", "measurement", "analysis"}
 DESIGN = {"components", "assemblies"}
-EXECUTION_ONLY = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
-                  "msdesign.store.assets.staging_directory", "msdesign.store.index.initialize",
-                  "msdesign.store.index.reserve", "msdesign.store.index.update_attempt",
-                  "msdesign.store.commitments.commitments", "msdesign.store.index.save_operation"}
+NATIVE_WRITES = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
+                 "msdesign.store.assets.staging_directory", "msdesign.store.index.initialize",
+                 "msdesign.store.index.reserve", "msdesign.store.index.update_attempt"}
 STATE_MODULES = {"msdesign.store.index", "msdesign.store.assets", "msdesign.store.workpoints", "msdesign.store.results",
                  "msdesign.store.commitments", "msdesign.store.retention", "msdesign.store.locations",
                  "msdesign.store.archives", "msdesign.store.publishing", "msdesign.store.disposal", "msdesign.store.legacy",
@@ -96,8 +95,13 @@ def _check(source, target, families, where):
         assert owner == "adapters" and first == "mzml", where
     if target in STATE_MODULES or target.endswith(".*"):
         raise AssertionError(f"{where} import the required operations by name")
-    if target in EXECUTION_ONLY or target.startswith(("msdesign.store.publishing.", "msdesign.store.disposal.")):
-        assert owner == "execution", where
+    if target in NATIVE_WRITES:
+        assert source == "execution.runner", where
+    if target == "msdesign.store.commitments.commitments":
+        assert source == "execution.space", where
+    if target == "msdesign.store.index.save_operation" or target.startswith(
+            ("msdesign.store.publishing.", "msdesign.store.disposal.")):
+        assert source == "execution.maintenance", where
     module, _, member = target.rpartition(".")
     if module in STATE_MODULES and (member.startswith("_") or member in {"transaction", "read_index"}):
         assert owner == module.split(".")[1], where

@@ -117,10 +117,12 @@ class Local:
 
     def __exit__(self, *exc):
         self._open = False
-        if self._busy:
-            self.stop()
-            self._drain()
-        self._release()
+        try:
+            if self._busy:
+                self.stop()
+                self._drain()
+        finally:
+            self._release()
 
     def _release(self):
         if self._pool is not None:
@@ -201,14 +203,16 @@ class Local:
             raise RuntimeError("Use threadpoolctl >= 3.6 to detect SciPy OpenBLAS workers")
         return min(n, room)
 
-    def _accept(self, key, item, n):
+    def _accept(self, key, item, n, lookup):
         options = dict(needs_check=self.verify is not None)
-        if self.journal is not None and self.space:
+        if lookup:
             saved = self.journal.claim(key, item, reuse_only=True, **options)
             if saved is not None:
                 return None, saved
         width = self._admit_width(n)
-        if self.space and width is not None:
+        if width is None:
+            return None, None
+        if self.space:
             if key in self._writes:
                 raise ValueError("Duplicate active writer")
             try:
@@ -219,7 +223,7 @@ class Local:
                     raise
                 return None, None
         try:
-            saved = self.journal.claim(key, item, reuse_only=width is None, **options) if self.journal else None
+            saved = self.journal.claim(key, item, **options) if self.journal else None
         except BaseException:
             self.storage._end(self._writes.pop(key, None), unused=True)
             raise
@@ -249,6 +253,7 @@ class Local:
         try:
             n, call = self._width(method, prepare, count), None
             for key, item in items:
+                lookup = self.journal is not None and bool(n or self.space)
                 while True:
                     with self._lock:
                         while self._pause and not self._stop and not self._pending:
@@ -257,7 +262,8 @@ class Local:
                         if stopped:
                             break
                         if not self._pause and (not n or len(self._pending) < n):
-                            width, old = self._accept(key, item, n)
+                            width, old = self._accept(key, item, n, lookup)
+                            lookup = False  # Waiting for capacity cannot invalidate the conditional insert.
                             if old is not None:
                                 break
                             if width is not None:
@@ -278,18 +284,18 @@ class Local:
                 elif n:
                     try:
                         self._pending[self._submit(method, prepare, n, item)] = key
-                    except Exception as error:
-                        self.stop()
-                        yield self._finish(Completion(key, None, 0., error), unknown=True)
+                    except BaseException as error:
+                        yield self._failure(key, error, unknown=True)
                 else:
                     start = perf_counter()
                     try:
                         if call is None:
                             call = method() if prepare else method
-                        row = Completion(key, call(item), perf_counter()-start)
-                    except Exception as error:
-                        row = Completion(key, None, perf_counter()-start, error)
-                    yield self._finish(row)
+                        value = call(item)
+                    except BaseException as error:
+                        yield self._failure(key, error, perf_counter()-start)
+                    else:
+                        yield self._finish(Completion(key, value, perf_counter()-start))
                 if self._stop:
                     break
             while self._pending:
@@ -298,9 +304,22 @@ class Local:
             self._drain()
 
     def _drain(self):
+        error = None
         try:
             while self._pending:
-                self._take()
+                # No more streaming. Account for every submitted position even if several were interrupted.
+                try:
+                    self._collect(*self._pending.popitem())
+                except BaseException as exc:
+                    error = error or exc
+            if self._writes:
+                # A broken pool cannot confirm results. Join its writers before settling their peaks.
+                self._release()
+                for token in self._writes.values():
+                    self.storage._end(token)
+                self._writes.clear()
+            if error is not None:
+                raise error
         finally:
             if self._busy:
                 self._busy.release()
@@ -310,12 +329,18 @@ class Local:
         try:
             message, seconds = future.result()
             value = _unpack(message)
-        except Exception as error:
-            broken = isinstance(error, BrokenProcessPool)
-            if broken:
-                self.stop()
-            return self._finish(Completion(key, None, 0., error), unknown=broken)
+        except BaseException as error:
+            return self._failure(key, error, unknown=isinstance(error, BrokenProcessPool))
         return self._finish(Completion(key, value, seconds))
+
+    def _failure(self, key, error, elapsed=0., *, unknown=False):
+        interrupted = not isinstance(error, Exception)
+        if interrupted or unknown:
+            self.stop()
+        row = self._finish(Completion(key, None, elapsed, error), unknown=interrupted or unknown)
+        if interrupted:
+            raise error
+        return row
 
     def _check(self, key, value, produced):
         if self.verify is not None:
@@ -324,7 +349,6 @@ class Local:
             self.journal.confirm(key, value)
 
     def _finish(self, row, *, unknown=False):
-        token = self._writes.pop(row.key, None)
         stopped = not unknown
         try:
             if row.error is None:
@@ -340,7 +364,7 @@ class Local:
             row, unknown = row._replace(value=None, error=error), True
         finally:
             if stopped:
-                self.storage._end(token)
+                self.storage._end(self._writes.pop(row.key, None))
         with self._lock:
             self._active -= 1
             self._unknown += unknown
