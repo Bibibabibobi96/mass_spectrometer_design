@@ -339,6 +339,16 @@ def test_replica_identity_and_collective_loss(tmp_path, monkeypatch, private_vol
     register_replica(root, readback, archive)
     assert preview(root, [field], remove=[model]).blockers
     register_replica(root, field, archive)
+    # Distinct results use the same table, including on the replica.
+    from msdesign.store import results
+    checked = []
+    info = results.file_info
+    with monkeypatch.context() as patch:
+        patch.setattr(results, "file_info", lambda p: checked.append(p) or info(p))
+        for _ in range(2):
+            assert preview(root, [field, readback]).occupied.verified_bytes == 18
+            assert len(checked) == len(set(checked)) == 4
+            checked.clear()
     with monkeypatch.context() as patch:
         old = Path.open
         def guarded(p, *args, **kw):
@@ -363,12 +373,24 @@ def test_replica_identity_and_collective_loss(tmp_path, monkeypatch, private_vol
         claim = protect(root, Protection(field, "paper", "review", "v1", policy="formal", online=False))
         changed = preview(root, [field], remove=[model])
         assert changed != first and changed.blockers and changed.impacts[0].requirements == (claim,)
+    other, = record_result(root, "two", (("report", None, (table,)),), basis="v2", sources=(readback,))
+    register_replica(root, other, archive)
+    hold = protect(root, Protection(other, "second", "report", "v2", policy="formal"))
+    report = preview(root, [readback], remove=[base/table.name])
+    assert "insufficient independent sets" in report.blockers
+    assert hold in {p for impact in report.impacts for p in impact.requirements}
     model.unlink()
     with access(root, field, replica=archive) as files:
         assert files[0] == backup
     with pytest.raises(ValueError, match="changed during read"):
         with access(root, readback):
             table.write_bytes(b"changed")
+    newer, = record_result(root, "newer", (("new", None, (table,)),), basis="v3", sources=())
+    for refs in ([newer, readback], [readback, newer]):
+        conflict = preview(root, refs, remove=[table])
+        assert conflict.unresolved == (table,) and not conflict.potential_by_volume
+    (tmp_path/"alias").hardlink_to(backup)
+    assert preview(root, [field]).impacts[0].before.status == "incomplete"
     archive.path.rename(tmp_path/"offline")
     lost = preview(root, [field])
     assert lost.impacts[0].before.status == "reconnect"
@@ -419,7 +441,7 @@ def test_interrupted_binding_and_active_input_remain_visible(tmp_path, monkeypat
     ledger = source.root/"index.sqlite"
     before = ledger.read_bytes()
     with monkeypatch.context() as patch:
-        patch.setattr("msdesign.store.results.identity", lambda _: pytest.fail("Unexpected stat"))
+        patch.setattr("msdesign.store.results.file_info", lambda _: pytest.fail("Unexpected stat"))
         item, = inventory(source.root, [work.name])
     assert before == ledger.read_bytes() and item.files[0].users == (ident,)
     assert item.files[0].protections[0].owner == batch_id(target.root)
@@ -434,6 +456,10 @@ def test_interrupted_binding_and_active_input_remain_visible(tmp_path, monkeypat
     assert bindings(target.root) == (claim,) and bindings(target.root, retired=True) == (second,)
     field = work/"signal.dat"
     assert target.inputs.identify(field) == receipt
+    with monkeypatch.context() as patch:
+        patch.setattr("msdesign.store.results._register", lambda *a, **kw: sys.exit(1))
+        with pytest.raises(SystemExit):
+            bind_published(target.root, source.root, work.name, kind="prepare", purpose="interrupted")
     trial, _ = reserve(target.root, "fixture", "read", "scan", None, fresh=False,
                        inputs=inputs, admit=_admit)
     with pytest.raises(ValueError, match="still in use"):
@@ -441,6 +467,8 @@ def test_interrupted_binding_and_active_input_remain_visible(tmp_path, monkeypat
     from msdesign.store.index import update_attempt
     update_attempt(target.root, trial, "reserved", "not_started")
     assert end_protection(source.root, claim, stopped=True, consumer=target.root)
+    pending, = inventory(source.root, [claim.result])
+    assert pending.files[0].protections == (claim._replace(purpose="interrupted"),)
     assert inventory(target.root, [trial])[0].sources == inputs
     with pytest.raises(ValueError, match="Retired"):
         target.inputs.identify(field)
@@ -591,6 +619,8 @@ def test_write_growth_is_not_a_bound_or_a_scientific_key():
     with pytest.raises(ValueError):
         estimate(parts, samples=[failed], allowance=20)
     assert estimate(parts, samples=[failed], allowance=50).exploratory
+    with pytest.raises(ValueError, match="below"):
+        estimate([Growth("save", None, "unknown", final=100)], allowance=99)
     sample = ("saved", "published", dict(observed=45, plan=50, final=13, coverage="sampled"))
     one = estimate(parts, samples=[sample, failed])
     assert one.typical == 45 and one.bound is None
@@ -608,10 +638,11 @@ def test_one_volume_decision_across_dispatchers_and_stages(tmp_path, monkeypatch
 
     monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"host")
     monkeypatch.setattr(space, "_volume", lambda p: ("second" if p == "other" else "d", 100, 10))
-    a = Space(keep_free={"d": 20, "alias": 30}, budget=80)
+    a = Space(keep_free={"d": 20, "alias": 30, "other": 110}, budget=80)
     b = Space()
     view, = a.preview({"d": 60, "data": 60, "temp": 60})
     assert view["keep_free"] == 30 and view["shortfall"] == 110
+    assert a.preview({"other": 1})[0]["shortfall"] == 11
     assert not (tmp_path/"host").exists()
     with pytest.raises(SpaceError), a.study({"d": 50, "other": 110}):
         pytest.fail()
@@ -744,6 +775,8 @@ def test_resources_bound_new_work_without_subtracting_resident_memory_twice(tmp_
     assert capacity(10, verified=8, **inputs, budget=Resources(12, 120, 109)).additional == 0
     disks = [dict(free=120, reserved=10, keep_free=70, peak=21)]
     assert capacity(10, verified=8, **inputs, volumes=disks).limiting == ("disk",)
+    disks = [dict(free=90, reserved=0, keep_free=0, peak=n, budget_left=50) for n in (10, 20)]
+    assert capacity(10, verified=8, **inputs, volumes=disks).additional == 1
     inputs["each"] = Resources(2, 20, None)
     assert capacity(10, verified=8, **inputs).additional == 0
     with pytest.raises(ValueError):
@@ -1094,6 +1127,7 @@ def test_changed_input_cannot_be_published_or_erase_a_launch(tmp_path, when, exp
 def test_saved_model_survives_failed_extraction_without_republishing_or_resigning(tmp_path):
     from msdesign.store.assets import saved_output
     from msdesign.store.results import Reference, access
+    from msdesign.store.retention import preview
     run = Run(tmp_path, limits={"fly": 0, "solve": 1})
     op = replace(_op("solve"), observe=lambda *_: Evidence(True, "solve", 1, ("signal.dat",)),
                  collect=lambda _: Files(("missing.dat",)))
@@ -1102,7 +1136,9 @@ def test_saved_model_survives_failed_extraction_without_republishing_or_resignin
     work, = tmp_path.glob("work/*")
     ident = work.name
     assert saved_output(tmp_path, ident, kind="solve") == work
-    with access(tmp_path, Reference(batch_id(tmp_path), ident, "saved")) as files:
+    saved = Reference(batch_id(tmp_path), ident, "saved")
+    assert not preview(tmp_path, [saved]).blockers and preview(tmp_path, [ident]).blockers
+    with access(tmp_path, saved) as files:
         assert files == (work/"signal.dat",)
     with pytest.raises(ValueError, match="published"):
         with access(tmp_path, Reference(batch_id(tmp_path), ident)):
@@ -1296,6 +1332,9 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
                         read_only=(original,) if sys.platform == "win32" else ())
     direct = new.submit(consuming)
     assert verify_copy(original, direct/"input.dat", receipt, producer="prepare", consumer="read", direct=True) == receipt
+    assert new.inputs.production(original, receipt)
+    assert new.inputs.production(a, expected[a]) is None
+    assert new.inputs.production(a, receipt) is None
     requested = replace(consuming, key=consuming.key+":subset", coverage=(consuming.key, lambda w: w == direct))
     job = NativeJob(requested, 1, 1)
     ident, status, growth = preview_native(root, job)
@@ -1313,6 +1352,10 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     read = replace(_op(), prepare=stage, collect=lambda _: Files(("signal.dat",), ("input.dat",)))
     copied = new.submit(read)/"input.dat"
     assert verify_copy(original, copied, receipt, producer="prepare", consumer="read") == receipt
+    both = new.submit(replace(read, key="both", collect=lambda _: Files(("input.dat",), ("input.dat",))))/"input.dat"
+    from msdesign.store.index import decode
+    assert "stamp" not in decode(attempt(root, both.parent.name)["copies"])["input.dat"]
+    assert verify_copy(original, both, receipt, producer="prepare", consumer="read") == receipt
     other = new.submit(_op("prepare", "different"))/"signal.dat"
     other_id = new.inputs.identify(other)
     with pytest.raises(ValueError, match="(?i)copy"):

@@ -5,9 +5,9 @@ from time import perf_counter
 
 from ..invocations.operation import Submission
 from ..physics.quantities import boolean, real64
-from ..store.codecs.observations import (ObservationCoverageMismatch, observation_members,
+from ..store.codecs.observations import (ObservationCoverageMismatch, observation_files, observation_members,
                                          publish_observations, read_observations)
-from ..store.results import Reference, extraction_source, open_result, record_result, verify_extraction
+from ..store.results import Reference, extraction_source, open_results, record_result, verify_extraction
 from ..tracing.crossings import observe_tracks
 from ..tracing.observations import Observation, Recording, recording_planes
 
@@ -52,36 +52,36 @@ def extract(work, source, planes, *, reader, tracks=None, max_bracket_s=None):
 def read_recorded(root, results, *, planes=(), replica=None):
     """Read registered ends or disjoint events, without a workbench, solver or new extraction."""
     planes = recording_planes(planes)
-    parts, motion = [], None
-    for ref in (results,) if isinstance(results, Reference) else results:
-        names = {"particles.parquet"}
-        if ref.output == "observations":
-            names.add("events.parquet")
-        elif ref.output != "ends" or planes:
-            raise ObservationCoverageMismatch("Require the recorded planes or independent ends")
-        with open_result(root, ref, replica=replica) as record:
+    refs = (results,) if isinstance(results, Reference) else results
+    parts, motion = {}, None
+    with open_results(root, refs, replica=replica) as records:
+        for record in records:
+            ref = record.selection
             folder = record.files[0].path.parent
+            required = observation_files(folder).get(ref.output)
+            if not required or (planes and ref.output == "ends"):
+                raise ObservationCoverageMismatch("Require the recorded planes or independent ends")
             if (len(record.sources) != 1 or record.kind != "record"
-                    or {f.path for f in record.files} != {folder / n for n in names}):
+                    or {f.path for f in record.files} != set(required)):
                 raise ValueError("Require one registered observation production")
             parent, = record.sources
             if motion is not None and parent != motion:
                 raise ValueError("Different motion sources")
             motion = parent
+            if (ref.producer, folder) in parts:
+                continue
             version, _, obs = read_observations(folder, attempt=motion.producer, method=record.method,
                                                 ends_only=not planes, members=planes or None, with_version=True)
             if version != ref.producer:
                 raise ValueError("Observation version mismatch")
-            parts.append(obs)
-    if not parts:
-        raise ValueError("Select at least one result")
-    return Observation.assemble(planes, parts)
+            parts[ref.producer, folder] = obs
+    return Observation.assemble(planes, parts.values())
 
 
 def read_motion(root, result, source, *, reader, planes=(), max_bracket_s=None, replica=None):
     """Derive observations in memory from one selected native recording, with no publication."""
     planes, limit = _selection(planes, max_bracket_s)
-    with open_result(root, result, replica=replica, required=reader.MOTION_FILES) as record:
+    with open_results(root, [result], replica=replica, required=reader.MOTION_FILES) as (record,):
         work = record.files[0].path.parent
         if (record.kind not in ("fly", "read", "solve") or work.name != result.producer
                 or any(f.path.parent != work for f in record.files)):
@@ -127,10 +127,9 @@ def _observe(work, source, reader, tracks, planes, max_bracket_s):
     root, parent = extraction_source(work, "motion")
     obs = _from_motion(work, source, reader, tracks, missing, method, max_bracket_s)
     result = Observation.assemble(planes, [*parts, obs])
-    version, tables = publish_observations(work, source, obs, replace=parent is None)
+    version, outputs = publish_observations(work, source, obs, replace=parent is None)
     if parent:
-        record_result(root, version, (("observations", None, tables), ("ends", None, tables[:1])),
-                      sources=(parent,), basis=method)
+        record_result(root, version, outputs, sources=(parent,), basis=method)
     return result
 
 

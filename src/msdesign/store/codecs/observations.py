@@ -19,6 +19,13 @@ from .tables import particle_columns, read_matching, vector_column
 
 _FORMAT_VERSION = 5  # Source kind, reference role and weight basis travel with both tables.
 _METADATA = b"msdesign.observations"
+_PARTICLES, _EVENTS = "particles.parquet", "events.parquet"
+
+
+def observation_files(folder):
+    """The same file groups govern publication and independent reading."""
+    particles = folder / _PARTICLES
+    return {"observations": (particles, folder / _EVENTS), "ends": (particles,)}
 
 
 class ObservationCoverageMismatch(ValueError):
@@ -41,9 +48,9 @@ def observation_members(work, planes, method):
         return
     matches = []
     for folder in exact.parent.glob(f"{work.name}-*"):
-        if len(folder.name) != len(exact.name) or not (folder/"events.parquet").is_file():
+        if len(folder.name) != len(exact.name) or not (folder/_EVENTS).is_file():
             continue
-        meta = json.loads(pq.read_schema(folder/"events.parquet").metadata[_METADATA])
+        meta = json.loads(pq.read_schema(folder/_EVENTS).metadata[_METADATA])
         spec = meta["observation"]
         if (meta.get("attempt") != work.name or spec["method"] != method
                 or any(spec[k] is not None for k in ("selected_plane", "selected_direction", "selected_crossing"))):
@@ -73,7 +80,7 @@ def publish_observations(work, source, obs, *, replace=True):
         if prior.exists() and not path.exists():
             prior.rename(path)
         raise
-    return version, (path/"particles.parquet", path/"events.parquet")
+    return version, tuple((role, None, paths) for role, paths in observation_files(path).items())
 
 
 def _table(pa, role, meta, columns, types):
@@ -137,10 +144,10 @@ def write_observations(path, source, obs, *, attempt=None):
     directory = Path(path)
     directory.mkdir()
     try:
-        pq.write_table(particles, directory / "particles.parquet", compression="zstd")
-        pq.write_table(events, directory / "events.parquet", compression="zstd")
+        pq.write_table(particles, directory / _PARTICLES, compression="zstd")
+        pq.write_table(events, directory / _EVENTS, compression="zstd")
     except BaseException:
-        for name in ("particles.parquet", "events.parquet"):
+        for name in (_PARTICLES, _EVENTS):
             (directory / name).unlink(missing_ok=True)
         directory.rmdir()
         raise
@@ -172,7 +179,7 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     import pyarrow.parquet as pq
 
     directory = Path(path)
-    particle_meta, particles = _read(pq, directory / "particles.parquet", "particles")
+    particle_meta, particles = _read(pq, directory / _PARTICLES, "particles")
     if attempt is not None and particle_meta.get("attempt") != attempt:
         raise ValueError("Observation differs from original trial")
     ends = tuple(TrackEnd(pid, reason, complete=complete, stop_s=stop, loss=loss, status=status,
@@ -216,7 +223,7 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
         index = [spec["planes"].index(p) for p in members]
         spec.update(planes=members, directions=spec["directions"] if members else ())
         planes = members
-    event_meta, events = _read(pq, directory / "events.parquet", "events", plane_index=index)
+    event_meta, events = _read(pq, directory / _EVENTS, "events", plane_index=index)
     if members is not None and index:
         mapping = np.empty(max(index)+1, dtype=np.int64)
         mapping[index] = np.arange(len(index))

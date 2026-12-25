@@ -210,14 +210,14 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
 
     # Only published, self-contained native products. An external file digest alone
     # does not protect a model from a concurrent writer or changing neighbours.
-    if stamp and stamp.startswith("managed:"):
+    if stamp and (origin := inputs.production(input_model, stamp)):
         path = Path(input_model).resolve(strict=True)
         if path.name == "design.mph" and operation != "design-copy":
             raise ValueError("A design-only delivery cannot supply computed data")
         spec = path.with_name("input.properties")
         producers = [op for (_, op), (_, outputs) in _RESULTS.items() if path.name in outputs]
         if (version == "6.4.0.293" and producers and path.as_posix().isascii() and spec.is_file()
-                and bound.identify(spec) == stamp.rsplit("/", 1)[0]+"/input.properties"
+                and inputs.production(spec, bound.identify(spec)) == origin
                 and bound.watch(path.with_suffix(".mph.lock")) is None):
             producer = _settings(path.parent, *producers)
             if (not any(k.endswith(".file") for k in producer)

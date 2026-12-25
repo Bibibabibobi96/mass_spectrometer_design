@@ -15,11 +15,15 @@ def fingerprint(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
-def identity(path):
-    info = path.stat()
-    if not info.st_size or not stat.S_ISREG(info.st_mode) or path.is_symlink():
+def file_info(path):
+    info = path.stat(follow_symlinks=False)
+    if not info.st_size or not stat.S_ISREG(info.st_mode):
         raise ValueError(f"Managed original empty or replaced {path}")
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns], info.st_nlink
+
+
+def identity(path):
+    return file_info(path)[0]
 
 
 def input_reader(identify):
@@ -68,7 +72,8 @@ def _register(root, pending, *, binding=None):
             if binding.owner != origin(db):
                 raise ValueError("Consuming batch changed during handoff")
             db.execute("CREATE TABLE IF NOT EXISTS bindings(requirement TEXT PRIMARY KEY, retired INTEGER)")
-            db.execute("INSERT OR REPLACE INTO bindings VALUES(?,0)", (encode(binding),))
+            db.execute("""INSERT INTO bindings VALUES(?,0)
+                ON CONFLICT(requirement) DO UPDATE SET retired=0 WHERE retired""", (encode(binding),))
         for path, (reference, stamp) in pending.items():
             if identity(path) != stamp:
                 raise ValueError(f"Original changed during handoff {path}")
@@ -89,6 +94,12 @@ class Inputs:
     def identify(self, file):
         path = Path(file).resolve(strict=True)
         return self._bound(path) or fingerprint(path)
+
+    @staticmethod
+    def production(file, identity):
+        """Compare receipts already obtained by identify, without reopening the files."""
+        prefix, _, name = identity.rpartition("/")
+        return prefix if prefix.startswith("managed:") and name == Path(file).name else None
 
     def _bound(self, path):
         if self._root is None:
@@ -168,16 +179,20 @@ def verify_copy(source, copy, receipt, *, producer, consumer, direct=False):
     source, copy = Path(source).absolute(), Path(copy).absolute()
     root = batch_of(copy.parent)
     if has_index(root):
-        directory, row = _published(root, copy.parent.name, consumer)
+        directory, row, products = _published(root, copy.parent.name, consumer)
         record = json.loads(row["copies"] or "{}").get(copy.name)
         if direct:
-            if (copy.parent != directory or record or copy.exists() or not str(receipt).startswith("managed:")
+            if (copy.parent != directory or record is not None or copy.exists() or not str(receipt).startswith("managed:")
                     or [str(source), receipt] not in json.loads(row["inputs"])):
                 raise ValueError("Missing or inconsistent protected input")
         elif (copy.parent != directory or not isinstance(record, dict) or record.get("source") != str(source)
                 or not isinstance(receipt, str) or not receipt or record.get("receipt") != receipt
-                or copy.parent.resolve() != copy.parent or copy.is_symlink()
-                or copy.exists() and identity(copy) != record["stamp"]):
+                or not (stamp := record.get("stamp", products.get(copy.name)))):
+            raise ValueError(f"Copy unbound or changed {copy}")
+        elif copy.name in products:
+            if stamp != products[copy.name]:
+                raise ValueError(f"Conflicting copy registration {copy}")
+        elif copy.is_symlink() or copy.exists() and identity(copy) != stamp:
             raise ValueError(f"Copy unbound or changed {copy}")
         if receipt.startswith("managed:"):
             owner = batch_of(source.parent)
@@ -213,12 +228,14 @@ def seal(work, products, copies=(), outputs=()):
     if copies:
         staged = json.loads(attempt(batch_of(work), work.name)["copies"] or "{}")
         for name in copies:
-            record = staged.get(name)
-            if record and record["stamp"] != stamps[name]:
+            record = staged.get(name, {})
+            if record and record.pop("stamp") != stamps[name]:
                 if name not in products:
                     raise ValueError(f"Exact copy changed before publication {name}")
-                record = dict(stamp=stamps[name], adjusted_from=record["receipt"])
-            records[name] = record or dict(stamp=stamps[name])
+                record = dict(adjusted_from=record["receipt"])
+            if name not in products:
+                record["stamp"] = stamps[name]
+            records[name] = record
     return dict(products=encode({n: stamps[n] for n in products}), copies=encode(records), outputs=encode(outputs))
 
 
@@ -245,6 +262,7 @@ def _verify(path, products):
     for name, expected in stamps.items():
         if identity(path/_component(name)) != expected:
             raise ValueError(f"Original result changed for {path.name} at {name}")
+    return stamps
 
 
 def asset(root, ident, *, kind=None):
@@ -272,7 +290,7 @@ def saved_output(root, ident, *, kind):
 
 def published_asset(root, ident, *, kind=None):
     """Verify one exact attempt and return its path and recorded reconciliation evidence."""
-    path, row = _published(root, ident, kind)
+    path, row, _ = _published(root, ident, kind)
     return path, row["evidence"]
 
 
@@ -283,8 +301,8 @@ def _published(root, ident, kind):
     if kind and kind != row["kind"]:
         raise ValueError("Actual action differs from prerequisite")
     path = directory(root, ident, published=True, historical="outputs" not in row.keys())
-    _verify(path, row["products"] if "products" in row.keys() else None)
-    return path, row
+    products = _verify(path, row["products"] if "products" in row.keys() else None)
+    return path, row, products
 
 
 def reconciled_inputs(evidence):

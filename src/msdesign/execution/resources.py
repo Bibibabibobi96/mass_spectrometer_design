@@ -87,15 +87,18 @@ def capacity(ready, *, available: Resources, each: Resources, active=Resources(0
             left = min(left, cap - used - owed)
         limits[field] = max(0, left) // cost
     total = 0
+    budget_left = None
     for v in volumes:
-        total += v["peak"]
+        total += _count(v["peak"])
         left = _count(v["free"]) - _count(v["reserved"]) - _count(v["keep_free"])
         if v.get("exclusive") or v.get("pressure") or v.get("shortfall"):
             limits["disk"] = 0
-        elif _count(v["peak"]) or left < 0:
+        elif v["peak"] or left < 0:
             limits["disk"] = min(limits.get("disk", ready), max(0, left) // max(1, v["peak"]))
-        if total and v.get("budget_left") is not None:
-            limits["disk_budget"] = max(0, v["budget_left"]) // total
+        if v.get("budget_left") is not None:
+            budget_left = v["budget_left"] if budget_left is None else min(budget_left, v["budget_left"])
+    if total and budget_left is not None:
+        limits["disk_budget"] = max(0, budget_left) // total
     n = min(limits.values())
     return Capacity(n, tuple(k for k, value in limits.items() if value == n))
 

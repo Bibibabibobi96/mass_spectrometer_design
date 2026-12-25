@@ -1,12 +1,14 @@
 """Look up recorded outputs without reading their contents or deciding scientific fitness."""
+from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import cache
 import json
 from pathlib import Path
 from typing import NamedTuple
 
-from .assets import _register, _saved, check_outputs, identity, receipt
-from .index import _writer, batch_id, decode, encode, has_index, origin, read_index, transaction
+from .assets import _register, _saved, check_outputs, file_info, identity, receipt
+from .index import _pending, _writer, batch_id, decode, encode, has_index, origin, read_index, transaction
 from .locations import DataRoot, _component, batch_of, directory
 
 
@@ -30,6 +32,10 @@ class Protection(NamedTuple):
     def pinned(self):
         return self.reason in ("original", "lock", "use", "binding")
 
+    @property
+    def group(self):
+        return self.owner, self.purpose, self.basis
+
 
 # Recommended number of independent sets, minimum after ordinary disposition.
 RELIABILITY = {"raw": (3, 2), "formal": (2, 2), "baseline": (2, 2), "continuation": (2, 1),
@@ -48,6 +54,7 @@ class File:
     adjusted_from: str | None
     protections: tuple[Protection, ...]
     users: tuple[str, ...]
+    links: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,32 +86,40 @@ def _names(outputs, ref):
     return tuple(names)
 
 
-def _status(path, stamp, authoritative):
+def _probe(path):
+    """Observe a path once, even when two registrations disagree about it."""
     try:
         if path.resolve() != path:
             return "conflict"
-        actual = identity(path)
+        return file_info(path)
     except FileNotFoundError:
         return "missing"
     except (OSError, RuntimeError):
         return "unverified"
     except ValueError:
         return "conflict"
+
+
+def _status(observed, stamp, authoritative=True, *, replica=False):
+    if isinstance(observed, str):
+        return observed, None
+    actual, links = observed
+    if replica and links != 1:
+        return "conflict", None
     if not authoritative:
-        return "unverified" if actual[2] == stamp[2] else "conflict"
-    return "verified" if tuple(actual) == stamp else "conflict"
+        return ("unverified" if actual[2] == stamp[2] else "conflict"), None
+    return ("verified", links) if tuple(actual) == stamp else ("conflict", None)
 
 
 def _users(db):
     active = {}
-    for job, inputs, copies in db.execute("""SELECT id,inputs,copies FROM attempts
-            WHERE status IN ('reserved','running','unknown','finished')"""):
+    for job, inputs, copies in _pending(db, inputs=True):
         staged = json.loads(copies or "{}").values()
         paths = {p for p, value in decode(inputs) if value is not None}
         paths.update(r["source"] for r in staged if "source" in r)
         for path in paths:
             active.setdefault(Path(path), set()).add(job)
-    return active
+    return {path: tuple(sorted(users)) for path, users in active.items()}
 
 
 def _claims(rows):
@@ -130,49 +145,70 @@ def _holds(db, ident, products, outputs):
     return holds
 
 
-def _inspect(db, root, items, verify):
-    batch = origin(db)
-    trials = db.execute("SELECT 1 FROM sqlite_master WHERE name='attempts'").fetchone()
-    authority = bool(batch and db.execute("SELECT writer FROM batch").fetchone()[0] == _writer(root))
-    active = _users(db) if batch and trials else {}
-    for item in dict.fromkeys(items):
-        ref = item if isinstance(item, Reference) else None
-        ident = ref.producer if ref else item
-        if ref and (not batch or ref.batch != batch):
-            raise ValueError("Foreign or unidentified result")
-        if not isinstance(ident, str) or not ident:
-            raise ValueError("Specify one producer or result")
-        row = trials and db.execute("SELECT * FROM attempts WHERE id=?", (ident,)).fetchone()
+class _Inventory:
+    """Share evidence only inside one index snapshot. Independent checks use a fresh view."""
+
+    def __init__(self, db, root):
+        self.db, self.root = db, Path(root).resolve()
+        self.batch = origin(db)
+        self.tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        self.authority = bool(self.batch and db.execute("SELECT writer FROM batch").fetchone()[0] == _writer(root))
+        self.active = _users(db) if self.batch and "attempts" in self.tables else {}
+        self._probe = cache(_probe)
+        self._location = cache(lambda location: location.status)
+        self._data, self._copies = {}, {}
+
+    def _production(self, ident):
+        if ident in self._data:
+            return self._data[ident]
+        columns = "kind,status,method,upstream,inputs,products,copies,outputs,starts" if self.batch else "*"
+        row = "attempts" in self.tables and self.db.execute(
+            f"SELECT {columns} FROM attempts WHERE id=?", (ident,)).fetchone()
         if row:
             data = dict(row)
             state, kind = row["status"], row["kind"]
-            path = directory(root, ident, published=state == "published", historical=not batch)
-            if state == "finished" and verify and not path.exists():
-                path = directory(root, ident, published=True, historical=not batch)
+            path = directory(self.root, ident, published=state == "published", historical=not self.batch)
             method, upstream = data.get("method"), data.get("upstream")
             sources = decode(data.get("inputs") or "[]")
-        elif batch and (row := db.execute("SELECT * FROM records WHERE id=?", (ident,)).fetchone()):
-            data, path = dict(row), root
+        elif self.batch and (row := self.db.execute("SELECT * FROM records WHERE id=?", (ident,)).fetchone()):
+            data, path = dict(row), self.root
             state, kind, method, upstream = "recorded", "record", row["basis"], None
             sources = tuple(Reference(*s) for s in decode(row["sources"]))
         else:
-            if ref:
-                raise KeyError(ident)
-            yield Record(batch, ident, "unknown", "unrecorded", None, None, (), (), (), authority)
-            continue
+            return None
         products = json.loads(data.get("products") or "{}")
         copies = json.loads(data.get("copies") or "{}")
         outputs = decode(data.get("outputs") or "[]")
+        holds = _holds(self.db, ident, products, outputs) if self.batch else {}
+        record = Record(self.batch, ident, kind, state, method, upstream, sources, outputs, (), self.authority)
+        self._data[ident] = record, path, products, copies, holds, bool(self.batch and state == "failed" and _saved(data))
+        return self._data[ident]
+
+    def read(self, item, verify=False):
+        ref = item if isinstance(item, Reference) else None
+        ident = ref.producer if ref else item
+        if ref and (not self.batch or ref.batch != self.batch):
+            raise ValueError("Foreign or unidentified result")
+        if not isinstance(ident, str) or not ident:
+            raise ValueError("Specify one producer or result")
+        info = self._production(ident)
+        if info is None:
+            if ref:
+                raise KeyError(ident)
+            return Record(self.batch, ident, "unknown", "unrecorded", None, None, (), (), (), self.authority)
+        record, path, products, copies, holds, saved = info
+        state = record.state
+        if state == "finished" and verify and not path.exists():
+            path = directory(self.root, ident, published=True, historical=not self.batch)
         if ref:
             if ref.output == "native" and ref.member is None and state == "published":
                 selected = products
-            elif state in ("published", "recorded") or (ref.output == "saved" and _saved(data)):
-                selected = _names(outputs, ref)
+            elif state in ("published", "recorded") or (ref.output == "saved" and saved):
+                selected = _names(record.outputs, ref)
             else:
                 raise ValueError("Result was not published or independently saved")
         else:
             selected = dict.fromkeys((*products, *copies))
-        holds = _holds(db, ident, products, outputs) if batch else {}
         files = []
         for n in selected:
             entry = copies.get(n, {})
@@ -180,27 +216,84 @@ def _inspect(db, root, items, verify):
                 entry = {"stamp": entry}
             stamp = tuple(products.get(n) or entry["stamp"])
             local = Path(n)
-            if path != root:
+            if path != self.root:
                 _component(n)
             elif local.anchor or ".." in local.parts:
                 raise ValueError("File outside record")
             file = path / local
-            status = _status(file, stamp, authority or not batch) if verify else "unverified"
+            status, links = (_status(self._probe(file), stamp, self.authority or not self.batch)
+                             if verify else ("unverified", None))
             if entry.get("stamp") and tuple(entry["stamp"]) != stamp:
                 status = "conflict"
             files.append(File(file, stamp, status, n in products, n in copies, entry.get("source"),
                               entry.get("receipt"), entry.get("adjusted_from"), tuple(holds.get(n, ())),
-                              tuple(sorted(active.get(file, ())))))
-        yield Record(batch, ident, kind, state, method, upstream, sources, outputs, tuple(files), authority, ref)
+                              self.active.get(file, ()), links))
+        return replace(record, files=tuple(files), selection=ref)
+
+    def replicas(self, record):
+        if not record.authoritative or "replicas" not in self.tables:
+            return {}
+        key = record.producer
+        if key not in self._copies:
+            rows = self.db.execute("SELECT location,folder,files FROM replicas WHERE producer=?", (key,))
+            self._copies[key] = {DataRoot(k, Path(folder)): decode(raw) for k, folder, raw in rows}
+        return self._copies[key]
+
+    def at(self, record, location, stamps):
+        base = location.path / record.batch
+        status = self._location(location)
+        files = []
+        for f in record.files:
+            name = f.path.relative_to(self.root).as_posix()
+            path = base / name
+            stamp = stamps.get(name)
+            state, links = (status if stamp else "unrecorded"), None
+            if state == "verified":
+                state, links = _status(self._probe(path), stamp, replica=True)
+            files.append(replace(f, path=path, stamp=stamp or f.stamp, status=state, links=links,
+                                 users=self.active.get(path, ()), copy=True, product=False, source=str(f.path)))
+        return replace(record, files=tuple(files), authoritative=False)
+
+    def related(self, records):
+        """Find protection groups by original path, including aliases of the same replica."""
+        paths = {f.path for r in records.values() for f in r.files}
+        if not paths or not self.authority:
+            return ()
+        names = [p.relative_to(self.root).as_posix() for p in paths]
+        owners = {p.parent.name for p in paths if p.parent.parent in (self.root/"results", self.root/"work")}
+        owners.update(k for k, in self.db.execute("""SELECT DISTINCT records.id FROM records, json_each(records.products) AS file
+            WHERE records.id IN (SELECT producer FROM protections)
+            AND file.key COLLATE NOCASE IN (SELECT value FROM json_each(?))""", (encode(names),)))
+        keys = {p.group for r in records.values() for f in r.files for p in f.protections}
+        for owner in owners.difference(r.producer for r in records.values() if r.selection is None):
+            if info := self._production(owner):
+                _, folder, _, _, holds, _ = info
+                keys.update(p.group for name, claims in holds.items() if folder/name in paths for p in claims)
+        groups = defaultdict(list)
+        if keys:
+            for claim in _claims(self.db.execute("SELECT requirement FROM protections")):
+                if claim.group in keys:
+                    groups[claim.group].append(claim)
+        return tuple(tuple(g) for g in groups.values())
+
+    def verified(self, result, *, replica=None):
+        if not isinstance(result, Reference):
+            raise TypeError("Specify a stable result reference")
+        record = self.read(result, replica is None)
+        if replica is not None:
+            record = self.at(record, replica, self.replicas(record)[replica])
+        if not record.files or any(file.status != "verified" for file in record.files):
+            raise ValueError("Missing or unverified result evidence")
+        return record
 
 
 def inventory(root, items, *, verify=False):
     """Read explicit trial IDs or scoped references. Verification checks only selected file stamps."""
     if isinstance(items, (str, Reference)):
         raise TypeError("List individual producers or references")
-    root = Path(root).resolve()
     with read_index(root) as db:
-        return tuple(_inspect(db, root, items, verify))
+        view = _Inventory(db, root)
+        return tuple(view.read(item, verify) for item in dict.fromkeys(items))
 
 
 class Size(NamedTuple):
@@ -231,47 +324,27 @@ def usage(records):
     return Size(referenced, sum(volumes.values()), tuple(unresolved), tuple(sorted(volumes.items())), tuple(unaccounted))
 
 
-def _replicas(db, record):
-    """One alternative per marked root, same relative layout. Never combine partial roots."""
-    if not record.authoritative or not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='replicas'").fetchone():
-        return
-    for key, folder, raw in db.execute("SELECT location,folder,files FROM replicas WHERE producer=?",
-                                       (record.producer,)):
-        yield DataRoot(key, Path(folder)), decode(raw)
-
-
-def _at(root, record, location, stamps):
-    base = location.path / record.batch
-    status = location.status
-    files = []
-    for f in record.files:
-        name = f.path.relative_to(root).as_posix()
-        path = base / name
-        stamp = stamps.get(name)
-        state = "unrecorded" if not stamp else (_status(path, stamp, True) if status == "verified" else status)
-        files.append(replace(f, path=path, stamp=stamp or f.stamp, status=state, users=(),
-                             copy=True, product=False, source=str(f.path)))
-    return replace(record, files=tuple(files), authoritative=False)
-
-
 def register_replica(root, result, location):
     """Attest an existing byte copy in <marked root>/<batch>. Never copy or adopt an index."""
     root = Path(root).resolve()
     if not isinstance(location, DataRoot):
         raise TypeError("Specify a marked data root")
     with read_index(root) as db:
-        original = _verified(db, root, result)
+        view = _Inventory(db, root)
+        original = view.verified(result)
         if not original.authoritative or location.status != "verified":
             raise ValueError("Require the original producer and a verified location")
-        previous = dict(_replicas(db, original)).get(location, {})
+        previous = view.replicas(original).get(location, {})
     stamps = {}
     for file in original.files:
         name = file.path.relative_to(root).as_posix()
         path = location.path / result.batch / name
-        if path.resolve() != path or path.is_relative_to(root) or path.stat().st_nlink != 1:
+        if path.resolve() != path or path.is_relative_to(root):
             raise ValueError("Require an independent replica path")
-        stamp = tuple(identity(path))
+        values, links = file_info(path)
+        if links != 1:
+            raise ValueError("Require an independent replica path")
+        stamp = tuple(values)
         if name in previous:
             if previous[name] != stamp:
                 raise ValueError("Registered replica changed")
@@ -284,16 +357,17 @@ def register_replica(root, result, location):
                     raise ValueError("Different replica content")
         stamps[name] = stamp
     with transaction(root) as db:
-        current = _verified(db, root, result)
+        view = _Inventory(db, root)
+        current = view.verified(result)
         db.execute("""CREATE TABLE IF NOT EXISTS replicas(
             producer TEXT, location TEXT, folder TEXT, files TEXT, PRIMARY KEY(producer,location))""")
         if db.execute("SELECT 1 FROM replicas WHERE location=? AND folder<>?",
                       (location.id, str(location.path))).fetchone():
             raise ValueError("Conflicting replica location")
-        registered = dict(_replicas(db, current)).get(location, {})
+        registered = view.replicas(current).get(location, {})
         merged = {**registered, **stamps}
         if (registered != previous or current.files != original.files or
-                any(f.status != "verified" for f in _at(root, current, location, merged).files)):
+                any(f.status != "verified" for f in view.at(current, location, merged).files)):
             raise ValueError("Evidence changed during verification")
         if stamps:
             db.execute("INSERT OR REPLACE INTO replicas VALUES(?,?,?,?)",
@@ -301,35 +375,29 @@ def register_replica(root, result, location):
 
 
 @contextmanager
-def open_result(root, result, *, replica=None, required=()):
-    """Read only the selected evidence, retaining the index snapshot through consumption."""
-    root = Path(root).resolve()
+def open_results(root, results, *, replica=None, required=()):
+    """Use one snapshot for all selected results. Check each distinct file again on exit."""
     with read_index(root) as db:
-        record = _verified(db, root, result, replica=replica)
-        if missing := set(required).difference(f.path.name for f in record.files):
-            raise ValueError(f"Insufficient recorded coverage: {sorted(missing)}")
-        yield record
+        view = _Inventory(db, root)
+        records = tuple(view.verified(ref, replica=replica) for ref in dict.fromkeys(results))
+        if not records:
+            raise ValueError("Select at least one result")
+        required = set(required)
+        for record in records:
+            if missing := required.difference(f.path.name for f in record.files):
+                raise ValueError(f"Insufficient recorded coverage: {sorted(missing)}")
+        yield records
+        files = {f.path: f.stamp for record in records for f in record.files}
         if ((replica and replica.status != "verified")
-                or any(_status(f.path, f.stamp, True) != "verified" for f in record.files)):
+                or any(_status(_probe(p), stamp, replica=replica is not None)[0] != "verified"
+                       for p, stamp in files.items())):
             raise ValueError("Evidence changed during read")
 
 
 @contextmanager
 def access(root, result, **selection):
-    with open_result(root, result, **selection) as record:
+    with open_results(root, [result], **selection) as (record,):
         yield tuple(file.path for file in record.files)
-
-
-def _verified(db, root, result, *, replica=None):
-    if not isinstance(result, Reference):
-        raise TypeError("Specify a stable result reference")
-    root = Path(root).resolve()
-    record, = _inspect(db, root, (result,), replica is None)
-    if replica is not None:
-        record = _at(root, record, replica, dict(_replicas(db, record))[replica])
-    if not record.files or any(file.status != "verified" for file in record.files):
-        raise ValueError("Missing or unverified result evidence")
-    return record
 
 
 def verify_extraction(work, version, folder, output):
@@ -338,9 +406,10 @@ def verify_extraction(work, version, folder, output):
     if not has_index(root):
         return
     with read_index(root) as db:
-        if batch := origin(db):
-            record = _verified(db, root, Reference(batch, version, output))
-            if (len(record.sources) != 1 or record.sources[0][:2] != (batch, work.name)
+        view = _Inventory(db, root)
+        if view.batch:
+            record = view.verified(Reference(view.batch, version, output))
+            if (len(record.sources) != 1 or record.sources[0][:2] != (view.batch, work.name)
                     or any(f.path.parent != folder.absolute() for f in record.files)):
                 raise ValueError("Extraction differs from its registered source")
 
@@ -352,17 +421,16 @@ def extraction_source(work, output):
     if not has_index(root):
         return root, None
     with read_index(root) as db:
-        batch = origin(db)
-        if (not batch or work != directory(root, work.name, published=True)
-                or db.execute("SELECT writer FROM batch").fetchone()[0] != _writer(root)):
+        view = _Inventory(db, root)
+        if not view.authority or work != directory(root, work.name, published=True):
             raise ValueError("Use a published production at its writable origin")
-        row = db.execute("SELECT outputs FROM attempts WHERE id=? AND status='published'", (work.name,)).fetchone()
-        if not row:
+        record = view.read(work.name)
+        if record.state != "published":
             raise ValueError("Missing source publication")
-        if not any(k == output for k, *_ in decode(row[0])):
+        if not any(k == output for k, *_ in record.outputs):
             output = "native"
-        source = Reference(batch, work.name, output)
-        _verified(db, root, source)
+        source = Reference(view.batch, work.name, output)
+        view.verified(source)
     return root, source
 
 
@@ -381,7 +449,9 @@ def record_result(root, producer, outputs, *, basis, sources):
         local = [s for s in sources if s.batch == batch]
         if local:
             # Only earlier, registered results may be direct local sources.
-            tuple(_inspect(db, root, local, False))
+            view = _Inventory(db, root)
+            for ref in local:
+                view.read(ref)
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='attempts'").fetchone():
             if db.execute("SELECT 1 FROM attempts WHERE id=?", (producer,)).fetchone():
                 raise ValueError("Use the original production")
@@ -413,7 +483,7 @@ def protect(root, claim):
             or claim.reason not in ("required", "original", "reuse", "temporary", "lock", "use")):
         raise ValueError("Specify owner, purpose, basis and protection reason")
     with transaction(root) as db:
-        record = _verified(db, root, claim.result)
+        record = _Inventory(db, root).verified(claim.result)
         db.execute("INSERT OR IGNORE INTO protections VALUES(?,?)", (record.producer, encode(claim)))
     return claim
 
@@ -436,12 +506,15 @@ def end_protection(root, claim, *, stopped, consumer=None):
             with transaction(consumer) as target:
                 if origin(target) != claim.owner:
                     raise ValueError("Confirm the consuming batch")
-                selected, = _inspect(db, Path(root).resolve(), (claim.result,), False)
+                selected = _Inventory(db, root).read(claim.result)
                 active = _users(target)
+                remaining = set()
                 if target.execute("SELECT 1 FROM sqlite_master WHERE name='bindings'").fetchone():
                     target.execute("UPDATE bindings SET retired=1 WHERE requirement=?", (encode(claim),))
+                    remaining.update(_claims(target.execute("SELECT requirement FROM bindings WHERE retired=0")))
                 for file in selected.files:
-                    if any(p.reason == "binding" and p.owner == claim.owner for p in file.protections):
+                    # A producer hold left by an interrupted handoff never granted access.
+                    if remaining.intersection(file.protections):
                         continue
                     if file.path in active:
                         raise ValueError("Input still in use")
@@ -459,9 +532,9 @@ def bind_published(root, source_root, ident, *, kind, purpose="reuse"):
     if not kind or not batch or not (owner := batch_id(root)) or not isinstance(purpose, str) or not purpose.strip():
         raise ValueError("Cross-batch reuse requires identified batches and prerequisite action")
     with transaction(source_root) as db:
-        if not db.execute("SELECT 1 FROM attempts WHERE id=? AND kind=? AND status='published'", (ident, kind)).fetchone():
+        record = _Inventory(db, source_root).verified(ref)
+        if record.kind != kind or record.state != "published":
             raise ValueError("Actual action differs from prerequisite")
-        record = _verified(db, source_root, ref)
         if owner == batch and root != source_root:
             raise ValueError("Conflicting batch locations")
         if root != source_root:

@@ -12,7 +12,7 @@ EXECUTION_ONLY = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
                   "msdesign.store.index.reserve", "msdesign.store.index.update_attempt",
                   "msdesign.store.commitments.commitments"}
 STATE_MODULES = {"msdesign.store.index", "msdesign.store.assets", "msdesign.store.workpoints", "msdesign.store.results",
-                 "msdesign.store.commitments", "msdesign.store.retention"}
+                 "msdesign.store.commitments", "msdesign.store.retention", "msdesign.store.locations"}
 COORDINATION = {"concurrent.futures.CancelledError", "threading.Condition", "threading.get_ident", "threading.Event"}
 ALLOWED = {
     "physics": set(),
@@ -96,7 +96,8 @@ def _check(source, target, families, where):
         raise AssertionError(f"{where} import the required operations by name")
     if target in EXECUTION_ONLY:
         assert owner == "execution", where
-    if target.endswith(".transaction") and target.rpartition(".")[0] in STATE_MODULES:
+    module, _, member = target.rpartition(".")
+    if module in STATE_MODULES and (member.startswith("_") or member in {"transaction", "read_index"}):
         assert owner == "store", where
     if owner in SCIENCE | DESIGN | {"visualization"}:
         assert external != "pathlib", where

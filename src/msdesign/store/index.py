@@ -187,10 +187,14 @@ def space_samples(root, method, scale):
             yield ident, status, json.loads(data)
 
 
+def _pending(db, *, inputs=False):
+    columns = "id, inputs, copies" if inputs else "id, status"
+    return db.execute(f"SELECT {columns} FROM attempts WHERE status IN ('reserved','running','unknown','finished')")
+
+
 def outstanding(root):
     with read_index(root) as db:
-        return tuple(r[0] for r in db.execute(
-            "SELECT id FROM attempts WHERE status IN ('reserved','running','unknown','finished')"))
+        return tuple(r[0] for r in _pending(db))
 
 
 def variants(root, method, kind, key, upstream):
@@ -232,8 +236,7 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, c
             paths = {Path(p) for p, _ in inputs}
             if paths and any(Path(p) in paths for p, in db.execute("SELECT path FROM frozen_inputs WHERE retired")):
                 raise ValueError("Retired prerequisite, bind its source before submitting")
-            busy = any(status != "running" or ident not in active for ident, status in db.execute(
-                "SELECT id,status FROM attempts WHERE status IN ('reserved','running','unknown','finished')"))
+            busy = any(status != "running" or ident not in active for ident, status in _pending(db))
             latest = db.execute(f"SELECT id,status,fresh FROM attempts WHERE {where} ORDER BY rowid DESC LIMIT 1",
                                 match).fetchone()
             failed = latest["id"] if latest and latest["status"] in ("failed", "not_started") else None

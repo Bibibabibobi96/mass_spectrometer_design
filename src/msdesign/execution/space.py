@@ -1,6 +1,7 @@
 """Growth estimates and one local decision across all affected volumes."""
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from uuid import uuid4
 from ..invocations.operation import Growth
 from ..store.commitments import commitments
 from ..store.index import attempt, decode, has_index, outstanding, snapshot, space_samples
+from ..store.locations import directory
 from . import ownership
 from .monitoring import workspace_sample
 from .resources import _count, local_budget
@@ -42,9 +44,9 @@ class Estimate:
 def estimate(parts, *, allowance=None, samples=()):
     """Plan conservatively. Incomplete observations can raise the floor but never close an unknown."""
     parts = tuple(parts)
-    known = sum(p.peak or 0 for p in parts)
+    known = sum(p.peak or p.final or p.retained or 0 for p in parts)
     unknown = any(p.peak is None for p in parts)
-    final = sum(p.final or 0 for p in parts)
+    final = sum(p.final or p.retained or 0 for p in parts)
     retained = sum(p.retained or 0 for p in parts)
     high, example, measured, lower = 0, None, [], 0
     for ident, status, data in samples:
@@ -121,9 +123,12 @@ def _volume(path):
 
 def _volumes(space, reserved, keep_free):
     result = {}
+    volume = cache(_volume)
     for kind, amounts in (("peak", space), ("reserved", reserved), ("keep_free", keep_free)):
         for path, size in (amounts or {}).items():
-            dev, free, floor = _volume(path)
+            dev, free, floor = volume(path)
+            if kind != "peak" and dev not in result:
+                continue
             v = result.setdefault(dev, dict(path=str(Path(path).absolute()), device=dev, free=free, default=floor,
                                              peak=0, reserved=0, keep_free=floor))
             v["free"] = min(v["free"], free)
@@ -206,11 +211,13 @@ class Space:
         active = sum(p["peak"] for row in rows.values() if row["owner"] == self._id and not row["study"]
                      for p in row["volumes"].values())
         alone = any(not r["study"] and (exploratory or r["exploratory"]) for r in rows.values())
+        left = None if self.budget is None else self.budget-self.used-active
+        shortfall = 0 if left is None else max(0, sum(amounts.values())-left)
         for v in volumes.values():
             v["exclusive"] = alone
             v["pressure"] = any(r["risk"] and v["device"] in r["volumes"] for r in rows.values())
-            v["budget_left"] = None if self.budget is None else self.budget-self.used-active
-            v["budget_shortfall"] = 0 if self.budget is None else max(0, sum(amounts.values())-v["budget_left"])
+            v["budget_left"] = left
+            v["budget_shortfall"] = shortfall
         return tuple(volumes.values())
 
     def preview(self, amounts, *, exploratory=False):
@@ -219,10 +226,11 @@ class Space:
 
     def preview_restore(self, impact, destination, *, scratch):
         """Include staging peaks explicitly. Never credit hypothetical future releases."""
-        if impact.restore_bytes is None:
+        size = impact.restore_bytes
+        if size is None:
             raise SpaceError("No complete recovery set")
         amounts = dict(scratch)
-        amounts[destination] = _count(amounts.get(destination, 0)) + impact.restore_bytes
+        amounts[destination] = _count(amounts.get(destination, 0)) + size
         return self.preview(amounts)
 
     @staticmethod
@@ -359,7 +367,7 @@ class Space:
                 row = attempt(root, old["trial"])
                 if row["status"] not in ("not_started", "published", "failed"):
                     raise RuntimeError("Reconcile or publish the native trial first")
-                work = root / ("results" if row["status"] == "published" else "work") / old["trial"]
+                work = directory(root, old["trial"], published=row["status"] == "published")
                 if row["status"] != "not_started" and not work.is_dir():
                     raise RuntimeError("Check original workspace")
                 usage = decode(row["usage"]) if row["usage"] else {}

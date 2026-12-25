@@ -270,7 +270,7 @@ class Run:
         amounts = dict(job.space or {})
         if plan.peak is None:
             raise SpaceError(f"Missing growth basis or exploration allocation: {plan.parts}")
-        if plan.peak:
+        if plan.peak or amounts:
             amounts[self.root] = amounts.get(self.root, 0) + plan.peak
         return amounts
 

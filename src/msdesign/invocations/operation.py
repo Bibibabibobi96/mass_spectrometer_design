@@ -11,6 +11,9 @@ KINDS = frozenset(("prepare", "compile", "read", "solve", "fly"))
 class InputFiles(Protocol):
     """The only input operations a request builder may use."""
     def identify(self, file: str | Path) -> str: ...
+    def production(self, file: str | Path, identity: str) -> str | None:
+        """Opaque common origin of confirmed managed files, or None for other inputs."""
+        ...
     def stage_copy(self, source: str | Path, target: Path, *, expected: str | None = None) -> None: ...
 
 

@@ -3,10 +3,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from .index import encode, read_index
+from .index import read_index
 from .locations import DataRoot
-from .results import (RELIABILITY, Protection, Record, Reference, Size, _at, _claims,
-                      _inspect, _replicas, usage)
+from .results import RELIABILITY, Protection, Record, Reference, Size, _Inventory, usage
 
 
 @dataclass(frozen=True)
@@ -80,11 +79,12 @@ def _impact(refs, claims, locations, removed, devices):
     common = set.intersection(*(set(locations[r]) for r in refs))
     sets = {k: tuple(f for r in refs for f in locations[r][k].files) for k in sorted(common)}
     before = _availability(sets, (), devices)
-    after = _availability(sets, removed, devices)
+    touched = removed and any(f.path in removed for files in sets.values() for f in files)
+    after = _availability(sets, removed, devices) if touched else before
     goals = [RELIABILITY[p.policy] for p in claims] or [(1, 1)]
     recommended, minimum = (max(column) for column in zip(*goals))
     losses = []
-    if any(f.path in removed for files in sets.values() for f in files):
+    if touched:
         if any(p.pinned and any(f.path in removed for f in locations[p.result]["original"].files)
                for p in claims):
             losses.append("pinned original")
@@ -105,41 +105,13 @@ def _space(files, selected):
         else:
             links[files[p].stamp[:2]].append(p)
     for (volume, inode), paths in links.items():
-        try:
-            stat = paths[0].stat()
-        except OSError:
+        first = files[paths[0]]
+        if (not inode or not first.links or first.links < len(paths)
+                or any(files[p].links != first.links or files[p].stamp != first.stamp for p in paths)):
             unresolved.extend(paths)
-            continue
-        now = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-        if not inode or now != files[paths[0]].stamp or stat.st_nlink < len(paths):
-            unresolved.extend(paths)
-        elif stat.st_nlink == len(paths):
-            volumes[volume] += stat.st_size
+        elif first.links == len(paths):
+            volumes[volume] += first.stamp[2]
     return tuple(sorted(volumes.items())), tuple(unresolved)
-
-
-def _related(db, records, root, removed):
-    def purpose(p):
-        return p.owner, p.purpose, p.basis
-
-    keys = {purpose(p) for r in records.values() for f in r.files for p in f.protections}
-    groups = defaultdict(list)
-    if removed and any(r.authoritative for r in records.values()):
-        # A protected independent record may share an actual file with another producer.
-        names = [p.relative_to(root).as_posix() for p in removed if p.is_relative_to(root)]
-        owners = {r[0] for r in db.execute("""SELECT DISTINCT records.id FROM protections
-            JOIN records ON records.id=protections.producer, json_each(records.products) AS file
-            WHERE file.key COLLATE NOCASE IN (SELECT value FROM json_each(?))""", (encode(names),))}
-        owners.update(p.parent.name for p in removed if p.parent.parent in (root/"results", root/"work"))
-        others = owners.difference(r.producer for r in records.values())
-        if others:
-            keys.update(purpose(p) for r in _inspect(db, root, sorted(others), False)
-                        for f in r.files if f.path in removed for p in f.protections)
-    if keys:
-        for claim in _claims(db.execute("SELECT requirement FROM protections")):
-            if purpose(claim) in keys:
-                groups[purpose(claim)].append(claim)
-    return tuple(tuple(g) for g in groups.values())
 
 
 def preview(root, items, *, remove=(), devices=None, required=()):
@@ -159,18 +131,21 @@ def preview(root, items, *, remove=(), devices=None, required=()):
     required = tuple(dict.fromkeys(map(Path, required)))
     locations, replicas, blockers, restore, unavailable = {}, [], [], {}, {}
     with read_index(root) as db:
-        records = dict(zip(items, _inspect(db, root, items, True), strict=True))
-        groups = _related(db, records, root, removed)
-        extra = dict.fromkeys(c.result for g in groups for c in g if c.result not in records)
-        if extra:
-            records.update(zip(extra, _inspect(db, root, extra, True), strict=True))
+        view = _Inventory(db, root)
+        records = {item: view.read(item, verify=True) for item in items}
+        groups = view.related(records)
+        for group in groups:
+            for claim in group:
+                if claim.result not in records:
+                    records[claim.result] = view.read(claim.result, verify=True)
         for ref, record in records.items():
-            if not record.authoritative or record.state not in ("published", "recorded"):
+            saved = isinstance(ref, Reference) and ref.output == "saved" and record.state == "failed"
+            if not record.authoritative or (record.state not in ("published", "recorded") and not saved):
                 blockers.append(f"Unresolved producer: {record.producer}")
             if isinstance(ref, Reference):
                 copies = locations[ref] = {"original": record}
-                for location, stamps in _replicas(db, record):
-                    copy = _at(root, record, location, stamps)
+                for location, stamps in view.replicas(record).items():
+                    copy = view.at(record, location, stamps)
                     copies[location.id] = copy
                     replicas.append((location, copy))
 
@@ -192,7 +167,12 @@ def preview(root, items, *, remove=(), devices=None, required=()):
     all_records = (*records.values(), *(r for _, r in replicas))
     scoped = {f.path for r in items if r in locations for copy in locations[r].values()
               for f in copy.files if f.status != "unrecorded"}
-    files = {f.path: f for r in all_records for f in r.files if f.status != "unrecorded"}
+    files = {}
+    for record in all_records:
+        for f in record.files:
+            # One valid projection must not hide a conflicting registration for that path.
+            if f.status != "unrecorded" and (f.status != "verified" or f.path not in files):
+                files[f.path] = f
     for path in required:
         if path not in scoped or files[path].status != "verified" or path in removed:
             blockers.append(f"Missing operation dependency: {path}")

@@ -516,7 +516,10 @@ def test_protected_model_and_local_save_preference(tmp_path):
 
     class Managed(Inputs):
         def identify(self, path):
-            return "managed:root/drive/"+path.name
+            return path.name
+
+        def production(self, path, identity):
+            return "original" if identity == path.name else None
 
         def stage_copy(self, source, target, *, expected=None):
             assert source == bytecode and expected == self.identify(source)

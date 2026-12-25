@@ -4,7 +4,7 @@ import json
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, is_dataclass
-from functools import partial
+from functools import cache, partial
 from hashlib import sha256
 from importlib.resources import files
 from math import ceil
@@ -488,6 +488,7 @@ def _check_interfaces(work, meta, cfg, sources=None):
 
 
 def _workbench(work):
+    stamp_for = cache(file_stamp)
     if (work/"fly_completed").read_bytes() != b"completed\n":
         raise ValueError("Require a completed flight")
     binding, header, cfg = (work/"config.lua").read_text(encoding="ascii").split("\n", 2)
@@ -502,7 +503,7 @@ def _workbench(work):
         names.append("collision_hs1.lua")
     sources = {name: work/name for name in names}
     for name, (path, stamp) in shared.items():
-        if Path(name).name != name or file_stamp(Path(path)) != stamp:
+        if Path(name).name != name or stamp_for(Path(path)) != stamp:
             raise ValueError("Shared workbench input changed")
         sources[name] = Path(path)
     regions = None
@@ -511,17 +512,17 @@ def _workbench(work):
         layout, _ = (work/"regions.lua").read_text(encoding="ascii").split(",\n", 1)
         regions = layout+"\n"
         for name, (path, stamp) in meta["regional_inputs"].items():
-            if file_stamp(Path(path)) != stamp or Path(name).name != name:
+            if stamp_for(Path(path)) != stamp or Path(name).name != name:
                 raise ValueError("Regional original changed or invalid name")
             sources[name] = Path(path)
     iob = work/"run.iob"
     if shared:
         path, stamp = meta["template"]
         iob = Path(path)
-        if file_stamp(iob) != stamp:
+        if stamp_for(iob) != stamp:
             raise ValueError("Original local workbench layout changed")
     for path in (*sources.values(), iob):
-        file_stamp(path)
+        stamp_for(path)
     # A previously absent sidecar or new response changes the native family on reload.
     _check_shared(iob.parent, shared)
     return sources, iob, binding, meta, cfg, regions
@@ -706,7 +707,7 @@ def _covers(work, *, requested):
                                      spec["particle_ids"], spec["windows_s"]).covers(requested)
 
 
-def _working_arrays(paths, current, panel, recipe, layout, prior, bound):
+def _working_arrays(paths, current, panel, recipe, layout, prior, production):
     """Reuse only whole published families, independently of the releases and Fly settings."""
     groups = {}
     for name, path in paths.items():
@@ -717,21 +718,20 @@ def _working_arrays(paths, current, panel, recipe, layout, prior, bound):
     if prior is not None:
         prior = _absolute(prior)
         config = prior/"config.lua"
-        receipt = bound.identify(config)
-        if not receipt.startswith("managed:"):
+        origin = production(config)
+        if origin is None:
             raise ValueError("Share only immutable published PA states")
         with config.open(encoding="ascii") as f:
             next(f)
             meta = json.loads(next(f).removeprefix("-- msdesign terminal "))
-        if (meta.get("layout") != layout or meta.get("shared")
-                or bound.identify(prior/"run.iob") != receipt.rsplit("/", 1)[0]+"/run.iob"):
+        if meta.get("layout") != layout or meta.get("shared") or production(prior/"run.iob") != origin:
             raise ValueError("Select an original workbench with the same installed layout")
         for stem, members in groups.items():
             if meta.get("states", {}).get(stem) != states[stem]:
                 continue
             for name in members:
                 path = prior/name
-                if bound.identify(path) != receipt.rsplit("/", 1)[0]+"/"+name:
+                if production(path) != origin:
                     raise ValueError("Working family spans different publications")
                 shared[name] = path
         if not shared:
@@ -875,7 +875,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
                       [(r["origin"], r["shape"], r["pitch"]) for r in windows],
                       options.get("_masks"), mapping[0].get("shape") if mapping else None))
     private, shared, states = _working_arrays(paths, current, panel, (binary, scripts["launch.lua"]), layout,
-                                              shared_from, bound)
+                                              shared_from, lambda path: inputs.production(path, bound.identify(path)))
     if shared:
         check_inputs()
     copied = tuple(private)

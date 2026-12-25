@@ -85,7 +85,7 @@ def test_managed_extraction_is_one_independent_pair_not_a_second_flight(tmp_path
     with pytest.raises(ValueError, match="coverage"):
         read_motion(tmp_path, parent, source(), reader=trajectories)
     (work/"trajectory.jsonl").unlink()
-    assert read_recorded(tmp_path, ref, planes=[plane]).particle_id.tolist() == [17]
+    assert read_recorded(tmp_path, [ref, ref], planes=[plane]).particle_id.tolist() == [17]
     with pytest.raises(ValueError, match="Missing observation planes"):
         read_recorded(tmp_path, ref, planes=[far])
     event_table = next(f.path for r in records if r.producer == ref.producer for f in r.files
@@ -534,9 +534,12 @@ def test_recording_coverage_and_protected_family(tmp_path):
     assert compact.coverage[1](stage)
     assert not simion.flight_request(Inputs(), recording=Recording(particle_ids=(83,)), **options).coverage[1](stage)
     (stage/"run.iob").write_bytes(b"installed")
-    managed = SimpleNamespace(identify=lambda p: "managed:root/first/"+p.name if p.parent == stage else fingerprint(p))
+    managed = SimpleNamespace(identify=fingerprint, production=lambda p, _: "first" if p.parent == stage else None)
     shared = simion.flight_request(managed, recording=rec, shared_from=stage, **options)
     assert shared.read_only and shared.key == compact.key and shared.growth[0].peak == 0
+    managed.production = lambda p, _: "other" if p.name == "run.iob" else "first"
+    with pytest.raises(ValueError, match="original workbench"):
+        simion.flight_request(managed, recording=rec, shared_from=stage, **options)
     (stage/"carrier.pa3").write_bytes(b"unexpected")
     with pytest.raises(ValueError, match="Unexpected member"):
         shared.check_inputs()
