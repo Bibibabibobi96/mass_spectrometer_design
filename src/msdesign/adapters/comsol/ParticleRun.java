@@ -24,7 +24,7 @@ public final class ParticleRun {
         if (!"particle-read".equals(inputs.getProperty("operation")))
             throw new IllegalArgumentException("Expected a particle read");
         long start = System.nanoTime();
-        Model model = ModelUtil.loadCopy("samples", work.resolve("input.mph").toString());
+        Model model = ModelUtil.loadCopy("samples", inputs.getProperty("input_path", "input.mph"));
         System.out.println("MSDESIGN_COMSOL_LOAD_NS=" + (System.nanoTime() - start));
         writeParticles(work, model, inputs);
         System.out.println("MSDESIGN_COMSOL_COMPLETE");
@@ -55,7 +55,7 @@ public final class ParticleRun {
             writer.write("[\"window\",\"solution_index\",\"time_s\",\"slot\",\"particle_id\","
                 +"\"x_m\",\"y_m\",\"z_m\",\"vx_m_s\",\"vy_m_s\",\"vz_m_s\"]\n");
             particles = inputs.containsKey("block_frames")
-                ? storedBlocks(work, model, solution, inputs.getProperty("physics_id"), times, window, writer)
+                ? storedBlocks(Path.of(inputs.getProperty("input_path", "input.mph")), model, solution, inputs.getProperty("physics_id"), times, window, writer)
                 : evaluate(model, dataset, inputs.getProperty("physics_id"), times, window, writer);
         }
         Files.writeString(work.resolve("particles-info.json"),
@@ -110,7 +110,7 @@ public final class ParticleRun {
         return particles;
     }
 
-    private static int storedBlocks(Path work, Model model, String solution, String physics,
+    private static int storedBlocks(Path modelFile, Model model, String solution, String physics,
                                     double[] times, int window, BufferedWriter writer) throws IOException {
         // A fixed cohort in a 3-D time-dependent particle solution. Xmesh uses
         // zero-based indices, while getUBlock uses inclusive one-based endpoints.
@@ -133,7 +133,7 @@ public final class ParticleRun {
         }
         int particles = length / 3;
         long extractNs = 0L, writeNs = 0L;
-        try (ZipFile archive = new ZipFile(work.resolve("input.mph").toFile())) {
+        try (ZipFile archive = new ZipFile(modelFile.toFile())) {
             double[] lastQ = null, lastV = null;
             for (int base=0, number=0; base<times.length; base+=window, number++) {
                 int begin = Math.max(0,base-1);

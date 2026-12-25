@@ -13,9 +13,9 @@ from .evidence import observe
 from .inputs import _absolute, _wire, _write
 
 
-def sample_pa(scope, executable, field, points_m):
+def sample_pa(scope, executable, field, points_m, *, voltages_v=None):
     """Return potential and field in the local PA frame, without a workbench or Fly."""
-    from .requests import _command, _digest
+    from .requests import _command, _digest, _electrodes, _family, numbered_voltages
 
     if scope.kind != "read":
         raise PermissionError("Reading PA requires read access")
@@ -26,12 +26,27 @@ def sample_pa(scope, executable, field, points_m):
     bound = BoundFiles(scope.inputs.identify)
     surface = field.with_suffix(".pa-surf")
     script = files(__package__).joinpath("sample.lua").read_text(encoding="ascii")
-    key = _digest((bound.identify(executable), bound.identify(field), points, script,
-                   bound.identify(surface) if bound.watch(surface) else None))
+    cfg = dict(file=field.as_posix(), points=points)
+    mapping = None
+    family = (field,)
+    if voltages_v is not None:
+        family = _family(field)
+        meta, groups = _electrodes(field, family)
+        if "directions" in meta:
+            raise ValueError("Independent voltages require individual responses")
+        mapping = bound.identify(field.with_suffix(".json"))
+        cfg["voltages"] = numbered_voltages(groups, voltages_v)
+    protected = family + ((surface,) if bound.watch(surface) else ())
+    key = _digest((bound.identify(executable), cfg, mapping, script, tuple(map(bound.identify, protected))))
+
+    def check():
+        bound.check()
+        if mapping is not None and _family(field) != family:
+            raise ValueError("Native response files changed")
 
     def prepare(work):
         _write(work/"sample.lua", script)
-        _write(work/"points.lua", "return "+_wire(dict(file=field.as_posix(), points=points)))
+        _write(work/"points.lua", "return "+_wire(cfg))
         return _command(executable, work, "sample.lua", "points.lua")
 
     samples = None
@@ -39,11 +54,12 @@ def sample_pa(scope, executable, field, points_m):
     def collect(work):
         nonlocal samples
         samples = read_field_samples(work, points)
-        return Files(("process.log", "field_samples.json"))
+        return Files(("process.log", "points.lua", "field_samples.json"))
 
     op = Operation(method="simion.sample.v1", kind="read", key=key, prepare=prepare, collect=collect,
                    observe=partial(observe, action="sample"), exclusive=EXCLUSIVE_PROCESSES,
-                   check_inputs=bound.check, inputs=bound.identities, scale=_digest((bound.identify(executable), script, len(points))),
+                   check_inputs=check, inputs=bound.identities, read_only=protected,
+                   scale=_digest((bound.identify(executable), script, len(points))),
                    growth=(Growth("Probe input and JSON", len(script)+512*len(points)+4096, "estimated"),))
     work = scope.send(op)
     return samples if samples is not None else read_field_samples(work, points)

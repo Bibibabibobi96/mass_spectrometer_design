@@ -66,7 +66,7 @@ def _check(source, target, families, where):
     owner, _, local = source.partition(".")
     first = local.split(".")[0]
     external, _, name = target.partition(".")
-    if external in {"subprocess", "psutil", "multiprocessing", "threadpoolctl", "win32api", "win32job", "win32con"} or (
+    if external in {"subprocess", "psutil", "multiprocessing", "threadpoolctl", "win32api", "win32job", "win32con", "win32file"} or (
             external in {"concurrent", "threading"} and target not in COORDINATION):
         assert owner == "execution", where
     if owner == "msdesign_gui":

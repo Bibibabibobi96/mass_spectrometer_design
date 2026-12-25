@@ -29,14 +29,47 @@ local function drive_row(kind,...)
   drive_file:write(']\n')
 end
 -- voltage program
+local tail = {}
+local function emit(row)
+  if row and not row.written then
+    out:write(string.format('["%s",%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d,%d]\n', unpack(row)))
+    row.written = true
+  end
+end
 local function record(kind, splat, instance, vx, vy, vz)
   assert(active[ion_number], 'callback has no source row')
   if not out then return end
   -- In Initialize the integration clock is still zero, even for nonzero TOB.
   local clock = kind == 'birth' and ion_time_of_birth or ion_time_of_flight
-  out:write(string.format('["%s",%d,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%.17g,%d,%d]\n',
-      kind,ion_number,clock-ion_time_of_birth,ion_px_mm,ion_py_mm,ion_pz_mm,
-      vx or ion_vx_mm,vy or ion_vy_mm,vz or ion_vz_mm,instance,splat))
+  local row={kind,ion_number,clock-ion_time_of_birth,ion_px_mm,ion_py_mm,ion_pz_mm,
+      vx or ion_vx_mm,vy or ion_vy_mm,vz or ion_vz_mm,instance,splat}
+  local keep=cfg.keep
+  if not keep or keep.slots[ion_number] then emit(row); return end
+  row.clock=clock
+  -- Keep neighbouring native states only. Direction, aperture, crossing time and counts are offline.
+  local last=tail[ion_number]
+  if kind=='birth' then emit(row); tail[ion_number]={row}; return end
+  local prev=last[1]
+  if kind~='step' then
+    emit(last[2]); emit(prev); emit(row); tail[ion_number]=nil
+    return
+  end
+  local needed=prev[10]~=instance or instance==0 or splat~=0 or prev[3]>=row[3]
+  for _,plane in ipairs(keep.planes) do
+    local k,x=plane[1]+3,plane[2]
+    local err=32*2^-52*(math.abs(x)+math.abs(prev[k])+math.abs(row[k]))
+    if math.min(prev[k],row[k])<=x+err and math.max(prev[k],row[k])>=x-err then needed=true end
+  end
+  for _,w in ipairs(keep.windows) do
+    if prev.clock<=w[2] and clock>=w[1] then needed=true end
+  end
+  if drive_edges then
+    for _,t in ipairs(drive_edges) do
+      if prev.clock<=t and t<=clock then needed=true end
+    end
+  end
+  if needed then emit(prev); emit(row) end
+  last[2],last[1]=prev,row
 end
 local hs1, checked
 if cfg.hs1 then

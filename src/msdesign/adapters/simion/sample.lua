@@ -1,6 +1,7 @@
--- Read an existing array in its local coordinates. No adjustment, save or Fly.
+-- Adjust only the in-memory instance for a requested probe. No save or Fly.
 local cfg = dofile(assert(arg[1]))
 local pa = assert(simion.pas:open(cfg.file))
+if cfg.voltages then pa:fast_adjust(cfg.voltages) end
 local out = assert(io.open('field_samples.json', 'wb'))
 out:write('{"xyz_m_V_Exyz_V_m":[')
 local dx,dy,dz = pa.dx_mm/1000,pa.dy_mm/1000,pa.dz_mm/1000

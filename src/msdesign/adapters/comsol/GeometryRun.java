@@ -28,7 +28,7 @@ public final class GeometryRun {
                 break;
             case "geometry-read":
                 long start = System.nanoTime();
-                model = ModelUtil.loadCopy(TAG, work.resolve("input.mph").toString());
+                model = ModelUtil.loadCopy(TAG, inputs.getProperty("input_path", "input.mph"));
                 System.out.println("MSDESIGN_COMSOL_LOAD_NS=" + (System.nanoTime() - start));
                 break;
             default:

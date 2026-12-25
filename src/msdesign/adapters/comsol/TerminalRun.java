@@ -17,7 +17,7 @@ public final class TerminalRun {
         Properties p = new Properties();
         try (var reader = Files.newBufferedReader(Path.of("input.properties"))) { p.load(reader); }
         long start = System.nanoTime();
-        Model m = ModelUtil.loadCopy("terminal", "input.mph");
+        Model m = ModelUtil.loadCopy("terminal", p.getProperty("input_path", "input.mph"));
         System.out.println("MSDESIGN_COMSOL_LOAD_NS=" + (System.nanoTime() - start));
         boolean solve = "particle-solve".equals(p.getProperty("operation"));
         String physics = p.getProperty("physics_id");

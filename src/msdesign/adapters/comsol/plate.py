@@ -140,7 +140,11 @@ def read_plate_pair(solve, reopen, plate, *, verify_copy):
                 if name in settings and float(settings[name]) != value:
                     raise ValueError(f"Plate input mismatch {name}")
 
-    model = verify_copy(solve/"plate.mph", reopen/"input.mph", settings.get("input_identity"),
+    model = solve/"plate.mph"
+    if "input_path" in settings and settings["input_path"] != model.as_posix():
+        raise ValueError("Model differs from protected input")
+    model = verify_copy(model, reopen/"input.mph", settings.get("input_identity"),
+                        direct="input_path" in settings,
                         producer="solve", consumer="read")
     if (solve/"plate.json").read_bytes() != (reopen/"plate.json").read_bytes():
         raise ValueError("Reopened samples or mesh differ from solution")

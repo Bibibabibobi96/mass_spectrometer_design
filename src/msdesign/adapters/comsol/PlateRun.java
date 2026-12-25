@@ -27,7 +27,7 @@ public final class PlateRun {
                 solvePlate(work, inputs);
                 break;
             case "plate-read":
-                Model plate = load(work);
+                Model plate = load(inputs);
                 writePlate(work, plate);
                 break;
             default:
@@ -45,9 +45,9 @@ public final class PlateRun {
         log("MSDESIGN_COMSOL_" + stage + "_NS=" + (System.nanoTime() - start));
     }
 
-    private static Model load(Path work) throws IOException {
+    private static Model load(Properties inputs) throws IOException {
         long start = System.nanoTime();
-        Model model = ModelUtil.loadCopy(TAG, work.resolve("input.mph").toString());
+        Model model = ModelUtil.loadCopy(TAG, inputs.getProperty("input_path", "input.mph"));
         elapsed("LOAD", start);
         return model;
     }

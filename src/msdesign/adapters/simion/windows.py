@@ -69,14 +69,11 @@ def collision_windows(masks, field, origin, bound, dependencies):
     return rows
 
 
-def install_collisions(work, rows, cfg, evidence, inputs, dependencies):
+def install_collisions(rows, cfg, evidence):
     evidence["collision"] = rows
     cfg["collision"] = [r["active_mm"] for r in rows]
     for i, row in enumerate(rows):
-        path = _absolute(row["labels"])
         name = f"collision{i+1}.pa"
-        inputs.stage_copy(path, work/name, expected=dependencies[str(path)])
-        evidence["arrays"].append(name)
         cfg["domains"].append(dict(pa=name, origin=np.multiply(row["origin_m"], 1000), scale=1.,
                                    shape=row["shape"], pitch=row["pitch_mm"], occupancy=True))
 
@@ -197,8 +194,8 @@ def native_windows(coverage, arrays, accuracy, *, watch=None):
     return tuple(result)
 
 
-def install(work, rows, cfg, evidence, inputs, dependencies):
-    """First slot is the carrier. Each slot has a private native Fast Adjust family."""
+def install(rows, cfg, evidence):
+    """First slot is the carrier. Every field slot has the same physical drives."""
 
     first = cfg["domains"][0]
     evidence["windows"] = []
@@ -208,10 +205,6 @@ def install(work, rows, cfg, evidence, inputs, dependencies):
         path = row["path"]
         if slot > 1:
             name = f"window{slot}"
-            for part in row["copies"]:
-                target = work/(name+part.suffix)
-                inputs.stage_copy(part, target, expected=dependencies[str(part.resolve())])
-                evidence["arrays"].append(target.name)
             cfg["domains"].append(dict(pa=name+".pa0", origin=row["origin"], scale=1.,
                                        voltages=first["voltages"]))
         cfg["domains"][slot-1].update(shape=row["shape"], pitch=row["pitch"])

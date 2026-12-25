@@ -193,6 +193,15 @@ def outstanding(root):
             "SELECT id FROM attempts WHERE status IN ('reserved','running','unknown','finished')"))
 
 
+def variants(root, method, kind, key, upstream):
+    """Published non-repeat variants in registration order, compact before full."""
+    with read_index(root) as db:
+        return tuple(row[0] for row in db.execute("""
+            SELECT id FROM attempts WHERE method=? AND kind=? AND upstream IS ?
+              AND (key=? OR substr(key,1,?)=?) AND fresh=0 AND status='published'
+            ORDER BY key=?, rowid""", (method, kind, upstream, key, len(key)+1, key+":", key)))
+
+
 def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, candidate: Candidate | None = None,
             active=(), lookup=False, inputs=(), usage=None):
     """Match, check admission against one consistent ledger and bind a candidate atomically."""

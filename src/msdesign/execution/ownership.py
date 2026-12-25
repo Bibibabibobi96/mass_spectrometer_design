@@ -3,7 +3,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 import os
 import subprocess
-from threading import Lock
+from threading import Lock, Thread
 from time import perf_counter, sleep
 
 from ..store.index import outstanding
@@ -111,6 +111,21 @@ def check_idle(prefixes, *, pid=None, siblings=(), ident=None, created=None, wor
 def _alive(job):
     import win32job
     return win32job.QueryInformationJobObject(job, win32job.JobObjectBasicAccountingInformation)["ActiveProcesses"]
+
+
+def release_readers(readers, proc, group):
+    """A wait timeout or lost launcher does not imply the last reader exited."""
+    if proc is None or proc.poll() is not None and (group is None or not _alive(group)):
+        readers.close()
+        return
+
+    def after_exit():
+        proc.wait()
+        while group is not None and _alive(group):
+            sleep(.05)
+        readers.close()
+
+    Thread(target=after_exit, daemon=True).start()
 
 
 def launch(argv, work, stream, ident, managed):

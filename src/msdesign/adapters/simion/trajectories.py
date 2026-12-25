@@ -8,7 +8,9 @@ from pathlib import Path
 import numpy as np
 
 from ...fields.samples import Readings
+from ...geometry.shapes import ObservationPlane
 from ...particles.release import ParticleRelease
+from ...physics.quantities import vector
 from ...tracing.crossings import observe_tracks
 from ...tracing.motion import MotionOrigin, SampledTrack, checked_tracks
 from .inputs import birth_binding, selected_window
@@ -87,6 +89,12 @@ def read_trajectories(work, source, *, trial=None, with_fields=False):
     """Check native evidence and initial phase space, returning SI tracks in parent order."""
     work = Path(work).absolute()
     evidence = _evidence(work, source)
+    if evidence and "recording" in evidence.config:
+        raise ValueError("Partial recording cannot supply complete trajectories")
+    return _read(work, source, evidence, trial, with_fields)
+
+
+def _read(work, source, evidence, trial, with_fields=False):
     tracks = [array("d") for _ in source.particle_id]
     endpoints = [None] * len(tracks)
     terminal_us = [None] * len(tracks)
@@ -208,9 +216,31 @@ def require_tracks(work, source, tracks, *, trial=None):
     source.require_same_births(tracks.source)
 
 
-def read_flight(work, source, planes, *, tracks=None, trial=None):
+def read_flight(work, source, planes, *, tracks=None, trial=None, max_bracket_s=None, method=EXTRACTION_METHOD):
+    planes = tuple(planes)
     if tracks is None:
-        tracks = read_trajectories(work, source, trial=trial)
+        work = Path(work).absolute()
+        evidence = _evidence(work, source)
+        if evidence and "recording" in evidence.config:
+            kept = tuple(ObservationPlane(**p) for p in evidence.config["recording"]["planes"])
+            if not set(planes) <= set(kept):
+                raise ValueError("Requested plane outside recorded coverage")
+        tracks = _read(work, source, evidence, trial)
     else:
         require_tracks(work, source, tracks, trial=trial)
-    return observe_tracks(source, tracks.tracks, planes, method=EXTRACTION_METHOD)
+    return observe_tracks(source, tracks.tracks, planes, method=method, max_bracket_s=max_bracket_s)
+
+
+def read_window(work, source, particle_id, *, window_s=None):
+    """Return measured times, positions and velocities only inside proven coverage."""
+    work = Path(work).absolute()
+    i, = source.rows_for([particle_id], coverage="subset")
+    evidence = _evidence(work, source)
+    kept = evidence.config.get("recording") if evidence else None
+    lo, hi = vector(window_s, 2) if window_s is not None else (-np.inf, np.inf)
+    if lo > hi or (kept and particle_id not in kept["particle_ids"]
+                   and not any(a <= lo <= hi <= b for a, b in kept["windows_s"])):
+        raise ValueError("Requested diagnostic outside recorded coverage")
+    track = _read(work, source, evidence, work.name).tracks[i]
+    rows = slice(track.time_s.searchsorted(lo), track.time_s.searchsorted(hi, side="right"))
+    return track.time_s[rows], track.position_m[rows], track.velocity_m_s[rows]

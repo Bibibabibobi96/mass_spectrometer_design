@@ -11,7 +11,7 @@ public class CoupledRun {
         Properties p = new Properties();
         try (var in = Files.newBufferedReader(Path.of("input.properties"))) { p.load(in); }
         long start = System.nanoTime();
-        Model m = ModelUtil.loadCopy("Coupled", "input.mph");
+        Model m = ModelUtil.loadCopy("Coupled", p.getProperty("input_path", "input.mph"));
         System.out.println("MSDESIGN_COMSOL_LOAD_NS="+(System.nanoTime()-start));
         var study = m.study("std1");
         var step = study.feature("bcpt");

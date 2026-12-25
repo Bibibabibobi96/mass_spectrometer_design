@@ -87,6 +87,8 @@ class Operation:
     allowance: int | None = None
     cores: int = 1
     inputs: tuple[tuple[str, str | tuple[int, ...] | None], ...] = ()
+    read_only: tuple[Path, ...] = ()
+    coverage: tuple[str, Callable[[Path], bool]] | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "growth", tuple(self.growth))
@@ -101,6 +103,13 @@ class Operation:
             raise ValueError("List mutually exclusive programs individually")
         object.__setattr__(self, "exclusive", names)
         object.__setattr__(self, "inputs", tuple(dict.fromkeys(self.inputs)))
+        object.__setattr__(self, "read_only", tuple(dict.fromkeys(map(Path, self.read_only))))
+        if not set(self.read_only) <= {Path(p) for p, v in self.inputs if v is not None}:
+            raise ValueError("Read-only paths must be bound inputs")
+        if self.coverage is not None:
+            base, covers = self.coverage
+            if not base or not self.key.startswith(base + ":") or not callable(covers):
+                raise ValueError("Bind a recording variant to its exact motion and coverage check")
 
     @property
     def program(self):

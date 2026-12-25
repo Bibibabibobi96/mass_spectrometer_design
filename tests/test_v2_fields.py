@@ -439,19 +439,24 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
 
 
 def test_native_response_uses_named_channels_and_canonical_volts(tmp_path):
-    from msdesign.adapters.simion import preparation_key
-    from msdesign.adapters.simion.geometry import plate_gem
+    from msdesign.adapters.simion import basis_request
+    from msdesign.adapters.simion.geometry import numbered_voltages, plate_gem
+    from msdesign.store.assets import Inputs
 
     gem = plate_gem(pitch_m=.00025, width_m=.004, gap_m=.01, backing_m=.001)
     a, b = ("plates", "lower"), ("plates", "upper")
 
-    def key(values):
-        return preparation_key(tmp_path/"offline.exe", gem, values, 1e-7, identify=lambda _: "fixture")
+    binary = tmp_path/"offline.exe"
+    binary.write_bytes(b"fixture")
 
-    assert key({a: 70, b: 0}) == key({b: 0., a: 70.}) != key({a: 70., b: 1.})
+    def key(tolerance):
+        return basis_request(Inputs(), gem, tolerance, executable=binary, namespace="test")[0].key
+
+    assert key(1e-7) != key(1e-6)
+    assert numbered_voltages(gem[1], {b: 0., a: 70.}) == numbered_voltages(gem[1], {a: 70, b: 0})
     for bad in ({a: False, b: 0}, {a: np.inf, b: 0}, {a: 70}, {a: 70, ("other", "upper"): 0}):
         with pytest.raises(ValueError):
-            key(bad)
+            numbered_voltages(gem[1], bad)
 
 
 def test_rf_probe_translation_checks_coordinates_units_and_interpolation(tmp_path):

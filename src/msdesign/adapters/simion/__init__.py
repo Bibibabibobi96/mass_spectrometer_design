@@ -1,10 +1,10 @@
 """Expose the selected SIMION capability without loading unrelated readers or writers."""
 
-_REQUESTS = ("native_inputs", "programs", "preparation_key", "prepare_command",
+_REQUESTS = ("native_inputs", "programs",
              "basis_request", "flight_request", "prepare_basis", "fly",
              "flight_interval", "sweep_inputs", "export_workbench")
 _TRACKS = ("EXTRACTION_METHOD", "FlightTracks", "read_trajectories", "read_flight", "require_tracks",
-           "occupied_nodes")
+           "occupied_nodes", "read_window")
 __all__ = _REQUESTS + _TRACKS
 
 

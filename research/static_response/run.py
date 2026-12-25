@@ -19,7 +19,7 @@ from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.physics.quantities import boolean, real64
 from msdesign.tracing import trace_axial_reference
-from msdesign.tracing.observations import recording_planes
+from msdesign.tracing.observations import Recording, recording_planes
 
 GAP_M, WIDTH_M = .01, .004
 CONVERGENCE_V = 1e-7
@@ -32,7 +32,7 @@ PLANES = (ObservationPlane.axial("entrance", 0.002), ObservationPlane.axial("exi
 def prepare(run, *, executable, namespace="static-aba", pitch_m=.00025, executable_identity=None):
     """Adjust one native array independently at each scan point."""
     gem = plate_gem(pitch_m=pitch_m, width_m=WIDTH_M, gap_m=GAP_M, backing_m=.001)
-    return simion.prepare_basis(run.scope("prepare"), gem, {("plates", "lower"): 0., ("plates", "upper"): 0.},
+    return simion.prepare_basis(run.scope("prepare"), gem,
                          executable=executable, convergence=CONVERGENCE_V,
                          namespace=f"{namespace}/plate", executable_identity=executable_identity)
 
@@ -99,7 +99,7 @@ def run_case(run, seed_iob, *, executable, namespace="static-aba", pitch_m=.0002
 
     def measure(voltage, *, fresh):
         flight = trace(source, scope=run.scope("fly", upstream=basis.parent.name, fresh=fresh),
-                       method=simion.fly, reader=trajectories, planes=planes, namespace=namespace,
+                       method=simion.fly, reader=trajectories, planes=planes, recording=Recording(planes), namespace=namespace,
                        duration_s=duration_s, max_step_s=max_step_s,
                        voltages_v={("plates", "lower"): voltage, ("plates", "upper"): 0.},
                        probes_m=SAMPLE_POINTS_M if compare_reference else (), **fixed)

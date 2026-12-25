@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
+import numpy as np
+
 from ...geometry.shapes import ObservationPlane
 from ...particles.release import ParticleRelease
 from ...physics.species import Species
@@ -29,13 +31,27 @@ def _location(work, planes, method):
     return work.parent / "observations" / f"{work.name}-{variant}"
 
 
-def find_observations(work, source, planes, method):
-    path = _location(work, planes, method)
-    if path.exists():
-        version, _, obs = read_observations(path, attempt=work.name, source=source,
-                                             planes=planes, method=method, with_version=True)
-        return version, path, obs
-    return None
+def observation_members(work, planes, method):
+    """Inspect only paired-table metadata for this motion. Exact requests have priority."""
+    import pyarrow.parquet as pq
+
+    exact = _location(work, planes, method)
+    if exact.is_dir():
+        yield exact, planes
+        return
+    matches = []
+    for folder in exact.parent.glob(f"{work.name}-*"):
+        if len(folder.name) != len(exact.name) or not (folder/"events.parquet").is_file():
+            continue
+        meta = json.loads(pq.read_schema(folder/"events.parquet").metadata[_METADATA])
+        spec = meta["observation"]
+        if (meta.get("attempt") != work.name or spec["method"] != method
+                or any(spec[k] is not None for k in ("selected_plane", "selected_direction", "selected_crossing"))):
+            continue
+        recorded = tuple(ObservationPlane(**p) for p in spec["planes"])
+        if folder == _location(work, recorded, method) and (not planes or set(recorded).intersection(planes)):
+            matches.append((folder, recorded))
+    yield from sorted(matches, key=lambda r: (-len(set(planes).intersection(r[1])), len(r[1]), r[0]))
 
 
 def publish_observations(work, source, obs, *, replace=True):
@@ -121,8 +137,8 @@ def write_observations(path, source, obs, *, attempt=None):
     directory = Path(path)
     directory.mkdir()
     try:
-        pq.write_table(particles, directory / "particles.parquet")
-        pq.write_table(events, directory / "events.parquet")
+        pq.write_table(particles, directory / "particles.parquet", compression="zstd")
+        pq.write_table(events, directory / "events.parquet", compression="zstd")
     except BaseException:
         for name in ("particles.parquet", "events.parquet"):
             (directory / name).unlink(missing_ok=True)
@@ -141,12 +157,17 @@ def _read(pq, file, role, *, plane_index=None):
                 or metadata.get("clock") != "experiment"
                 or not metadata.get("result_id")):
             raise ValueError(f"Unknown table role, version, units or clock in {file.name}")
-        data = reader.read(use_threads=False) if plane_index is None else read_matching(
-            reader, lambda batch: batch["plane_index"].to_numpy() == plane_index)
+        if plane_index is None:
+            data = reader.read(use_threads=False)
+        elif plane_index == []:
+            data = reader.read_row_groups([], use_threads=False)
+        else:
+            data = read_matching(reader, lambda batch: np.isin(batch["plane_index"].to_numpy(), plane_index))
         return metadata, particle_columns(data)
 
 
-def read_observations(path, *, attempt=None, source=None, planes=None, method=None, plane=None, with_version=False):
+def read_observations(path, *, attempt=None, source=None, planes=None, method=None, plane=None, with_version=False,
+                      members=None):
     """Optionally project one plane. Preserve all births, stops and any recorded selection."""
     import pyarrow.parquet as pq
 
@@ -175,7 +196,23 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
         if planes is not None or spec["selected_plane"] not in (None, index):
             raise ObservationCoverageMismatch("Cannot change plane selection or claim full coverage")
         spec["selected_plane"] = index
+    if members is not None:
+        if (plane is not None or spec["planes"] != list(planes)
+                or any(spec[k] is not None for k in ("selected_plane", "selected_direction", "selected_crossing"))
+                or spec["planes"] and set(spec["directions"]) != {-1, 1}):
+            raise ObservationCoverageMismatch("Require unfiltered plane members")
+        index = [spec["planes"].index(p) for p in members]
+        spec.update(planes=members, directions=spec["directions"] if members else ())
+        planes = members
     event_meta, events = _read(pq, directory / "events.parquet", "events", plane_index=index)
+    if members is not None and index:
+        mapping = np.empty(max(index)+1, dtype=np.int64)
+        mapping[index] = np.arange(len(index))
+        events["plane_index"] = mapping[events["plane_index"]]
+        if index != sorted(index):
+            rows = source.rows_for(events["particle_id"], coverage="events")
+            order = np.lexsort((events["plane_index"], rows))
+            events = {key: data[order] for key, data in events.items()}
     if particle_meta != event_meta:
         raise ValueError("Population and events differ in result or metadata")
     trial = particle_meta["attempt"]

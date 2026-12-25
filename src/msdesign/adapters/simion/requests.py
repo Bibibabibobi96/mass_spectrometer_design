@@ -19,10 +19,12 @@ from ...fields.electric import UniformField
 from ...fields.response import GridDomain
 from ...geometry.electrodes import physical_name
 from ...geometry.extent import Extent
+from ...geometry.shapes import ObservationPlane
 from ...invocations.operation import Files, Growth, InputFiles, Operation, Submission
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, channel_key, integer, real64, vector
 from ...tracing.contacts import ballistic_entries
+from ...tracing.observations import Recording
 from ..desktop import BoundFiles, EXCLUSIVE_PROCESSES, desktop_copy, file_stamp
 from .evidence import observe, pa_files
 from .geometry import GemProjection, numbered_voltages
@@ -31,7 +33,7 @@ from .gas import HS1
 from .regional import region_paths, stage_regions
 from .terminal import voltage_nodes
 from .windows import TRANSFER, collision_windows, grid_header, install, install_collisions, native_windows
-from .voltages import VoltageSettings, scalable_inputs, voltage_settings
+from .voltages import VoltageSettings, response_scales, scalable_inputs, voltage_settings
 from .inputs import (_BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
                      _wire, _write, birth_binding, pa_header, write_births)
 
@@ -140,11 +142,6 @@ def _digest(values):
                              separators=(",", ":")).encode()).hexdigest()
 
 
-def preparation_key(executable, gem_text, voltages, convergence, *, identify, cores=1):
-    prepared = _basis_inputs(gem_text, voltages, convergence)
-    return _basis_key(executable, gem_text, prepared, identify, cores)
-
-
 def _basis_key(executable, gem_text, prepared, identify, cores):
     problem = ((gem_text.problem, gem_text.origin_m, gem_text.local)
                if isinstance(gem_text, (GridProjection, GemProjection)) else None)
@@ -168,7 +165,7 @@ def _flight_key(binary, identity, dependencies, source, scripts, regions, module
     return _digest((binary, identity, seed, carrier, dependencies, source.birth_digest, conditions, scripts))
 
 
-def _basis_inputs(projection, voltages, convergence, *, watch=file_stamp):
+def _basis_inputs(projection, convergence, *, watch):
     if isinstance(projection, str):
         if projection.startswith(_GEOMETRY_ONLY_PREFIX):
             raise ValueError(projection.splitlines()[0])
@@ -183,7 +180,7 @@ def _basis_inputs(projection, voltages, convergence, *, watch=file_stamp):
         gem, groups = projection.gem, projection.groups
     if gem.startswith(_GEOMETRY_ONLY_PREFIX):
         raise ValueError(gem.splitlines()[0])
-    values = numbered_voltages(groups, voltages)
+    values = numbered_voltages(groups, dict.fromkeys(groups, 0.))
     convergence = real64(convergence)
     if not 1e-7 <= convergence <= 1:
         raise ValueError("Refine voltage must be within [1e-7, 1] V")
@@ -261,14 +258,7 @@ def _probes(points):
     return xyz
 
 
-def prepare_command(executable, work, gem_text, *, electrode_voltages, convergence=1e-7, parent=None):
-    """Prepare independent Refine with numbered array, PA0 and native responses."""
-    work = _absolute(work)
-    prepared = _basis_inputs(gem_text, electrode_voltages, convergence)
-    return _stage_basis(executable, work, gem_text, prepared, parent)
-
-
-def _stage_basis(executable, work, projection, prepared, parent, cores=1, combined=None):
+def _stage_basis(executable, work, projection, prepared, parent, cores, combined):
     grid = projection if isinstance(projection, (GridProjection, GemProjection)) and projection.problem else None
     gem_text, keys, electrode_voltages, convergence = prepared
     cfg = dict(gem=(work / "geometry.gem").as_posix(), raw=(work / "field.pa#").as_posix(),
@@ -325,10 +315,10 @@ def _interface_step(limit, maximum, transparent):
 
 
 def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, duration_s,
-                  mapping, module, magnetic_name, parts, internal, dependencies, bounds, origin_m, scale,
+                  mapping, module, magnetic_name, copies, shared, states, layout, internal, dependencies, bounds, origin_m, scale,
                   max_step_s, probes_m, quality, magnetic_field=None, windows=(), _masks=(), _entries=None,
                   voltages_v=None, program=None, drive_record=False, regional=False, regions=(),
-                  interface_step_s=None, max_steps_per_particle=None, hs1=None, combined_panel=None):
+                  interface_step_s=None, max_steps_per_particle=None, hs1=None, combined_panel=None, recording=None):
     """Translate a bound request into workbench files without interpreting the inputs again."""
     work = _absolute(work)
     seed, carrier = seed_iob, carrier_pa
@@ -337,6 +327,9 @@ def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, dur
     evidence = dict(guard=True, native_births=True, origin_m=list(map(float, origin_m)),
                     scale=float(scale), duration_s=float(duration_s))
     working_pa = work / ("carrier"+carrier.suffix)
+    for name, part in copies.items():
+        inputs.stage_copy(part, work/name, expected=dependencies[str(part.resolve())])
+    evidence.update(arrays=sorted((*copies, *shared)), states={} if regional else states, layout=layout)
     domain = dict(pa=working_pa.as_posix(), origin=np.asarray(origin_m)*1e3, scale=scale)
     if adjustable:
         meta, _ = mapping
@@ -351,7 +344,7 @@ def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, dur
             domain["voltages"] = dict(program.fast_adjust_v)
             if combined_panel is not None:
                 domain["physical"] = domain["voltages"]
-                domain["references"] = voltage_nodes(carrier.with_suffix(".pa#"), meta)
+                domain["references"] = meta["references"]
                 domain["voltages"] = combined_panel
             if program.program:
                 evidence.update(drive_groups=meta["groups"], inputs=sorted(program.inputs.items()),
@@ -361,11 +354,15 @@ def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, dur
         if meta["owners"] and not regional and not windows:
             labels = carrier.with_suffix(".pa#")
             evidence.update(owners=meta["owners"], labels=labels.as_posix(), stamp=file_stamp(labels))
-    for part in parts:
-        inputs.stage_copy(part, working_pa.with_suffix(part.suffix), expected=dependencies[str(part.resolve())])
     cfg = dict(domains=[domain],
                particle_count=len(source.particle_id),
                probes=probes, regional=regional, drive_record=drive_record)
+    if recording is not None:
+        evidence["recording"] = asdict(recording)
+        cfg["keep"] = dict(planes=[(i+1, plane.center_m[i]*1000) for plane in recording.planes
+                                   for i in (plane.coordinate_axis,)],
+                           slots={int(i)+1: True for i in source.rows_for(recording.particle_ids, coverage="subset")},
+                           windows=[(a*1e6, b*1e6) for a, b in recording.windows_s])
     if module is not None:
         _write(work/"collision_hs1.lua", module)
         cfg["hs1"] = evidence["hs1"] = hs1.settings(source)
@@ -388,19 +385,18 @@ def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, dur
             cfg["bmap"] = magnetic_field
             evidence["magnetic_source"] = magnetic_name
     if bounds is not None:
-        _fit_pa(bounds, domain)
+        _fit_pa(bounds, dict(domain, pa=shared.get(working_pa.name, working_pa)))
         cfg["bounds"] = bounds
     if max_steps_per_particle is not None:
         values["max_steps_per_particle"] = max_steps_per_particle
     domain["pa"] = working_pa.name
-    evidence["arrays"] = [working_pa.with_suffix(p.suffix).name for p in parts]
     if windows:
-        install(work, windows, cfg, evidence, inputs, dependencies)
+        install(windows, cfg, evidence)
     if _masks:
         values["collision_pa_first"] = len(cfg["domains"])+1
         if not windows:
             domain.update(shape=meta["shape"], pitch=np.multiply(meta["pitch_m"], 1e3))
-        install_collisions(work, _masks, cfg, evidence, inputs, dependencies)
+        install_collisions(_masks, cfg, evidence)
     if _entries is not None or (_masks and drive_record):
         physics = windows or (dict(path=carrier, meta=meta),)
         for d, row in zip(cfg["domains"], physics):
@@ -409,12 +405,19 @@ def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, dur
         local_seed = work/"structure.iob"
         inputs.stage_copy(seed, local_seed, expected=dependencies[str(seed)])
         seed = local_seed
+    if shared:
+        # Only the launcher needs original paths. The workbench program is relocatable.
+        evidence["shared"] = {name: (p.as_posix(), file_stamp(p)) for name, p in shared.items()}
+        template = next(iter(shared.values())).with_name("run.iob")
+        evidence["template"] = template.as_posix(), file_stamp(template)
+        _write(work/"shared.lua", "return "+_wire({n: p.as_posix() for n, p in shared.items()}))
     _write_program(work, program, mapping, windows, regions, cfg, values, evidence)
     header = birth_binding(source) + "\n-- msdesign terminal " + json.dumps(evidence, allow_nan=False)
     _write(work / "config.lua", header + "\nreturn " + _wire(cfg) + "\n")
     write_births(work / "run.fly2", source)
     _resource(work, "launch.lua")
-    return _command(executable, work, "launch.lua", "config.lua") + [seed.as_posix()]
+    return _command(executable, work, "launch.lua", "config.lua") + [seed.as_posix()] + (
+        [(work/"shared.lua").as_posix()] if shared else [])
 
 
 def _write_program(work, program, mapping, windows, regions, cfg, values, evidence):
@@ -428,9 +431,9 @@ def _write_program(work, program, mapping, windows, regions, cfg, values, eviden
                 bodies[number][physical_name((instance, local))] = None
         labels = [f"PA {i}  field {quote(w['source'])}" for i, w in enumerate(windows, 1)]
         labels.extend(f"PA {i}  contact only" for i, d in enumerate(cfg["domains"], 1) if d.get("occupancy"))
-        for i, (supply, column) in enumerate(meta.get("directions", ()), 1):
+        for i, (supply, _) in enumerate(meta.get("directions", ()), 1):
             name = physical_name(tuple(supply)) if supply else "Fixed offset"
-            labels.append(f"Fast Adjust {i}  {name} x {max(map(abs, column)):g}")
+            labels.append(f"Fast Adjust {i}  {name} x {meta['scales'][i]:g}")
         for key, i in groups.items():
             members = "  ["+", ".join(bodies[i])+"]" if bodies[i] else ""
             title = "Electrode" if "directions" in meta else "Fast Adjust"
@@ -448,7 +451,7 @@ def _write_program(work, program, mapping, windows, regions, cfg, values, eviden
     _write(work/"run.lua", program.replace("-- settings", knobs))
 
 
-def _check_interfaces(work, meta, cfg):
+def _check_interfaces(work, meta, cfg, sources=None):
     """Fast Adjust decodes all responses using PA0's electrode bits. Read only the sheets."""
     owners = meta.get("owners", ())
     planes = _interfaces_mm(owners)
@@ -462,7 +465,7 @@ def _check_interfaces(work, meta, cfg):
         raise ValueError("Incomplete transparent interface response family")
     layout = None
     for name in arrays:
-        path = work/name
+        path = sources[name] if sources is not None else work/name
         with path.open("rb") as stream:
             sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
             offset = stream.tell()
@@ -492,12 +495,18 @@ def export_workbench(work, target):
     binding, header, cfg = (work/"config.lua").read_text(encoding="ascii").split("\n", 2)
     meta = json.loads(header.removeprefix("-- msdesign terminal "))
     arrays = meta["arrays"]
-    if not arrays or sorted(arrays) != sorted(p.name for pat in ("carrier.pa*", "window*.pa*", "collision*.pa") for p in work.glob(pat)):
+    shared = meta.get("shared", {})
+    local = [p.name for pat in ("carrier.pa*", "window*.pa*", "collision*.pa") for p in work.glob(pat)]
+    if not arrays or sorted(arrays) != sorted([*local, *shared]):
         raise ValueError("Incomplete or ambiguous workbench PA family")
     names = ["run.fly2", "run.lua", "fly_completed", *arrays]
     if "hs1" in meta:
         names.append("collision_hs1.lua")
     sources = {name: work/name for name in names}
+    for name, (path, stamp) in shared.items():
+        if Path(name).name != name or file_stamp(Path(path)) != stamp:
+            raise ValueError("Shared workbench input changed")
+        sources[name] = Path(path)
     regions = None
     if "regional_inputs" in meta:
         sources["regional.lua"] = work/"regional.lua"
@@ -507,9 +516,15 @@ def export_workbench(work, target):
             if file_stamp(Path(path)) != stamp or Path(name).name != name:
                 raise ValueError("Regional original changed or invalid name")
             sources[name] = Path(path)
-    for path in (*sources.values(), work/"run.iob"):
+    iob = work/"run.iob"
+    if shared:
+        path, stamp = meta["template"]
+        iob = Path(path)
+        if file_stamp(iob) != stamp:
+            raise ValueError("Original local workbench layout changed")
+    for path in (*sources.values(), iob):
         file_stamp(path)
-    _check_interfaces(work, meta, cfg)
+    _check_interfaces(work, meta, cfg, sources)
     target.mkdir()
     for name, path in sources.items():
         desktop_copy(path, target/name)
@@ -517,16 +532,16 @@ def export_workbench(work, target):
         _write(target/"regions.lua", regions)
     # Keep private provenance (absolute label paths and file identities) in the original only.
     _write(target/"config.lua", binding+"\n"+cfg)
-    return desktop_copy(work/"run.iob", target/"run.iob")
+    return desktop_copy(iob, target/"run.iob")
 
 
-def prepare_basis(scope: Submission, projection, voltages, *, convergence, **settings):
-    """Prepare the native field response and return its actual carrier."""
+def prepare_basis(scope: Submission, projection, *, convergence, **settings):
+    """Return the zero-panel reference carrier. Apply working voltages at use."""
     if type(scope) is not Submission or scope.kind != "prepare":
         raise ValueError("Expected a preparation submission")
     if scope.cores is not None:
         settings.setdefault("cores", scope.cores)
-    op, name = basis_request(scope.inputs, projection, voltages, convergence, **settings)
+    op, name = basis_request(scope.inputs, projection, convergence, **settings)
     return scope.send(op) / name
 
 
@@ -537,7 +552,7 @@ def fly(scope: Submission, source, **settings):
     return scope.send(flight_request(scope.inputs, source, **settings))
 
 
-def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable, namespace, executable_identity=None,
+def basis_request(inputs: InputFiles, gem, convergence, *, executable, namespace, executable_identity=None,
                   parent_pa=None, cores=1, input_drives=None):
     executable = _absolute(executable)
     bound = BoundFiles(inputs.identify)
@@ -570,16 +585,13 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
     if executable_identity is not None and bound.identify(executable) != executable_identity:
         raise ValueError("Field program changed")
     combined = None
-    if input_drives is not None:
-        if voltages is not None or parent or not getattr(gem, "problem", None):
-            raise ValueError("Use one installed PA and a single source of supply values")
-        voltages = input_drives.voltages_v(0.)
-    prepared = _basis_inputs(gem, voltages, convergence, watch=bound.watch)
+    prepared = _basis_inputs(gem, convergence, watch=bound.watch)
     text, keys, voltages, _ = prepared
     if input_drives is not None:
-        if profiles(text) or _interfaces_mm(owners(text)):
-            raise ValueError("Use individual responses for graded or transparent electrodes")
-        combined = scalable_inputs(input_drives, keys)
+        if parent or not getattr(gem, "problem", None) or profiles(text) or _interfaces_mm(owners(text)):
+            raise ValueError("Use individual responses for local, graded or transparent electrodes")
+        rows, panel = scalable_inputs(input_drives, keys)
+        combined = rows, dict.fromkeys(panel, 0.)
 
     def materialize(work):
         bound.check()
@@ -611,7 +623,7 @@ def basis_request(inputs: InputFiles, gem, voltages, convergence, *, executable,
         directions = [k for k, _ in combined[0]] if combined else keys
         outputs = [("response", physical_name(k) if k else "offset", (*shared, f"field.pa{i}"))
                    for i, k in enumerate(directions, 1)]
-        outputs.append(("field", None, (*shared, "field.pa0")))
+        outputs.append(("reference", None, (*shared, "field.pa0")))
         return Files(products.products, outputs=outputs)
 
     return Operation(method="simion.refine.v2", kind="prepare", key=f"{namespace}/{key}",
@@ -631,8 +643,8 @@ def _bind_arrays(options, bound, regions, coverage, collision_pas, dependencies)
         row["files"] = family if i == 1 else _family(path)
         if i > 1:
             current.update(_dependencies(options["seed_iob"], path, row["files"], (), bound.identify, bound.watch))
-            row["copies"] = row["files"] + ((row["surface"],) if row["surface"] else ())
-            extra.update({f"window{i}"+p.suffix: p for p in row["copies"]})
+            parts = row["files"] + ((row["surface"],) if row["surface"] else ())
+            extra.update({f"window{i}"+p.suffix: p for p in parts})
     regional = options.get("regional", False)
     if dependencies is not None and current != dependencies:
         raise ValueError("Native field files changed")
@@ -664,9 +676,51 @@ def _bind_arrays(options, bound, regions, coverage, collision_pas, dependencies)
     return family, current, extra, mapping
 
 
+def _covers(work, *, requested):
+    with (work/"config.lua").open(encoding="ascii") as f:
+        next(f)
+        spec = json.loads(next(f).removeprefix("-- msdesign terminal ")).get("recording")
+    return spec is None or Recording(tuple(ObservationPlane(**p) for p in spec["planes"]),
+                                     spec["particle_ids"], spec["windows_s"]).covers(requested)
+
+
+def _working_arrays(paths, current, panel, recipe, layout, prior, bound):
+    """Reuse only whole published families, independently of the releases and Fly settings."""
+    groups = {}
+    for name, path in paths.items():
+        groups.setdefault(Path(name).stem, {})[name] = current[str(path.resolve())]
+    states = {stem: _digest((recipe, members, None if stem.startswith("collision") else panel))
+              for stem, members in groups.items()}
+    shared = {}
+    if prior is not None:
+        prior = _absolute(prior)
+        config = prior/"config.lua"
+        receipt = bound.identify(config)
+        if not receipt.startswith("managed:"):
+            raise ValueError("Share only immutable published PA states")
+        with config.open(encoding="ascii") as f:
+            next(f)
+            meta = json.loads(next(f).removeprefix("-- msdesign terminal "))
+        if (meta.get("layout") != layout or meta.get("shared")
+                or bound.identify(prior/"run.iob") != receipt.rsplit("/", 1)[0]+"/run.iob"):
+            raise ValueError("Select an original workbench with the same installed layout")
+        for stem, members in groups.items():
+            if meta.get("states", {}).get(stem) != states[stem]:
+                continue
+            for name in members:
+                path = prior/name
+                if bound.identify(path) != receipt.rsplit("/", 1)[0]+"/"+name:
+                    raise ValueError("Working family spans different publications")
+                shared[name] = path
+        if not shared:
+            raise ValueError("No matching working array at the selected producer")
+    return {n: p for n, p in paths.items() if n not in shared}, shared, states
+
+
 def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None, magnetic_field=None,
                    executable_identity=None, program_ids=None, drives=None, drive_record=False, _fixed=None,
-                   coverage=None, arrays=None, accuracy=None, collision_pas=(), ballistic_geometry=None, **options):
+                   coverage=None, arrays=None, accuracy=None, collision_pas=(), ballistic_geometry=None,
+                   shared_from=None, recording=None, **options):
     """Freeze mutable wire values once for both the key and the command."""
     _validate_modes(options.get("voltages_v"), options.get("rf"), options.get("regional", False), drives is not None)
     _check_release(source)
@@ -724,9 +778,13 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         raise ValueError("Field file, workbench or program changed")
     voltages = None
     if mapping and "directions" in mapping[0]:
-        rows, options["combined_panel"] = scalable_inputs(drives, tuple(mapping[1]))
+        rows, supplies = scalable_inputs(drives, tuple(mapping[1]))
         if windows or regional or collision_pas or rows != mapping[0]["directions"]:
             raise ValueError("Combined PA needs the original fixed wiring on a single PA")
+        nodes = voltage_nodes(carrier.with_suffix(".pa#"), mapping[0])
+        scales = response_scales(carrier, mapping[0], nodes)
+        mapping = dict(mapping[0], references=nodes, scales=scales), mapping[1]
+        options["combined_panel"] = {i: real64(v*scales[i]) for i, v in supplies.items()}
     if options.get("voltages_v") is not None:
         if not mapping:
             raise ValueError("Map static adjustment to PA0 electrodes")
@@ -763,18 +821,46 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         raise ValueError("Transparent plates require one explicitly adjusted reference PA")
     if mapping and mapping[0].get("profiles") and voltages is None and drives is None:
         raise ValueError("Graded arrays require explicit terminal voltages")
+    if recording is not None:
+        if type(recording) is not Recording:
+            raise ValueError("Specify the required observation and diagnostic coverage")
+        source.rows_for(recording.particle_ids, coverage="subset")
+        # Fall back to full evidence when the sparse path cannot certify every adjacent pair.
+        if (regional or hs1 or ballistic_geometry is not None or drive_record
+                or any(p.coordinate_axis is None for p in recording.planes)
+                or len(recording.particle_ids) == len(source.particle_id)):
+            recording = None
     key = _flight_key(executable, binary, current, source, scripts, regions, module, **options)
+    key = f"{namespace}/{key}"
+    coverage_check = None
+    if recording is not None:
+        coverage_check = key, partial(_covers, requested=recording)
+        key += ":" + _digest(recording)
 
     def check_inputs():
         bound.check()
         if _family(carrier) != family or any(_family(r["path"]) != r["files"] for r in windows[1:]):
             raise ValueError("Native response files changed")
+        if shared:
+            for stem in {p.stem for p in shared.values()}:
+                if any(p.name not in shared for p in Path(shared_from).glob(stem+".pa*")):
+                    raise ValueError("Unexpected member in shared PA family")
 
     sidecar = carrier.with_suffix(".pa-surf")
     parts = family + ((sidecar,) if sidecar.exists() else ())
-    copied = tuple("carrier"+p.suffix for p in parts)
-    copied += tuple(extra)
-    copies = sum(bound.watch(p)[2] for p in (*parts, *extra.values()))
+    if shared_from is not None and regional:
+        raise ValueError("Regional callbacks require private arrays")
+    panel = (options.get("combined_panel", plan.fast_adjust_v if drives is not None else voltages), internal)
+    paths = {"carrier"+p.suffix: p for p in parts} | extra
+    layout = _digest((current[str(options["seed_iob"])], bounds, origin_m, scale, sorted(paths),
+                      [(r["origin"], r["shape"], r["pitch"]) for r in windows],
+                      options.get("_masks"), mapping[0].get("shape") if mapping else None))
+    private, shared, states = _working_arrays(paths, current, panel, (binary, scripts["launch.lua"]), layout,
+                                              shared_from, bound)
+    if shared:
+        check_inputs()
+    copied = tuple(private)
+    copies = sum(bound.watch(p)[2] for p in private.values())
     regional_bytes = sum(Path(r["path"]).stat().st_size for r in regions if "volts" in r)
     step = options["max_step_s"]
     if options.get("interface_step_s") is not None:
@@ -785,7 +871,8 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     samples = count * (2 + steps)
     growth = [Growth("Working copies", copies, retained=0),
               Growth("Workbench, births and probes", (128 << 10)+512*(count+len(probes)), "estimated"),
-              Growth("Trajectory JSONL", 256*samples, "estimated")]
+              Growth("Event brackets JSONL" if recording is not None else "Trajectory JSONL",
+                     256*samples, "estimated")]
     if windows or collision_pas:
         growth.append(Growth("IOB template", bound.watch(options["seed_iob"])[2], retained=0))
     if regional_bytes:
@@ -798,14 +885,15 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         values = options["magnetic_field"]["local_t"]
         growth.append(Growth("Lua magnetic map", 32*int(values.size), "estimated"))
     cost_key = _digest((binary, scripts, count, steps, step, options["duration_s"], quality, copies,
-                     len(probes), regional_bytes, len(windows), len(collision_pas), drive_record,
+                     len(probes), regional_bytes, len(windows), len(collision_pas), drive_record, recording,
                      len(groups) if drive_record else 0, options.get("interface_step_s"), module,
                      options.get("max_steps_per_particle"), source.species, options.get("program"),
                      hs1.settings(source) if hs1 else None, magnetic_field is not None))
 
     options.pop("workbench_m", None)
     options.update(origin_m=origin_m, scale=scale, quality=quality, bounds=bounds, probes_m=probes,
-                   voltages_v=voltages, internal=internal, parts=parts, mapping=mapping, module=module,
+                   voltages_v=voltages, internal=internal, copies=private, shared=shared, states=states, layout=layout,
+                   mapping=mapping, module=module, recording=recording,
                    magnetic_name=getattr(magnetic_field, "name", None))
 
     def materialize(work):
@@ -825,17 +913,24 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
             names += ("drive.jsonl",)
         if regions:
             names += ("regions.lua", "regional.lua")
+        if shared:
+            names += ("shared.lua",)
         births = ("config.lua", "run.fly2")
         proof = (*births, "fly_started", "fly_completed", "terminal.json")
         outputs = (("births", None, births),
                    ("motion", None, (*proof, "trajectory.jsonl")),
-                   ("terminals", None, proof),
+                   ("terminals", None, (*proof, "trajectory.jsonl")),
                    ("samples", None, ("config.lua", "field_samples.json")))
         if drive_record:
             outputs += (("drive", None, ("config.lua", "drive.jsonl")),)
+        for stem in states:
+            members = tuple(n for n in copied if Path(n).stem == stem)
+            if members and not regional:
+                outputs += (("working", stem, ("config.lua", *members)),)
         return Files(names + copied + adjusted, copied + adjusted, outputs)
 
-    return Operation(method="simion.driven.v4" if drives is not None else "simion.fly.v4", kind="fly", key=f"{namespace}/{key}",
+    return Operation(method="simion.driven.v4" if drives is not None else "simion.fly.v4", kind="fly", key=key,
+                     coverage=coverage_check,
                      prepare=materialize, observe=partial(observe, action="fly"), collect=collect,
                      growth=tuple(growth), scale=cost_key, exclusive=EXCLUSIVE_PROCESSES,
-                     check_inputs=check_inputs, inputs=bound.identities)
+                     check_inputs=check_inputs, inputs=bound.identities, read_only=tuple(shared.values()))

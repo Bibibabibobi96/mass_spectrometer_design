@@ -7,7 +7,7 @@ import numpy as np
 
 from ..geometry.shapes import ObservationPlane, boundary_distance_m, normal_component
 from ..particles.release import ParticleRelease
-from ..physics.quantities import column64, immutable, integer, integers64
+from ..physics.quantities import column64, immutable, integer, integers64, vector
 from .motion import MotionOrigin
 from .terminal import BoundaryKind, Loss, StopReason, TrackEnd, boundary_key, checked_ends
 
@@ -18,6 +18,28 @@ def recording_planes(planes):
     if any(type(p) is not ObservationPlane for p in planes) or len({p.key for p in planes}) != len(planes):
         raise ValueError("Observation plane must be unique by instance and name")
     return planes
+
+
+@dataclass(frozen=True, slots=True)
+class Recording:
+    """Ends for every birth, events on named planes, plus optional full IDs and clock windows."""
+    planes: tuple[ObservationPlane, ...] = ()
+    particle_ids: tuple[int, ...] = ()
+    windows_s: tuple[tuple[float, float], ...] = ()
+
+    def __post_init__(self):
+        object.__setattr__(self, "planes", recording_planes(self.planes))
+        ids = tuple(sorted(map(int, integers64(self.particle_ids))))
+        windows = tuple(sorted(vector(w, 2) for w in self.windows_s))
+        if len(set(ids)) != len(ids) or any(lo > hi for lo, hi in windows):
+            raise ValueError("Specify unique diagnostic IDs and increasing clock windows")
+        object.__setattr__(self, "particle_ids", ids)
+        object.__setattr__(self, "windows_s", windows)
+
+    def covers(self, other):
+        """A diagnostic interval never stands in for a whole particle or a whole plane."""
+        return (set(self.planes) >= set(other.planes) and set(self.particle_ids) >= set(other.particle_ids)
+                and all(any(lo <= a <= b <= hi for lo, hi in self.windows_s) for a, b in other.windows_s))
 
 
 def resolve_plane_index(planes, plane):
@@ -149,6 +171,39 @@ class Observation:
     def covers(self, planes):
         """A passive extraction must retain both directions and all crossings."""
         return self.planes == tuple(planes) and (not self.planes or self.unfiltered_two_way and self.complete)
+
+    @classmethod
+    def assemble(cls, planes, parts):
+        """Project disjoint plane members from a single verified motion, in request order."""
+        planes = recording_planes(planes)
+        first, *rest = parts
+        if not rest and first.covers(planes):
+            return first
+        owners = {}
+        for obs in (first, *rest):
+            if first.origin is None or obs.method != first.method or first.ends != obs.ends or not obs.covers(obs.planes):
+                raise ValueError("Require complete observations with the same method and ends")
+            first.origin.require_same(obs.origin)
+            for i, plane in enumerate(obs.planes):
+                if plane in planes:
+                    if plane in owners:
+                        raise ValueError("Ambiguous observation owner")
+                    owners[plane] = obs, i
+        if set(owners) != set(planes):
+            raise ValueError("Missing observation planes")
+        if not planes:
+            return cls.from_ends(first.source, first.ends, method=first.method, origin=first.origin)
+        columns = ("particle_id", "time_s", "position_m", "velocity_m_s", "plane_index", "direction", "crossing")
+        chunks = [[] for _ in columns]
+        for j, plane in enumerate(planes):
+            obs, i = owners[plane]
+            rows = np.flatnonzero(obs.plane_index == i)
+            for chunk, name in zip(chunks, columns):
+                chunk.append(np.full(len(rows), j) if name == "plane_index" else getattr(obs, name)[rows])
+        values = [np.concatenate(chunk) for chunk in chunks]
+        order = np.argsort(first.source.rows_for(values[0], coverage="events"), kind="stable")
+        return cls(planes, (-1, 1), *(v[order] for v in values), first.ends, method=first.method,
+                   source=first.source, origin=first.origin)
 
     def end_for(self, particle_id):
         """Find a terminal record even if this particle has no selected event."""

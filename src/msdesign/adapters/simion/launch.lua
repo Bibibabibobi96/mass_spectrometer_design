@@ -2,6 +2,7 @@
 local cfg = dofile(assert(arg[1]))
 local here = assert(arg[1]:match('^(.*[/\\])'))
 local seed = assert(arg[2])
+local shared = arg[3] and dofile(arg[3])
 local function bytes(path)
   local f = assert(io.open(path, 'rb'))
   local data = assert(f:read('*a'))
@@ -53,15 +54,19 @@ local function clear_interfaces(p,domain,volts)
   end
 end
 for slot, domain in ipairs(cfg.domains) do
-  domain.pa = here..domain.pa
+  local common = shared and shared[domain.pa]
+  domain.pa = common or here..domain.pa
   local instance = wb.instances[slot]
   if cfg.windows or cfg.collision then
     assert(instance.pa.nx==3 and instance.pa.ny==3 and instance.pa.nz==3,'nonlocal PA in seed')
   end
   mark('MSDESIGN_LOADING_PA '..slot)
   instance.pa:load(domain.pa)
-  instance.pa.path = domain.pa
-  if domain.occupancy then
+  -- Reassigning even the same path dirties the array. wb:save then rewrites PA0 and PA-SURF.
+  assert(instance.pa.path == domain.pa and instance.pa.saved, 'unexpected array binding')
+  if common then
+    mark('MSDESIGN_SHARED_PA '..domain.pa)
+  elseif domain.occupancy then
     -- Keep electrode labels in the original only. No label voltage in the workbench.
     local p=instance.pa
     assert(not p.refinable and not domain.voltages, 'collision array must be non-refinable')
@@ -96,7 +101,7 @@ for slot, domain in ipairs(cfg.domains) do
     end
   end
   if cfg.regional then instance.pa.refinable = false end
-  if domain.voltages or domain.occupancy then
+  if not common and (domain.voltages or domain.occupancy) then
     instance.pa:save(domain.pa)
   end
   instance:_debug_update_size()
@@ -131,6 +136,9 @@ if cfg.bounds then
 end
 local program, particles = bytes(here..'run.lua'), bytes(here..'run.fly2')
 wb:load_particles(here..'run.fly2')
+for i,d in ipairs(cfg.domains) do
+  assert(wb.instances[i].pa.saved, 'unsaved PA before workbench save')
+end
 wb:save(here..'run.iob')
 write(here..'run.lua', program)
 write(here..'run.fly2', particles)

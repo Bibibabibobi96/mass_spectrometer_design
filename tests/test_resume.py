@@ -406,8 +406,9 @@ def test_native_dispatch_preserves_work_and_separates_reuse_from_capacity(tmp_pa
     with pytest.raises(PermissionError, match="cores"):
         run.scope("fly", cores=2).send(job.operation)
     assert run.preview(other, instances=2, slots=options["slots"], budget=full, available=lambda: full).additional == 1
-    a, b, c = run.independent([job, other, job], **options)
-    assert a == c != b and run.reservations == (a.name, b.name)
+    subset = replace(job, operation=replace(job.operation, key="fixed:subset", coverage=("fixed", lambda w: True)))
+    a, member, b, c = run.independent([job, subset, other, job], **options)
+    assert a == member == c != b and run.reservations == (a.name, b.name)
     blocked = dict(options, available=lambda: Resources(1, 0, 0))
     assert run.independent([job], **blocked) == (a,)
     with pytest.raises(RuntimeError, match="capacity"):
@@ -1042,6 +1043,10 @@ p.write_bytes(b'final')
 """
     op = replace(_op(), prepare=lambda _: [sys.executable, "-c", program], growth=(Growth("file", 4096),),
                  observe=lambda w, _: Evidence((w/"signal.dat").exists()))
+    if sys.platform == "win32":
+        shared = tmp_path/"shared.dat"
+        shared.write_bytes(b"original")
+        op = replace(op, inputs=((str(shared), run.inputs.identify(shared)),), read_only=(shared,))
     with pytest.raises(subprocess.TimeoutExpired):
         run.submit(op)
     work, = tmp_path.glob("work/*")
@@ -1052,6 +1057,9 @@ p.write_bytes(b'final')
     assert cost.unresolved == (ident,) and cost.process_s is None
     assert next(iter(run.space.progress().values()))["trial"] == ident
     try:
+        if op.read_only:
+            with pytest.raises(PermissionError):
+                shared.open("r+b").close()
         with pytest.raises(RuntimeError, match="(?i)Original process"):
             run.reconcile(ident, op, started=True, evidence="partial", complete=True)
         with pytest.raises(RuntimeError, match="(?i)pending"):
@@ -1060,6 +1068,8 @@ p.write_bytes(b'final')
         (work/"done").touch()
         assert launched[0].wait(timeout=10) == 0
     saved = run.reconcile(ident, op, started=True, evidence="stopped", complete=True)
+    if op.read_only:
+        shared.open("r+b").close()
     assert (saved/"signal.dat").read_bytes() == b"final" and len(launched) == 1
     assert not run.space.progress() and run.space.used == 5
 
@@ -1178,6 +1188,21 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     claim, = record.files[0].protections
     assert claim.owner == batch_id(root) and claim.result.batch == batch_id(producer.root)
     receipt = new.inputs.identify(original)
+
+    from msdesign.execution import NativeJob, preview_native
+    consuming = replace(_op("read", "protected"), inputs=((str(original), receipt),),
+                        read_only=(original,) if sys.platform == "win32" else ())
+    direct = new.submit(consuming)
+    assert verify_copy(original, direct/"input.dat", receipt, producer="prepare", consumer="read", direct=True) == receipt
+    requested = replace(consuming, key=consuming.key+":subset", coverage=(consuming.key, lambda w: w == direct))
+    job = NativeJob(requested, 1, 1)
+    ident, status, growth = preview_native(root, job)
+    assert (ident, status, growth.peak) == (direct.name, "published", 0)
+    assert new.submit(requested) == direct
+    assert preview_native(root, replace(job, fresh=True))[:2] == (None, "read")
+    assert preview_native(tmp_path/"absent", job)[0] is None and not (tmp_path/"absent").exists()
+    with pytest.raises(ValueError, match="protected input"):
+        verify_copy(original, direct/"input.dat", receipt+"wrong", producer="prepare", consumer="read", direct=True)
 
     def stage(work):
         new.inputs.stage_copy(original, work/"input.dat", expected=receipt)

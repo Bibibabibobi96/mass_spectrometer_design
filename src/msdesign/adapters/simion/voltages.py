@@ -14,7 +14,7 @@ from ...fields.wiring import DriveTable
 from ...physics.quantities import Channel, immutable, real64
 from ..voltages import expressions
 from .geometry import numbered_voltages
-from .inputs import _number, _wire, birth_binding, selected_window
+from .inputs import _number, _wire, array_header, birth_binding, selected_window
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ class VoltageSettings:
 
 
 def scalable_inputs(table, keys):
-    """SIMION normalizes each PA+ direction by its largest absolute component."""
+    """Physical supply values, before SIMION chooses the orientation of each PA+ response."""
     if type(table) is not DriveTable or table.wiring is None or any(
             type(d) is not StaticDrive for d in table.channels.values()):
         raise ValueError("Combined PA requires fixed wiring and static supplies")
@@ -41,12 +41,30 @@ def scalable_inputs(table, keys):
     rows, panel = [], {}
     for key, column in directions.items():
         values = [column[g] for g in keys]
-        scale = max(map(abs, values))
-        if not scale:
+        if not any(values):
             raise ValueError("Empty PA+ response")
         rows.append([list(key) if key else None, values])
-        panel[len(rows)] = real64(scale * (table.channels[key].amplitude_v if key else 1.))
+        panel[len(rows)] = table.channels[key].amplitude_v if key else 1.
     return rows, panel
+
+
+def response_scales(carrier, meta, nodes):
+    """Recover signed Fast Adjust multipliers using one PA# witness per physical group."""
+    zyx = tuple(np.array([nodes[k] for k in range(1, len(nodes)+1)]).T[::-1])
+    scales = {}
+    for i, (_, column) in enumerate(meta["directions"], 1):
+        path = carrier.with_suffix(f".pa{i}")
+        shape, _, _, _, maximum, offset = array_header(path, meta["shape"], np.multiply(meta["pitch_m"], 1e3))
+        raw = np.memmap(path, mode="r", dtype="<f8", offset=offset, shape=shape)[zyx]
+        values = raw - 2*maximum
+        j = np.argmax(np.abs(column))
+        scale = np.copysign(column[j], column[j]*values[j])
+        peak = abs(values[j])
+        if (not np.isfinite(raw).all() or np.any(raw <= maximum) or not peak
+                or not np.allclose(values/peak, np.asarray(column)/scale, rtol=0., atol=1e-10)):
+            raise ValueError("PA+ response differs from the declared wiring direction")
+        scales[i] = float(scale)
+    return scales
 
 
 def voltage_settings(table, groups, *, display_s, window_s=None, record=False, separate=False):

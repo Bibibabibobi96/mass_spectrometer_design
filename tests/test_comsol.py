@@ -504,6 +504,49 @@ def test_plate_research_request_and_verified_staging(tmp_path, monkeypatch):
         plate_run(tmp_path, bytecode, tmp_path / "changed", inputs=Inputs(), input_model=model, input_identity="0" * 64)
 
 
+def test_protected_model_and_local_save_preference(tmp_path):
+    from msdesign.adapters.comsol.batch import _model_request
+    binary = tmp_path/"comsolbatch.exe"
+    bytecode = tmp_path/"ModelRun.class"
+    model = tmp_path/"drive.mph"
+    for p in binary, bytecode, model:
+        p.write_bytes(b"fixture")
+    settings = tmp_path/"input.properties"
+    settings.write_text("operation=electrode-solve\n")
+
+    class Managed(Inputs):
+        def identify(self, path):
+            return "managed:root/drive/"+path.name
+
+        def stage_copy(self, source, target, *, expected=None):
+            assert source == bytecode and expected == self.identify(source)
+            target.write_bytes(source.read_bytes())
+    def request():
+        return _model_request(Managed(), tmp_path, bytecode, "6.4.0.293", input_model=model, space_bytes=None,
+                              settings=dict(operation="model-copy", optimize="filesize", input_path="old.mph"))
+    op = request()
+    assert op.read_only == (model,) and op.growth[0].peak == 0
+    work = tmp_path/"save"
+    op.prepare(work)
+    assert f"input_path={model.as_posix()}" in (work/"input.properties").read_text()
+    assert "save.saving.optimize=filesize" in (work/"preferences/comsol.prefs").read_text()
+    assert not (work/"input.mph").exists()
+    lock = model.with_suffix(".mph.lock")
+    lock.touch()
+    with pytest.raises(ValueError):
+        op.check_inputs()
+    lock.write_text("editing")
+    assert not request().read_only
+    lock.unlink()
+    settings.write_text("operation=electrode-solve\ng1.file=external.step\n")
+    assert not request().read_only
+    model = tmp_path/"design.mph"
+    model.write_bytes(b"fixture")
+    settings.write_text("operation=design-copy\n")
+    with pytest.raises(ValueError, match="design-only"):
+        request()
+
+
 def test_external_plate_evidence_needs_the_actual_copy(tmp_path, monkeypatch):
     import hashlib
 

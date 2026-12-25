@@ -110,6 +110,8 @@ def _observe(work, code, *, operation):
 # One source of truth for the Java entry, metered action and required result files.
 # The first file is Batch.result. TerminalRun and ParticleRun give different particle reads.
 _RESULTS = {
+    ("ModelRun", "model-copy"): ("prepare", ("copy.mph",)),
+    ("ModelRun", "design-copy"): ("prepare", ("design.mph",)),
     ("CoupledRun", "coupled-solve"): ("solve", ("coupled.json", "coupled.mph")),
     ("CoupledRun", "coupled-read"): ("read", ("coupled.json",)),
     ("DriveRun", "electrode-solve"): ("solve", ("drive.json", "drive.mph")),
@@ -126,6 +128,21 @@ _RESULTS = {
     ("TerminalRun", "particle-solve"): ("solve", ("particles.mph",)),
     ("TerminalRun", "particle-read"): ("read", ("terminal.json",)),
 }
+
+
+def derive_model(scope, bin_dir, version, model, *, design_only, optimize, space_bytes=None):
+    """Request a new native save, separately from copying an existing model or running a study."""
+    if type(design_only) is not bool or optimize not in ("speed", "size"):
+        raise ValueError("Specify design-only flag and optimize for speed or size")
+    if version != "6.4.0.293":
+        raise ValueError("Verify native saving preferences on this COMSOL build before delivery")
+    if optimize == "size":
+        optimize = "filesize"
+    action, name = ("design-copy", "design.mph") if design_only else ("model-copy", "copy.mph")
+    work, _ = _run_model(scope, bin_dir, version, source_name="ModelRun", input_model=model,
+                         settings=dict(operation=action, optimize=optimize), space_bytes=space_bytes,
+                         readback=lambda directory: (directory/name).stat().st_size)
+    return work/name
 
 
 def export_model(work, target):
@@ -146,21 +163,21 @@ def _result_files(source, operation, input_model):
     return spec
 
 
-def _growth(kind, settings, copied, output_bytes, class_bytes):
-    """The model copy, extracted tables and solver workspace coexist."""
+def _growth(kind, settings, model_bytes, output_bytes, class_bytes):
+    """Loading a shared model still needs read scratch, but no private input copy."""
     frames = len(str(settings.get("particle_times", settings.get("times", ""))).split()) or 1
     probes = str(settings["probes"]).count(";")+1 if settings.get("probes") else 0
     births = str(settings["birth"]).count(";")+1 if settings.get("birth") else 0
     # Text width, additional events and Java metadata are estimates even for fixed sample counts.
     tables = max(output_bytes, 32*frames*(10*probes + 16*births))
-    parts = [Growth("Input MPH", copied, retained=0),
+    parts = [Growth("Input MPH", 0 if "input_path" in settings else model_bytes, retained=0),
              Growth("Java class", class_bytes, retained=0),
              Growth("Private configuration and preferences", 9 << 20, "estimated", retained=0),
              Growth("Settings, logs and tables", tables + (1 << 20) +
                     sum(len(k)+len(str(v))+3 for k, v in settings.items()), "estimated")]
-    if kind == "read":
-        parts.append(Growth("Model read scratch", copied, "estimated", final=0))
-    else:
+    if model_bytes:
+        parts.append(Growth("Model read scratch", model_bytes, "estimated", final=0))
+    if kind != "read":
         parts.append(Growth("Saved model", None, "unknown"))
         if kind == "solve":
             parts.append(Growth("Solver scratch", None, "unknown", final=0))
@@ -171,6 +188,10 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
                    readback=None, parameters=None, output_bytes=0, bound=None, cores=None):
     bound = bound or BoundFiles(inputs.identify)
     stamp = bound.identify(input_model) if input_model is not None else None
+    # A previous operation's location is never an instruction for the next one.
+    settings = {k: v for k, v in settings.items() if k not in ("input_path", "input_identity")}
+    if isinstance(parameters, dict):
+        parameters = {k: v for k, v in parameters.items() if k not in ("input_path", "input_identity")}
     bytecode = Path(bytecode).resolve(strict=True)
     source, operation = bytecode.stem, settings["operation"]
     kind, names = _result_files(source, operation, input_model)
@@ -181,12 +202,27 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
         parameters = (parameters, {"-np": cores})
     key = batch_key(bin_dir, bytecode, version, operation, parameters, input_identity=stamp,
                     identify=bound.identify)
-    copied = 0 if input_model is None else bound.watch(input_model)[2]
+    model_bytes = 0 if input_model is None else bound.watch(input_model)[2]
     # Do not transfer solver estimates across meshes, input models or solver settings.
     class_id = bound.identify(bytecode)
     scale = hashlib.sha256(json.dumps((version, cores, stamp, class_id, settings),
                                       sort_keys=True, allow_nan=False).encode()).hexdigest()
 
+    # Only published, self-contained native products. An external file digest alone
+    # does not protect a model from a concurrent writer or changing neighbours.
+    if stamp and stamp.startswith("managed:"):
+        path = Path(input_model).resolve(strict=True)
+        if path.name == "design.mph" and operation != "design-copy":
+            raise ValueError("A design-only delivery cannot supply computed data")
+        spec = path.with_name("input.properties")
+        producers = [op for (_, op), (_, outputs) in _RESULTS.items() if path.name in outputs]
+        if (version == "6.4.0.293" and producers and path.as_posix().isascii() and spec.is_file()
+                and bound.identify(spec) == stamp.rsplit("/", 1)[0]+"/input.properties"
+                and bound.watch(path.with_suffix(".mph.lock")) is None):
+            producer = _settings(path.parent, *producers)
+            if (not any(k.endswith(".file") for k in producer)
+                    and (not producer["operation"].endswith("-copy") or "input_path" in producer)):
+                settings = dict(settings, input_path=path.as_posix())
     expected = {k: str(v) for k, v in settings.items()}
     if stamp is not None:
         expected["input_identity"] = stamp
@@ -210,7 +246,8 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
         if readback:
             readback(work)
         settings_file = "input.properties"
-        outputs = [("model", None, (settings_file, n)) for n in names if n.endswith(".mph")]
+        role = "design" if operation == "design-copy" else "model"
+        outputs = [(role, None, (settings_file, n)) for n in names if n.endswith(".mph")]
         tables = tuple(n for n in names if not n.endswith(".mph"))
         if tables:
             outputs.append(("readback", None, (settings_file, *tables)))
@@ -218,7 +255,7 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
             outputs.append(("field", None, (settings_file, *names)))
             if not operation.startswith("static-"):
                 outputs.append(("motion", None, (settings_file, *names)))
-        copies = (bytecode.name, "input.mph") if stamp else (bytecode.name,)
+        copies = (bytecode.name, "input.mph") if stamp and "input_path" not in settings else (bytecode.name,)
         products = (settings_file, "process.log", "batch.log", *names)
         # Keep the vendor status with the logs, separate from the scientific outputs.
         status = work/f"{bytecode.name}.status"
@@ -230,8 +267,9 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
     revision = "v3" if input_model is not None else "v2"
     return Operation(method=f"comsol.{source}.{operation}.{revision}", kind=kind, key=key, prepare=prepare,
                      observe=partial(_observe, operation=operation), collect=collect,
-                     growth=_growth(kind, settings, copied, output_bytes, bound.watch(bytecode)[2]),
+                     growth=_growth(kind, settings, model_bytes, output_bytes, bound.watch(bytecode)[2]),
                      scale=scale, allowance=space_bytes,
+                     read_only=(Path(settings["input_path"]),) if "input_path" in settings else (),
                      cores=cores, exclusive=EXCLUSIVE_PROCESSES,
                      check_inputs=bound.check, inputs=bound.identities)
 
@@ -308,7 +346,10 @@ def _batch(
     if input_model is not None:
         if inputs is None:
             raise ValueError("Reopening requires working-copy access")
-        inputs.stage_copy(input_model, work/"input.mph", expected=input_identity)
+        if "input_path" not in settings:
+            inputs.stage_copy(input_model, work/"input.mph", expected=input_identity)
+        elif settings["input_path"] != Path(input_model).resolve(strict=True).as_posix():
+            raise ValueError("Input path differs from protected model")
         if input_identity is not None:
             settings = {**settings, "input_identity": input_identity}
     # COMSOL writes .status beside -inputfile, including on read-only runs.
@@ -321,7 +362,13 @@ def _batch(
     # Only the trusted local model class needs file access. Leave application preferences intact.
     preferences = work / "preferences"
     preferences.mkdir()
-    (preferences / "comsol.prefs").write_text("security.external.filepermission=full\n", encoding="ascii")
+    prefs = "security.external.filepermission=full\n"
+    if bytecode.stem == "ModelRun":
+        # COMSOL batch's method context does not support ModelUtil.setPreference.
+        if settings["optimize"] not in ("speed", "filesize"):
+            raise ValueError("Unknown native saving preference")
+        prefs += f"save.saving.optimize={settings['optimize']}\n"
+    (preferences / "comsol.prefs").write_text(prefs, encoding="ascii")
     log = work / "batch.log"
     argv = (
         str(executable), "-np", str(cores), "-autosave", "off", "-tmpdir", str(work),

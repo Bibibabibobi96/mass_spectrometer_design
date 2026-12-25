@@ -1,6 +1,6 @@
 """One native owner. Only waiting and measurement may leave the dispatch thread."""
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from math import isfinite
 from multiprocessing import parent_process
@@ -12,10 +12,10 @@ from typing import NamedTuple
 
 from ..invocations.operation import KINDS, Evidence, Files, Operation, Submission
 from ..store.assets import Inputs, asset, publish, seal, staging_directory
-from ..store.index import attempt, attempt_costs, decode, encode, initialize, reserve, update_attempt
+from ..store.index import attempt, attempt_costs, decode, encode, has_index, initialize, reserve, update_attempt, variants
 from .monitoring import observed_wait, workspace_sample
-from .space import Space, SpaceError
-from .ownership import check_idle, claim_dispatch, drain, launch, workstation
+from .space import Space, SpaceError, estimate
+from .ownership import check_idle, claim_dispatch, drain, launch, release_readers, workstation
 from .resources import Capacity, Resources, capacity, local_budget
 
 
@@ -76,6 +76,37 @@ class NativeJob:
     def resources(self):
         return Resources(self.operation.cores, self.memory_bytes, self.commit_bytes)
 
+    @property
+    def reuse_group(self):
+        op = self.operation
+        return op.method, op.kind, op.coverage[0] if op.coverage else op.key, self.upstream
+
+
+def _lookup(root, job):
+    op = job.operation
+    op.check_inputs()
+    if not has_index(root):
+        return None, None, None
+    ident, status = reserve(root, op.method, op.kind, op.key, job.upstream, lookup=True, fresh=job.fresh,
+                            retry_of=job.retry_of, candidate=job.candidate, admit=_admit)
+    if not ident and op.coverage and job.candidate is None and not job.fresh and job.retry_of is None:
+        base, covers = op.coverage
+        for other in variants(root, op.method, op.kind, base, job.upstream):
+            work = asset(root, other)
+            if covers(work):
+                return other, "published", work
+    return ident, status, asset(root, ident) if status == "published" else None
+
+
+def preview_native(root, job, *, storage=None, instances=1, available=local_budget):
+    """Return (existing ID, state, additional workspace estimate) without opening a writable batch."""
+    root = Path(root).resolve()
+    ident, status, _ = _lookup(root, job)
+    if ident:
+        return ident, status, estimate(())
+    plan = (storage or Space()).estimate(root, job.operation, instances=instances, available=available)
+    return None, job.operation.kind, plan
+
 
 class _Running(NamedTuple):
     job: NativeJob
@@ -84,6 +115,7 @@ class _Running(NamedTuple):
     group: object
     start: float
     usage: dict
+    readers: ExitStack
 
 
 class NativeProgress(NamedTuple):
@@ -350,10 +382,9 @@ class Run:
                 op = job.operation
                 if bool(op.exclusive) != managed:
                     raise ValueError("Do not mix unmanaged processes with workstation jobs")
-                # Never register a second copy while the first is still unresolved.
-                duplicate = any((op.method, op.kind, op.key, job.upstream) ==
-                                (r.job.operation.method, r.job.operation.kind, r.job.operation.key, r.job.upstream)
-                                and not job.fresh and not r.job.fresh for _, r in pending.values())
+                # A broader recording in progress may already cover this request.
+                duplicate = not job.fresh and any(not r.job.fresh and job.reuse_group == r.job.reuse_group
+                                                  for _, r in pending.values())
                 if pending and (duplicate or self._paused or len(pending) == limit
                                 or any(f.done() for f in pending)):
                     if exact:
@@ -408,16 +439,14 @@ class Run:
 
     def _start(self, job, limit, slots, budget, available):
         op = job.operation
-        op.check_inputs()
+        ident, status, published = _lookup(self.root, job)
         match = self.root, op.method, op.kind, op.key, job.upstream
         options = dict(active=self._running, inputs=op.inputs, fresh=job.fresh, retry_of=job.retry_of,
                        admit=_admit, candidate=job.candidate)
-        ident, status = reserve(*match, **options, lookup=True)
         if ident:
             if job.candidate is not None:
                 ident, status = reserve(*match, **options)
-            return (asset(self.root, ident) if status == "published"
-                    else self.publish_finished(ident, kind=op.kind))
+            return published if published is not None else self.publish_finished(ident, kind=op.kind)
         if self._paused_for_disk:
             raise SpaceError("Review incomplete disk observation")
         plan = self.space.estimate(self.root, op, instances=limit, available=available or local_budget)
@@ -446,7 +475,8 @@ class Run:
         self._reservations.append(ident)
         work = staging_directory(self.root, ident)
         start = perf_counter()
-        proc = None
+        proc = group = None
+        readers = ExitStack()
         try:
             if token:
                 self._sample(work, usage, initial=True)
@@ -455,6 +485,13 @@ class Run:
                 raise ValueError("Linked work directory")
             work.mkdir()
             argv = list(map(str, op.prepare(work)))
+            if op.read_only:
+                # Hold denies on replacement and writing until validation finishes, even for siblings.
+                import win32file
+                for path in op.read_only:
+                    handle = win32file.CreateFile(str(path), win32file.GENERIC_READ, win32file.FILE_SHARE_READ,
+                                                  None, win32file.OPEN_EXISTING, 0, None)
+                    readers.callback(handle.Close)
             self._idle(op)
             op.check_inputs()
             if token:
@@ -470,11 +507,13 @@ class Run:
             if op.exclusive:
                 usage.update(cores=op.cores, created_s=created)
             update_attempt(self.root, ident, status, status, pid=proc.pid, usage=encode(usage) if usage else None)
-            running = _Running(job, ident, proc, group, t, usage)
+            running = _Running(job, ident, proc, group, t, usage, readers)
             with self._lock:
                 self._running[ident] = running
             return running
         except BaseException:
+            if op.read_only:
+                release_readers(readers, proc, group)
             if proc is None:
                 if token:
                     self._final_sample(work, usage)
@@ -539,13 +578,15 @@ class Run:
         try:
             return self._complete(running, future)
         finally:
+            if running.job.operation.read_only:
+                release_readers(running.readers, running.proc, running.group)
             with self._lock:
                 self._running.pop(running.ident)
             if "disk" in running.usage:
                 self._release(running.ident)
 
     def _complete(self, running, future):
-        job, ident, proc, group, _, usage = running
+        job, ident, proc, group, _, usage, _ = running
         op, status = job.operation, "running"
         work = staging_directory(self.root, ident)
         try:

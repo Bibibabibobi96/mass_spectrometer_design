@@ -160,14 +160,18 @@ def receipt(batch, ident, name):
     return f"managed:{batch}/{ident}/{name}"
 
 
-def verify_copy(source, copy, receipt, *, producer, consumer):
+def verify_copy(source, copy, receipt, *, producer, consumer, direct=False):
     """Verify two exact generations or independently check an external digest."""
     source, copy = Path(source).absolute(), Path(copy).absolute()
     root = batch_of(copy.parent)
     if has_index(root):
         directory, row = _published(root, copy.parent.name, consumer)
         record = json.loads(row["copies"] or "{}").get(copy.name)
-        if (copy.parent != directory or not isinstance(record, dict) or record.get("source") != str(source)
+        if direct:
+            if (copy.parent != directory or record or copy.exists() or not str(receipt).startswith("managed:")
+                    or [str(source), receipt] not in json.loads(row["inputs"])):
+                raise ValueError("Missing or inconsistent protected input")
+        elif (copy.parent != directory or not isinstance(record, dict) or record.get("source") != str(source)
                 or not isinstance(receipt, str) or not receipt or record.get("receipt") != receipt
                 or copy.parent.resolve() != copy.parent or copy.is_symlink()
                 or copy.exists() and identity(copy) != record["stamp"]):
@@ -180,7 +184,7 @@ def verify_copy(source, copy, receipt, *, producer, consumer):
                 asset(owner, source.parent.name, kind=producer)
         expected = Inputs(root).identify(source)
     else:
-        if receipt and receipt.startswith("managed:"):
+        if direct or receipt and receipt.startswith("managed:"):
             raise ValueError("Managed copy lacks publication record")
         if copy.samefile(source):
             raise ValueError("Copy must be independent of original")

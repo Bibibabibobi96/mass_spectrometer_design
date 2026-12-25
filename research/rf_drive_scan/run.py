@@ -30,7 +30,7 @@ from msdesign.particles import ParticleRelease
 from msdesign.physics import ELEMENTARY_CHARGE_C, ion
 from msdesign.physics.kinematics import speed_m_s
 from msdesign.tracing import trace_field
-from msdesign.tracing.observations import recording_planes
+from msdesign.tracing.observations import Recording, recording_planes
 
 RODS = round_rods(2, .004, .004 * 1.148, .001, .009)
 CENTER_M = .015
@@ -180,20 +180,22 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
                                   velocity_m_s=[[0., 0., speed], [0., 0., speed]])
     before = len(run.reservations)
     binary = run.inputs.identify(executable)
-    field = simion.prepare_basis(run.scope("prepare"), gem, unit, executable=executable,
+    field = simion.prepare_basis(run.scope("prepare"), gem, executable=executable,
                           convergence=CONVERGENCE_V, namespace=f"{namespace}/basis", executable_identity=binary)
     fixed = simion.sweep_inputs(run.inputs, seed_iob, field, executable=executable, executable_identity=binary)
     reference = None
     if compare_reference:
         xy, z = sample_axes(geometry, pitch_m, center_m)
         probes = np.array(list(product(xy, xy, z)))
-        _, response = sample_pa(run.scope("read", upstream=field.parent.name), executable, field, probes)
+        _, response = sample_pa(run.scope("read", upstream=field.parent.name), executable, field, probes,
+                                voltages_v=unit)
         reference = _sampled_field(response, xy, z, geometry,
                                    problem=fixed["dependencies"][str(field.resolve())])
 
     def measure(rf, *, fresh):
         flight = trace(source, scope=run.scope("fly", upstream=field.parent.name, fresh=fresh),
                        method=simion.fly, reader=trajectories, planes=planes, namespace=f"{namespace}/fly",
+                       recording=None if compare_reference else Recording(planes),
                        drives=geometry.group_drives("rf_quad", rf), drive_record=compare_reference,
                        duration_s=duration_s, max_step_s=max_step_s,
                        with_tracks=compare_reference, **fixed)

@@ -857,7 +857,7 @@ public class DriveRun {
             build(m,count,input);
         } else {
             long start = System.nanoTime();
-            m = ModelUtil.loadCopy("Drive",Path.of("input.mph").toString());
+            m = ModelUtil.loadCopy("Drive",p.getProperty("input_path", "input.mph"));
             System.out.println("MSDESIGN_COMSOL_LOAD_NS="+(System.nanoTime()-start));
             if (get("operation").endsWith("-solve") && get("mesh_solver")==null && get("particle_only")==null)
                 build(m,count,input);

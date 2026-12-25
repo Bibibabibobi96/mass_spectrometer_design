@@ -5,7 +5,9 @@ import sys
 import numpy as np
 import pytest
 
-from msdesign.adapters.simion import prepare_command
+from msdesign.adapters.simion import basis_request
+from msdesign.adapters.simion.geometry import numbered_voltages
+from msdesign.store.assets import Inputs
 from msdesign.adapters.simion.grid import project_grid
 from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_example
 from msdesign.tracing import trace_axial
@@ -105,7 +107,7 @@ def test_absolute_pulse_edges_and_native_prepare_input(projection, tmp_path):
     assert p.drives.voltages_v(stop)[repeller] == 0
     for gem in (p, p.gem):
         with pytest.raises(ValueError, match="oa/intermediate_grid_2"):
-            prepare_command(sys.executable, tmp_path, gem, electrode_voltages=windows[start, stop])
+            basis_request(Inputs(), gem, 1e-7, executable=sys.executable, namespace="test")
     assert not list(tmp_path.iterdir())
 
 
@@ -120,9 +122,10 @@ def test_explicit_ideal_grids_include_ground_and_shared_metal_group(volts, tmp_p
     missing = baseline.copy()
     del missing["oa", "exit_grid"]
     with pytest.raises(ValueError, match="(?i)zero volts"):
-        prepare_command(sys.executable, tmp_path, p, electrode_voltages=missing)
+        numbered_voltages(p.groups, missing)
     assert not list(tmp_path.iterdir())
-    prepare_command(sys.executable, tmp_path, p, electrode_voltages=baseline)
+    request, _ = basis_request(Inputs(), p, 1e-7, executable=sys.executable, namespace="test")
+    request.prepare(tmp_path)
     assert (tmp_path/"geometry.gem").read_text() == p.gem
     assert "0.5,0.5,0.25,unit=gu,surface=none" in p.gem
     for grid in grids:
@@ -139,7 +142,6 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
     import struct
     import sys
     from msdesign.adapters.simion.grid import geometry_request, verify_geometry
-    from msdesign.store.assets import Inputs
     header = "pa_define(3,3,3,planar,none,electrostatic,,0.5,0.5,0.25,surface=fractional)"
     groups = {("a","first"):1, ("b","first"):2}
     path = tmp_path/"geometry.pa#"
@@ -169,15 +171,14 @@ def test_native_geometry_readback_rejects_lost_groups_and_wrong_ids(tmp_path):
 
     from msdesign.adapters.desktop import file_stamp
     from msdesign.adapters.simion.geometry import GemProjection
-    from msdesign.adapters.simion.requests import basis_request
     mesh = tmp_path/"part.stl"
     mesh.write_bytes(b"original")
     projection = GemProjection(header, groups, ((mesh, tuple(file_stamp(mesh))),))
     thin = GemProjection("; MSDesign geometry only: thin wire\n"+header, groups, projection.files)
     convert = geometry_request(Inputs(), thin, executable=sys.executable)
     with pytest.raises(ValueError, match="thin wire"):
-        basis_request(Inputs(), thin, dict.fromkeys(groups, 0.), 1e-7, executable=sys.executable, namespace="test")
-    refine, _ = basis_request(Inputs(), projection, dict.fromkeys(groups, 0.), 1e-7,
+        basis_request(Inputs(), thin, 1e-7, executable=sys.executable, namespace="test")
+    refine, _ = basis_request(Inputs(), projection, 1e-7,
                               executable=sys.executable, namespace="test")
     from msdesign.geometry.electrodes import physical_name
     outputs = refine.collect(tmp_path).outputs

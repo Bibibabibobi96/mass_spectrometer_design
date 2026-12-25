@@ -251,7 +251,9 @@ def extraction_source(work, output):
             raise ValueError("Missing source publication")
         if not any(k == output for k, *_ in decode(row[0])):
             output = "native"
-    return root, Reference(batch, work.name, output)
+        source = Reference(batch, work.name, output)
+        _verified(db, root, source)
+    return root, source
 
 
 def record_result(root, producer, outputs, *, basis, sources):

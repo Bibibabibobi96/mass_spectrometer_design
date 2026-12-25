@@ -16,6 +16,7 @@ from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.store.assets import Inputs, fingerprint
 from msdesign.tracing.motion import MotionOrigin, SampledTrack
+from msdesign.tracing.observations import Recording
 from msdesign.tracing.terminal import StopReason, TrackEnd
 
 
@@ -39,7 +40,7 @@ def write_raw(work, rows):
 
 def test_managed_extraction_is_one_independent_pair_not_a_second_flight(tmp_path):
     from msdesign.adapters.simion import trajectories
-    from msdesign.compute.flight import extract
+    from msdesign.compute.flight import extract, preview_extraction
     from msdesign.execution import Run
     from msdesign.invocations.operation import Evidence, Files, Operation
     from msdesign.store.index import batch_id
@@ -64,6 +65,23 @@ def test_managed_extraction_is_one_independent_pair_not_a_second_flight(tmp_path
     assert run.reservations == (work.name,) and len(records) == len({r.method for r in records}) == 2
     assert all(r.sources == (parent,) and len(r.files) == 2
                and all(f.status == "verified" for f in r.files) for r in records)
+    second = replace(plane, name="upstream", center_m=(.0015, 0., 0.))
+    far = replace(plane, name="outside", center_m=(.05, 0., 0.))
+    ordered = (second, plane, far)
+    assert preview_extraction(work, ordered, reader=trajectories)[1] == (second, far)
+    joined = extract(work, source(), ordered, reader=trajectories)
+    assert joined.plane_index.tolist() == [0, 1] and joined.planes == ordered
+    assert extract(work, source(), (far, second), reader=trajectories).plane_index.tolist() == [1]
+    third = replace(second, name="near", center_m=(.00125, 0., 0.))
+    fourth = replace(plane, name="downstream", center_m=(.0025, 0., 0.))
+    original_order = extract(work, source(), (third, fourth), reader=trajectories)
+    reversed_order = extract(work, source(), (fourth, third), reader=trajectories)
+    assert reversed_order.plane_index.tolist() == [0, 1]
+    np.testing.assert_array_equal(reversed_order.time_s, original_order.time_s[::-1])
+    assert extract(work, source(), (), reader=trajectories).ends == joined.ends
+    assert len(derived(tmp_path, parent)) == 4
+    with pytest.raises(ValueError, match="trials"):
+        joined.assemble(ordered, [joined, replace(joined, origin=MotionOrigin(source(), "other"))])
     # A syntactically valid pair copied over the current version still loses its physical binding.
     original = next(r.files[0].path for r in records if r.method == trajectories.EXTRACTION_METHOD)
     previous = original.rename(original.with_suffix(".previous"))
@@ -209,6 +227,9 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
     write_observations(folder, mother, wrong, attempt=work.name)
     restored = extract(work, mother, requested, reader=reader)
     assert restored.planes == requested and restored.particle_id.tolist() == [17]
+    with monkeypatch.context() as guard:
+        guard.setattr("msdesign.store.codecs.observations.read_matching", lambda *_: pytest.fail("Read event rows"))
+        assert extract(work, mother, (), reader=reader).ends == restored.ends
     keys = []
     def published(op, **kwargs):
         assert op.kind == "fly"
@@ -223,6 +244,10 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
         trace(mother, scope=Submission("read", inputs, published), planes=requested, **fixed)
     with pytest.raises(ValueError, match="bracket"):
         trace(mother, scope=Submission("fly", inputs, published), planes=requested, max_bracket_s=0., **fixed)
+    for keep, tracks in ((Recording(), False), (Recording(requested), True)):
+        with pytest.raises(ValueError, match="declared recording"):
+            trace(mother, scope=Submission("fly", inputs, published), planes=requested,
+                  recording=keep, with_tracks=tracks, **fixed)
     assert not keys
     trajectories = simion.read_trajectories(work, mother, trial=work.name)
     loaded = []
@@ -251,7 +276,7 @@ def test_duration_rollback_uses_native_accepted_state(tmp_path, monkeypatch):
             extract(work, other, requested, reader=reader)
     assert set(folder.parent.iterdir()) == before
     np.testing.assert_array_equal(extract(work, mother, requested, reader=reader).time_s, obs.time_s)
-    monkeypatch.setattr("msdesign.compute.flight.observe_tracks", lambda *a, **kw: obs.select(plane="x", direction=1))
+    monkeypatch.setattr(reader, "observe_tracks", lambda *a, **kw: obs.select(plane="x", direction=1))
     with pytest.raises(ValueError, match="(?i)coverage"):
         extract(work, mother, wrong.planes, reader=reader)
     assert set(folder.parent.iterdir()) == before
@@ -472,6 +497,33 @@ def test_magnetic_map_has_independent_identity_and_no_filled_nodes(tmp_path):
     assert '["local_t"]' in (work/"config.lua").read_text()
 
 
+def test_recording_coverage_and_protected_family(tmp_path):
+    options = dict(flight_settings(tmp_path), executable=sys.executable, namespace="compact")
+    plane = ObservationPlane.axial("p", .001)
+    rec = Recording((plane,), (17,), ((2.e-6, 4.e-6),))
+    assert rec.covers(Recording(windows_s=((3.e-6, 4.e-6),)))
+    assert not rec.covers(Recording(particle_ids=(83,)))
+    with pytest.raises(ValueError):
+        Recording((plane, plane))
+    full = simion.flight_request(Inputs(), **options)
+    compact = simion.flight_request(Inputs(), recording=rec, **options)
+    assert compact.coverage[0] == full.key and compact.key != full.key
+    tilted = replace(plane, normal=(1e-7, 0., 1.))
+    assert simion.flight_request(Inputs(), recording=Recording((tilted,)), **options).key == full.key
+    stage = tmp_path/"first"
+    stage.mkdir()
+    compact.prepare(stage)
+    assert compact.coverage[1](stage)
+    assert not simion.flight_request(Inputs(), recording=Recording(particle_ids=(83,)), **options).coverage[1](stage)
+    (stage/"run.iob").write_bytes(b"installed")
+    managed = SimpleNamespace(identify=lambda p: "managed:root/first/"+p.name if p.parent == stage else fingerprint(p))
+    shared = simion.flight_request(managed, recording=rec, shared_from=stage, **options)
+    assert shared.read_only and shared.key == compact.key and shared.growth[0].peak == 0
+    (stage/"carrier.pa3").write_bytes(b"unexpected")
+    with pytest.raises(ValueError, match="Unexpected member"):
+        shared.check_inputs()
+
+
 def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path, monkeypatch):
     from msdesign.adapters.simion.voltages import drive_samples
     from msdesign.fields.drive import SampledDrive, StaticDrive
@@ -504,12 +556,23 @@ def test_driven_pa_binds_sample_window_and_pairs_field_callbacks(tmp_path, monke
     plus.mkdir()
     single = flight_settings(plus)
     (plus/"field.pa2").unlink()
-    (plus/"field.pa+").write_text("potential_array { scalable_electrodes = {{1, -1}} }")
-    (plus/"field.json").write_text(json.dumps({"groups": [["A","g"],["B","g"]], "owners": [],
-                                              "directions": [[list(dc), [1, -1]]]}))
+    (plus/"field.pa+").write_text("potential_array { scalable_electrodes = {{2, -3}} }")
+    box = [[0.]*3, [.001]*3]
+    (plus/"field.json").write_text(json.dumps(dict(groups=[["A","g"],["B","g"]], shape=[2]*3,
+        pitch_m=[.001]*3, origin_m=[0.]*3, owners=[[i, n, "g", "electrode", *box] for i,n in enumerate("AB", 1)],
+        directions=[[list(dc), [2, -3]]])))
+    header = struct.pack("<iidiiii", -1, 1, 1.e5, 2, 2, 2, 0)
+    (plus/"field.pa#").write_bytes(header+struct.pack("<8d", 200001., 200002., *([0.]*6)))
+    (plus/"field.pa1").write_bytes(header+struct.pack("<8d", 2.e5-1.e4*2/3, 210000., *([0.]*6)))
     single.pop("voltages_v")
-    link = Wiring({("A","g"): Connection(0, {dc: 1.}), ("B","g"): Connection(0, {dc: -1.})})
-    assert _flight_request(**single, drives=link.bind({dc: StaticDrive(5.)})).kind == "fly"
+    link = Wiring({("A","g"): Connection(0, {dc: 2.}), ("B","g"): Connection(0, {dc: -3.})})
+    run = plus/"signed"
+    run.mkdir()
+    _flight_request(**single, drives=link.bind({dc: StaticDrive(5.)})).prepare(run)
+    assert '["voltages"]={[1]=-15}' in (run/"config.lua").read_text()
+    (plus/"field.pa1").write_bytes(header+struct.pack("<8d", 210000., 210000., *([0.]*6)))
+    with pytest.raises(ValueError, match="wiring direction"):
+        _flight_request(**single, drives=link.bind({dc: StaticDrive(5.)}))
     same = Wiring({g: Connection(0, {dc: 1.}) for g in drives.groups})
     with pytest.raises(ValueError, match="original fixed wiring"):
         _flight_request(**single, drives=same.bind({dc: StaticDrive(0.)}))
@@ -687,7 +750,7 @@ def test_joint_grid_projects_only_inside_parent_and_checks_native_slots(tmp_path
     assert fractional.problem == problem and "surface=fractional" in fractional.gem
     assert "cylinder3d" in fractional.gem and "box3d" not in fractional.gem
     with pytest.raises(ValueError, match="(?i)parent response"):
-        simion.basis_request(Inputs(), local, drives.voltages_v(0.), 1e-7, executable=sys.executable, namespace="test")
+        simion.basis_request(Inputs(), local, 1e-7, executable=sys.executable, namespace="test")
     arrays = {w.source: tmp_path/(w.source+".pa0") for w in coverage.windows}
     for w in coverage.windows:
         pa = arrays[w.source]
@@ -1159,7 +1222,7 @@ def test_offline_voltage_translation_keeps_steady_groups_in_the_pa():
     fixed = DriveTable({mode: StaticDrive(1.5)}, Wiring({
         y: Connection(5., {mode: 2.}), x: Connection(-1.5, {mode: -1.})}))
     rows, panel = scalable_inputs(fixed, (y, x))
-    assert rows == [[list(mode), [2., -1.]], [None, [5., -1.5]]] and panel == {1: 3., 2: 5.}
+    assert rows == [[list(mode), [2., -1.]], [None, [5., -1.5]]] and panel == {1: 1.5, 2: 1.}
     assert fixed.voltages_v(0.) == {y: 8., x: -3.}
     assert plan.fast_adjust_v == pytest.approx({1: -66., 2: -5., 3: 74.})
     assert table.describe(y) == "A/y <- 4.0 V -1.0*A/mode"

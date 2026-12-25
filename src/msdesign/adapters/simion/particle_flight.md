@@ -1,5 +1,11 @@
 # Fly 的时钟、碰撞和记录
 
+## 按需记录
+
+`fly` 和 `flight_request` 可显式接收 [Recording](../../tracing/observations.py)。空选择保留全母群的出生和判定终态所需的证据。`planes` 追加轴对齐面两侧相邻状态，`particle_ids` 追加指定稳定 ID 的全程，`windows_s` 追加全体在实验时钟闭区间的状态。可同时给出，保留转层、脉冲边沿、回退及终止前后的必要行。穿面方向、孔径、次数和插值仍交公共提取。省略 `recording` 保留全程。斜面、全体 ID、分区、HS1、弹道对照及逐步驱动读回沿用完整记录。
+
+`read_flight` 只提取有覆盖的面和终态。`read_window` 仅返回有依据的单粒子实测时刻、位置与速度，原始 JSONL 仍需顺读。局部行不能接成全程，`read_trajectories` 拒绝精简记录。需要任意新面、连续相位分析或事后重判时预先保留全程。记录不控制步进、停止和随机调用。
+
 ## 多路驱动与读回
 
 用 `flight_request(run.inputs, source, ..., drives=table, drive_record=True)` 核对可调 PA0。共同覆盖时按[共同求场](potential_arrays.md)提供完整窗口。传入已解析的 `DriveTable`。按载体的组编号绑定，和 `voltages_v`、分区回调互斥。只需运动时省略 `drive_record`。全直流的 `DriveTable` 也可直接配 `probes_m`，用 Fast Adjust 与静态探针核实。含时变项时禁止用静态探针代替回调记录。不要给同一个工作台再追加一套调压或切步回调。

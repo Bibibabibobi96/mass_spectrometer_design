@@ -4,11 +4,13 @@
 
 ## 求场、飞行与补提取
 
-直接调用已选能力。例如 `simion.prepare_basis(run.scope("prepare"), projection, voltages, …)` 返回响应文件。COMSOL 的 `solve_electrodes` 同时返回工作区和场与运动记录。已有内存轨迹可直接交给 `observe_tracks`。求场、耦合、采样和运动方法按实际需要选用，各自只接收[相应的提交范围](../execution/README.md#单次原生请求)。
+直接调用已选能力。例如 `simion.prepare_basis(run.scope("prepare"), projection, convergence=1e-7, …)` 返回响应文件。COMSOL 的 `solve_electrodes` 同时返回工作区和场与运动记录。已有内存轨迹可直接交给 `observe_tracks`。求场、耦合、采样和运动方法按实际需要选用，各自只接收[相应的提交范围](../execution/README.md#单次原生请求)。
 
-[flight.trace](flight.py) 组合一次返回已发布工作区的运动方法与离线观测。调用形式为 `trace(source, scope=scope, method=method, reader=reader, planes=planes, **conditions)`。方法仅收到 `method(scope, source, **conditions)`。首个动作可能命中可复用试次，也可能启动实际计算。结果 `Flight` 的 `work` 定位试次，`observation` 给出观测。`tracks` 默认是 `None`，指定 `with_tracks=True` 才交付配套轨迹，补提取共用这一次读取。使用已发布试次的标识绑定轨迹与观测，换观测面不改变运动试次。按需取状态用 `Snapshots.from_motion(flight.tracks, times_s, …)`。同一 `ReplayPass` 中的轨迹、快照和观测若带运动来源，须能确认来自同一试次，终态相同不足以证明。
+[flight.trace](flight.py) 组合一次返回已发布工作区的运动方法与离线观测。调用形式为 `trace(source, scope=scope, method=method, reader=reader, planes=planes, **conditions)`。方法仅收到 `method(scope, source, **conditions)`。首个动作可能命中可复用试次，也可能启动实际计算。结果 `Flight` 的 `work` 定位试次，`observation` 给出观测。`tracks` 默认是 `None`，指定 `with_tracks=True` 才交付配套轨迹，补提取共用这一次读取。使用已发布试次的标识绑定轨迹与观测，改变被动面不改变物理运动。显式精简记录必须覆盖所需面，要求完整轨迹时省略 `recording`。按需取状态用 `Snapshots.from_motion(flight.tracks, times_s, …)`。同一 `ReplayPass` 中的轨迹、快照和观测若带运动来源，须能确认来自同一试次，终态相同不足以证明。
 
-已有轨迹只想换面，用 `extract(work, source, planes, reader=reader, tracks=...)`。读取器选 `adapters.simion.trajectories` 或 `adapters.comsol.drive`。读取器核对轨迹的实际工作区、试次和出生母群。跨批次同名试次不能串用，命中观测缓存也要核对传入的轨迹。路径仅用于核对当前读取来源，不参与科学身份。公共穿面算法只处理已绑定试次、按出生顺序排列的完整 SI 轨迹。可指定 `max_bracket_s` 限制插值两端的时间间隔。更改上限只影响派生观测的复用，不能用宽松结果回答更严格的问题。间隔达标也不能证明未漏过区间内的多次往返。已有两张观测表只想重选方向或次数，用 `read_observations` 和 `select`。新提取和重读都核对试次对应、母群、方法和请求的面，要求完整双向覆盖。被动面不能控制运动。
+已有轨迹只想换面，用 `extract(work, source, planes, reader=reader, tracks=...)`。读取器选 `adapters.simion.trajectories` 或 `adapters.comsol.drive`。读取器核对轨迹的实际工作区、试次和出生母群。跨批次同名试次不能串用，命中观测缓存也要核对传入的轨迹。路径仅用于核对当前读取来源，不参与科学身份。公共穿面算法只处理已绑定试次、按出生顺序排列且覆盖所需事件的 SI 状态。可指定 `max_bracket_s` 限制插值两端的时间间隔。更改上限只影响派生观测的复用，不能用宽松结果回答更严格的问题。间隔达标也不能证明未漏过区间内的多次往返。已有两张观测表只想重选方向或次数，用 `read_observations` 和 `select`。新提取和重读都核对试次对应、母群、方法和请求的面，要求完整双向覆盖。被动面不能控制运动。
+
+`preview_extraction(work, planes, reader=…, max_bracket_s=…)` 只列同一次运动下的候选表和缺面，不读轨迹或发起动作。`extract` 优先精确匹配，其次取覆盖所求面最多的表，平局取额外面少、路径顺序靠前的表。核对同代母群、方法、终态和来源，依请求顺序组装。只补缺面并单独保存其表。只取终态可跳过事件数据行。不能跨独立试次拼接，缺证据不补飞。
 
 **补提取会写入派生观测。** 计算层选择是否补提取，存储层负责[观测两表的定位与发布](../store/codecs/observations.py)。 已有目录中两表配套、试次、母群与方法相符而面或覆盖不足时，`extract` 从留存轨迹补提取并保留原副本。输入冲突或读取失败时停止，原目录不动。首次提取或换面没有对应副本时，调用方仍须由原试次确定实际出生。SIMION 步点记录飞行时长，无法单独证明实验时钟上的出生时刻。
 

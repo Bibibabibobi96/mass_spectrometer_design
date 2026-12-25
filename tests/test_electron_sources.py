@@ -108,7 +108,9 @@ def test_measured_sweep_bounds_in_native_domains():
 def test_wire_pitch_and_installed_pa_bounds(tmp_path):
     pytest.importorskip("cadquery")
     from msdesign.adapters.cadquery import export_stl
-    from msdesign.adapters.simion import preparation_key
+    import sys
+    from msdesign.adapters.simion import basis_request
+    from msdesign.store.assets import Inputs
     from msdesign.adapters.simion.geometry import stl_gem
     from msdesign.geometry.electrodes import ElectrodeSet
     from msdesign.store.assets import fingerprint
@@ -125,7 +127,7 @@ def test_wire_pitch_and_installed_pa_bounds(tmp_path):
                    ideal_grids=(), **precision)
     coarse = stl_gem(geo, folder, pitch_m=2*gun.design.emitter.wire_radius_m, **options)
     with pytest.raises(ValueError, match="sweep diameter"):
-        preparation_key(None, coarse, {}, 1e-7, identify=fingerprint)
+        basis_request(Inputs(), coarse, 1e-7, executable=sys.executable, namespace="test")
     fine = stl_gem(geo, folder, pitch_m=25e-6, **options)
     rows = json.loads((folder/"geometry.json").read_text())["members"]
     # The mesher caches a larger box. It must not change the measured solid.
@@ -135,8 +137,6 @@ def test_wire_pitch_and_installed_pa_bounds(tmp_path):
     assert fine.gem.startswith("pa_define")
     from msdesign.geometry.extent import Extent
     from msdesign.adapters.simion.grid import array_spec, mesh_collision_request
-    from msdesign.adapters.simion.requests import prepare_command
-    import sys
 
     win = Extent((-.0008, -.0008, .0001), (.0008, .0008, .0017))
     local = stl_gem(geo, folder, pitch_m=10e-6, **dict(options, surface="none", window=win))
@@ -146,7 +146,8 @@ def test_wire_pitch_and_installed_pa_bounds(tmp_path):
         local.require_field_support()
     with pytest.raises(ValueError, match="nodal"):
         mesh_collision_request(None, fine, executable=sys.executable)
-    prepare_command(sys.executable, tmp_path, fine, electrode_voltages=dict.fromkeys(fine.groups, 0.))
+    request, _ = basis_request(Inputs(), fine, 1e-7, executable=sys.executable, namespace="test")
+    request.prepare(tmp_path)
     meta = json.loads((tmp_path/"field.json").read_text())
     assert meta["problem"] == local.problem and meta["shape"] == [721]*3
     assert meta["origin_m"] == lo.tolist() and meta["surface"] == "fractional"
