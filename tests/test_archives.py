@@ -2,6 +2,8 @@
 from dataclasses import replace
 import json
 import shutil
+import subprocess
+import sys
 from time import time
 
 import pytest
@@ -12,8 +14,8 @@ from msdesign.store.archives import (Inline, RestoreSource, Use, admit_restore, 
 from msdesign.store.assets import Inputs
 from msdesign.store.index import batch_id, initialize, operation_status, read_index
 from msdesign.store.locations import DataRoot
-from msdesign.store.results import (Protection, bind_published, bindings, end_protection, protect, record_result,
-                                    register_replica)
+from msdesign.store.results import (Protection, Reference, access, bind_published, bindings, end_protection,
+                                    inventory, protect, record_result, register_replica, technical_output, usage)
 
 
 @pytest.fixture
@@ -358,22 +360,17 @@ def test_competing_exits_recheck_the_last_copy_and_do_not_authorize_other_roles(
     protect(root, Protection(result, "work", "reuse", "v1", policy="cache"))
     left = m.preview_release(root, [result], [path])
     right = m.preview_release(root, [result], [second])
-    assert not left.blockers and not right.blockers
-    policy = m.Approval("cache only", (left.key, right.key), expires=time()+20, limit=5)
-    with pytest.raises(OSError, match="before recording"), m._operation(left, lambda _: policy) as (op, _):
-        with pytest.raises(RuntimeError, match="already owned"), m._operation(right, _once(right)):
-            pytest.fail()
-        op.before_step()
-        path.rename(root/"isolated")
-        raise OSError("Interrupted before recording the move")
-    assert not path.exists() and not operation_status(root, left.id)["result"]
-    m.reconcile(root, left.id, stopped_by="isolated fixture inspected, no writer")
+    assert "Direct release requires proven technical outputs" in left.blockers
+    assert right.blockers  # A cache policy alone cannot establish the origin of a field.
+    right = m.preview_release(root, [result], [second], action="quarantine", destination=target)
+    policy = m.Approval("cache only", (right.key,), expires=time()+20, limit=5)
+    path.rename(root/"isolated")
     with pytest.raises(ValueError, match="changed"), m._operation(right, _once(right)):
         pytest.fail()
     assert "no remaining verified set" in m.preview_release(root, [result], [second]).blockers
     (root/"isolated").rename(path)
     protect(root, Protection(result, "publication", "review", "source", "original"))
-    right = m.preview_release(root, [result], [second])
+    right = m.preview_release(root, [result], [second], action="quarantine", destination=target)
     assert not right.blockers
     with pytest.raises(PermissionError, match="policy"), m._operation(right, lambda _: replace(policy, scopes=(right.key,))):
         pytest.fail()
@@ -565,3 +562,302 @@ def test_cross_batch_resume_after_rename_and_after_partial_registration(fixture,
     assert result["result"]["registered"] == tuple(sorted(roots))
     for item, n in ((items["raw"], "wave"), (ref, "data")):
         assert len(m.preview_release(roots[item.batch], [item], [roots[item.batch]/n]).review.replicas) == 1
+
+
+ntfs = pytest.mark.skipif(sys.platform != "win32", reason="Local NTFS disposition")
+
+
+@ntfs
+def test_policy_checks_generation_rebuild_and_cumulative_budget(fixture):
+    root, _, items = fixture
+    batch = batch_id(root)
+    grant = m.Approval("scan", (), task="rf", policy="scan-1", limit=12,
+                       production=((batch, "rf", "cache", "thumbnail/v1"),))
+
+    def cache(name, source=items["raw"]):
+        with technical_output(root, name, ["view"], task="rf", role="cache", method="thumbnail/v1",
+                              sources=[source]) as folder:
+            (folder/"view").write_bytes(b"thumbnail")
+        return Reference(batch, name, "cache"), folder/"view"
+
+    a, x = cache("a")
+    b, y = cache("b")
+    assert m.preview_release(root, [a], [x]).blockers
+    assert m.preview_reclaim(root, [a, b], task="rf", methods=["thumbnail/v1"], high=18) is None
+    plan = m.preview_reclaim(root, [a, b], task="rf", methods=["thumbnail/v1"], growth=1, high=18)
+    assert plan.changes == (x,)
+    guarded = m.preview_reclaim(root, [a, b], task="rf", methods=["thumbnail/v1"], growth=1, high=18, required=[x])
+    assert guarded.changes == (y,)
+    with pytest.raises(PermissionError):
+        m.release(plan, lambda _: replace(grant, expires=time()-1), task="rf")
+    with pytest.raises(PermissionError, match="production"):
+        m.release(plan, lambda _: replace(grant, production=((batch, "rf", "cache", "v0"),)), task="rf")
+    with pytest.raises(PermissionError, match="active task"):
+        m.release(plan, lambda _: grant, task="ei")
+    receipt = m.release(plan, lambda _: grant, task="rf")
+    assert receipt["result"]["confirmed"] == 1 and not x.exists() and y.exists()
+    assert m.release(plan, lambda _: pytest.fail("replayed")) == receipt
+    with pytest.raises(PermissionError, match="Cumulative"):
+        m.release(m.preview_release(root, [b], [y], methods=["thumbnail/v1"]), lambda _: grant, task="rf")
+    (root/"wave").rename(root/"lost")
+    assert m.preview_release(root, [b], [y], methods=["thumbnail/v1"]).blockers
+    with technical_output(root, "one-time", ["one", "two"], task="rf", role="temporary", method="unpack/v1") as folder:
+        for name in ("one", "two"):
+            (folder/name).write_bytes(b"ok")
+    item = Reference(batch, "one-time", "temporary")
+    assert m.preview_release(root, [item], [folder/"one"]).blockers
+    plan = m.preview_release(root, [item], folder.iterdir())
+    assert m.release(plan, _once(plan))["result"]["confirmed"] == 2
+    assert all(f.status == "released" for f in inventory(root, [item], verify=True)[0].files)
+
+
+def _pair(target):
+    root = target.new_study("pair")
+    names = (root/"left", root/"right")
+    for name in names:
+        name.write_bytes(name.name.encode())
+    ref, = record_result(root, "basis", [("signal", None, names)], basis="view/v1", sources=())
+    other = DataRoot.create(target.path.parent/"other")
+    backup = other.path/ref.batch
+    backup.mkdir()
+    for p in names:
+        shutil.copyfile(p, backup/p.name)
+    register_replica(root, ref, other)
+    plan = m.preview_release(root, [ref], names, action="quarantine", destination=target)
+    assert not plan.blockers
+    return root, ref, names, other, plan
+
+
+@ntfs
+def test_reinstate_purge_and_last_surviving_copy(fixture):
+    _, data, _ = fixture
+    root, ref, names, other, plan = _pair(data)
+    with access(root, ref), pytest.raises(OSError):
+        m.quarantine(plan, _once(plan))
+    m.reconcile(root, plan.id, stopped_by="reader left")
+    assert all(p.is_file() for p in names)
+    plan = m.preview_release(root, [ref], names, action="quarantine", destination=data)
+    result = m.quarantine(plan, _once(plan))["result"]
+    assert result["removed"] == 0 and result["confirmed"] == 2
+    records = inventory(root, [ref], verify=True)
+    assert all(f.status == "quarantined" and f.withdrawal == plan.id for f in records[0].files)
+    assert usage(records).quarantined_bytes == 9 and usage(records).verified_bytes == 0
+    with access(root, ref, replica=other) as files:
+        assert files[0].read_bytes() == b"left"
+    purge = m.preview_purge(root, plan.id)
+    other.path.rename(other.path.with_name("offline"))
+    assert m.preview_purge(root, plan.id).blockers
+    with pytest.raises(ValueError):
+        m.purge(purge, _once(purge))
+    other.path.with_name("offline").rename(other.path)
+    lock = protect(root, Protection(ref, "pi", "review", "v2", "lock"))
+    assert m.preview_purge(root, plan.id).blockers
+    names[0].write_bytes(b"left")
+    assert m.preview_reinstate(root, plan.id).blockers
+    names[0].rename(root/"new")
+    undo = m.preview_reinstate(root, plan.id)
+    assert m.reinstate(undo, _once(undo))["result"]["confirmed"] == 2
+    assert all(f.status == "verified" for f in inventory(root, [ref], verify=True)[0].files)
+    end_protection(root, lock, stopped=True)
+    plan = m.preview_release(root, [ref], names, action="quarantine", destination=data)
+    m.quarantine(plan, _once(plan))
+    purge = m.preview_purge(root, plan.id)
+    with pytest.raises(PermissionError):
+        m.purge(purge, _once(plan))
+    assert m.purge(purge, _once(purge))["result"]["confirmed"] == 2
+    assert all(f.status == "released" for f in inventory(root, [ref], verify=True)[0].files)
+    assert not usage(inventory(root, [ref], verify=True)).unresolved
+    with pytest.raises(ValueError, match="No confirmed"):
+        m.preview_reinstate(root, plan.id)
+
+
+@ntfs
+@pytest.mark.parametrize("stop", ["revoke", "use", "replace"])
+def test_partial_moves_are_not_retried(fixture, stop):
+    root, ref, names, _, plan = _pair(fixture[1])
+    grants = {plan.key: _once(plan)(plan.key)}
+
+    def progress(event):
+        if stop == "revoke":
+            grants.clear()
+        elif stop == "use":
+            protect(root, Protection(ref, "reviewer", "hold", "b", "lock"))
+        elif stop == "replace":
+            names[1].rename(root/"later")
+            names[1].write_bytes(b"right")
+
+    with pytest.raises((OSError, ValueError)):
+        m.quarantine(plan, grants.get, progress=progress)
+    if stop != "revoke":
+        m.reconcile(root, plan.id, stopped_by="checked process exit")
+    receipt = m.quarantine(plan, _once(plan))
+    assert receipt["state"] == "failed" and receipt["result"]["confirmed"] == 1
+    assert not names[0].exists() and names[1].read_bytes() == b"right"
+    assert m.preview_purge(root, plan.id).blockers
+    undo = m.preview_reinstate(root, plan.id)
+    assert m.reinstate(undo, _once(undo))["result"]["confirmed"] == 1
+
+
+@ntfs
+def test_whole_archive_requires_all_producers_and_never_purges_an_added_file(fixture):
+    root, data, _ = fixture
+    roots, refs = {}, {}
+    for name in ("a", "b"):
+        r = data.new_study(name)
+        (r/"part").write_bytes(name.encode())
+        refs[name], = record_result(r, name, [("obs", None, ["part"])], basis="obs/v1", sources=())
+        roots[batch_id(r)] = r
+    choice = select(refs, {"read": Use(tuple(refs))}, roots=roots)
+    creation = m.preview_archive(root, choice, data)
+    m.create_archive(creation, _once(creation))
+    with pytest.raises(ValueError, match="authorities"):
+        m.preview_retire(root, creation.id, {})
+    for action in ("reinstate", "purge"):
+        q = m.preview_retire(root, creation.id, roots)
+        assert m.quarantine(q, _once(q))["result"]["confirmed"] == 3
+        extra = q.changes[3].parent/"external"
+        if action == "purge":
+            extra.write_bytes(b"untouched")
+            with pytest.raises(ValueError, match="Unexpected"):
+                m.preview_purge(root, q.id)
+            extra.rename(root/"external")
+        next_plan = getattr(m, "preview_"+action)(root, q.id)
+        if action == "reinstate":
+            grants = {next_plan.key: _once(next_plan)(next_plan.key)}
+            with pytest.raises(PermissionError):
+                m.reinstate(next_plan, grants.get, progress=lambda _: grants.clear())
+            assert not q.changes[0].exists()
+            rest = m.preview_reinstate(root, q.id)
+            assert m.reinstate(rest, _once(rest))["result"]["confirmed"] == 2
+        else:
+            grants = {next_plan.key: _once(next_plan)(next_plan.key)}
+            with pytest.raises(PermissionError):
+                m.purge(next_plan, grants.get, progress=lambda _: grants.clear())
+            assert m.preview_reinstate(root, q.id).blockers
+            rest = m.preview_purge(root, q.id)
+            assert m.purge(rest, _once(rest))["result"]["confirmed"] == 2
+    assert (root/"external").read_bytes() == b"untouched"
+    assert all((r/"part").exists() for r in roots.values())
+
+
+@ntfs
+def test_real_writer_exit_between_rename_and_commit(fixture):
+    root, ref, files, _, plan = _pair(fixture[1])
+    program = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parents[2]))
+from msdesign.execution import maintenance as m, ownership
+from msdesign.store.locations import DataRoot
+from msdesign.store.results import Reference
+owner = Path(sys.argv[2])
+ownership._directory = lambda: Path(sys.argv[3])
+plan = m.preview_release(owner, [Reference(sys.argv[4], 'basis', 'signal')], [owner/'left',owner/'right'],
+                         action='quarantine', destination=DataRoot.open(owner.parent.parent))
+print(plan.id, flush=True)
+rename = m.change
+def interrupt(handle, target):
+    rename(handle, target)
+    os._exit(43)
+m.change = interrupt
+try:
+    m.quarantine(plan, lambda key: m.Approval('test', (key,), operation=plan.id))
+except RuntimeError as exc:
+    if 'already owned' in str(exc):
+        sys.exit(42)
+    raise
+"""
+    def writer(code):
+        result = subprocess.run([sys.executable, "-B", "-c", program, m.__file__, root, ownership._directory(),
+                                 ref.batch], capture_output=True, text=True, timeout=20)
+        assert result.returncode == code, result.stderr
+        return result.stdout.strip()
+
+    def withhold(key):
+        assert operation_status(root, writer(42)) is None
+    with pytest.raises(PermissionError):
+        m.quarantine(plan, withhold)
+    job = writer(43)
+    assert operation_status(root, job)["state"] == "running"
+    with pytest.raises(RuntimeError, match="Reconcile"):
+        m.quarantine(plan, _once(plan))
+    record = m.reconcile(root, job, stopped_by="observed child exit 43")
+    assert record["result"]["confirmed"] == 1 and record["state"] == "failed"
+    undo = m.preview_reinstate(root, job)
+    m.reinstate(undo, _once(undo))
+    assert all(p.exists() for p in files)
+
+
+@ntfs
+def test_unknown_deletion_and_untrusted_isolation(fixture, monkeypatch):
+    owner, data, _ = fixture
+    root, ref, names, _, plan = _pair(data)
+    alias = root/"alias"
+    alias.hardlink_to(names[0])
+    with pytest.raises(ValueError):
+        m.quarantine(plan, _once(plan))
+    alias.unlink()
+    m.quarantine(plan, _once(plan))
+    isolated = plan.changes[-1]
+    isolated.rename(root/"unreachable")
+    assert inventory(root, [ref], verify=True)[0].files[1].status == "unconfirmed"
+    with pytest.raises(FileNotFoundError):
+        m.preview_purge(root, plan.id)
+    isolated.write_bytes(b"right")
+    with pytest.raises(ValueError, match="identity"):
+        m.preview_reinstate(root, plan.id)
+
+    with technical_output(owner, "stage", ["one"], task="check", role="temporary", method="extract/v1") as folder:
+        (folder/"one").write_bytes(b"example")
+    ref = Reference(batch_id(owner), "stage", "temporary")
+    plan = m.preview_release(owner, [ref], [folder/"one"])
+    with monkeypatch.context() as lost, pytest.raises(SystemExit):
+        lost.setattr(m, "confirm", lambda *args: sys.exit(1))
+        m.release(plan, _once(plan))
+    closed = m.reconcile(owner, plan.id, stopped_by="lost acknowledgement")
+    assert closed["result"]["inspection"] == "unconfirmed" and "confirmed" not in closed["result"]
+    assert inventory(owner, [ref], verify=True)[0].files[0].status == "unconfirmed"
+
+
+@ntfs
+def test_costly_rebuild_needs_a_current_method_even_after_isolation(fixture):
+    data = fixture[1]
+    root = data.new_study("propagation")
+    (root/"source").write_bytes(b"set")
+    ref, = record_result(root, "single", [("obs", None, ["source"])], basis="measure/v1", sources=())
+    with technical_output(root, "view", ["grid"], role="costly", task="look", method="grid/v3",
+                          sources=[ref]) as folder:
+        (folder/"grid").write_bytes(b"details")
+    grid = Reference(ref.batch, "view", "costly")
+    options = dict(task="look", methods=["grid/v3"], high=6)
+    assert m.preview_reclaim(root, [grid], **options) is None
+    assert m.preview_reclaim(root, [grid], costly=True, **options).changes == (folder/"grid",)
+    plan = m.preview_release(root, [grid], [folder/"grid"], action="quarantine", destination=data,
+                             methods=options["methods"])
+    m.quarantine(plan, _once(plan))
+    assert m.preview_purge(root, plan.id).blockers
+    assert not m.preview_purge(root, plan.id, methods=options["methods"]).blockers
+
+
+@ntfs
+def test_inline_point_needs_verified_alternative_and_archive_lock(fixture):
+    root, data, _ = fixture
+
+    def publish(value):
+        point = Inline("mirror/1", "scan/v1", {"id": value})
+        plan = m.preview_archive(root, select({"p": point}, {"compare": Use(("p",))}), data)
+        m.create_archive(plan, _once(plan))
+        return plan.id
+
+    first = publish(2**53+1)
+    same = publish(2**53+1)
+    different = publish(2**53)
+    assert m.preview_retire(root, first, {}).blockers
+    assert m.preview_retire(root, first, {}, alternative=different).blockers
+    plan = m.preview_retire(root, first, {}, alternative=same)
+    m.quarantine(plan, _once(plan))
+    claim = protect(root, Protection(Reference(batch_id(root), first, "archive"), "lab", "paper", "1", "lock"))
+    assert m.preview_purge(root, plan.id).blockers
+    end_protection(root, claim, stopped=True)
+    purge = m.preview_purge(root, plan.id)
+    assert m.purge(purge, _once(purge))["result"]["confirmed"] == 1

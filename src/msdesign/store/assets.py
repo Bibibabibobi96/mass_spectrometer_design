@@ -6,7 +6,7 @@ import shutil
 import stat
 from pathlib import Path
 from time import perf_counter
-from .index import attempt, encode, has_index, origin, read_index, transaction
+from .index import _withdrawn, attempt, encode, has_index, origin, read_index, transaction
 from .locations import batch_of, directory, _component
 
 
@@ -31,7 +31,10 @@ def copy_digest(incoming, target, *, limit, progress=None):
 
 
 def file_info(path):
-    info = path.stat(follow_symlinks=False)
+    return _file_info(path, path.stat(follow_symlinks=False))
+
+
+def _file_info(path, info):
     if not info.st_size or not stat.S_ISREG(info.st_mode):
         raise ValueError(f"Managed original empty or replaced {path}")
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns], info.st_nlink
@@ -130,6 +133,8 @@ class Inputs:
                                                                    historical=historical) else "published"
                     if row["status"] != expected or not row["products"]:
                         raise ValueError(f"Unpublished or unbound revision {ident}")
+                    if _withdrawn(db, ident, path):
+                        raise FileNotFoundError("Withdrawn input requires confirmed recovery")
                     if expected == "failed":
                         if not _saved(row) or path.name not in json.loads(row["products"]):
                             raise ValueError(f"Missing independent save evidence {path}")
@@ -292,7 +297,7 @@ def _saved(row):
 
 def saved_output(root, ident, *, kind):
     """Verify only the independent files bound before a failed extraction."""
-    row = attempt(root, ident)
+    row = attempt(root, ident, require_products=True)
     if row["kind"] != kind or not _saved(row):
         raise ValueError("Missing independent save evidence")
     work = directory(root, ident, published=False, historical="outputs" not in row.keys())
@@ -307,7 +312,7 @@ def published_asset(root, ident, *, kind=None):
 
 
 def _published(root, ident, kind):
-    row = attempt(root, ident)
+    row = attempt(root, ident, require_products=True)
     if row["status"] != "published":
         raise FileNotFoundError(ident)
     if kind and kind != row["kind"]:

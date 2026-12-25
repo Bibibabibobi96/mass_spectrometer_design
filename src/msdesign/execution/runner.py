@@ -15,7 +15,8 @@ from ..store.assets import Inputs, asset, publish, seal, staging_directory
 from ..store.index import attempt, attempt_costs, decode, encode, has_index, initialize, reserve, update_attempt, variants
 from .monitoring import observed_wait, workspace_sample
 from .space import Space, SpaceError, estimate
-from .ownership import check_idle, claim_dispatch, drain, launch, protect_inputs, release_readers, workstation
+from ..store.disposal import protect_inputs
+from .ownership import check_idle, claim_dispatch, drain, launch, release_readers, workstation
 from .resources import Capacity, Resources, capacity, local_budget
 
 
@@ -91,10 +92,15 @@ def _lookup(root, job):
                             retry_of=job.retry_of, candidate=job.candidate, admit=_admit)
     if not ident and op.coverage and job.candidate is None and not job.fresh and job.retry_of is None:
         base, covers = op.coverage
-        for other in variants(root, op.method, op.kind, base, job.upstream):
+        choices, withdrawn = variants(root, op.method, op.kind, base, job.upstream)
+        for other in choices:
             work = asset(root, other)
             if covers(work):
                 return other, "published", work
+        if withdrawn:
+            status = "withdrawn"
+    if status == "withdrawn":
+        raise FileNotFoundError("Published product withdrawn. Review recovery before computing")
     return ident, status, asset(root, ident) if status == "published" else None
 
 

@@ -1,6 +1,6 @@
 """Bounded maintenance decisions and recovery. No scientific, solver or GUI dependencies."""
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import isfinite
 import os
@@ -9,16 +9,18 @@ from time import time
 from typing import Mapping
 from uuid import UUID, uuid4
 
-from ..store.archives import Check, Member, RestoreSource, Selection, check_archive, recovery, reselect
+from ..store.archives import Check, Member, RestoreSource, Selection, check_archive, check_tree, inspect_archive, recovery, reselect
+from ..store.assets import file_info
 from ..store.index import batch_id, encode, operation_status, save_operation, snapshot
 from ..store.locations import DataRoot
 from ..store.publishing import (checkpoint, checkpoints, confirm_folder, copy_member, index_allowances, prepare_manifest,
-                                publish_archive, register_archive, staging, verify_member)
-from ..store.results import Reference
-from ..store.retention import Preview, preview
-from .ownership import _exclusive, protect_inputs
+                                publish_archive, published_archive, register_archive, staging, verify_member)
+from ..store.results import ArchiveLocation, Reference, inventory, usage
+from ..store.retention import Preview, cache_shortfall, preview
+from ..store.disposal import change, check_budget, confirm, isolated, member, protect_inputs, safeguard, watch
+from .ownership import _exclusive
 from .resources import _count
-from .space import Space, allocation_unit
+from .space import Space, allocation_unit, volume_free
 
 
 def _key(facts):
@@ -33,7 +35,8 @@ def _impact(review):
     holds = sorted(encode((sorted(map(encode, i.requirements)), i.minimum, i.after.independent,
                            sorted(i.after.online), sorted(i.losses))) for i in review.impacts)
     producers = sorted(encode((r.selection, r.producer, r.state, r.method)) for r in review.records)
-    return _key((producers, files, holds, sorted((str(p), str(s), stamp) for p, s, stamp in review.working)))
+    return _key((producers, files, holds, sorted((str(p), str(s), stamp) for p, s, stamp in review.working),
+                 [(r, t, m, [(str(p), s) for p, s in inputs]) for r, t, m, inputs in review.technical]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,15 +45,16 @@ class Plan:
     action: str
     owner: Path
     scope: Mapping
-    review: Selection | Check | Preview
+    review: Selection | Check | Preview | tuple[Preview, ...]
     destination: DataRoot | None
     changes: tuple[Path, ...]
     volumes: tuple
     blockers: tuple[str, ...]
 
-    @property
-    def key(self):
-        return _key(self.scope)
+    key: str = field(init=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "key", _key(self.scope))
 
 
 def _plan(owner, action, review, selected, facts, *, destination=None, target=None, amount=0,
@@ -72,12 +76,6 @@ def _plan(owner, action, review, selected, facts, *, destination=None, target=No
         scope["archive"] = str(review.archive.folder), review.archive.version, review.purpose
     elif isinstance(review, Selection):
         scope["archive"] = review.id
-    else:
-        scope["paths"] = sorted(map(str, review.selected))
-        removed = set(review.selected)
-        sizes = {f.path: f.stamp[2] for r in (*review.records, *(r for _, r in review.replicas))
-                 for f in r.files if f.path in removed}
-        scope["affected_bytes"] = sum(sizes.values()) if sizes.keys() == removed else None
     if indexes is not None:
         for path, size in indexes.items():
             amounts[path] = amounts.get(path, 0) + size
@@ -190,48 +188,239 @@ def preview_verify(owner, folder, *, purpose=None, expected=None):
                  blockers=missing)
 
 
-def preview_release(owner, items, paths, *, action="release", required=(), devices=None, destination=None):
-    """Check exact paths at their authority. No wildcard, auto-expansion or future space credit."""
-    if (action not in ("release", "quarantine", "purge") or not paths
-            or (action == "quarantine") != (destination is not None)):
-        raise ValueError("Specify disposition and exact paths")
-    if isinstance(items, (str, Reference)):
-        raise TypeError("List individual results")
-    items = tuple(sorted(set(items), key=encode))
-    report = preview(owner, items, remove=paths, required=required, devices=devices)
-    if not report.selected:
+def preview_release(owner, items, paths, *, action="release", required=(), devices=None,
+                    destination=None, methods=()):
+    """Pick exact exits, never wildcard paths. Methods name available deterministic rebuilders."""
+    if isinstance(items, (str, Reference)) or action not in ("release", "quarantine", "purge"):
+        raise ValueError("Specify disposition and individual results")
+    if (action == "quarantine") != (destination is not None):
+        raise ValueError("Only quarantine takes a destination")
+    return _exit(owner, action, destination, devices, items=tuple(sorted(set(items), key=encode)),
+                 paths=tuple(sorted(set(map(Path, paths)))), required=tuple(sorted(map(str, required))),
+                 methods=tuple(sorted(set(methods))))
+
+
+def preview_retire(owner, publication, producers, *, devices=None, alternative=None):
+    """Withdraw a whole published archive, with every original authority online."""
+    return _exit(owner, "quarantine", None, devices, publication=publication, producers=producers,
+                 alternative=alternative)
+
+
+def preview_reclaim(owner, items, *, task, methods=(), growth=0, high=None, low=None,
+                    demand=None, space=None, costly=False, required=()):
+    """Select from named producers in one task. No global search or credit against future writes."""
+    if not isinstance(task, str) or not task.strip() or type(costly) is not bool or low is not None and high is None:
+        raise ValueError("Specify a task, explicit cost permission and consistent cache limits")
+    items, methods, required = tuple(dict.fromkeys(items)), tuple(methods), set(map(Path, required))
+    if any(not p.is_absolute() or ".." in p.parts for p in required):
+        raise ValueError("Specify absolute paths for upcoming work")
+    records = inventory(owner, items, verify=True)
+    paths = {f.path for r in records for f in r.files if f.status == "verified" and not f.users and f.path not in required
+             and (not r.selection and f.copy and not f.product or r.selection and r.task == task)}
+    candidates = preview(owner, items, remove=paths, methods=methods)
+    working = {p for p, _, _ in candidates.working}
+    owners = {ref for ref, t, *_ in candidates.technical if task == t}
+    choices = []
+    for r in records:
+        if not r.selection:
+            choices.extend((1, f.stamp[2], (f.path,), r.producer)
+                           for f in r.files if f.path in working)
+        elif r.selection in owners:
+            priority = {"temporary": 0, "cache": 2, "costly": 3}[r.selection.output]
+            size = sum(f.stamp[2] for f in r.files)
+            if priority < 3 or costly:
+                choices.append((priority, size, tuple(f.path for f in r.files), r.selection))
+    disk = next((v["shortfall"] for v in (space or Space()).preview(demand or {})
+                 if v["device"] == str(Path(owner).stat().st_dev)), 0)
+    occupied = usage(r for r in records if r.task == task and r.selection and r.selection.output in ("cache", "costly"))
+    cache = cache_shortfall(occupied.verified_bytes, _count(growth), _count(high), low) if high is not None else 0
+    selected, refs = [], []
+    for rank in range(4):
+        needed = max(disk, cache if rank >= 2 else 0)
+        if needed <= 0:
+            continue
+        ordered = sorted((c for c in choices if c[0] == rank),
+                         key=lambda c: (c[1] < needed, c[1] if c[1] >= needed else -c[1], c[2]))
+        for _, size, files, ref in ordered:
+            if disk <= 0 and (rank < 2 or cache <= 0):
+                break
+            selected.extend(files)
+            refs.append(ref)
+            disk -= size
+            if rank >= 2:
+                cache -= size
+    return preview_release(owner, refs, selected, methods=methods) if selected else None
+
+
+def preview_purge(owner, operation_id, *, devices=None, methods=()):
+    return _exit(owner, "purge", None, devices, previous=operation_id, methods=tuple(sorted(set(methods))))
+
+
+def preview_reinstate(owner, operation_id):
+    return _exit(owner, "reinstate", None, None, previous=operation_id)
+
+
+def _parent(path):
+    s = path.stat()
+    return s.st_dev, s.st_ino
+
+
+def _quarantined(owner, authority, previous, action, reasons):
+    entry = operation_status(owner, previous)
+    if (not entry or entry["action"] != "quarantine" or entry["state"] not in ("completed", "failed")
+            or entry["scope"]["owner"] != authority):
+        raise ValueError("Require a confirmed quarantine")
+    old = entry["scope"]
+    destination = DataRoot.open(old["root"][1])
+    if (destination.id, str(destination.path), *_parent(destination.path)) != old["root"]:
+        raise ValueError("Quarantine root changed")
+    targets = {}
+    for folder in set(old["producers"].values()) | {str(owner)}:
+        targets.update(isolated(Path(folder), previous))
+    kept = [m for m in old["members"] if targets.get(Path(m[1]))]
+    if not kept:
+        raise ValueError("No confirmed quarantine members remain")
+    if action == "purge" and (entry["result"].get("confirmed") != len(old["members"])
+                              or len(targets) != len(old["members"])):
+        reasons.append("Incomplete quarantine. Reinstate confirmed members first")
+    if old["publication"] and action == "reinstate" and None in targets.values():
+        reasons.append("Partly purged archive requires independent recovery")
+    area = destination.location("quarantine", previous)
+    for _, name, stamp, parent, _ in kept:
+        p = Path(name)
+        q = area/p.relative_to(destination.path)
+        if targets[p] != q or q.resolve() != q or file_info(q) != (list(stamp), 1):
+            raise ValueError("Quarantine identity changed")
+        if p.exists() or p.is_symlink() or p.resolve() != p or _parent(p.parent) != parent:
+            reasons.append("Original position has changed or is no longer vacant")
+    return destination, old, tuple(reversed(kept))
+
+
+def _exit(owner, action, destination, devices, *, items=(), paths=(), required=(), methods=(),
+          publication=None, producers=None, previous=None, operation=None, alternative=None):
+    owner = Path(owner).resolve(strict=True)
+    authority = batch_id(owner, require_owner=True)
+    operation = operation or uuid4().hex
+    reasons, groups, prior, manifest = [], {}, {}, None
+    archive = retained = None
+    if previous:
+        if action not in ("purge", "reinstate"):
+            raise ValueError("Invalid follow-up to quarantine")
+        destination, old, kept = _quarantined(owner, authority, previous, action, reasons)
+        publication, producers = old["publication"], old["producers"]
+        alternative = old["alternative"]
+        required = old["required"]
+        items = tuple(i if isinstance(i, str) else Reference(*i) for i in old["selected"])
+        prior = {Path(m[1]): m[2] for m in kept}
+        paths = tuple(prior)
+    elif (action == "reinstate" or publication and action != "quarantine"
+          or not publication and (action == "quarantine") != (destination is not None)):
+        raise ValueError("Disposition does not match the required destination")
+    if publication:
+        destination, base, archive, stamp, batches, held = published_archive(owner, publication, quarantine=previous)
+        manifest = base/"archive.json"
+        if held and action != "reinstate":
+            reasons.append("Archive held for review")
+        inline = {encode(v) for v in archive.items.values() if "value" in v}
+        if inline and action != "reinstate":
+            if alternative and alternative != publication:
+                place, path, other, proof, _, _ = published_archive(owner, alternative)
+                inline.difference_update(encode(v) for v in other.items.values() if "value" in v)
+                retained = place.id, str(place.path), str(path/"archive.json"), proof
+            if inline:
+                reasons.append("Require independent evidence for all inline items")
+        if set(producers) != set(batches):
+            raise ValueError("Require all publishing authorities")
+        check_tree(archive.folder, ("archive.json", *archive.files))
+        if not previous:
+            paths = (manifest, *(base/n for n in archive.files))
+        elif action == "reinstate" and not reasons:
+            check_tree(base, ("archive.json", *archive.files))
+            for _, name, saved, _, _ in old["members"]:
+                if Path(name) not in prior and file_info(Path(name)) != (list(saved), 1):
+                    reasons.append("Changed archive member outside quarantine")
+        for batch, root in sorted(producers.items()):
+            refs = tuple(Reference(*v["origin"]) for v in archive.items.values()
+                         if "files" in v and v["origin"][0] == batch)
+            groups[batch] = (Path(root).resolve(strict=True), refs,
+                             tuple(p for p in paths if p.is_relative_to(base/"data"/batch)))
+    else:
+        groups[authority] = (owner, items, paths)
+    if not paths:
         raise ValueError("Empty disposition")
-    return _disposition(owner, action, items, report, destination, uuid4().hex)
-
-
-def _disposition(owner, action, items, report, destination, operation):
-    reasons, target, changes = list(report.blockers), None, report.selected
-    if action == "quarantine":
-        target = destination.location("quarantine", operation)
-        root = destination.path
-        if not all(p.is_relative_to(root) and not p.is_relative_to(root/"quarantine") for p in changes):
-            reasons.append("Quarantine requires the same managed root")
-        else:
-            changes += tuple(target/p.relative_to(root) for p in changes)
-    if action == "purge":
+    if action == "purge" and not previous:
         reasons.append("Require verified quarantine evidence")
-    return _plan(owner, action, report, items, (_impact(report), sorted(map(str, report.required))),
-                 changes=changes, blockers=reasons, operation=operation, destination=destination, target=target)
+    roots, evidence, reports = {}, {}, []
+    for batch, (root, refs, selected) in groups.items():
+        if batch_id(root, require_owner=True) != batch:
+            raise ValueError("Different producer")
+        roots[batch] = str(root)
+        review = preview(root, refs, remove=selected, devices=devices, required=required, methods=methods,
+                         _whole=(destination, archive.version) if archive else None, _prior=prior)
+        reports.append(review)
+        if action != "reinstate":
+            reasons.extend(review.blockers)
+        if action == "release" and not review.technical_only:
+            reasons.append("Direct release requires proven technical outputs")
+        removed = set(selected)
+        for record in (*review.records, *(r for _, r in review.replicas)):
+            for f in record.files:
+                if f.path in removed and f.status == "verified":
+                    trial = f.path.parent.name if f.product and f.path.parent.parent in (root/"results", root/"work") else None
+                    evidence[f.path] = batch, f.stamp, trial
+                    if action != "reinstate" and any(p.reason == "lock" for p in f.protections):
+                        reasons.append("Quarantine held for review")
+        if archive:
+            registered = {place.manifest for place, _ in review.replicas if isinstance(place, ArchiveLocation)
+                          and place.version == archive.version and place.root == destination}
+            if registered != {stamp}:
+                reasons.append("Archive not registered at every producer")
+    if manifest:
+        evidence[manifest] = authority, stamp, None
+    changes = tuple(paths)
+    marker = None
+    if destination:
+        marker = destination.id, str(destination.path), *_parent(destination.path)
+        target = destination.location("quarantine", previous or operation)
+        if (not previous and target.exists() or
+                not all(p.is_relative_to(destination.path) and not p.is_relative_to(destination.path/"quarantine")
+                        for p in paths)):
+            reasons.append("Require a vacant quarantine in the same managed root")
+        else:
+            changes += tuple(target/p.relative_to(destination.path) for p in paths)
+    if set(paths) != evidence.keys():
+        reasons.append("Unverified disposition members")
+    members = [(evidence[p][0], str(p), evidence[p][1], _parent(p.parent), evidence[p][2])
+               for p in paths if p in evidence]
+    if previous and tuple(members) != kept:
+        reasons.append("Quarantined members no longer match the original decision")
+    scope = snapshot(dict(owner=authority, action=action, selected=items, methods=methods, required=required,
+                          producers=roots, publication=publication, previous=previous, root=marker,
+                          alternative=alternative, retained=retained,
+                          facts=_key([_impact(r) for r in reports]), members=members, bytes=0,
+                          affected_bytes=sum(m[2][2] for m in members)))
+    return Plan(operation, action, owner, scope, tuple(reports) if archive else reports[0], destination,
+                changes, (), tuple(dict.fromkeys(reasons)))
 
 
 def _refresh(plan, space, devices):
     r = plan.review
-    scratch = dict(plan.scope["scratch"])
-    if "resume" in plan.scope:
+    scope = plan.scope
+    scratch = dict(scope.get("scratch", ()))
+    if "members" in scope:
+        selected = tuple(i if isinstance(i, str) else Reference(*i) for i in scope["selected"])
+        fresh = _exit(plan.owner, plan.action, plan.destination, devices, items=selected,
+                      paths=tuple(Path(m[1]) for m in scope["members"]), required=scope["required"],
+                      methods=scope["methods"], publication=scope["publication"], producers=scope["producers"],
+                      previous=scope["previous"], alternative=scope["alternative"], operation=plan.id)
+    elif "resume" in plan.scope:
         fresh = preview_resume(plan.owner, plan.scope["resume"], space=space)
     elif isinstance(r, Selection):
         fresh = _creation(plan.owner, r.refresh(), plan.destination, plan.action, scratch, space, {})
     elif isinstance(r, Check):
         fresh = preview_verify(plan.owner, r.archive.folder, purpose=r.purpose, expected=r.archive.version)
     else:
-        selected = [v if isinstance(v, str) else Reference(*v) for v in plan.scope["selected"]]
-        report = preview(plan.owner, selected, remove=r.selected, required=r.required, devices=devices)
-        fresh = _disposition(plan.owner, plan.action, selected, report, plan.destination, plan.id)
+        raise ValueError("Unknown plan")
     if fresh.scope != plan.scope or fresh.action != plan.action or set(fresh.changes) != set(plan.changes):
         raise ValueError("Operation scope changed")
     if fresh.blockers:
@@ -248,37 +437,33 @@ class Approval:
     task: str | None = None
     expires: float | None = None
     limit: int | None = None
-
-
-def _technical(review):
-    if not isinstance(review, Preview):
-        return False
-    if set(review.selected) == {p for p, _, _ in review.working}:
-        return True
-    selected = set(review.selected)
-    confirmed = set()
-    for record in (*review.records, *(r for _, r in review.replicas)):
-        for f in record.files:
-            if f.path not in selected:
-                continue
-            if (f.product and f.copy or not any(p.result == record.selection for p in f.protections)
-                    or any(p.policy != "cache" or p.pinned for p in f.protections)):
-                return False
-            confirmed.add(f.path)
-    return confirmed == selected and all(i.after.online for i in review.impacts)
+    policy: str | None = None
+    production: tuple = ()
 
 
 class _Stopped(PermissionError):
     pass
 
 
-def _authorize(plan, lookup, task):
+def _authorize(plan, lookup, task, *, initial=False):
     decision = lookup(plan.key)
     if (not isinstance(decision, Approval) or not isinstance(decision.basis, str) or not decision.basis.strip()
-            or not isinstance(decision.scopes, tuple) or plan.key not in decision.scopes
+            or not isinstance(decision.scopes, tuple) or not decision.production and plan.key not in decision.scopes
             or decision.expires is not None and (not isfinite(decision.expires) or not time() < decision.expires)
             or decision.limit is not None and plan.scope.get("affected_bytes", plan.scope["bytes"]) > _count(decision.limit)):
         raise _Stopped("Missing, withdrawn, expired or exceeded approval")
+    if initial and decision.production:
+        # A future output must come from the authorized owner, task, role and method revision.
+        if decision.operation or decision.scopes or plan.action != "release":
+            raise _Stopped("Outside authorized production")
+        review = plan.review
+        actual = {(r.batch, t, r.output, method) for r, t, method, _ in review.technical}
+        working = {p for p, _, _ in review.working}
+        # Existing native work belongs to its recorded batch, not a task supplied at disposal time.
+        actual.update((r.batch, r.batch, "working", r.method) for r in review.records
+                      if not r.selection and any(f.path in working for f in r.files))
+        if not actual or not actual.issubset(decision.production):
+            raise _Stopped("Outside authorized production")
     if decision.operation is not None:
         if decision.operation != plan.id or decision.scopes != (plan.key,) or decision.task is not None:
             raise _Stopped("Single approval belongs to another operation")
@@ -289,10 +474,12 @@ def _authorize(plan, lookup, task):
         elif decision.expires is None:
             raise _Stopped("Require a finite policy")
         if plan.action not in ("archive", "verify") and not (decision.task and plan.action == "restore"):
-            if not _technical(plan.review):
+            if (plan.action != "release" or not isinstance(decision.policy, str) or not decision.policy.strip()
+                    or decision.limit is None):
                 raise _Stopped("Outside bounded policy")
     return snapshot(dict(basis=decision.basis, operation=decision.operation, task=decision.task,
-                         expires=decision.expires, limit=decision.limit))
+                         expires=decision.expires, limit=decision.limit, policy=decision.policy,
+                         production=decision.production))
 
 
 def _advance(root, entry, state, *, error=None, **facts):
@@ -328,8 +515,6 @@ class _Operation:
             raise RuntimeError("Inactive operation")
         if _authorize(self.plan, self.lookup, self.task) != self.entry["authorization"]:
             raise _Stopped("Changed decision")
-        if isinstance(self.plan.review, Preview):
-            _refresh(self.plan, None, self.devices)
 
     def confirm(self, **facts):
         if self.entry["state"] != "running":
@@ -361,7 +546,11 @@ def _operation(plan, lookup, *, task=None, space=None, devices=None):
         if previous := lock.read():
             raise RuntimeError(f"Reconcile interrupted operation {previous.decode()}")
         fresh = _refresh(plan, space, devices)
-        approval = _authorize(fresh, lookup, task)
+        approval = _authorize(fresh, lookup, task, initial=True)
+        if approval["policy"]:
+            if approval["operation"] or fresh.action != "release":
+                raise _Stopped("A cumulative policy is for technical releases only")
+            check_budget(fresh.owner, approval["policy"], approval["limit"], fresh.scope["affected_bytes"])
         entry = dict(id=plan.id, action=plan.action, scope=plan.scope, authorization=approval,
                      state=None, result={}, error=None)
         pending = _advance(plan.owner, entry, "pending")
@@ -400,6 +589,8 @@ def reconcile(owner, ident, *, stopped_by):
         token = "maintenance/" + ident
         if token in Space.progress():
             Space().reconcile(token, evidence=stopped_by, stopped=True)
+        if entry["state"] in ("running", "unknown") and "members" in entry["scope"]:
+            entry = _inspect_step(owner, entry)
         if entry["state"] not in ("completed", "failed"):
             entry = _advance(owner, entry, "failed", error=entry["error"] or "Interrupted", stopped_by=stopped_by)
         _marker(lock)
@@ -471,7 +662,9 @@ def _write(plan, lookup, task, space, progress):
             archive = _publish(op, written, job, saved, remember, report)
         if "published" not in saved:
             remember("published", archive.version)
-        op.confirm(published=archive.version, folder=str(archive.folder))
+        # Ordinary producers keep the manifest stamp in their registrations. Inline-only archives have none.
+        extra = {"manifest": saved["ready"][1]} if not roots and not archive.origins else {}
+        op.confirm(published=archive.version, folder=str(archive.folder), **extra)
         report("published")
         for batch, root in sorted(roots.items()):
             if "registered/"+batch in saved:
@@ -567,3 +760,137 @@ def verify_archive(plan, lookup, *, task=None, progress=None):
                    verified_bytes=report.verified_bytes,
                    exceptions=[(m.path, m.status) for m in report.members if m.status != "verified"])
     return op.entry
+
+
+def release(plan, lookup, *, task=None, devices=None, progress=None):
+    """Remove qualified technical content only."""
+    return _dispose("release", plan, lookup, devices, progress, task)
+
+
+def quarantine(plan, lookup, *, devices=None, progress=None):
+    return _dispose("quarantine", plan, lookup, devices, progress)
+
+
+def reinstate(plan, lookup, *, progress=None):
+    return _dispose("reinstate", plan, lookup, None, progress)
+
+
+def purge(plan, lookup, *, devices=None, progress=None):
+    return _dispose("purge", plan, lookup, devices, progress)
+
+
+def _support(plan):
+    """Guard actual alternatives, working-copy sources and technical rebuild inputs."""
+    support = {}
+    locations = {plan.destination} if plan.destination else set()
+    if plan.scope["retained"]:
+        ident, root, path, stamp = plan.scope["retained"]
+        locations.add(DataRoot(ident, Path(root)))
+        support[Path(path)] = stamp
+    if plan.action == "reinstate":
+        return support, locations
+    for r in plan.review if isinstance(plan.review, tuple) else (plan.review,):
+        removed = set(r.selected)
+        support.update((p, stamp) for _, p, stamp in r.working)
+        for _, _, _, inputs in r.technical:
+            support.update(inputs)
+        for record in r.records:
+            if record.selection and all(f.status == "verified" and f.path not in removed for f in record.files):
+                support.update((f.path, f.stamp) for f in record.files)
+        for location, record in r.replicas:
+            if all(f.status == "verified" and f.path not in removed for f in record.files):
+                support.update((f.path, f.stamp) for f in record.files)
+                if isinstance(location, ArchiveLocation):
+                    support[location.path.parent/"archive.json"] = location.manifest
+                    location = location.root
+                locations.add(location)
+    return support, locations
+
+
+def _dispose(action, plan, lookup, devices, progress, task=None):
+    if action != plan.action or "members" not in plan.scope:
+        raise ValueError("Disposition must match the preview")
+    if os.name != "nt":
+        raise OSError("Disposition requires local NTFS")
+    with _operation(plan, lookup, task=task, devices=devices) as (op, previous):
+        if previous:
+            return previous
+        plan, scope = op.plan, op.plan.scope
+        roots = {k: Path(v) for k, v in scope["producers"].items()}
+        roots[scope["owner"]] = plan.owner
+        members = scope["members"]
+        folders = {Path(item[1]).parent for item in members}
+        start = volume_free(folders)
+        totals = dict(confirmed=0, removed=0, moved=0, free_before=start)
+        with watch(roots.values(), plan.owner) as writing, safeguard(*_support(plan)):
+            _refresh(plan, None, devices)
+            for i, item in enumerate(members):
+                batch, name, stamp, parent, _ = item
+                original = Path(name)
+                other = plan.changes[len(members)+i] if plan.destination else None
+                source = other if scope["previous"] else original
+                target = original if action == "reinstate" else other if action == "quarantine" else None
+                with ExitStack() as held:
+                    handle, allocation = held.enter_context(member(source, stamp, target, original, parent,
+                                                                   make=action == "quarantine"))
+                    if action == "reinstate" and scope["publication"] and i == len(members)-1:
+                        # Only a complete, unchanged tree can become a published archive again.
+                        old = operation_status(plan.owner, scope["previous"])["scope"]["members"]
+                        restored = {Path(p): s for _, p, s, _, _ in old[1:]}
+                        held.enter_context(safeguard(restored))
+                        check_tree(original.parent, [p.relative_to(original.parent).as_posix() for p in restored])
+                    op.before_step()
+                    with writing() as databases:
+                        change(handle, target)
+                        held.close()
+                        if source.exists() or target and file_info(target) != (list(stamp), 1):
+                            raise RuntimeError("Unconfirmed file operation")
+                        totals["confirmed"] += 1
+                        totals["moved" if target else "removed"] += allocation
+                        confirm(databases, plan.owner, roots[batch], plan.id, action, item, other, totals)
+                    op.entry = dict(op.entry, result=snapshot(totals))
+                if progress:
+                    progress(snapshot(dict(phase=action, member=name, count=i+1, total=len(members),
+                                           allocation=allocation)))
+        end = volume_free(folders)
+        op.confirm(free_after=end, free_change={d: end[d]-v for d, v in start.items()})
+    return op.entry
+
+
+def _inspect_step(owner, entry):
+    """Only one member can be between the OS effect and acknowledgement. Never infer deletion."""
+    scope = entry["scope"]
+    i = entry["result"].get("confirmed", 0)
+    if i == len(scope["members"]):
+        return entry
+    item = scope["members"][i]
+    batch, name, stamp, parent, _ = item
+    source, target, other = Path(name), None, None
+    if scope["root"]:
+        root = DataRoot.open(scope["root"][1])
+        if (root.id, str(root.path), *_parent(root.path)) != scope["root"] or _parent(source.parent) != parent:
+            raise ValueError("Changed root during recovery")
+        other = root.location("quarantine", scope["previous"] or entry["id"])/source.relative_to(root.path)
+        if scope["previous"]:
+            source, target = other, source if entry["action"] == "reinstate" else None
+        else:
+            target = other
+    if source.exists():
+        state = "unchanged" if file_info(source) == (list(stamp), 1) and not (
+            target and target.exists()) else "conflict"
+        return _advance(owner, entry, "unknown", inspection=state)
+    producer = Path(scope["producers"].get(batch, owner))
+    if batch_id(producer, require_owner=True) != batch:
+        raise ValueError("Producer changed during recovery")
+    moved = target and target.is_file() and target.resolve() == target and file_info(target) == (list(stamp), 1)
+    if moved:
+        facts = snapshot(dict(entry["result"], confirmed=i+1, inspection="verified move", allocation_unknown=True))
+    elif scope["previous"]:
+        # A missing isolated file is already unconfirmed at the producer. Never sign a purge here.
+        return _advance(owner, entry, "unknown", inspection="unconfirmed")
+    else:
+        facts = snapshot(dict(entry["result"], inspection="unconfirmed"))
+    with safeguard({target: stamp} if moved else {}), watch([owner, producer], owner) as writing, writing() as dbs:
+        confirm(dbs, owner, producer, entry["id"], entry["action"] if moved else "unconfirmed",
+                item, other if moved else None, facts, inspecting=True)
+    return dict(entry, result=facts)

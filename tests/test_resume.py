@@ -386,8 +386,12 @@ def test_replica_identity_and_collective_loss(tmp_path, monkeypatch, private_vol
     model.unlink()
     with access(root, field, replica=archive) as files:
         assert files[0] == backup
-    with pytest.raises(ValueError, match="changed during read"):
-        with access(root, readback):
+    if sys.platform == "win32":
+        with access(root, readback), pytest.raises(PermissionError):
+            table.write_bytes(b"changed")
+        table.write_bytes(b"changed")
+    else:
+        with pytest.raises(ValueError, match="changed during read"), access(root, readback):
             table.write_bytes(b"changed")
     newer, = record_result(root, "newer", (("new", None, (table,)),), basis="v3", sources=())
     for refs in ([newer, readback], [readback, newer]):
@@ -1383,11 +1387,19 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     with pytest.raises(ValueError, match="(?i)copy"):
         verify_copy(original, adjusted, receipt, producer="prepare", consumer="read")
     removed = new.submit(replace(read, key="independent"))/"input.dat"
-    removed.unlink()
+    if sys.platform == "win32":
+        from msdesign.execution import maintenance as m, ownership
+        monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"coordination")
+        release = m.preview_release(root, [removed.parent.name], [removed])
+        m.release(release, lambda key: m.Approval("test", (key,), operation=release.id))
+        assert new.submit(replace(read, key="independent")) == removed.parent
+    else:
+        removed.unlink()
     assert verify_copy(original, removed, receipt, producer="prepare", consumer="read") == receipt
     with pytest.raises(ValueError, match="(?i)copy"):
         verify_copy(other, removed, other_id, producer="prepare", consumer="read")
     copied.write_bytes(b"edited")
+    assert preview(root, [copied.parent.name], remove=[copied]).blockers
     with pytest.raises(ValueError, match="(?i)copy"):
         verify_copy(original, copied, receipt, producer="prepare", consumer="read")
     # Another process must not import scientific readers or hash the confirmed input.
@@ -1475,3 +1487,46 @@ def test_summary_survives_but_broken_attempt_never_resumes(tmp_path,damage):
     assert read_point(tmp_path,p1.ref)==p1
     with pytest.raises(ValueError,match=p1.parent):
         operating_point(root=tmp_path,resume=p1.ref,measure=measure,stop_after="second_prism")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Local NTFS disposition")
+def test_withdrawal_keeps_cost_and_binding_but_can_reuse_broader_observations(tmp_path, monkeypatch):
+    import shutil
+    from msdesign.execution import maintenance as m, ownership
+    from msdesign.store.index import Candidate
+    from msdesign.store.locations import DataRoot
+    from msdesign.store.results import Reference, register_replica
+
+    monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"coord")
+    data = DataRoot.create(tmp_path/"data")
+    other = DataRoot.create(tmp_path/"backup")
+    root = data.new_study("run")
+    run = Run(root, limits={"fly": 3, "solve": 0})
+    exact = _op("fly", "fixed:short")
+    who = Candidate("opt", {"v": 15})
+    work = run.submit(exact, candidate=who)
+    independent = run.submit(exact, fresh=True)
+    wide = run.submit(replace(exact, key="fixed:wide"))
+    ref = Reference(batch_id(root), work.name)
+    source = work/"signal.dat"
+    copy = other.path/ref.batch/source.relative_to(root)
+    copy.parent.mkdir(parents=True)
+    shutil.copyfile(source, copy)
+    register_replica(root, ref, other)
+    plan = m.preview_release(root, [ref], [source], action="quarantine", destination=data)
+    m.quarantine(plan, lambda k: m.Approval("hold", (k,), operation=plan.id))
+    plan.changes[-1].rename(source)
+    with pytest.raises(FileNotFoundError):
+        asset(root, work.name)
+    with pytest.raises(FileNotFoundError):
+        Run(root).inputs.identify(source)
+    source.rename(plan.changes[-1])
+    for candidate in (None, who):
+        with pytest.raises(FileNotFoundError, match="withdrawn"):
+            run.submit(exact, candidate=candidate)
+    assert run.submit(replace(exact, coverage=("fixed", lambda path: path == wide))) == wide != independent
+    with read_index(root) as db:
+        assert tuple(db.execute("SELECT count(*),sum(charge) FROM attempts").fetchone()) == (3, 3)
+    undo = m.preview_reinstate(root, plan.id)
+    m.reinstate(undo, lambda k: m.Approval("undo", (k,), operation=undo.id))
+    assert run.submit(exact, candidate=who) == work

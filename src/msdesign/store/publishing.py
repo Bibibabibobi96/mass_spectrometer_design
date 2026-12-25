@@ -5,7 +5,8 @@ from pathlib import Path
 
 from .archives import _digest, _stable, check_tree, inspect_archive
 from .assets import copy_digest
-from .index import decode, encode, origin, read_index, transaction
+from .index import decode, encode, operation_status, origin, read_index, transaction
+from .locations import DataRoot
 from .portable import member_path
 from .results import Reference, _Inventory
 
@@ -38,6 +39,28 @@ def checkpoints(owner, job):
     with read_index(owner) as db:
         rows = db.execute("SELECT name,value FROM archive_progress WHERE job=?", (job,))
         return {k: decode(raw) for k, raw in rows}
+
+
+def published_archive(owner, ident, *, quarantine=None):
+    """Resolve the actual signed-off manifest, including for an archive with no file producers."""
+    entry = operation_status(owner, ident)
+    if (not entry or entry["state"] != "completed" or entry["action"] not in
+            ("archive", "migrate", "register", "resume") or "restored" in entry["result"]):
+        raise ValueError("Require a completed archive publication")
+    result = entry["result"]
+    base = Path(result["folder"])
+    root = DataRoot.open(base.parent.parent)
+    info = root.path.stat()
+    if entry["scope"]["destination"] != (root.id, str(base), info.st_dev, info.st_ino):
+        raise ValueError("Archive root changed")
+    folder = root.location("quarantine", quarantine)/base.relative_to(root.path) if quarantine else base
+    with read_index(owner) as db:
+        held = bool(db.execute("SELECT 1 FROM protections WHERE producer=?", (ident,)).fetchone())
+    if not result["registered"] and not result.get("manifest"):
+        raise ValueError("Unbound inline publication")
+    stamp = _stable(folder/"archive.json", result.get("manifest"))
+    archive = inspect_archive(folder, expected=result["published"])
+    return root, base, archive, stamp, result["registered"], held
 
 
 def _directory(path, device):

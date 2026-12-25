@@ -50,6 +50,19 @@ class Preview:
     unresolved: tuple[Path, ...]
     blockers: tuple[str, ...]
     working: tuple[tuple[Path, Path, tuple], ...]
+    technical: tuple = ()
+
+    @property
+    def technical_only(self):
+        allowed = {p for p, _, _ in self.working}
+        approved = {ref for ref, *_ in self.technical}
+        selected = set(self.selected)
+        for r in self.records:
+            if r.selection and (affected := selected.intersection(f.path for f in r.files)):
+                if r.selection not in approved:
+                    return False
+                allowed.update(affected)
+        return bool(selected) and allowed == selected
 
     @property
     def restore_bytes(self):
@@ -77,13 +90,14 @@ def _availability(sets, removed, devices):
     return Availability(tuple(online), tuple(offline), max(len(domains), int(bool(online))), tuple(sorted(unknown)))
 
 
-def _impact(refs, claims, locations, removed, devices):
+def _impact(refs, claims, locations, removed, devices, disposable):
     common = set.intersection(*(set(locations[r]) for r in refs))
     sets = {k: tuple(f for r in refs for f in locations[r][k].files) for k in sorted(common)}
     before = _availability(sets, (), devices)
     touched = removed and any(f.path in removed for files in sets.values() for f in files)
     after = _availability(sets, removed, devices) if touched else before
-    goals = [RELIABILITY[p.policy] for p in claims] or [(1, 1)]
+    zero = all(r in disposable for r in refs)
+    goals = [RELIABILITY[p.policy] for p in claims] or [(0, 0) if zero else (1, 1)]
     recommended, minimum = (max(column) for column in zip(*goals))
     losses = []
     if touched:
@@ -92,7 +106,7 @@ def _impact(refs, claims, locations, removed, devices):
             losses.append("pinned original")
         if not after.online and any(p.online for p in claims):
             losses.append("online requirement")
-        if not after.online:
+        if not after.online and (not zero or minimum):
             losses.append("no remaining verified set")
         elif after.independent < minimum:
             losses.append("insufficient independent sets")
@@ -147,7 +161,27 @@ def _working(view, records, removed):
                 yield f.path, source, tuple(stamp)
 
 
-def preview(root, items, *, remove=(), devices=None, required=()):
+def _technical(view, records, removed, methods):
+    """A cache label or a cheap-looking suffix never qualifies a result for last-copy disposal."""
+    if "technical" not in view.tables:
+        return
+    for ref, record in records.items():
+        if not isinstance(ref, Reference) or not record.task:
+            continue
+        if not record.files or any(
+                f.path not in removed or f.users or f.status != "verified" or f.links != 1 or
+                any(p.pinned or p.online or p.reason not in ("reuse", "temporary")
+                    or RELIABILITY[p.policy][1] for p in f.protections) for f in record.files):
+            continue
+        if record.sources and record.method not in methods:
+            continue
+        sources = [f for s in record.sources for f in view.read(s, verify=True).files]
+        if any(f.status != "verified" or f.path in removed or f.links != 1 for f in sources):
+            continue
+        yield ref, record.task, record.method, tuple((f.path, f.stamp) for f in sources)
+
+
+def preview(root, items, *, remove=(), devices=None, required=(), methods=(), _whole=None, _prior=None):
     """Assess the union at one producer. Select exact absolute paths, never folders or glob patterns.
 
     Items are references, or trial IDs for local working files. Devices maps verified volume
@@ -165,12 +199,18 @@ def preview(root, items, *, remove=(), devices=None, required=()):
     locations, replicas, blockers, restore, unavailable = {}, [], [], {}, {}
     with read_index(root) as db:
         view = _Inventory(db, root)
+        if _prior:
+            # Model the original omission again, even though quarantine already took it offline.
+            observe = view._probe
+            view._probe = lambda p: (list(_prior[p]), 1) if p in _prior else observe(p)
         records = {item: view.read(item, verify=True) for item in items}
         working = tuple(_working(view, records, removed)) if removed else ()
         groups, related = view.related(records, removed)
         for ref in (*related, *(claim.result for group in groups for claim in group)):
             if ref not in records:
                 records[ref] = view.read(ref, verify=True)
+        technical = tuple(_technical(view, records, removed, methods)) if removed else ()
+        disposable = {t[0] for t in technical}
         for ref, record in records.items():
             saved = isinstance(ref, Reference) and ref.output == "saved" and record.state == "failed"
             if not record.authoritative or (record.state not in ("published", "recorded") and not saved):
@@ -178,8 +218,11 @@ def preview(root, items, *, remove=(), devices=None, required=()):
             if isinstance(ref, Reference):
                 copies = locations[ref] = {"original": record}
                 for location, stamps in view.replicas(record).items():
-                    copy = view.at(record, location, stamps)
-                    if isinstance(location, ArchiveLocation) and any(f.path in removed for f in copy.files):
+                    whole = isinstance(location, ArchiveLocation) and (location.root, location.version) == _whole
+                    prior = bool(_prior and whole)
+                    copy = view.at(record, location, stamps, projected=prior)
+                    if (isinstance(location, ArchiveLocation) and not whole
+                            and any(f.path in removed for f in copy.files)):
                         blockers.append("Cannot remove individual archive members")
                     copies[location.id] = copy
                     replicas.append((location, copy))
@@ -187,9 +230,9 @@ def preview(root, items, *, remove=(), devices=None, required=()):
     impacts = []
     for claims in groups:
         refs = tuple(dict.fromkeys(c.result for c in claims))
-        impacts.append(_impact(refs, claims, locations, removed, devices or {}))
+        impacts.append(_impact(refs, claims, locations, removed, devices or {}, disposable))
     single = {i.results[0] for i in impacts if len(i.results) == 1}
-    impacts.extend(_impact((r,), (), locations, removed, devices or {}) for r in locations if r not in single)
+    impacts.extend(_impact((r,), (), locations, removed, devices or {}, disposable) for r in locations if r not in single)
     for impact in impacts:
         blockers.extend(impact.losses)
         if impact.after.status != "original":
@@ -216,6 +259,8 @@ def preview(root, items, *, remove=(), devices=None, required=()):
                 unavailable[path] = None
     for path in selected:
         if file := files.get(path):
+            if file.links != 1:
+                blockers.append(f"Not an independent file: {path}")
             if file.users:
                 blockers.append(f"Active use: {path}")
             if path not in scoped:
@@ -225,11 +270,14 @@ def preview(root, items, *, remove=(), devices=None, required=()):
     if unresolved:
         blockers.append("Unverified selection")
     return Preview(tuple(records.values()), tuple(replicas), tuple(impacts), selected, required, usage(all_records),
-                   volumes, tuple(restore.items()), tuple(unavailable), unresolved, tuple(dict.fromkeys(blockers)), working)
+                   volumes, tuple(restore.items()), tuple(unavailable), unresolved, tuple(dict.fromkeys(blockers)),
+                   working, technical)
 
 
-def cache_shortfall(cache_bytes, added_bytes, limit_bytes, target_bytes):
+def cache_shortfall(cache_bytes, added_bytes, limit_bytes, target_bytes=None):
     """Growth above the high water mark, measured back to the requested low water mark."""
+    if target_bytes is None:
+        target_bytes = limit_bytes*7//10
     if not 0 <= target_bytes < limit_bytes or min(cache_bytes, added_bytes) < 0:
         raise ValueError("Specify cache usage, growth and target below limit")
     total = cache_bytes + added_bytes

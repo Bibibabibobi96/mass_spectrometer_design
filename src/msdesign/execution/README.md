@@ -77,16 +77,27 @@
 | `preview_resume(owner, ident)` | 已确认停止后重建原选择。核对 `scope` 中待复制、待核验和待登记的 `copy`、`verify`、`remaining`。新授权后用 `resume_archive(plan, lookup, progress=...)`。已发布只允许 `register` |
 | `migrate=True` | 只覆盖迁移的建档阶段。先证明目标和恢复能力，再由各原负责方分别核对使用关系及退出范围。撤销后保留已完成的有效目标 |
 | `preview_restore(owner, folder, destination, purpose=..., expected=...)` | 预览选定用途的文件、来源、外部依赖和新位置。用 `restore(plan, lookup, progress=...)` 执行，已有目标不覆盖。用 `open_restore(owner, 完成操作编号, purpose)` 重新读取 |
-| `preview_release(owner, items, paths, ...)` | 原负责方按整组影响核对指定路径。`quarantine` 限原受管根内独立位置，不计作空间释放。`purge` 另需隔离证据，缺证据保持阻断。预览中的潜在字节不能抵扣本次写入 |
+| `preview_release(owner, items, paths, ...)` | `release(plan, lookup)` 只移除整组核明的[技术内容](../store/README.md#长期保留与处置边界)。科研成果须另用 `action="quarantine", destination=data_root` 预览，再用 `quarantine(plan, lookup)` 隔离 |
+| `preview_retire(owner, publication, producers, alternative=...)` | 用完成发布的操作号和全部生产批次到负责位置的对应预览整档隔离。内联成果须另给同一发起方已发布的独立档案操作号，逐项匹配来源、版本、内容和直接依据。单独退出档案成员、借用恢复副本的执行权或忽略失联的责任方均不允许 |
+| `preview_reinstate(owner, quarantine_id)` | `reinstate(plan, lookup)` 只将确认隔离的同一实体放回未被占用的原位置。档案说明最先移出、最后放回，完整性不足时不重新发布 |
+| `preview_purge(owner, quarantine_id, devices=..., methods=...)` | `purge(plan, lookup)` 永久移除仍隔离的成员。按原范围重新证明剩余依据，检查新保护、占用和独立套数。重建方法须重新确认。隔离未完成只允许先撤回。部分清理后另行预览余项，已移除的内容只能从其他依据恢复 |
 | `preview_verify(owner, folder, ...)` | 预览当前版本与选定成员。`verify_archive(plan, lookup, progress=...)` 显式核对实际内容。`completed` 只说明操作结束，仍要检查 `result` 的内容结论与异常成员 |
 
-**决定。** 可信发起入口按 `plan.key` 实时查回 `Approval`。明确用户请求可直接作为相应决定的依据。单次绑定本操作及唯一范围。任务绑定活动任务，长期政策必须有有限期限。两者限于列明的范围和限额，允许非破坏性建档与核验，任务还可明确包含新位置恢复。技术退出只接受有原件证明的纯工作副本或有替代依据、无其他保护的已登记缓存。未经证明的一次性文件不自动取得资格。重要依据、最后副本、未决使用和身份冲突不能凭笼统授权放行。
+**决定。** 可信发起入口按 `plan.key` 实时查回 `Approval`。明确用户请求可直接作为相应决定的依据。单次决定绑定 `operation=plan.id, scopes=(plan.key,)`。隔离、原位撤回和永久清理各自要求单次决定。任务绑定活动任务，长期政策必须有有限期限。两者允许指定范围的建档与核验，任务还可明确包含新位置恢复。
+
+自动释放只适用于合格技术产物，必须另有本批次稳定的 `policy` 标识和累计逻辑字节上限 `limit`。按获准的确切范围，或以空 `scopes` 加 `production=((batch, task, role, method), ...)` 约定后续产生的内容。原生纯副本用实际批次作任务身份，角色为 `working`，方法取原操作。每次先展开到具体文件，不用目录通配。中断时保守计入该次已受理范围，不按腾出的空间返还额度。
 
 受控入口负责决定来源、任务存续、限额及撤销。不能从档案、布尔值、界面状态或重试请求推断授权。执行前重取版本、文件身份、保护、在用、目标与分卷空间，关键范围变化须重新判断。显示顺序、剩余空间波动不改变授权身份。后续受限步骤重新查决定，过期或撤销即停止。此约束覆盖受管入口，操作系统仍负责本机账户的实际权限。
 
 **中断。** 同一工作站的受管维护变更串行协调。常规查看不竞争维护锁。发起位置的 `index.sqlite` 只保存一次操作的范围依据、决定、最后状态和已证事实。按负责位置和 `plan.id` 用 `operation_status` 查询，重复提交同义请求只返回原记录，改动范围则拒绝。工作站只留当前协调指向，复制和内容读取期间不持有数据库事务。
 
 状态限 `pending`、`running`、`completed`、`failed`、`unknown`。异常退出可能只留下上次的运行状态。核对实际现场、确认停写后才可用 `reconcile(owner, ident, stopped_by=...)` 记录停止依据。它保留先前已证事实，不补签成功、不回滚文件、不重新启动。复制、内容核对、发布、登记、恢复和实际退出各凭自己的证据。
+
+**实际退出。** 限本机固定 NTFS。逐件核对当前使用者、生产方索引变化、父目录、文件身份和唯一链接。在同一排他句柄上改名或移除，拒绝目录重定向、覆盖和跨卷改名。隔离保留原受管根内相对路径。每次登记后用 `progress` 给出不可变快照。中断核对优先保留 `confirmed` 已证前缀，仅检查下一件可能发生的动作。原位置为空不足以证明删除。撤销只停止后续步骤，要求恢复时单独决定。
+
+**技术回收。** `preview_reclaim(owner, items, task=..., methods=..., demand=..., space=..., growth=..., high=..., low=..., required=...)` 只考虑列明的内容，排除仍需使用的文件。按一次性内容、纯工作副本、普通缓存、明确允许的高成本缓存（`costly=True`）选择。优先选能满足缺口的较小项。缓存量加预计增长超过显式高水位才争取回落到低水位，后者默认取预算的 70%，可调整。相同卷和范围内的回收量可同时满足磁盘与缓存缺口。无合格候选返回 `None`。有计划仍须正常授权并调用 `release`。
+
+界面分别显示 `review` 的影响、`blockers`、`scope["affected_bytes"]` 的逻辑长度以及回执中的 `moved` 和 `removed` 分配量。隔离不释放空间。`free_change` 为各卷实际可用空间变化，受元数据和其他活动影响，可为负值。未测得不能填零。准入须重新调用 `space.preview(demand)` 并按原有流程占额，不能抵扣计划释放量或降低科研要求。
 
 **分卷预算。** 建档、恢复和续办的 `scope` 分列剩余文件与说明的逻辑长度 `content_bytes`、按目标分配单元向上取整的 `storage_bytes` 和含各研究索引、日志余量及显式 `scratch` 的 `bytes`。另做原生工作副本时按实际位置预留其峰值。索引按说明、成员数和 SQLite 页大小估算，文件系统额外开销仍需保留空间和在途复查。一次占额持续到登记结束。已核实的暂存不重复计，补登记只估待写索引。不抵扣将来可能释放的原件。
 

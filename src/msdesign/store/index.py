@@ -190,9 +190,11 @@ def initialize(root, limits=None):
                 raise ValueError("Batch root or authorization mismatch")
 
 
-def attempt(root, ident):
+def attempt(root, ident, *, require_products=False):
     with read_index(root) as db:
         row = db.execute("SELECT * FROM attempts WHERE id=?", (ident,)).fetchone()
+        if require_products and _withdrawn(db, ident):
+            raise FileNotFoundError("Trial products withdrawn. Review recovery before use")
     if row is None:
         raise FileNotFoundError(ident)
     return row
@@ -232,13 +234,27 @@ def outstanding(root):
         return tuple(r[0] for r in _pending(db))
 
 
+def _withdrawn(db, trial, path=None):
+    """Only withdrawn native products affect whole-trial reuse. Copies and replicas do not."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='withdrawn'").fetchone():
+        return False
+    name = str(path) if path is not None else None
+    row = db.execute("""SELECT max(state='unconfirmed') FROM withdrawn
+                      WHERE trial=? AND (? IS NULL OR path=?)""", (trial, name, name)).fetchone()
+    if row[0]:
+        raise ValueError("Unconfirmed disposition. Inspect the affected trial")
+    return row[0] is not None
+
+
 def variants(root, method, kind, key, upstream):
     """Published non-repeat variants in registration order, compact before full."""
     with read_index(root) as db:
-        return tuple(row[0] for row in db.execute("""
+        rows = tuple(row[0] for row in db.execute("""
             SELECT id FROM attempts WHERE method=? AND kind=? AND upstream IS ?
               AND (key=? OR substr(key,1,?)=?) AND fresh=0 AND status='published'
             ORDER BY key=?, rowid""", (method, kind, upstream, key, len(key)+1, key+":", key)))
+        usable = tuple(i for i in rows if not _withdrawn(db, i))
+        return usable, len(usable) != len(rows)
 
 
 def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, candidate: Candidate | None = None,
@@ -253,14 +269,23 @@ def reserve(root, method, kind, key, upstream, *, fresh, admit, retry_of=None, c
             bound = db.execute("""SELECT attempt,method,kind,request_key,upstream FROM candidates
                                   WHERE search=? AND parameters=? AND scenario=?""", slot).fetchone()
             if bound:
+                if _withdrawn(db, bound["attempt"]):
+                    raise FileNotFoundError("Bound candidate withdrawn. Restore or read independent results")
                 status = db.execute(f"SELECT status FROM attempts WHERE id=? AND {where}",
                                     (bound["attempt"], *match)).fetchone()
                 if new_trial or tuple(bound)[1:] != match or not status or status[0] not in ("published", "finished"):
                     raise ValueError("Candidate bound to another request, independent or unfinished trial")
                 return bound["attempt"], status[0]
-        hit = None if new_trial else db.execute(f"""SELECT id,status,fresh FROM attempts WHERE {where}
+        matches = () if new_trial else db.execute(f"""SELECT id,status,fresh FROM attempts WHERE {where}
             AND fresh IS NOT 1
-            AND status IN ('published','finished') ORDER BY rowid LIMIT 1""", match).fetchone()
+            AND status IN ('published','finished') ORDER BY rowid""", match)
+        hit = next(iter(matches), None)
+        if hit and _withdrawn(db, hit["id"]):
+            hit = next((r for r in matches if not _withdrawn(db, r["id"])), None)
+            if not hit:
+                if lookup:
+                    return None, "withdrawn"
+                raise FileNotFoundError("Published product withdrawn. Review recovery before computing")
         if hit:
             if hit["fresh"] is None:
                 raise ValueError("Historical repeat status unknown, select the original binding explicitly")

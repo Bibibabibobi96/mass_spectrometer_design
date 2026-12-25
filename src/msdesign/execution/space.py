@@ -131,6 +131,16 @@ def _volume(path):
     return str(device), available, floor
 
 
+def volume_free(paths):
+    """Actual caller-visible space by affected volume, independent of forecasts."""
+    volumes = {}
+    for path in set(paths):
+        if str(path.stat().st_dev) not in volumes:
+            device, available, _ = _volume(path)
+            volumes[device] = available
+    return volumes
+
+
 def _volumes(space, reserved, keep_free):
     result = {}
     volume = cache(_volume)
