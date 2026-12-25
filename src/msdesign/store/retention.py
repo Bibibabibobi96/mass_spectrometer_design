@@ -70,6 +70,16 @@ class Preview:
             return None
         return sum(size for _, size in self.restore)
 
+    def selected_files(self, root):
+        """Only original trial products affect reuse of a native trial as a whole."""
+        removed = set(self.selected)
+        for record in (*self.records, *(r for _, r in self.replicas)):
+            for f in record.files:
+                if f.path in removed and f.status == "verified":
+                    folder = f.path.parent
+                    trial = folder.name if f.product and folder.parent in (root/"results", root/"work") else None
+                    yield f, trial
+
 
 def _availability(sets, removed, devices):
     online, offline, domains, unknown = [], [], set(), set()
@@ -132,6 +142,7 @@ def _space(files, selected):
 
 def _working(view, records, removed):
     """Only exact, single-role copies of current local products or active cross-batch inputs."""
+    adopted = {f.path for r in records.values() if r.kind == "record" for f in r.files}
     for record in records.values():
         if not record.authoritative or record.state != "published" or record.selection:
             continue
@@ -140,11 +151,7 @@ def _working(view, records, removed):
                     or f.status != "verified" or f.protections or f.adjusted_from):
                 continue
             source = Path(f.source)
-            if source in removed or not f.receipt or not f.receipt.startswith("managed:"):
-                continue
-            # A later independent record may have adopted this same file as evidence.
-            if view.db.execute("""SELECT 1 FROM records, json_each(records.products) AS file
-                    WHERE file.key=? COLLATE NOCASE LIMIT 1""", (f.path.relative_to(view.root).as_posix(),)).fetchone():
+            if f.path in adopted or source in removed or not f.receipt or not f.receipt.startswith("managed:"):
                 continue
             stamp = ()
             if source.parent.parent == view.root/"results":
@@ -181,6 +188,29 @@ def _technical(view, records, removed, methods):
         yield ref, record.task, record.method, tuple((f.path, f.stamp) for f in sources)
 
 
+def _affected(view, records, removed, methods):
+    # The same path join finds both protection groups and later adoptions of a working copy.
+    groups, related = view.related(records, removed)
+    for ref in (*related, *(claim.result for group in groups for claim in group)):
+        if ref not in records:
+            records[ref] = view.read(ref, verify=True)
+    if not removed:
+        return groups, (), ()
+    return groups, tuple(_working(view, records, removed)), tuple(_technical(view, records, removed, methods))
+
+
+def reclaimable(root, items, task, required, methods):
+    """Inspect named candidates once. Only the final union needs an omission assessment."""
+    with read_index(root) as db:
+        view = _Inventory(db, root)
+        records = {item: view.read(item, verify=True) for item in items}
+        named = tuple(records.values())
+        paths = {f.path for r in named for f in r.files if f.status == "verified" and not f.users
+                 and f.path not in required and (r.task == task if r.selection else f.copy and not f.product)}
+        _, working, technical = _affected(view, records, paths, methods)
+        return named, {p for p, _, _ in working}, {ref for ref, t, *_ in technical if task == t}
+
+
 def preview(root, items, *, remove=(), devices=None, required=(), methods=(), _whole=None, _prior=None):
     """Assess the union at one producer. Select exact absolute paths, never folders or glob patterns.
 
@@ -198,18 +228,9 @@ def preview(root, items, *, remove=(), devices=None, required=(), methods=(), _w
     required = tuple(dict.fromkeys(map(Path, required)))
     locations, replicas, blockers, restore, unavailable = {}, [], [], {}, {}
     with read_index(root) as db:
-        view = _Inventory(db, root)
-        if _prior:
-            # Model the original omission again, even though quarantine already took it offline.
-            observe = view._probe
-            view._probe = lambda p: (list(_prior[p]), 1) if p in _prior else observe(p)
+        view = _Inventory(db, root, prior=_prior)
         records = {item: view.read(item, verify=True) for item in items}
-        working = tuple(_working(view, records, removed)) if removed else ()
-        groups, related = view.related(records, removed)
-        for ref in (*related, *(claim.result for group in groups for claim in group)):
-            if ref not in records:
-                records[ref] = view.read(ref, verify=True)
-        technical = tuple(_technical(view, records, removed, methods)) if removed else ()
+        groups, working, technical = _affected(view, records, removed, methods)
         disposable = {t[0] for t in technical}
         for ref, record in records.items():
             saved = isinstance(ref, Reference) and ref.output == "saved" and record.state == "failed"

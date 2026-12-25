@@ -96,9 +96,7 @@ def _check(source, target, families, where):
         assert owner == "adapters" and first == "mzml", where
     if target in STATE_MODULES or target.endswith(".*"):
         raise AssertionError(f"{where} import the required operations by name")
-    if (target in EXECUTION_ONLY or target.startswith("msdesign.store.publishing.")
-            or target.startswith("msdesign.store.disposal.") and
-            (source, target) != ("store.results", "msdesign.store.disposal.protect_inputs")):
+    if target in EXECUTION_ONLY or target.startswith(("msdesign.store.publishing.", "msdesign.store.disposal.")):
         assert owner == "execution", where
     module, _, member = target.rpartition(".")
     if module in STATE_MODULES and (member.startswith("_") or member in {"transaction", "read_index"}):

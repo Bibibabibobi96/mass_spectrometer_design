@@ -1,13 +1,42 @@
 """Published trial directories are immutable. Verify mutable external inputs by content."""
+import ctypes as c
+from ctypes.wintypes import HANDLE
 from dataclasses import dataclass
 from hashlib import file_digest, sha256
 import json
+import os
 import shutil
 import stat
 from pathlib import Path
 from time import perf_counter
 from .index import _withdrawn, attempt, encode, has_index, origin, read_index, transaction
 from .locations import batch_of, directory, _component
+
+
+if os.name == "nt":
+    _api = c.WinDLL("kernel32", use_last_error=True)
+    _api.CreateFileW.restype = HANDLE
+
+
+def _check(ok):
+    if not ok:
+        raise c.WinError(c.get_last_error())
+
+
+def _open(stack, path, access, share, *, directory=False):
+    flags = 0x00200000 | (0x02000000 if directory else 0)  # Open the reparse point itself.
+    value = _api.CreateFileW(str(path), access, share, None, 3, flags, None)
+    _check(value != HANDLE(-1).value)
+    handle = HANDLE(value)
+    stack.callback(_api.CloseHandle, handle)
+    return handle
+
+
+def protect_inputs(stack, paths):
+    """A reader holds the actual input until its final check, including native subprocess lifetimes."""
+    if os.name == "nt":
+        for path in paths:
+            _open(stack, path, 0x80000000, 1)  # GENERIC_READ, FILE_SHARE_READ
 
 
 def fingerprint(path):

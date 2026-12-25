@@ -7,8 +7,7 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
-from .assets import _register, _saved, check_outputs, file_info, identity, receipt
-from .disposal import protect_inputs
+from .assets import _register, _saved, check_outputs, file_info, identity, protect_inputs, receipt
 from .index import _pending, _writer, batch_id, decode, encode, has_index, origin, read_index, transaction
 from .locations import DataRoot, _component, batch_of, directory
 
@@ -175,8 +174,9 @@ def _holds(db, ident, products, outputs):
 class _Inventory:
     """Share evidence only inside one index snapshot. Independent checks use a fresh view."""
 
-    def __init__(self, db, root, *, readers=None):
+    def __init__(self, db, root, *, readers=None, prior=None):
         self.readers = readers
+        self.prior = prior
         self.db, self.root = db, Path(root).resolve()
         self.batch = origin(db)
         self.tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -187,6 +187,9 @@ class _Inventory:
         self._data, self._copies, self.withdrawals = {}, {}, {}
 
     def _observe(self, path):
+        if self.prior and path in self.prior:
+            # Reassess the original omission with the independently checked quarantine stamps.
+            return list(self.prior[path]), 1
         if self.readers is not None:
             try:
                 protect_inputs(self.readers, [path])
@@ -326,9 +329,7 @@ class _Inventory:
             for record in records.values():
                 for location, stamps in self.replicas(record).items():
                     base = location.path / self.batch
-                    for p in removed:
-                        if p.is_relative_to(base) and p.relative_to(base).as_posix() in stamps:
-                            touched.add(self.root / p.relative_to(base))
+                    touched.update(self.root / name for name in stamps if base / name in removed)
         names = [p.relative_to(self.root).as_posix() for p in paths]
         owners = {p.parent.name for p in paths if p.parent.parent in (self.root/"results", self.root/"work")}
         owners.update(k for k, in self.db.execute("""SELECT DISTINCT records.id FROM records, json_each(records.products) AS file

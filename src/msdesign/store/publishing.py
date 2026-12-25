@@ -1,4 +1,5 @@
 """Exact folder publication. Checkpoints live only in the initiating study until completion."""
+from dataclasses import replace
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -37,6 +38,8 @@ def checkpoint(owner, job, name, value):
 
 def checkpoints(owner, job):
     with read_index(owner) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='archive_progress'").fetchone():
+            return {}
         rows = db.execute("SELECT name,value FROM archive_progress WHERE job=?", (job,))
         return {k: decode(raw) for k, raw in rows}
 
@@ -58,9 +61,10 @@ def published_archive(owner, ident, *, quarantine=None):
         held = bool(db.execute("SELECT 1 FROM protections WHERE producer=?", (ident,)).fetchone())
     if not result["registered"] and not result.get("manifest"):
         raise ValueError("Unbound inline publication")
-    stamp = _stable(folder/"archive.json", result.get("manifest"))
     archive = inspect_archive(folder, expected=result["published"])
-    return root, base, archive, stamp, result["registered"], held
+    if archive.origins or result.get("manifest", archive.stamp) != archive.stamp:
+        raise ValueError("Archive manifest changed")
+    return root, base, archive, archive.stamp, result["registered"], held
 
 
 def _directory(path, device):
@@ -166,33 +170,39 @@ def prepare_manifest(stage, selection, saved, operation):
         _rename(part, path)
     archive = inspect_archive(stage, expected=version)
     archive.check_absences(None)
-    return version, _stable(path)
+    return archive
 
 
-def confirm_folder(folder, device, saved):
+def confirm_folder(folder, device, saved, archive=None):
     """Carry a verified set across an in-volume directory rename only with matching identities."""
     if _directory(folder, device) != saved["stage"]:
         raise ValueError("Different archive directory")
     version, manifest = saved["ready"]
     name = "source.json" if "restore" in saved["recipe"] else "archive.json"
-    _stable(folder/name, manifest)
-    archive = inspect_archive(folder, expected=version)
-    check_tree(folder, (name, *archive.files))
-    for name, meta in archive.files.items():
-        if "verified/"+name not in saved or saved[name]["digest"] != meta["sha256"]:
-            raise ValueError(f"Missing independent verification: {name}")
-        _stable(folder/name, saved["verified/"+name])
+    if archive is None:
+        archive = inspect_archive(folder, expected=version)
+    if (archive.folder, archive.version, archive.stamp) != (folder, version, manifest):
+        raise ValueError("Archive manifest changed")
+    stamps = {name: manifest}
+    for key, meta in archive.files.items():
+        if "verified/"+key not in saved or saved[key]["digest"] != meta["sha256"]:
+            raise ValueError(f"Missing independent verification: {key}")
+        stamps[key] = saved["verified/"+key]
+    check_tree(folder, expected=stamps)
     return archive
 
 
-def publish_archive(stage, destination, saved):
+def publish_archive(stage, destination, saved, prepared):
     target = destination.location("studies" if "restore" in saved["recipe"] else "archives", saved["ready"][0][0])
     device = destination.path.stat().st_dev
-    confirm_folder(stage, device, saved)
+    archive = confirm_folder(stage, device, saved, prepared)
     target.parent.mkdir(exist_ok=True)
     _directory(target.parent, device)
     _rename(stage, target)
-    return confirm_folder(target, device, saved)
+    if _directory(target, device) != saved["stage"]:
+        raise ValueError("Different published directory")
+    _stable(target/("source.json" if archive.origins else "archive.json"), archive.stamp)
+    return replace(archive, folder=target)
 
 
 def register_archive(root, batch, destination, archive, saved):

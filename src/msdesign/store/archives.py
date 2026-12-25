@@ -8,7 +8,7 @@ from types import MappingProxyType
 from typing import Mapping, NamedTuple
 from uuid import UUID, uuid4
 
-from .assets import file_info, fingerprint
+from .assets import _file_info, file_info, fingerprint
 from .index import batch_id, encode, snapshot
 from .portable import member_path, parse_parameters
 from .results import File, Reference, bind_published, bindings, end_protection, inventory, record_result
@@ -301,6 +301,7 @@ class Archive:
     files: Mapping
     uses: Mapping
     created_at: str
+    stamp: tuple
     origins: Mapping | None = None
 
     def members(self, purpose=None):
@@ -320,13 +321,18 @@ class Archive:
             _check_absences(item, (self.folder/n for n in item.get("files", ())))
 
 
-def inspect_archive(folder, *, expected=None):
-    """Read just one manifest. A portable source description never grants production authority."""
-    folder = Path(folder).absolute()
+def _manifest(folder):
     restored = (folder/"source.json").exists()
     if restored and (folder/"archive.json").exists():
         raise ValueError("Ambiguous manifest")
-    path = folder / ("source.json" if restored else "archive.json")
+    return folder / ("source.json" if restored else "archive.json")
+
+
+def inspect_archive(folder, *, expected=None):
+    """Read just one manifest. A portable source description never grants production authority."""
+    folder = Path(folder).absolute()
+    path = _manifest(folder)
+    restored = path.name == "source.json"
     stamp = _stable(path)
     raw = path.read_bytes()
     _stable(path, stamp)
@@ -355,7 +361,7 @@ def inspect_archive(folder, *, expected=None):
                     raise ValueError("Invalid recovery origin")
                 if key:
                     member_path(key)
-        return Archive(folder, version, snapshot(items), snapshot(files), snapshot(uses), data["created_at"],
+        return Archive(folder, version, snapshot(items), snapshot(files), snapshot(uses), data["created_at"], stamp,
                        snapshot(origins))
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError("Malformed archive description") from exc
@@ -507,12 +513,12 @@ class Check:
         return MappingProxyType(states)
 
 
-def check_tree(folder, names):
+def check_tree(folder, names=(), *, expected=None):
     """An exhaustive publication or audit also rejects unlisted files and redirected directories."""
     folder = Path(folder)
     if folder.resolve(strict=True) != folder or not folder.is_dir():
         raise ValueError("Linked archive directory")
-    paths = {folder / member_path(n) for n in names}
+    paths = {folder / member_path(n): n for n in (names if expected is None else expected)}
     directories = {p for file in paths for p in file.parents if folder in p.parents}
     pending = [folder]
     while pending:
@@ -524,16 +530,23 @@ def check_tree(folder, names):
                 pending.append(path)
             elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path not in paths:
                 raise ValueError(f"Unexpected archive member: {path}")
+            elif expected is not None:
+                name = paths.pop(path)
+                if _file_info(path, info) != (list(expected[name]), 1):
+                    raise ValueError(f"Changed archive member: {path}")
+    if expected is not None and paths:
+        raise ValueError(f"Missing archive member: {next(iter(paths))}")
 
 
 def check_archive(folder, purpose=None, *, expected=None, deep=False, previous=None, evidence=(),
                   contexts=None, before=None, progress=None):
     """Verify only named members. Reuse an explicit attestation only at the same unchanged location."""
-    archive = inspect_archive(folder, expected=expected)
+    return _check(inspect_archive(folder, expected=expected), purpose, deep=deep, previous=previous,
+                  evidence=evidence, contexts=contexts, before=before, progress=progress)
+
+
+def _check(archive, purpose, *, deep=False, previous=None, evidence=(), contexts=None, before=None, progress=None):
     archive.check_absences(purpose)
-    if deep and purpose is None:
-        docs = ("source.json", "index.sqlite") if archive.origins else ("archive.json",)
-        check_tree(archive.folder, (*docs, *archive.files))
     known = {}
     if previous is not None:
         if previous.archive.version != archive.version:
@@ -568,10 +581,25 @@ def check_archive(folder, purpose=None, *, expected=None, deep=False, previous=N
         results.append(Member(name, status, stamp))
         if progress is not None:
             progress(results[-1])
+    if deep and purpose is None:
+        docs = ("source.json", "index.sqlite") if archive.origins else ("archive.json",)
+        check_tree(archive.folder, (*docs, *archive.files))
     report = Check(archive, purpose, tuple(results), evidence)
     for fact in evidence:
         if fact != report.attest(fact.aspect, fact.outcome, fact.basis, context=(contexts or {}).get(fact.aspect, ())):
             raise ValueError("Changed evidence scope")
+    return report
+
+
+def verify_selection(initial, *, before, progress):
+    """Deep-read a freshly admitted selection once, then close over changes during callbacks."""
+    archive, purpose = initial.archive, initial.purpose
+    report = _check(archive, purpose, deep=True, before=before, progress=progress)
+    after = _check(archive, purpose)
+    _stable(_manifest(archive.folder), archive.stamp)
+    if (after.members != initial.members
+            or any(m.stamp != old.stamp for m, old in zip(report.members, initial.members, strict=True))):
+        raise ValueError("Approved member changed during verification")
     return report
 
 

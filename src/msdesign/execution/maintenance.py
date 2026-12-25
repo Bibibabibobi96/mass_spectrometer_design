@@ -9,18 +9,23 @@ from time import time
 from typing import Mapping
 from uuid import UUID, uuid4
 
-from ..store.archives import Check, Member, RestoreSource, Selection, check_archive, check_tree, inspect_archive, recovery, reselect
-from ..store.assets import file_info
+from ..store.archives import (Check, Member, RestoreSource, Selection, check_archive, check_tree, recovery,
+                              reselect, verify_selection)
+from ..store.assets import file_info, protect_inputs
 from ..store.index import batch_id, encode, operation_status, save_operation, snapshot
 from ..store.locations import DataRoot
 from ..store.publishing import (checkpoint, checkpoints, confirm_folder, copy_member, index_allowances, prepare_manifest,
                                 publish_archive, published_archive, register_archive, staging, verify_member)
-from ..store.results import ArchiveLocation, Reference, inventory, usage
-from ..store.retention import Preview, cache_shortfall, preview
-from ..store.disposal import change, check_budget, confirm, isolated, member, protect_inputs, safeguard, watch
+from ..store.results import ArchiveLocation, Reference, usage
+from ..store.retention import Preview, cache_shortfall, preview, reclaimable
+from ..store.disposal import (apply_member, check_budget, directory_id, inspect_member, isolated,
+                              protect_alternatives, watch)
 from .ownership import _exclusive
 from .resources import _count
 from .space import Space, allocation_unit, volume_free
+
+
+_ARCHIVE_WRITES = {"archive", "migrate", "restore", "register", "resume"}
 
 
 def _key(facts):
@@ -125,10 +130,10 @@ def _creation(owner, selection, destination, action, scratch, space, saved):
 def preview_resume(owner, ident, *, space=None):
     """Plan only the remaining work of a confirmed stopped writer, even after a cold restart."""
     old = operation_status(owner, ident)
-    if not old or old["state"] != "failed" or "archive_job" not in old["result"]:
+    if not old or old["state"] != "failed" or old["action"] not in _ARCHIVE_WRITES:
         raise ValueError("Require a stopped archive operation")
-    job = old["result"]["archive_job"]
-    first = operation_status(owner, job)
+    job = old["scope"].get("job", ident)
+    first = old if ident == job else operation_status(owner, job)
     saved = checkpoints(owner, job)
     if not saved or first["scope"]["owner"] != batch_id(owner, require_owner=True):
         raise ValueError("No pending archive at this owner")
@@ -147,7 +152,7 @@ def preview_resume(owner, ident, *, space=None):
         if "ready" not in saved or stage.exists():
             raise ValueError("Ambiguous publication")
         archive = confirm_folder(target, device, saved)
-        review = check_archive(target, expected=archive.version)
+        review = Check(archive, None, tuple(Member(n, "verified", saved["verified/"+n]) for n in archive.files), ())
         estimates = index_allowances(owner, {k: recipe["roots"][k] for k in pending}, archive.items)
         plan = _plan(owner, "register", review, pending, (job, archive.version, pending),
                      indexes=estimates, space=space,
@@ -157,6 +162,8 @@ def preview_resume(owner, ident, *, space=None):
             raise ValueError("Missing published archive")
         if "stage" in saved:
             staging(destination, job, saved)
+        elif stage.exists() or stage.is_symlink():
+            raise ValueError("Unconfirmed staging directory")
         selection = reselect(recipe)
         copy = tuple(n for n in selection.files if n not in saved)
         verify = tuple(n for n in selection.files if "verified/"+n not in saved)
@@ -214,12 +221,11 @@ def preview_reclaim(owner, items, *, task, methods=(), growth=0, high=None, low=
     items, methods, required = tuple(dict.fromkeys(items)), tuple(methods), set(map(Path, required))
     if any(not p.is_absolute() or ".." in p.parts for p in required):
         raise ValueError("Specify absolute paths for upcoming work")
-    records = inventory(owner, items, verify=True)
-    paths = {f.path for r in records for f in r.files if f.status == "verified" and not f.users and f.path not in required
-             and (not r.selection and f.copy and not f.product or r.selection and r.task == task)}
-    candidates = preview(owner, items, remove=paths, methods=methods)
-    working = {p for p, _, _ in candidates.working}
-    owners = {ref for ref, t, *_ in candidates.technical if task == t}
+    disk = next((v["shortfall"] for v in (space or Space()).preview(demand or {})
+                 if v["device"] == str(Path(owner).stat().st_dev)), 0)
+    if not disk and high is None:
+        return None
+    records, working, owners = reclaimable(owner, items, task, required, methods)
     choices = []
     for r in records:
         if not r.selection:
@@ -230,8 +236,6 @@ def preview_reclaim(owner, items, *, task, methods=(), growth=0, high=None, low=
             size = sum(f.stamp[2] for f in r.files)
             if priority < 3 or costly:
                 choices.append((priority, size, tuple(f.path for f in r.files), r.selection))
-    disk = next((v["shortfall"] for v in (space or Space()).preview(demand or {})
-                 if v["device"] == str(Path(owner).stat().st_dev)), 0)
     occupied = usage(r for r in records if r.task == task and r.selection and r.selection.output in ("cache", "costly"))
     cache = cache_shortfall(occupied.verified_bytes, _count(growth), _count(high), low) if high is not None else 0
     selected, refs = [], []
@@ -260,11 +264,6 @@ def preview_reinstate(owner, operation_id):
     return _exit(owner, "reinstate", None, None, previous=operation_id)
 
 
-def _parent(path):
-    s = path.stat()
-    return s.st_dev, s.st_ino
-
-
 def _quarantined(owner, authority, previous, action, reasons):
     entry = operation_status(owner, previous)
     if (not entry or entry["action"] != "quarantine" or entry["state"] not in ("completed", "failed")
@@ -272,7 +271,7 @@ def _quarantined(owner, authority, previous, action, reasons):
         raise ValueError("Require a confirmed quarantine")
     old = entry["scope"]
     destination = DataRoot.open(old["root"][1])
-    if (destination.id, str(destination.path), *_parent(destination.path)) != old["root"]:
+    if (destination.id, str(destination.path), *directory_id(destination.path)) != old["root"]:
         raise ValueError("Quarantine root changed")
     targets = {}
     for folder in set(old["producers"].values()) | {str(owner)}:
@@ -291,7 +290,7 @@ def _quarantined(owner, authority, previous, action, reasons):
         q = area/p.relative_to(destination.path)
         if targets[p] != q or q.resolve() != q or file_info(q) != (list(stamp), 1):
             raise ValueError("Quarantine identity changed")
-        if p.exists() or p.is_symlink() or p.resolve() != p or _parent(p.parent) != parent:
+        if p.exists() or p.is_symlink() or p.resolve() != p or directory_id(p.parent) != parent:
             reasons.append("Original position has changed or is no longer vacant")
     return destination, old, tuple(reversed(kept))
 
@@ -362,14 +361,10 @@ def _exit(owner, action, destination, devices, *, items=(), paths=(), required=(
             reasons.extend(review.blockers)
         if action == "release" and not review.technical_only:
             reasons.append("Direct release requires proven technical outputs")
-        removed = set(selected)
-        for record in (*review.records, *(r for _, r in review.replicas)):
-            for f in record.files:
-                if f.path in removed and f.status == "verified":
-                    trial = f.path.parent.name if f.product and f.path.parent.parent in (root/"results", root/"work") else None
-                    evidence[f.path] = batch, f.stamp, trial
-                    if action != "reinstate" and any(p.reason == "lock" for p in f.protections):
-                        reasons.append("Quarantine held for review")
+        for f, trial in review.selected_files(root):
+            evidence[f.path] = batch, f.stamp, trial
+            if action != "reinstate" and any(p.reason == "lock" for p in f.protections):
+                reasons.append("Quarantine held for review")
         if archive:
             registered = {place.manifest for place, _ in review.replicas if isinstance(place, ArchiveLocation)
                           and place.version == archive.version and place.root == destination}
@@ -380,7 +375,7 @@ def _exit(owner, action, destination, devices, *, items=(), paths=(), required=(
     changes = tuple(paths)
     marker = None
     if destination:
-        marker = destination.id, str(destination.path), *_parent(destination.path)
+        marker = destination.id, str(destination.path), *directory_id(destination.path)
         target = destination.location("quarantine", previous or operation)
         if (not previous and target.exists() or
                 not all(p.is_relative_to(destination.path) and not p.is_relative_to(destination.path/"quarantine")
@@ -390,7 +385,7 @@ def _exit(owner, action, destination, devices, *, items=(), paths=(), required=(
             changes += tuple(target/p.relative_to(destination.path) for p in paths)
     if set(paths) != evidence.keys():
         reasons.append("Unverified disposition members")
-    members = [(evidence[p][0], str(p), evidence[p][1], _parent(p.parent), evidence[p][2])
+    members = [(evidence[p][0], str(p), evidence[p][1], directory_id(p.parent), evidence[p][2])
                for p in paths if p in evidence]
     if previous and tuple(members) != kept:
         reasons.append("Quarantined members no longer match the original decision")
@@ -559,8 +554,7 @@ def _operation(plan, lookup, *, task=None, space=None, devices=None):
         op = _Operation(fresh, running, lookup, task, devices)
         try:
             yield op, None
-            if not op.entry["result"] or (plan.action in ("archive", "migrate", "restore", "register", "resume")
-                                           and "registered" not in op.entry["result"]):
+            if not op.entry["result"] or (plan.action in _ARCHIVE_WRITES and "registered" not in op.entry["result"]):
                 raise RuntimeError("Missing operation evidence")
         except _Stopped as exc:
             op.entry = _advance(plan.owner, op.entry, "failed", error=str(exc))
@@ -590,7 +584,9 @@ def reconcile(owner, ident, *, stopped_by):
         if token in Space.progress():
             Space().reconcile(token, evidence=stopped_by, stopped=True)
         if entry["state"] in ("running", "unknown") and "members" in entry["scope"]:
-            entry = _inspect_step(owner, entry)
+            i = entry["result"].get("confirmed", 0)
+            if i < len(entry["scope"]["members"]) and "inspection" not in entry["result"]:
+                entry = dict(entry, result=inspect_member(owner, entry, i))
         if entry["state"] not in ("completed", "failed"):
             entry = _advance(owner, entry, "failed", error=entry["error"] or "Interrupted", stopped_by=stopped_by)
         _marker(lock)
@@ -655,7 +651,6 @@ def _write(plan, lookup, task, space, progress):
         if not saved:
             remember("recipe", plan.review.recipe())
         roots = saved["recipe"]["roots"]
-        op.confirm(archive_job=job, producers=sorted(roots))
         if plan.action == "register":
             archive = plan.review.archive
         else:
@@ -664,7 +659,7 @@ def _write(plan, lookup, task, space, progress):
             remember("published", archive.version)
         # Ordinary producers keep the manifest stamp in their registrations. Inline-only archives have none.
         extra = {"manifest": saved["ready"][1]} if not roots and not archive.origins else {}
-        op.confirm(published=archive.version, folder=str(archive.folder), **extra)
+        op.confirm(archive_job=job, published=archive.version, folder=str(archive.folder), **extra)
         report("published")
         for batch, root in sorted(roots.items()):
             if "registered/"+batch in saved:
@@ -672,11 +667,10 @@ def _write(plan, lookup, task, space, progress):
             op.before_step()
             register_archive(Path(root), batch, plan.destination, archive, saved)
             remember("registered/"+batch, True)
-            op.confirm(**{"registered/"+batch: True})
             report("registered", batch)
+        op.before_step()
+        confirm_folder(archive.folder, plan.destination.path.stat().st_dev, saved, archive)
         if archive.origins:
-            op.before_step()
-            confirm_folder(archive.folder, archive.folder.stat().st_dev, saved)
             op.confirm(restored={n: saved["verified/"+n] for n in archive.files},
                        anchored=sorted(k for k, v in saved["recipe"]["restore"].items() if v["anchored"]))
         op.confirm(registered=sorted(roots))
@@ -688,8 +682,7 @@ def _publish(op, written, job, saved, remember, report):
     selection = plan.review
     unit = plan.scope["unit"]
     with ExitStack() as readers:
-        if os.name == "nt" and selection.files:
-            protect_inputs(readers, (f.path for f in selection.files.values()))
+        protect_inputs(readers, (f.path for f in selection.files.values()))
         stage, inode = staging(plan.destination, job, saved)
         if "stage" not in saved:
             remember("stage", inode)
@@ -714,8 +707,10 @@ def _publish(op, written, job, saved, remember, report):
                 remember("verified/"+name, verify_member(stage, name, saved[name]))
                 report("verified", name, file.stamp[2])
         op.before_step()
+        prepared = None
         if "ready" not in saved:
-            remember("ready", prepare_manifest(stage, selection, saved, plan.id))
+            prepared = prepare_manifest(stage, selection, saved, plan.id)
+            remember("ready", (prepared.version, prepared.stamp))
             total = plan.scope["storage_bytes"]
         op.confirm(prepared=saved["ready"][0], verified_bytes=selection.payload_bytes)
         report("prepared")
@@ -726,7 +721,7 @@ def _publish(op, written, job, saved, remember, report):
         stamp = plan.destination.path.stat()
         if (stamp.st_dev, stamp.st_ino) != plan.scope["destination"][2:]:
             raise ValueError("Destination changed before publication")
-        return publish_archive(stage, plan.destination, saved)
+        return publish_archive(stage, plan.destination, saved, prepared)
 
 
 def verify_archive(plan, lookup, *, task=None, progress=None):
@@ -746,12 +741,7 @@ def verify_archive(plan, lookup, *, task=None, progress=None):
                 progress(member)
 
         try:
-            report = check_archive(check.archive.folder, check.purpose, expected=check.archive.version,
-                                   deep=True, before=op.before_step, progress=observed)
-            after = check_archive(check.archive.folder, check.purpose, expected=check.archive.version)
-            if (after.members != check.members
-                    or any(m.stamp != initial.stamp for m, initial in zip(report.members, check.members, strict=True))):
-                raise ValueError("Approved member changed during verification")
+            report = verify_selection(check, before=op.before_step, progress=observed)
         except BaseException:
             if verified:
                 op.confirm(checked_before_stop=verified)
@@ -779,32 +769,6 @@ def purge(plan, lookup, *, devices=None, progress=None):
     return _dispose("purge", plan, lookup, devices, progress)
 
 
-def _support(plan):
-    """Guard actual alternatives, working-copy sources and technical rebuild inputs."""
-    support = {}
-    locations = {plan.destination} if plan.destination else set()
-    if plan.scope["retained"]:
-        ident, root, path, stamp = plan.scope["retained"]
-        locations.add(DataRoot(ident, Path(root)))
-        support[Path(path)] = stamp
-    if plan.action == "reinstate":
-        return support, locations
-    for r in plan.review if isinstance(plan.review, tuple) else (plan.review,):
-        removed = set(r.selected)
-        support.update((p, stamp) for _, p, stamp in r.working)
-        for _, _, _, inputs in r.technical:
-            support.update(inputs)
-        for record in r.records:
-            if record.selection and all(f.status == "verified" and f.path not in removed for f in record.files):
-                support.update((f.path, f.stamp) for f in record.files)
-        for location, record in r.replicas:
-            if all(f.status == "verified" and f.path not in removed for f in record.files):
-                support.update((f.path, f.stamp) for f in record.files)
-                if isinstance(location, ArchiveLocation):
-                    support[location.path.parent/"archive.json"] = location.manifest
-                    location = location.root
-                locations.add(location)
-    return support, locations
 
 
 def _dispose(action, plan, lookup, devices, progress, task=None):
@@ -816,81 +780,22 @@ def _dispose(action, plan, lookup, devices, progress, task=None):
         if previous:
             return previous
         plan, scope = op.plan, op.plan.scope
-        roots = {k: Path(v) for k, v in scope["producers"].items()}
-        roots[scope["owner"]] = plan.owner
+        roots = {plan.owner, *map(Path, scope["producers"].values())}
         members = scope["members"]
         folders = {Path(item[1]).parent for item in members}
         start = volume_free(folders)
         totals = dict(confirmed=0, removed=0, moved=0, free_before=start)
-        with watch(roots.values(), plan.owner) as writing, safeguard(*_support(plan)):
+        reviews = plan.review if isinstance(plan.review, tuple) else (plan.review,)
+        protected = protect_alternatives(() if action == "reinstate" else reviews, plan.destination, scope["retained"])
+        with watch(roots, plan.owner) as writing, protected:
             _refresh(plan, None, devices)
             for i, item in enumerate(members):
-                batch, name, stamp, parent, _ = item
-                original = Path(name)
                 other = plan.changes[len(members)+i] if plan.destination else None
-                source = other if scope["previous"] else original
-                target = original if action == "reinstate" else other if action == "quarantine" else None
-                with ExitStack() as held:
-                    handle, allocation = held.enter_context(member(source, stamp, target, original, parent,
-                                                                   make=action == "quarantine"))
-                    if action == "reinstate" and scope["publication"] and i == len(members)-1:
-                        # Only a complete, unchanged tree can become a published archive again.
-                        old = operation_status(plan.owner, scope["previous"])["scope"]["members"]
-                        restored = {Path(p): s for _, p, s, _, _ in old[1:]}
-                        held.enter_context(safeguard(restored))
-                        check_tree(original.parent, [p.relative_to(original.parent).as_posix() for p in restored])
-                    op.before_step()
-                    with writing() as databases:
-                        change(handle, target)
-                        held.close()
-                        if source.exists() or target and file_info(target) != (list(stamp), 1):
-                            raise RuntimeError("Unconfirmed file operation")
-                        totals["confirmed"] += 1
-                        totals["moved" if target else "removed"] += allocation
-                        confirm(databases, plan.owner, roots[batch], plan.id, action, item, other, totals)
-                    op.entry = dict(op.entry, result=snapshot(totals))
+                allocation = apply_member(plan.owner, op.entry, i, other, totals, writing, op.before_step)
+                op.entry = dict(op.entry, result=snapshot(totals))
                 if progress:
-                    progress(snapshot(dict(phase=action, member=name, count=i+1, total=len(members),
+                    progress(snapshot(dict(phase=action, member=item[1], count=i+1, total=len(members),
                                            allocation=allocation)))
         end = volume_free(folders)
         op.confirm(free_after=end, free_change={d: end[d]-v for d, v in start.items()})
     return op.entry
-
-
-def _inspect_step(owner, entry):
-    """Only one member can be between the OS effect and acknowledgement. Never infer deletion."""
-    scope = entry["scope"]
-    i = entry["result"].get("confirmed", 0)
-    if i == len(scope["members"]):
-        return entry
-    item = scope["members"][i]
-    batch, name, stamp, parent, _ = item
-    source, target, other = Path(name), None, None
-    if scope["root"]:
-        root = DataRoot.open(scope["root"][1])
-        if (root.id, str(root.path), *_parent(root.path)) != scope["root"] or _parent(source.parent) != parent:
-            raise ValueError("Changed root during recovery")
-        other = root.location("quarantine", scope["previous"] or entry["id"])/source.relative_to(root.path)
-        if scope["previous"]:
-            source, target = other, source if entry["action"] == "reinstate" else None
-        else:
-            target = other
-    if source.exists():
-        state = "unchanged" if file_info(source) == (list(stamp), 1) and not (
-            target and target.exists()) else "conflict"
-        return _advance(owner, entry, "unknown", inspection=state)
-    producer = Path(scope["producers"].get(batch, owner))
-    if batch_id(producer, require_owner=True) != batch:
-        raise ValueError("Producer changed during recovery")
-    moved = target and target.is_file() and target.resolve() == target and file_info(target) == (list(stamp), 1)
-    if moved:
-        facts = snapshot(dict(entry["result"], confirmed=i+1, inspection="verified move", allocation_unknown=True))
-    elif scope["previous"]:
-        # A missing isolated file is already unconfirmed at the producer. Never sign a purge here.
-        return _advance(owner, entry, "unknown", inspection="unconfirmed")
-    else:
-        facts = snapshot(dict(entry["result"], inspection="unconfirmed"))
-    with safeguard({target: stamp} if moved else {}), watch([owner, producer], owner) as writing, writing() as dbs:
-        confirm(dbs, owner, producer, entry["id"], entry["action"] if moved else "unconfirmed",
-                item, other if moved else None, facts, inspecting=True)
-    return dict(entry, result=facts)

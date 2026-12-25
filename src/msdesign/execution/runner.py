@@ -11,11 +11,10 @@ from time import perf_counter
 from typing import NamedTuple
 
 from ..invocations.operation import KINDS, Evidence, Files, Operation, Submission
-from ..store.assets import Inputs, asset, publish, seal, staging_directory
+from ..store.assets import Inputs, asset, protect_inputs, publish, seal, staging_directory
 from ..store.index import attempt, attempt_costs, decode, encode, has_index, initialize, reserve, update_attempt, variants
 from .monitoring import observed_wait, workspace_sample
 from .space import Space, SpaceError, estimate
-from ..store.disposal import protect_inputs
 from .ownership import check_idle, claim_dispatch, drain, launch, release_readers, workstation
 from .resources import Capacity, Resources, capacity, local_budget
 

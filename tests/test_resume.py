@@ -1304,7 +1304,7 @@ def test_no_implicit_new_budget(tmp_path):
 
 def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypatch):
     from msdesign.store.assets import bind_inputs, fingerprint, verify_copy
-    from msdesign.store.results import bind_published, inventory
+    from msdesign.store.results import bind_published, inventory, record_result
     root = tmp_path/"run"
     a, b = tmp_path/"a", tmp_path/"b"
     a.write_bytes(b"one")
@@ -1398,6 +1398,9 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     assert verify_copy(original, removed, receipt, producer="prepare", consumer="read") == receipt
     with pytest.raises(ValueError, match="(?i)copy"):
         verify_copy(other, removed, other_id, producer="prepare", consumer="read")
+    record_result(root, "adopted", [("evidence", None, [copied])], basis="inspection/v1", sources=())
+    adopted = preview(root, [copied.parent.name], remove=[copied])
+    assert not adopted.working and adopted.blockers
     copied.write_bytes(b"edited")
     assert preview(root, [copied.parent.name], remove=[copied]).blockers
     with pytest.raises(ValueError, match="(?i)copy"):

@@ -1,6 +1,7 @@
 """Research archive contracts. All writes use isolated, disposable evidence."""
 from dataclasses import replace
 import json
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from time import time
 import pytest
 
 from msdesign.execution import maintenance as m, ownership
+from msdesign.store import disposal
 from msdesign.store.archives import (Inline, RestoreSource, Use, admit_restore, check_archive, inspect_archive,
                                      select, switch_binding)
 from msdesign.store.assets import Inputs
@@ -269,7 +271,7 @@ def test_grouped_members_preserve_shared_support_and_reject_linked_data(fixture)
     assert check_archive(folder, "read").content == "conflict"
 
 
-def test_bounded_decisions_recheck_every_step_and_replay_receipt_only(fixture, tmp_path):
+def test_bounded_decisions_recheck_every_step_and_replay_receipt_only(fixture, monkeypatch):
     root, target, items = fixture
     folder = _sample(_selection(root, items), target.path/"one")
     plan = m.preview_verify(root, folder)
@@ -284,7 +286,12 @@ def test_bounded_decisions_recheck_every_step_and_replay_receipt_only(fixture, t
         m.verify_archive(plan, lambda _: scoped, task="other")
     assert not operation_status(root, plan.id)
     checked = []
-    receipt = m.verify_archive(plan, lambda _: scoped, task="analysis", progress=checked.append)
+    reads = []
+    read = Path.read_bytes
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "read_bytes", lambda p: reads.append(p) or read(p))
+        receipt = m.verify_archive(plan, lambda _: scoped, task="analysis", progress=checked.append)
+    assert reads == [folder/"archive.json"]
     assert receipt["state"] == "completed" and receipt["result"]["verified_bytes"] == 21
     assert len(checked) == 3 and not receipt["result"]["exceptions"]
     assert m.verify_archive(plan, lambda _: pytest.fail("must not restart"), progress=checked.append) == receipt
@@ -396,7 +403,7 @@ def test_changed_after_read_preserves_the_last_proof_and_stops(fixture):
     assert m.preview_verify(root, folder).blockers
 
 
-@pytest.mark.parametrize("stop", ["copying", "copied", "verified", "prepared", "published", "registered"])
+@pytest.mark.parametrize("stop", ["recipe", "copying", "copied", "verified", "prepared", "published", "registered"])
 def test_interrupted_handoff_preserves_proven_effects_without_retry(fixture, monkeypatch, stop):
     root, target, items = fixture
     choice = _selection(root, items)
@@ -412,7 +419,15 @@ def test_interrupted_handoff_preserves_proven_effects_without_retry(fixture, mon
                     root, choice, DataRoot.create(root.parent/"other")), _once(plan))
             raise OSError("interrupted")
 
-    with pytest.raises(OSError, match="interrupted"):
+    checkpoint = m.checkpoint
+
+    def interrupt_recipe(*args):
+        checkpoint(*args)
+        raise OSError("interrupted after durable recipe")
+
+    with monkeypatch.context() as mp, pytest.raises(OSError, match="interrupted"):
+        if stop == "recipe":
+            mp.setattr(m, "checkpoint", interrupt_recipe)
         m.create_archive(plan, _once(plan), progress=interrupt)
     interrupted = operation_status(root, plan.id)
     assert interrupted["state"] == "unknown" and not m.Space.progress()
@@ -420,6 +435,12 @@ def test_interrupted_handoff_preserves_proven_effects_without_retry(fixture, mon
     with pytest.raises(ValueError):
         m.preview_resume(root, plan.id)
     m.reconcile(root, plan.id, stopped_by="test writer has exited")
+    if stop == "recipe":
+        unknown = target.path/".staging"/plan.id
+        unknown.mkdir(parents=True)
+        with pytest.raises(ValueError, match="Unconfirmed staging"):
+            m.preview_resume(root, plan.id)
+        unknown.rename(target.path/"unowned")
     again = m.preview_resume(root, plan.id)
     published = stop in ("published", "registered")
     assert folder.exists() == published
@@ -476,13 +497,15 @@ def test_use_bindings_preserve_shared_payload_and_distinct_archives(fixture):
 
 def test_publish_rechecks_digest_scope_and_racing_target(fixture):
     root, target, items = fixture
-    for fault in ("digest", "protect", "extra", "race", "replace"):
+    for fault in ("digest", "protect", "extra", "race", "replace", "late"):
         choice = select(items, {"read": Use(("raw",))}, roots={batch_id(root): root},
                         expected={root/"wave": "0"*64} if fault == "digest" else None)
         plan = m.preview_archive(root, choice, target)
         final = plan.changes[0].parent
 
         def inject(event):
+            if fault == "late" and event["phase"] == "registered":
+                (final/"extra").write_bytes(b"after registration")
             if event["phase"] == "prepared":
                 if fault == "protect":
                     protect(root, Protection(items["raw"], "other", "review", "v1", "lock"))
@@ -499,7 +522,11 @@ def test_publish_rechecks_digest_scope_and_racing_target(fixture):
         with pytest.raises((FileExistsError, ValueError, PermissionError)):
             m.create_archive(plan, _once(plan), progress=inject)
         m.reconcile(root, plan.id, stopped_by="isolated injection completed")
-        assert not final.exists() or fault == "race" and not list(final.iterdir())
+        if fault == "late":
+            with pytest.raises(ValueError, match="Unexpected"):
+                m.preview_resume(root, plan.id)
+        else:
+            assert not final.exists() or fault == "race" and not list(final.iterdir())
     assert not m.Space.progress()
 
 
@@ -741,13 +768,14 @@ def test_whole_archive_requires_all_producers_and_never_purges_an_added_file(fix
 
 
 @ntfs
-def test_real_writer_exit_between_rename_and_commit(fixture):
+def test_real_writer_exit_between_rename_and_commit(fixture, monkeypatch):
     root, ref, files, _, plan = _pair(fixture[1])
     program = """
 import os, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).parents[2]))
 from msdesign.execution import maintenance as m, ownership
+from msdesign.store import disposal
 from msdesign.store.locations import DataRoot
 from msdesign.store.results import Reference
 owner = Path(sys.argv[2])
@@ -755,11 +783,11 @@ ownership._directory = lambda: Path(sys.argv[3])
 plan = m.preview_release(owner, [Reference(sys.argv[4], 'basis', 'signal')], [owner/'left',owner/'right'],
                          action='quarantine', destination=DataRoot.open(owner.parent.parent))
 print(plan.id, flush=True)
-rename = m.change
+rename = disposal._change
 def interrupt(handle, target):
     rename(handle, target)
     os._exit(43)
-m.change = interrupt
+disposal._change = interrupt
 try:
     m.quarantine(plan, lambda key: m.Approval('test', (key,), operation=plan.id))
 except RuntimeError as exc:
@@ -781,11 +809,61 @@ except RuntimeError as exc:
     assert operation_status(root, job)["state"] == "running"
     with pytest.raises(RuntimeError, match="Reconcile"):
         m.quarantine(plan, _once(plan))
+
+    def lose_close(*args, **kwargs):
+        raise OSError("lost close")
+
+    with monkeypatch.context() as mp, pytest.raises(OSError, match="lost close"):
+        mp.setattr(m, "save_operation", lose_close)
+        m.reconcile(root, job, stopped_by="observed child exit 43")
+    inspected = operation_status(root, job)["result"]
     record = m.reconcile(root, job, stopped_by="observed child exit 43")
+    assert inspected["inspection"] == record["result"]["inspection"] == "verified move"
     assert record["result"]["confirmed"] == 1 and record["state"] == "failed"
     undo = m.preview_reinstate(root, job)
     m.reinstate(undo, _once(undo))
     assert all(p.exists() for p in files)
+
+
+@ntfs
+@pytest.mark.parametrize("action", ["quarantine", "purge"])
+def test_producer_commit_precedes_initiator_acknowledgement(fixture, monkeypatch, action):
+    root, data, _ = fixture
+    producer, ref, _, _, _ = _pair(data)
+    roots = {ref.batch: producer}
+    choice = select({"pair": ref}, {"read": Use(("pair",))}, roots=roots)
+    p = m.preview_archive(root, choice, data)
+    m.create_archive(p, _once(p))
+    q = m.preview_retire(root, p.id, roots)
+    end = q
+    if action == "purge":
+        m.quarantine(q, _once(q))
+        end = m.preview_purge(root, q.id)
+    confirm = disposal._confirm
+
+    def lose_ack(dbs, owner, batch, *args):
+        confirm(dbs, owner, batch, *args)
+        if batch != owner:
+            dbs[batch].commit()
+            raise OSError("initiator stopped")
+
+    with monkeypatch.context() as mp, pytest.raises(OSError, match="initiator"):
+        mp.setattr(disposal, "_confirm", lose_ack)
+        getattr(m, action)(end, _once(end))
+    if action == "quarantine":
+        isolated = disposal.isolated(producer, q.id)
+        target, = isolated.values()
+        target.write_bytes(b"damaged")
+    stopped = m.reconcile(root, end.id, stopped_by="producer committed, initiator stopped")
+    assert stopped["state"] == "failed" and stopped["result"]["confirmed"] == 1
+    if action == "purge":
+        assert stopped["result"]["allocation_unknown"]
+        assert len(m.preview_purge(root, q.id).scope["members"]) == 2
+    else:
+        assert stopped["result"]["inspection"] == "unconfirmed"
+        assert disposal.isolated(producer, q.id) == isolated
+        with pytest.raises(ValueError, match="identity"):
+            m.preview_reinstate(root, q.id)
 
 
 @ntfs
@@ -812,7 +890,7 @@ def test_unknown_deletion_and_untrusted_isolation(fixture, monkeypatch):
     ref = Reference(batch_id(owner), "stage", "temporary")
     plan = m.preview_release(owner, [ref], [folder/"one"])
     with monkeypatch.context() as lost, pytest.raises(SystemExit):
-        lost.setattr(m, "confirm", lambda *args: sys.exit(1))
+        lost.setattr(disposal, "_confirm", lambda *args: sys.exit(1))
         m.release(plan, _once(plan))
     closed = m.reconcile(owner, plan.id, stopped_by="lost acknowledgement")
     assert closed["result"]["inspection"] == "unconfirmed" and "confirmed" not in closed["result"]
