@@ -19,6 +19,15 @@ def claim_dispatch():
     return _dispatch
 
 
+def protect_inputs(stack, paths):
+    """Deny replacement and writes until the caller releases its read scope."""
+    import win32file
+    for path in paths:
+        handle = win32file.CreateFile(str(path), win32file.GENERIC_READ, win32file.FILE_SHARE_READ,
+                                      None, win32file.OPEN_EXISTING, 0, None)
+        stack.callback(handle.Close)
+
+
 def _directory():
     return Path(os.environ["ProgramData"] if os.name == "nt" else "/var/tmp") / "MSDesign"
 

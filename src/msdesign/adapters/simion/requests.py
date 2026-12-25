@@ -534,11 +534,17 @@ def _check_shared(folder, names):
             raise ValueError("Unexpected member in shared PA family")
 
 
-def workbench_inputs(work):
-    """Resolve desktop delivery dependencies, including shared PA states and the actual IOB."""
+def workbench_bindings(work):
+    """Map each local workbench name to its actual input, before any desktop rewriting."""
     work = _absolute(work)
     sources, iob, _, _, _, regions = _workbench(work)
-    return (work/"config.lua", iob, *sources.values(), *((work/"regions.lua",) if regions else ()))
+    if regions:
+        sources["regions.lua"] = work/"regions.lua"
+    return {"config.lua": work/"config.lua", "run.iob": iob, **sources}
+
+
+def workbench_inputs(work):
+    return tuple(workbench_bindings(work).values())
 
 
 def export_workbench(work, target):

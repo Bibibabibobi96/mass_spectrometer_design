@@ -15,6 +15,21 @@ def fingerprint(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
+def copy_digest(incoming, target, *, limit, progress=None):
+    """One bounded stream for an immutable copy and its source digest."""
+    digest, total = sha256(), 0
+    while block := incoming.read(1024 * 1024):
+        total += len(block)
+        if total > limit or target.write(block) != len(block):
+            raise ValueError("Unexpected copy length")
+        digest.update(block)
+        if progress:
+            progress(total)
+    if total != limit:
+        raise ValueError("Incomplete copy")
+    return digest.hexdigest()
+
+
 def file_info(path):
     info = path.stat(follow_symlinks=False)
     if not info.st_size or not stat.S_ISREG(info.st_mode):
@@ -146,12 +161,9 @@ class Inputs:
             with source.open("rb") as incoming, target.open("xb") as staged:
                 shutil.copyfileobj(incoming, staged, 1024 * 1024)
         else:
-            digest = sha256()
             with source.open("rb") as incoming, target.open("xb") as staged:
-                while chunk := incoming.read(1024 * 1024):
-                    digest.update(chunk)
-                    staged.write(chunk)
-            if digest.hexdigest() != expected:
+                digest = copy_digest(incoming, staged, limit=before[2])
+            if digest != expected:
                 raise ValueError("Working copy differs from original")
         if identity(source) != before:
             raise ValueError("Original changed while copying")

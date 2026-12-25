@@ -13,7 +13,8 @@ EXECUTION_ONLY = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
                   "msdesign.store.commitments.commitments", "msdesign.store.index.save_operation"}
 STATE_MODULES = {"msdesign.store.index", "msdesign.store.assets", "msdesign.store.workpoints", "msdesign.store.results",
                  "msdesign.store.commitments", "msdesign.store.retention", "msdesign.store.locations",
-                 "msdesign.store.archives", "msdesign.store.legacy", "msdesign.execution.maintenance"}
+                 "msdesign.store.archives", "msdesign.store.publishing", "msdesign.store.legacy",
+                 "msdesign.execution.maintenance"}
 COORDINATION = {"concurrent.futures.CancelledError", "threading.Condition", "threading.get_ident", "threading.Event"}
 ALLOWED = {
     "physics": set(),
@@ -95,7 +96,7 @@ def _check(source, target, families, where):
         assert owner == "adapters" and first == "mzml", where
     if target in STATE_MODULES or target.endswith(".*"):
         raise AssertionError(f"{where} import the required operations by name")
-    if target in EXECUTION_ONLY:
+    if target in EXECUTION_ONLY or target.startswith("msdesign.store.publishing."):
         assert owner == "execution", where
     module, _, member = target.rpartition(".")
     if module in STATE_MODULES and (member.startswith("_") or member in {"transaction", "read_index"}):

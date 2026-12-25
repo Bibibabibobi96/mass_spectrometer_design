@@ -92,6 +92,16 @@ def forecast(one, count, *, concurrent=1, shared=()):
     return Estimate((), peak, final+count*one.final, kept)
 
 
+def allocation_unit(folder):
+    """Allocation increment of the target filesystem, including mounted volumes."""
+    if os.name == "nt":
+        import win32file
+        mount = win32file.GetVolumePathName(str(folder))
+        sectors, size, *_ = win32file.GetDiskFreeSpace(mount)
+        return sectors*size
+    return os.statvfs(folder).f_frsize
+
+
 def _volume(path):
     folder = Path(path).resolve()
     while not folder.exists():
@@ -242,13 +252,15 @@ class Space:
     def in_study(self):
         return self._study is not None
 
-    def _claim(self, amounts, *, root=None, study=False, exploratory=False):
+    def _claim(self, amounts, *, root=None, study=False, exploratory=False, token=None):
         if not amounts:
             return None
         import psutil
-        token = uuid4().hex
+        token = token or uuid4().hex
         created = psutil.Process().create_time()
         with commitments(ownership._directory(), write=True) as rows:
+            if token in rows:
+                raise SpaceError("Existing space commitment")
             volumes = self._check(rows, amounts, exploratory=exploratory)
             for v in volumes:
                 if v["exclusive"]:
@@ -306,6 +318,26 @@ class Space:
                     pool["remaining"] = max(0, pool["remaining"]-value)
                 charged += value
         self.used += charged
+
+    @contextmanager
+    def transfer(self, token, amounts, destination, payload):
+        """One allocation across volumes, including a directory renamed during the transfer."""
+        dev = _volume(destination)[0]
+        self._claim(amounts, token=token)
+        disk = dict(device=dev, plan=payload, final=0)
+
+        def written(size, *, check=True):
+            disk["final"] = size
+            if not check:
+                return
+            self._update(token, dev, payload, trial=None, observed=size, credit=size)
+            if any(v["shortfall"] or v["pressure"] for v in self.preview(dict.fromkeys(amounts, 0))):
+                raise SpaceError("Review disk pressure during transfer")
+
+        try:
+            yield written
+        finally:
+            self._end(token, disk=disk)
 
     @contextmanager
     def writing(self, path, *parts, allowance=None):

@@ -15,7 +15,7 @@ from ..store.assets import Inputs, asset, publish, seal, staging_directory
 from ..store.index import attempt, attempt_costs, decode, encode, has_index, initialize, reserve, update_attempt, variants
 from .monitoring import observed_wait, workspace_sample
 from .space import Space, SpaceError, estimate
-from .ownership import check_idle, claim_dispatch, drain, launch, release_readers, workstation
+from .ownership import check_idle, claim_dispatch, drain, launch, protect_inputs, release_readers, workstation
 from .resources import Capacity, Resources, capacity, local_budget
 
 
@@ -486,12 +486,7 @@ class Run:
             work.mkdir()
             argv = list(map(str, op.prepare(work)))
             if op.read_only:
-                # Hold denies on replacement and writing until validation finishes, even for siblings.
-                import win32file
-                for path in op.read_only:
-                    handle = win32file.CreateFile(str(path), win32file.GENERIC_READ, win32file.FILE_SHARE_READ,
-                                                  None, win32file.OPEN_EXISTING, 0, None)
-                    readers.callback(handle.Close)
+                protect_inputs(readers, op.read_only)
             self._idle(op)
             op.check_inputs()
             if token:

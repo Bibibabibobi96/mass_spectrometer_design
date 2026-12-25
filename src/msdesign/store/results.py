@@ -1,7 +1,7 @@
 """Look up recorded outputs without reading their contents or deciding scientific fitness."""
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cache
 import json
 from pathlib import Path
@@ -17,6 +17,30 @@ class Reference(NamedTuple):
     producer: str
     output: str = "native"
     member: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ArchiveLocation:
+    """A published directory, independent of other archives on the same volume."""
+    root: DataRoot
+    version: tuple[str, str]
+    manifest: tuple
+    purposes: tuple[str, ...] = field(compare=False)
+
+    @property
+    def id(self):
+        return f"{self.root.id}/{self.version[0]}"
+
+    @property
+    def path(self):
+        return self.root.path/"archives"/self.version[0]/"data"
+
+    @property
+    def status(self):
+        state = self.root.status
+        if state != "verified":
+            return state
+        return _status(_probe(self.path.parent/"archive.json"), self.manifest, replica=True)[0]
 
 
 class Protection(NamedTuple):
@@ -231,12 +255,21 @@ class _Inventory:
         return replace(record, files=tuple(files), selection=ref)
 
     def replicas(self, record):
-        if not record.authoritative or "replicas" not in self.tables:
+        if not record.authoritative:
             return {}
-        key = record.producer
+        key = record.selection or record.producer
         if key not in self._copies:
-            rows = self.db.execute("SELECT location,folder,files FROM replicas WHERE producer=?", (key,))
-            self._copies[key] = {DataRoot(k, Path(folder)): decode(raw) for k, folder, raw in rows}
+            copies = self._copies[key] = {}
+            if "replicas" in self.tables:
+                rows = self.db.execute("SELECT location,folder,files FROM replicas WHERE producer=?", (record.producer,))
+                copies.update({DataRoot(k, Path(folder)): decode(raw) for k, folder, raw in rows})
+            if "archived" in self.tables:
+                rows = self.db.execute("""SELECT root,folder,archive,digest,manifest,purposes,files
+                                          FROM archived WHERE result=?""", (encode(key),))
+                for root, folder, ident, digest, manifest, purposes, files in rows:
+                    place = ArchiveLocation(DataRoot(root, Path(folder)), (ident, digest),
+                                            decode(manifest), decode(purposes))
+                    copies[place] = decode(files)
         return self._copies[key]
 
     def at(self, record, location, stamps):

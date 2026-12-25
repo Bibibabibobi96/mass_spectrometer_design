@@ -2,7 +2,7 @@
 
 _REQUESTS = ("native_inputs", "programs",
              "basis_request", "flight_request", "prepare_basis", "fly",
-             "flight_interval", "sweep_inputs", "workbench_inputs", "export_workbench")
+             "flight_interval", "sweep_inputs", "workbench_inputs", "workbench_bindings", "export_workbench")
 _TRACKS = ("EXTRACTION_METHOD", "FlightTracks", "read_trajectories", "read_flight", "require_tracks",
            "MOTION_FILES", "contact_inputs", "occupied_nodes", "read_window")
 __all__ = _REQUESTS + _TRACKS

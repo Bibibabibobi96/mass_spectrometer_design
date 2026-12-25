@@ -1,5 +1,5 @@
 """Bounded maintenance decisions and recovery. No scientific, solver or GUI dependencies."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from math import isfinite
@@ -7,16 +7,18 @@ import os
 from pathlib import Path
 from time import time
 from typing import Mapping
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from ..store.archives import Check, Selection, check_archive
+from ..store.archives import Check, Selection, check_archive, reselect
 from ..store.index import batch_id, encode, operation_status, save_operation, snapshot
 from ..store.locations import DataRoot
+from ..store.publishing import (checkpoint, checkpoints, confirm_folder, copy_member, index_allowances, prepare_manifest,
+                                publish_archive, register_archive, staging, verify_member)
 from ..store.results import Reference
 from ..store.retention import Preview, preview
-from .ownership import _exclusive
+from .ownership import _exclusive, protect_inputs
 from .resources import _count
-from .space import Space
+from .space import Space, allocation_unit
 
 
 def _key(facts):
@@ -52,7 +54,7 @@ class Plan:
 
 
 def _plan(owner, action, review, selected, facts, *, destination=None, target=None, amount=0,
-          changes=(), scratch=None, space=None, blockers=(), operation=None):
+          changes=(), scratch=None, space=None, blockers=(), operation=None, indexes=None):
     owner = Path(owner).resolve(strict=True)
     reasons = list(blockers)
     amounts = {Path(p).absolute(): _count(n) for p, n in (scratch or {}).items()}
@@ -64,7 +66,7 @@ def _plan(owner, action, review, selected, facts, *, destination=None, target=No
         root = destination.path
         stamp = root.stat()
         scope["destination"] = destination.id, str(target), stamp.st_dev, stamp.st_ino
-        if amount:
+        if amount or indexes is not None:
             amounts[target] = amounts.get(target, 0) + amount
     if isinstance(review, Check):
         scope["archive"] = str(review.archive.folder), review.archive.version, review.purpose
@@ -76,6 +78,12 @@ def _plan(owner, action, review, selected, facts, *, destination=None, target=No
         sizes = {f.path: f.stamp[2] for r in (*review.records, *(r for _, r in review.replicas))
                  for f in r.files if f.path in removed}
         scope["affected_bytes"] = sum(sizes.values()) if sizes.keys() == removed else None
+    if indexes is not None:
+        for path, size in indexes.items():
+            amounts[path] = amounts.get(path, 0) + size
+        scope["allocation"] = sorted((str(p), n) for p, n in amounts.items())
+        scope["storage_bytes"] = amount
+        scope["content_bytes"] = amount
     volumes = (space or Space()).preview(amounts) if amounts else ()
     if any(v["exclusive"] or v["pressure"] or v["shortfall"] or v["budget_shortfall"] for v in volumes):
         reasons.append("Insufficient headroom or conflicting reservation")
@@ -86,13 +94,75 @@ def _plan(owner, action, review, selected, facts, *, destination=None, target=No
 
 def preview_archive(owner, selection, destination, *, migrate=False, scratch=None, space=None):
     """Migration starts with an independent archive. Source retirement requires a separate decision."""
+    return _creation(owner, selection, destination, "migrate" if migrate else "archive", scratch, space, {})
+
+
+def _selection_facts(selection):
+    return selection.recipe(), sorted(_impact(r) for r in selection.reviews)
+
+
+def _creation(owner, selection, destination, action, scratch, space, saved):
+    if UUID(hex=selection.id).hex != selection.id:
+        raise ValueError("Invalid archive identity")
     target = destination.location("archives", selection.id)
     changes = (target/"archive.json", *(target/n for n in selection.files))
-    facts = (selection.id, selection.created_at, selection.items, selection.uses,
-             sorted(_impact(r) for r in selection.reviews))
-    return _plan(owner, "migrate" if migrate else "archive", selection, selection.selected, facts,
+    sizes = [f.stamp[2] for n, f in selection.files.items() if n not in saved]
+    description = 0
+    if "ready" not in saved:
+        description = selection.description_bytes
+        sizes.append(description)
+    unit = allocation_unit(destination.path)
+    remaining = sum((size+unit-1)//unit*unit for size in sizes)
+    estimates = index_allowances(owner, selection.roots, selection.items, description_bytes=description)
+    plan = _plan(owner, action, selection, selection.selected, _selection_facts(selection),
                  destination=destination, target=target, changes=changes, scratch=scratch, space=space,
-                 amount=selection.payload_bytes+selection.description_bytes)
+                 amount=remaining, indexes=estimates)
+    return replace(plan, scope=snapshot(dict(plan.scope, content_bytes=sum(sizes), unit=unit)))
+
+
+def preview_resume(owner, ident, *, space=None):
+    """Plan only the remaining work of a confirmed stopped writer, even after a cold restart."""
+    old = operation_status(owner, ident)
+    if not old or old["state"] != "failed" or "archive_job" not in old["result"]:
+        raise ValueError("Require a stopped archive operation")
+    job = old["result"]["archive_job"]
+    first = operation_status(owner, job)
+    saved = checkpoints(owner, job)
+    if not saved or first["scope"]["owner"] != batch_id(owner, require_owner=True):
+        raise ValueError("No pending archive at this owner")
+    scope, recipe = first["scope"], saved["recipe"]
+    root_id, path, device, inode = scope["destination"]
+    target = Path(path)
+    destination = DataRoot(root_id, target.parents[1])
+    stamp = destination.path.stat()
+    if ((stamp.st_dev, stamp.st_ino) != (device, inode)
+            or destination.location("archives", recipe["id"]) != target):
+        raise ValueError("Archive destination changed")
+    stage = destination.path/".staging"/job
+    pending = tuple(k for k in recipe["roots"] if "registered/"+k not in saved)
+    copy = verify = ()
+    if target.exists():
+        if "ready" not in saved or stage.exists():
+            raise ValueError("Ambiguous publication")
+        archive = confirm_folder(target, device, saved)
+        review = check_archive(target, expected=archive.version)
+        estimates = index_allowances(owner, {k: recipe["roots"][k] for k in pending}, archive.items)
+        plan = _plan(owner, "register", review, pending, (job, archive.version, pending),
+                     indexes=estimates, space=space,
+                     destination=destination, changes=[Path(recipe["roots"][k])/"index.sqlite" for k in pending])
+    else:
+        if "published" in saved:
+            raise ValueError("Missing published archive")
+        if "stage" in saved:
+            staging(destination, job, saved)
+        selection = reselect(recipe)
+        copy = tuple(n for n in selection.files if n not in saved)
+        verify = tuple(n for n in selection.files if "verified/"+n not in saved)
+        plan = _creation(owner, selection, destination, "resume", dict(scope["scratch"]), space, saved)
+        if plan.scope["facts"] != scope["facts"]:
+            raise ValueError("Archive scope changed")
+    return replace(plan, scope=snapshot(dict(plan.scope, resume=ident, job=job, remaining=pending,
+                                             copy=copy, verify=verify, checkpoint=_key(saved))))
 
 
 def _from_archive(owner, check, destination, scratch, space, operation):
@@ -150,7 +220,9 @@ def _disposition(owner, action, items, report, destination, operation):
 def _refresh(plan, space, devices):
     r = plan.review
     scratch = dict(plan.scope["scratch"])
-    if isinstance(r, Selection):
+    if "resume" in plan.scope:
+        fresh = preview_resume(plan.owner, plan.scope["resume"], space=space)
+    elif isinstance(r, Selection):
         fresh = preview_archive(plan.owner, r.refresh(), plan.destination, migrate=plan.action == "migrate",
                                 space=space, scratch=scratch)
     elif isinstance(r, Check):
@@ -275,6 +347,8 @@ def _existing(plan):
 @contextmanager
 def _operation(plan, lookup, *, task=None, space=None, devices=None):
     """One maintenance writer. No SQLite transaction spans a payload read or a callback."""
+    if UUID(hex=plan.id).hex != plan.id:
+        raise ValueError("Invalid operation identity")
     if existing := _existing(plan):
         yield None, existing
         return
@@ -296,7 +370,8 @@ def _operation(plan, lookup, *, task=None, space=None, devices=None):
         op = _Operation(fresh, running, lookup, task, devices)
         try:
             yield op, None
-            if not op.entry["result"]:
+            if not op.entry["result"] or (plan.action in ("archive", "migrate", "register", "resume")
+                                           and "registered" not in op.entry["result"]):
                 raise RuntimeError("Missing operation evidence")
         except _Stopped as exc:
             op.entry = _advance(plan.owner, op.entry, "failed", error=str(exc))
@@ -322,10 +397,118 @@ def reconcile(owner, ident, *, stopped_by):
         if (not entry or marker and marker != _ticket(owner, ident)
                 or not marker and entry["state"] != "pending"):
             raise ValueError("No matching interrupted owner")
+        token = "maintenance/" + ident
+        if token in Space.progress():
+            Space().reconcile(token, evidence=stopped_by, stopped=True)
         if entry["state"] not in ("completed", "failed"):
             entry = _advance(owner, entry, "failed", error=entry["error"] or "Interrupted", stopped_by=stopped_by)
         _marker(lock)
         return entry
+
+
+def create_archive(plan, lookup, *, task=None, space=None, progress=None):
+    """Create once. A repeated operation returns its receipt, never starts recovery."""
+    if plan.action not in ("archive", "migrate"):
+        raise ValueError("Require a new archive plan")
+    return _write(plan, lookup, task, space, progress)
+
+
+def resume_archive(plan, lookup, *, task=None, space=None, progress=None):
+    """Only an explicitly previewed, newly authorized continuation can use prior checkpoints."""
+    if plan.action not in ("resume", "register") or "resume" not in plan.scope:
+        raise ValueError("Require a continuation plan")
+    return _write(plan, lookup, task, space, progress)
+
+
+def _write(plan, lookup, task, space, progress):
+    space = space or Space()
+    with _operation(plan, lookup, task=task, space=space) as (op, previous), ExitStack() as reservations:
+        if previous:
+            return previous
+        plan = op.plan
+        job = plan.scope.get("job", plan.id)
+        saved = checkpoints(plan.owner, job) if job != plan.id else {}
+
+        def remember(name, value):
+            checkpoint(plan.owner, job, name, value)
+            saved[name] = value
+
+        def report(phase, member=None, size=0):
+            if progress:
+                progress(snapshot(dict(phase=phase, member=member, bytes=size)))
+
+        op.before_step()
+        volume = plan.owner if plan.action == "register" else plan.destination.path
+        written = reservations.enter_context(space.transfer(
+            "maintenance/"+plan.id, dict(plan.scope["allocation"]), volume, plan.scope["storage_bytes"]))
+        if not saved:
+            remember("recipe", plan.review.recipe())
+        roots = saved["recipe"]["roots"]
+        op.confirm(archive_job=job, producers=sorted(roots))
+        if plan.action == "register":
+            archive = plan.review.archive
+        else:
+            archive = _publish(op, written, job, saved, remember, report)
+        if "published" not in saved:
+            remember("published", archive.version)
+        op.confirm(published=archive.version, folder=str(archive.folder))
+        report("published")
+        for batch, root in sorted(roots.items()):
+            if "registered/"+batch in saved:
+                continue
+            op.before_step()
+            register_archive(Path(root), batch, plan.destination, archive, saved)
+            remember("registered/"+batch, True)
+            op.confirm(**{"registered/"+batch: True})
+            report("registered", batch)
+        op.confirm(registered=sorted(roots))
+    return op.entry
+
+
+def _publish(op, written, job, saved, remember, report):
+    plan = op.plan
+    selection = plan.review
+    unit = plan.scope["unit"]
+    with ExitStack() as readers:
+        if os.name == "nt" and selection.files:
+            protect_inputs(readers, (f.path for f in selection.files.values()))
+        stage, inode = staging(plan.destination, job, saved)
+        if "stage" not in saved:
+            remember("stage", inode)
+        total = 0
+
+        def copying(size):
+            boundary = size == file.stamp[2] or size % (64*1024*1024) == 0
+            written(total+size, check=boundary)
+            if boundary:
+                op.before_step()
+            report("copying", name, size)
+
+        for name, file in selection.files.items():
+            if name not in saved:
+                op.before_step()
+                copied = copy_member(stage, name, file, plan.id, selection.expected.get(name), copying)
+                remember(name, copied)
+                total += (file.stamp[2]+unit-1)//unit*unit
+                report("copied", name, file.stamp[2])
+            if "verified/"+name not in saved:
+                op.before_step()
+                remember("verified/"+name, verify_member(stage, name, saved[name]))
+                report("verified", name, file.stamp[2])
+        op.before_step()
+        if "ready" not in saved:
+            remember("ready", prepare_manifest(stage, selection, saved, plan.id))
+            total = plan.scope["storage_bytes"]
+        op.confirm(prepared=saved["ready"][0], verified_bytes=selection.payload_bytes)
+        report("prepared")
+        op.before_step()
+        written(total)
+        if _key(_selection_facts(selection.refresh())) != plan.scope["facts"]:
+            raise ValueError("Source or protection changed before publication")
+        stamp = plan.destination.path.stat()
+        if (stamp.st_dev, stamp.st_ino) != plan.scope["destination"][2:]:
+            raise ValueError("Destination changed before publication")
+        return publish_archive(stage, plan.destination, saved)
 
 
 def verify_archive(plan, lookup, *, task=None, progress=None):

@@ -934,7 +934,9 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     (work/"run.iob").write_bytes(b"fixture")
     (work/"fly_completed").write_bytes(b"completed\n")
     target = tmp_path/"desktop"
-    assert {p.name for p in simion.workbench_inputs(work)} == {
+    bindings = simion.workbench_bindings(work)
+    assert set(simion.workbench_inputs(work)) == set(bindings.values())
+    assert set(bindings) == {
         "config.lua", "run.iob", "run.lua", "run.fly2", "fly_completed", *artifacts.copies}
     assert simion.export_workbench(work, target) == target/"run.iob"
     assert not (target/"launch.lua").exists() and not (target/"process.log").exists()

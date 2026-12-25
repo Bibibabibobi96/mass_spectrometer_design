@@ -66,6 +66,8 @@ def save_operation(root, entry, *, previous):
                 previous["state"], encode(previous["result"])))
             if not changed.rowcount:
                 raise RuntimeError("Operation changed during review")
+            if entry["state"] == "completed" and "archive_job" in entry["result"]:
+                db.execute("DELETE FROM archive_progress WHERE job=?", (entry["result"]["archive_job"],))
 
 
 def encode(value):

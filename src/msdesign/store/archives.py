@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from hashlib import sha256
+import stat
 from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, NamedTuple
@@ -14,7 +15,7 @@ from .results import File, Reference
 from .retention import Preview, preview
 
 
-_FORMAT = "msdesign.archive/1"
+_FORMAT = "msdesign.archive/2"
 
 
 class Inline(NamedTuple):
@@ -29,6 +30,8 @@ class Use(NamedTuple):
     requires: tuple[str, ...]
     external: tuple[str, ...] = ()
     conditions: tuple[str, ...] = ()
+    unresolved: tuple[str, ...] = ()
+    bindings: Mapping | None = None
 
 
 def _name(value):
@@ -86,8 +89,14 @@ def _validate(items, files, uses):
     for use in uses.values():
         needs = use["requires"]
         if (not needs or not _names(needs) or not set(needs) <= items.keys()
-                or not all(_names(use.get(k, ())) for k in ("external", "conditions"))):
+                or not all(_names(use.get(k, ())) for k in ("external", "conditions", "unresolved"))):
             raise ValueError("Invalid use or unspecified dependency")
+        bindings = use.get("bindings")
+        if bindings is not None:
+            allowed = {n for key in needs for n in items[key].get("files", ())}
+            if not isinstance(bindings, Mapping) or not bindings or not set(bindings.values()) <= allowed:
+                raise ValueError("Unbound use input")
+            _paths(["data/" + role for role in bindings])
 
 
 def _stable(path, expected=None):
@@ -95,6 +104,17 @@ def _stable(path, expected=None):
     if path.resolve(strict=True) != path or links != 1 or not stamp[1] or expected and tuple(stamp) != expected:
         raise ValueError(f"Linked or changed archive member: {path}")
     return tuple(stamp)
+
+
+def _check_absences(item, paths):
+    if item.get("absent"):
+        for folder in {p.parent for p in paths}:
+            for absent in item["absent"]:
+                try:
+                    (folder/absent).lstat()
+                except FileNotFoundError:
+                    continue
+                raise ValueError(f"Unexpected member contradicts declared absence: {absent}")
 
 
 def _digest(path, stamp):
@@ -113,36 +133,54 @@ class Selection:
     reviews: tuple[Preview, ...]
     id: str
     created_at: str
+    expected: Mapping
 
     @property
     def payload_bytes(self):
         return sum(f.stamp[2] for f in self.files.values())
 
-    def _description(self, digests):
+    def description(self, digests):
+        if any(digests[n] != value for n, value in self.expected.items()):
+            raise ValueError("Source differs from retained digest")
         files = {name: dict(size=f.stamp[2], sha256=digests[name]) for name, f in self.files.items()}
         return encode(dict(format=_FORMAT, id=self.id, created_at=self.created_at,
                            items=self.items, files=files, uses=self.uses)).encode()
 
     @property
     def description_bytes(self):
-        return len(self._description(dict.fromkeys(self.files, "0"*64)))
+        return len(self.description(dict.fromkeys(self.files, "0"*64) | dict(self.expected)))
 
     def describe(self):
         """Explicit first content attestation. The destination still needs independent verification."""
         digests = {n: _digest(f.path, _stable(f.path, f.stamp)) for n, f in self.files.items()}
-        return self._description(digests)
+        return self.description(digests)
+
+    def recipe(self):
+        """Private restart information. Host locations never enter the portable file map."""
+        return dict(id=self.id, created_at=self.created_at, items=self.items, uses=self.uses,
+                    roots={k: str(v) for k, v in self.roots.items()}, selected=self.selected, expected=self.expected)
 
     def refresh(self):
-        """Review the same scope again without admitting new items or changing archive identity."""
-        items = {k: Inline(**v) if "value" in v else Reference(*v["origin"]) for k, v in self.items.items()}
-        uses = {k: Use(**v) for k, v in self.uses.items()}
-        absent = {k: v["absent"] for k, v in self.items.items() if "absent" in v}
-        members = {k: tuple(self.files[n].path for n in v["files"]) for k, v in self.items.items() if v.get("partial")}
-        fresh = select(items, uses, roots=self.roots, selected=self.selected, absent=absent, members=members)
+        fresh = reselect(self.recipe())
         if (fresh.items != self.items or fresh.files.keys() != self.files.keys()
                 or any((f.path, f.stamp) != (fresh.files[n].path, fresh.files[n].stamp) for n, f in self.files.items())):
             raise ValueError("Selection changed, create a new archive version")
-        return replace(fresh, id=self.id, created_at=self.created_at)
+        return fresh
+
+
+def reselect(recipe):
+    def original(n):
+        _, batch, relative = n.split("/", 2)
+        return Path(recipe["roots"][batch])/member_path(relative)
+
+    values = recipe["items"]
+    items = {k: Inline(**v) if "value" in v else Reference(*v["origin"]) for k, v in values.items()}
+    uses = {k: Use(**v) for k, v in recipe["uses"].items()}
+    fresh = select(items, uses, roots=recipe["roots"], selected=recipe["selected"],
+                   absent={k: v["absent"] for k, v in values.items() if "absent" in v},
+                   members={k: [original(n) for n in v["files"]] for k, v in values.items() if v.get("partial")},
+                   expected={original(n): h for n, h in recipe["expected"].items()})
+    return replace(fresh, id=recipe["id"], created_at=recipe["created_at"])
 
 
 def _result(record, root, subset, files):
@@ -183,9 +221,9 @@ def _result(record, root, subset, files):
     return item
 
 
-def select(items, uses, *, roots=None, selected=None, absent=None, members=None):
+def select(items, uses, *, roots=None, selected=None, absent=None, members=None, expected=None):
     """Select explicit results plus direct requirements. Leave unrelated catalogue entries alone."""
-    uses = snapshot({name: use._asdict() for name, use in uses.items()})
+    uses = {name: use._asdict() for name, use in uses.items()}
     required = {n for use in uses.values() for n in use["requires"]}
     if selected is None:
         selected = sorted(required)
@@ -218,10 +256,21 @@ def select(items, uses, *, roots=None, selected=None, absent=None, members=None)
         if "absent" in content[name] and set(missing) != set(content[name]["absent"]):
             raise ValueError("Inconsistent absence evidence")
         content[name]["absent"] = missing
+    names = {f.path: n for n, f in files.items()}
+    for use in uses.values():
+        if use["bindings"] is not None:
+            use["bindings"] = {k: names.get(Path(p), str(p)) for k, p in use["bindings"].items()}
+    retained = {}
+    for path, digest in (expected or {}).items():
+        if Path(path) not in names or len(digest) != 64 or bytes.fromhex(digest).hex() != digest:
+            raise ValueError("Expected a selected file and a SHA-256 digest")
+        retained[names[Path(path)]] = digest
     _validate(content, files, uses)
-    return Selection(tuple(sorted(selected)), snapshot(content), uses, MappingProxyType(files),
-                     MappingProxyType(locations), tuple(reviews),
-                     uuid4().hex, datetime.now(timezone.utc).isoformat())
+    for item in content.values():
+        _check_absences(item, (files[n].path for n in item.get("files", ())))
+    return Selection(tuple(sorted(selected)), snapshot(content), snapshot(uses), MappingProxyType(files),
+                     MappingProxyType(locations), tuple(reviews), uuid4().hex,
+                     datetime.now(timezone.utc).isoformat(), snapshot(retained))
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +288,10 @@ class Archive:
         return tuple(dict.fromkeys(n for key in self.uses[purpose]["requires"]
                                    for n in self.items[key].get("files", ())))
 
+    def bindings(self, purpose):
+        """Resolve only declared archive members. This never runs a program or follows old paths."""
+        return {k: self.folder/n for k, n in (self.uses[purpose].get("bindings") or {}).items()}
+
     def provenance(self, purpose):
         """The selected recovery receipt must not leak other inline records."""
         use = self.uses[purpose]
@@ -249,14 +302,7 @@ class Archive:
         keys = self.uses[purpose]["requires"] if purpose else self.items
         for k in keys:
             item = self.items[k]
-            for absent in item.get("absent", ()):
-                for folder in {(self.folder/n).parent for n in item["files"]}:
-                    path = folder/absent
-                    try:
-                        path.lstat()
-                    except FileNotFoundError:
-                        continue
-                    raise ValueError(f"Unexpected member contradicts declared absence: {absent}")
+            _check_absences(item, (self.folder/n for n in item.get("files", ())))
 
 
 def inspect_archive(folder, *, expected=None):
@@ -329,9 +375,29 @@ class Check:
         present = all(m.stamp for m in self.members)
         states["members"] = "present" if present else "incomplete"
         states["content"] = self.content
-        states["independence"] = ("unspecified" if not self.purpose else "external" if self.requirements.get("external")
+        states["independence"] = ("unspecified" if not self.purpose else "unknown" if self.requirements.get("unresolved")
+                                  else "external" if self.requirements.get("external")
                                   else "self-contained" if self.content == "verified" else self.content)
         return MappingProxyType(states)
+
+
+def check_tree(folder, names):
+    """An exhaustive publication or audit also rejects unlisted files and redirected directories."""
+    folder = Path(folder)
+    if folder.resolve(strict=True) != folder or not folder.is_dir():
+        raise ValueError("Linked archive directory")
+    paths = {folder / member_path(n) for n in names}
+    directories = {p for file in paths for p in file.parents if folder in p.parents}
+    pending = [folder]
+    while pending:
+        for path in pending.pop().iterdir():
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("Linked archive member")
+            if stat.S_ISDIR(info.st_mode) and path in directories:
+                pending.append(path)
+            elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or path not in paths:
+                raise ValueError(f"Unexpected archive member: {path}")
 
 
 def check_archive(folder, purpose=None, *, expected=None, deep=False, previous=None, evidence=(),
@@ -339,6 +405,8 @@ def check_archive(folder, purpose=None, *, expected=None, deep=False, previous=N
     """Verify only named members. Reuse an explicit attestation only at the same unchanged location."""
     archive = inspect_archive(folder, expected=expected)
     archive.check_absences(purpose)
+    if deep and purpose is None:
+        check_tree(archive.folder, ("archive.json", *archive.files))
     known = {}
     if previous is not None:
         if previous.archive.version != archive.version:

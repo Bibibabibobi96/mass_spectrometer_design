@@ -6,7 +6,7 @@ from pathlib import Path
 from .assets import receipt
 from .index import decode, read_index
 from .locations import DataRoot
-from .results import RELIABILITY, Protection, Record, Reference, Size, _Inventory, usage
+from .results import ArchiveLocation, RELIABILITY, Protection, Record, Reference, Size, _Inventory, usage
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ class Impact:
 @dataclass(frozen=True)
 class Preview:
     records: tuple[Record, ...]
-    replicas: tuple[tuple[DataRoot, Record], ...]
+    replicas: tuple[tuple[DataRoot | ArchiveLocation, Record], ...]
     impacts: tuple[Impact, ...]
     selected: tuple[Path, ...]
     required: tuple[Path, ...]
@@ -179,6 +179,8 @@ def preview(root, items, *, remove=(), devices=None, required=()):
                 copies = locations[ref] = {"original": record}
                 for location, stamps in view.replicas(record).items():
                     copy = view.at(record, location, stamps)
+                    if isinstance(location, ArchiveLocation) and any(f.path in removed for f in copy.files):
+                        blockers.append("Cannot remove individual archive members")
                     copies[location.id] = copy
                     replicas.append((location, copy))
 

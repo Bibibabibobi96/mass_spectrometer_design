@@ -58,11 +58,19 @@ def test_selection_uses_explicit_content_and_local_owners_only(fixture, tmp_path
     (sample/next(iter(raw.files))).with_name("optional").write_bytes(b"unrelated")
     with pytest.raises(ValueError, match="absence"):
         check_archive(sample)
+    (root/"optional").write_bytes(b"new sidecar")
+    with pytest.raises(ValueError, match="absence"):
+        raw.refresh()
     selection = _selection(root, items)
     assert selection.selected == ("raw",) and selection.payload_bytes == 21 and len(selection.files) == 3
     plan = m.preview_archive(root, selection, target, scratch={root: 10})
-    assert len(plan.changes) == 4 and plan.volumes[0]["peak"] == 31 + selection.description_bytes
+    assert len(plan.changes) == 4 and plan.scope["content_bytes"] == 21 + selection.description_bytes
+    assert plan.volumes[0]["peak"] == plan.scope["bytes"] > plan.scope["storage_bytes"] + 10
+    assert plan.scope["storage_bytes"] >= plan.scope["content_bytes"]
     assert not plan.blockers and not (target.path/"archives").exists()
+    low = m.Space(keep_free={target.path: plan.volumes[0]["free"]})
+    with pytest.raises(ValueError, match="Insufficient headroom"):
+        m.create_archive(plan, _once(plan), space=low)
     assert operation_status(root, plan.id) is None
     with read_index(root) as db:
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance'").fetchone()
@@ -77,6 +85,11 @@ def test_selection_uses_explicit_content_and_local_owners_only(fixture, tmp_path
                  members={"events": [root/"events"]})
     assert len(one.files) == 2 and one.items["later"]["sources"] == (items["raw"],)
     assert one.items["events"]["partial"] and "raw" not in one.items and one.refresh() == one
+    partial = m.preview_archive(root, one, target)
+    m.create_archive(partial, _once(partial))
+    review = m.preview_release(root, [items["events"]], [root/"events"]).review
+    assert any(not i.after.online for i in review.impacts if items["events"] in i.results)
+    assert {f.status for _, r in review.replicas for f in r.files} == {"verified", "unrecorded"}
     with pytest.raises(ValueError):
         select(items, {"read": Use(("raw",))}, roots=roots, members={"raw": [root/"events"]})
     with pytest.raises(ValueError):
@@ -131,7 +144,7 @@ def test_archive_detached_partial_independent_and_bound_to_its_version(fixture, 
     doc.write_text(json.dumps(dict(data, title="changed")))
     with pytest.raises(ValueError, match="version"):
         inspect_archive(copy, expected=version)
-    doc.write_text(json.dumps(dict(data, format="msdesign.archive/2")))
+    doc.write_text(json.dumps(dict(data, format="msdesign.archive/99")))
     with pytest.raises(ValueError, match="Unsupported"):
         inspect_archive(copy)
     doc.write_text('{"id":1,"id":2}')
@@ -291,39 +304,169 @@ def test_changed_after_read_preserves_the_last_proof_and_stops(fixture):
     assert m.preview_verify(root, folder).blockers
 
 
-@pytest.mark.parametrize("stop", ["copy", "verify", "publish", "register"])
-def test_interrupted_handoff_preserves_proven_effects_without_retry(fixture, tmp_path, stop):
+@pytest.mark.parametrize("stop", ["copying", "copied", "verified", "prepared", "published", "registered"])
+def test_interrupted_handoff_preserves_proven_effects_without_retry(fixture, monkeypatch, stop):
     root, target, items = fixture
-    plan = m.preview_archive(root, _selection(root, items), target, migrate=True)
-    rival = m.preview_archive(root, plan.review, target)
-    phases = ("copy", "verify", "publish", "register")
+    choice = _selection(root, items)
+    plan = m.preview_archive(root, choice, target, migrate=True)
     folder = plan.changes[0].parent
+    seen = []
+
+    def interrupt(event):
+        seen.append(event)
+        if event["phase"] == stop:
+            with pytest.raises(RuntimeError, match="already owned"):
+                m.create_archive(m.preview_archive(
+                    root, choice, DataRoot.create(root.parent/"other")), _once(plan))
+            raise OSError("interrupted")
+
     with pytest.raises(OSError, match="interrupted"):
-        with m._operation(plan, _once(plan)) as (op, _):
-            assert operation_status(root, plan.id)["state"] == "running"
-            with pytest.raises(RuntimeError, match="already owned"), m._operation(rival, _once(rival)):
-                pytest.fail()
-            for phase in phases:
-                op.before_step()
-                if phase == stop:
-                    raise OSError("interrupted")
-                if phase == "publish":
-                    op.confirm(publish=inspect_archive(_sample(plan.review, folder)).version)
-                else:
-                    op.confirm(**{phase: f"fixture/{phase}"})
+        m.create_archive(plan, _once(plan), progress=interrupt)
     interrupted = operation_status(root, plan.id)
-    assert interrupted["state"] == "unknown" and set(interrupted["result"]) == set(phases[:phases.index(stop)])
-    with m._operation(plan, _once(plan)) as (op, previous):
-        assert op is None and previous == interrupted
-    with pytest.raises(RuntimeError, match="Reconcile"), m._operation(rival, _once(rival)):
-        pytest.fail()
+    assert interrupted["state"] == "unknown" and not m.Space.progress()
+    assert m.create_archive(plan, lambda _: pytest.fail("automatic replay")) == interrupted
     with pytest.raises(ValueError):
-        m.reconcile(root, rival.id, stopped_by="wrong")
-    closed = m.reconcile(root, plan.id, stopped_by="fixture writer stopped")
-    assert closed["state"] == "failed" and closed["result"]["stopped_by"]
-    if stop == "register":
-        assert check_archive(folder, expected=closed["result"]["publish"], deep=True).content == "verified"
-        assert "register" not in closed["result"]
-    else:
-        assert not any(p.exists() for p in plan.changes)
+        m.preview_resume(root, plan.id)
+    m.reconcile(root, plan.id, stopped_by="test writer has exited")
+    again = m.preview_resume(root, plan.id)
+    published = stop in ("published", "registered")
+    assert folder.exists() == published
+    assert (again.action == "register") == published
+    assert set(again.scope["copy"]) <= set(again.scope["verify"])
+    if stop == "copied":
+        assert seen[-1]["member"] not in again.scope["copy"] and seen[-1]["member"] in again.scope["verify"]
+    with pytest.raises(PermissionError):
+        m.resume_archive(again, _once(plan))
+    resumed = []
+    if stop in ("prepared", "published", "registered"):
+        assert not again.scope["storage_bytes"] and again.scope["bytes"] > 0
+        monkeypatch.setattr(m, "copy_member", lambda *a: pytest.fail("repeat copy"))
+        monkeypatch.setattr(m, "verify_member", lambda *a: pytest.fail("repeat check"))
+    done = m.resume_archive(again, _once(again), progress=resumed.append)
+    assert done["state"] == "completed" and done["result"]["registered"] == (batch_id(root),)
+    assert m.resume_archive(again, lambda _: None) == done
+    assert check_archive(folder, expected=done["result"]["published"], deep=True).content == "verified"
+    if stop in ("copied", "verified"):
+        assert all(e["phase"] != "copied" or e["member"] != seen[-1]["member"] for e in resumed)
     assert (root/"wave").read_bytes() == b"wave"
+    with pytest.raises(ValueError):
+        m.preview_resume(root, plan.id)
+
+
+def test_use_bindings_preserve_shared_payload_and_distinct_archives(fixture):
+    root, target, items = fixture
+    roles = {"left/source": root/"wave", "right/source": root/"wave"}
+    uses = {"read": Use(("raw",), bindings=roles), "edit": Use(("events",), unresolved=("model inputs",))}
+    roots = {batch_id(root): root}
+    with pytest.raises(ValueError, match="Unbound"):
+        select(items, {"read": Use(("events",), bindings=roles)}, roots=roots)
+    for _ in range(2):
+        choice = select(items, uses, roots=roots)
+        plan = m.preview_archive(root, choice, target)
+        result = m.create_archive(plan, _once(plan))
+        folder = plan.changes[0].parent
+        model = inspect_archive(folder, expected=result["result"]["published"])
+        assert len(set(model.bindings("read").values())) == 1 and len(model.files) == 3
+        assert check_archive(folder, "edit", deep=True).support["independence"] == "unknown"
+        assert str(root).encode() not in (folder/"archive.json").read_bytes()
+    projected = m.preview_release(root, [items["raw"]], [root/"wave"])
+    assert len(projected.review.replicas) == 4
+    assert {location.purposes for location, _ in projected.review.replicas} == {("read",), ("edit",)}
+    assert len(projected.review.impacts[0].after.online) == 2
+    assert projected.review.impacts[0].after.independent == 1
+    assert "insufficient independent sets" in projected.blockers
+    member = model.bindings("read")["left/source"]
+    assert "Cannot remove individual archive members" in m.preview_release(root, [items["raw"]], [member]).blockers
+    (folder/"extra").write_bytes(b"undeclared")
+    with pytest.raises(ValueError, match="Unexpected"):
+        check_archive(folder, deep=True)
+
+
+def test_publish_rechecks_digest_scope_and_racing_target(fixture):
+    root, target, items = fixture
+    for fault in ("digest", "protect", "extra", "race", "replace"):
+        choice = select(items, {"read": Use(("raw",))}, roots={batch_id(root): root},
+                        expected={root/"wave": "0"*64} if fault == "digest" else None)
+        plan = m.preview_archive(root, choice, target)
+        final = plan.changes[0].parent
+
+        def inject(event):
+            if event["phase"] == "prepared":
+                if fault == "protect":
+                    protect(root, Protection(items["raw"], "other", "review", "v1", "lock"))
+                if fault == "race":
+                    final.mkdir(parents=True)
+                if fault == "extra":
+                    (target.path/".staging"/plan.id/"unexpected").write_bytes(b"outside")
+                if fault == "replace":
+                    name, original = next(iter(choice.files.items()))
+                    path = target.path/".staging"/plan.id/name
+                    path.rename(target.path/"original-copy")
+                    path.write_bytes(b"x"*original.stamp[2])
+
+        with pytest.raises((FileExistsError, ValueError, PermissionError)):
+            m.create_archive(plan, _once(plan), progress=inject)
+        m.reconcile(root, plan.id, stopped_by="isolated injection completed")
+        assert not final.exists() or fault == "race" and not list(final.iterdir())
+    assert not m.Space.progress()
+
+
+def test_verification_interrupted_inside_member_does_not_certify_or_copy_again(fixture, monkeypatch):
+    root, target, items = fixture
+    plan = m.preview_archive(root, _selection(root, items), target)
+    member = next(iter(plan.review.files))
+
+    def partial_read(path):
+        with path.open("rb") as stream:
+            assert stream.read(1)
+        raise OSError("interrupted verification")
+
+    with monkeypatch.context() as mp, pytest.raises(OSError, match="verification"):
+        mp.setattr("msdesign.store.archives.fingerprint", partial_read)
+        m.create_archive(plan, _once(plan))
+    m.reconcile(root, plan.id, stopped_by="interrupted test read has closed")
+    again = m.preview_resume(root, plan.id)
+    assert member not in again.scope["copy"] and member in again.scope["verify"]
+    path = target.path/".staging"/plan.id/member
+    path.write_bytes(b"x"*path.stat().st_size)
+    with pytest.raises(ValueError, match="mismatch"):
+        m.resume_archive(again, _once(again))
+    assert not plan.changes[0].parent.exists()
+    m.reconcile(root, again.id, stopped_by="rejected changed copy")
+
+
+def test_cross_batch_resume_after_rename_and_after_partial_registration(fixture, monkeypatch):
+    root, target, items = fixture
+    second = target.new_study("other")
+    (second/"data").write_bytes(b"result")
+    ref, = record_result(second, "obs", [("read", None, ["data"])], basis="v1", sources=[items["raw"]])
+    roots = {batch_id(root): root, ref.batch: second}
+    choice = select(dict(items, obs=ref), {"use": Use(("raw", "obs"))}, roots=roots)
+    plan = m.preview_archive(root, choice, target)
+    publish = m.publish_archive
+
+    def lost_ack(*args):
+        publish(*args)
+        raise OSError("after rename")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(m, "publish_archive", lost_ack)
+        with pytest.raises(OSError, match="after rename"):
+            m.create_archive(plan, _once(plan))
+    m.reconcile(root, plan.id, stopped_by="no live writer")
+    resume = m.preview_resume(root, plan.id)
+    assert resume.action == "register" and len(resume.changes) == 2
+
+    def stop(event):
+        if event["phase"] == "registered":
+            raise OSError("registration interrupted")
+
+    with pytest.raises(OSError, match="registration"):
+        m.resume_archive(resume, _once(resume), progress=stop)
+    m.reconcile(root, resume.id, stopped_by="no live writer")
+    last = m.preview_resume(root, resume.id)
+    assert len(last.changes) == 1 and len(last.scope["remaining"]) == 1
+    result = m.resume_archive(last, _once(last))
+    assert result["result"]["registered"] == tuple(sorted(roots))
+    for item, n in ((items["raw"], "wave"), (ref, "data")):
+        assert len(m.preview_release(roots[item.batch], [item], [roots[item.batch]/n]).review.replicas) == 1
