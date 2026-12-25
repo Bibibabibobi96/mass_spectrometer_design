@@ -983,6 +983,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     assert drive.read_electrodes(None, None, None, tmp_path, src, probes_m=[[.5, 0, .1]]) == (
         "0.5,0.0,0.1", "electrode-read")
     assert drive.read_electrodes(None, None, None, tmp_path, src) == (cfg["probes"], "electrode-read")
+    assert drive.read_stored_field(None, None, None, tmp_path) == (cfg["probes"], "field-read")
 
     cfg.update(operation="electrode-read")
     settings.write_text("".join(f"{key}={value}\n" for key, value in cfg.items()))
@@ -1008,6 +1009,15 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     a, b, reused = scan((1, 2, 1), lambda _, fresh: read())
     result = a.result
     assert result is reused.result and result is not b.result
+    field_only = json.loads((tmp_path/"drive.json").read_bytes())
+    del field_only["track"], field_only["time_s"]
+    (tmp_path/"drive.json").write_text(json.dumps(field_only))
+    saved = drive.stored_field(tmp_path)
+    np.testing.assert_array_equal(saved.field_v_m, result.field_v_m)
+    np.testing.assert_array_equal(saved.time_s, result.time_s)
+    with pytest.raises(KeyError):
+        electrode_result(tmp_path, src)
+    read()
 
     from msdesign.compute.flight import extract
     from msdesign.tracing.observations import ObservationPlane

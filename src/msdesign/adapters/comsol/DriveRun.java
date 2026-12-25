@@ -711,6 +711,7 @@ public class DriveRun {
         }
         var interp = m.result().numerical().create("fields","Interp");
         interp.set("data","fdata");
+        if ("field-read".equals(get("operation"))) interp.set("ext",0.);
         interp.set("coord",points);
         String[] probesExpr = {"V/1[V]","es.Ex/1[V/m]","es.Ey/1[V/m]","es.Ez/1[V/m]"};
         if (useRecovery()) {
@@ -768,6 +769,18 @@ public class DriveRun {
                 +",\"faces\":"+Arrays.deepToString(faces)+",\"mesh_edges_m\":"+meshData+"}");
             return;
         }
+        var dataset = m.result().dataset("fdata");
+        if (!"Solution".equals(dataset.getType()) || !"sol2".equals(dataset.getString("solution"))
+                || m.sol("sol2").isEmpty())
+            throw new IllegalStateException("Missing stored field solution");
+        if (m.sol("sol2").getSolutioninfo().getOuterSolnum().length>1)
+            throw new IllegalStateException("Select one physical operating point before field extraction");
+        if ("field-read".equals(get("operation"))) {
+            Files.writeString(Path.of("drive.json"),"{\"field_time_s\":"+Arrays.toString(m.sol("sol2").getPVals())
+                +",\"field\":"+sampleFields(m,n,count)+",\"faces\":"+Arrays.deepToString(faces)
+                +",\"mesh_edges_m\":"+meshData+"}");
+            return;
+        }
         if (n>0) walls(c,faces,false);
         else interfaces(c,count,false);
         var pt = c.physics("cpt");
@@ -806,9 +819,7 @@ public class DriveRun {
                 || !(get("mass")+"[kg]").equals(pt.feature("pp1").getString("mp"))
                 || !get("charge").equals(pt.feature("pp1").getString("Z"))
                 || !Arrays.equals(electricField(true),pt.feature("ef1").getStringArray("E"))
-                || !"Solution".equals(m.result().dataset("fdata").getType())
                 || !"Particle".equals(m.result().dataset("pdata").getType())
-                || !"sol2".equals(m.result().dataset("fdata").getString("solution"))
                 || !particleSolution().equals(m.result().dataset("pdata").getString("solution")))
             throw new IllegalStateException("Particle force, solver or dataset differs");
         var fieldData = sampleFields(m,n,count);

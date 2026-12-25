@@ -9,13 +9,14 @@ from typing import Mapping, NamedTuple
 from uuid import UUID, uuid4
 
 from .assets import file_info, fingerprint
-from .index import encode, snapshot
+from .index import batch_id, encode, snapshot
 from .portable import member_path, parse_parameters
-from .results import File, Reference
+from .results import File, Reference, bind_published, bindings, end_protection, inventory, record_result
 from .retention import Preview, preview
 
 
 _FORMAT = "msdesign.archive/2"
+_RESTORE = "msdesign.restore/1"
 
 
 class Inline(NamedTuple):
@@ -123,17 +124,28 @@ def _digest(path, stamp):
     return value
 
 
+class _Copy(NamedTuple):
+    path: Path
+    stamp: tuple
+
+
 @dataclass(frozen=True, slots=True)
 class Selection:
     selected: tuple[str, ...]
     items: Mapping
     uses: Mapping
-    files: Mapping[str, File]
+    files: Mapping[str, File | _Copy]
     roots: Mapping[str, Path]
     reviews: tuple[Preview, ...]
     id: str
     created_at: str
     expected: Mapping
+    inputs: Mapping | None = None
+    blockers: tuple = ()
+
+    @property
+    def manifest(self):
+        return "source.json" if self.inputs else "archive.json"
 
     @property
     def payload_bytes(self):
@@ -143,8 +155,11 @@ class Selection:
         if any(digests[n] != value for n, value in self.expected.items()):
             raise ValueError("Source differs from retained digest")
         files = {name: dict(size=f.stamp[2], sha256=digests[name]) for name, f in self.files.items()}
-        return encode(dict(format=_FORMAT, id=self.id, created_at=self.created_at,
-                           items=self.items, files=files, uses=self.uses)).encode()
+        data = dict(format=_FORMAT, id=self.id, created_at=self.created_at,
+                    items=self.items, files=files, uses=self.uses)
+        if self.inputs:
+            data.update(format=_RESTORE, origins={k: v["version"] for k, v in self.inputs.items()})
+        return encode(data).encode()
 
     @property
     def description_bytes(self):
@@ -157,6 +172,8 @@ class Selection:
 
     def recipe(self):
         """Private restart information. Host locations never enter the portable file map."""
+        if self.inputs:
+            return dict(id=self.id, created_at=self.created_at, roots={}, restore=self.inputs)
         return dict(id=self.id, created_at=self.created_at, items=self.items, uses=self.uses,
                     roots={k: str(v) for k, v in self.roots.items()}, selected=self.selected, expected=self.expected)
 
@@ -169,6 +186,9 @@ class Selection:
 
 
 def reselect(recipe):
+    if "restore" in recipe:
+        return recovery(recipe["restore"], ident=recipe["id"], created=recipe["created_at"])
+
     def original(n):
         _, batch, relative = n.split("/", 2)
         return Path(recipe["roots"][batch])/member_path(relative)
@@ -281,6 +301,7 @@ class Archive:
     files: Mapping
     uses: Mapping
     created_at: str
+    origins: Mapping | None = None
 
     def members(self, purpose=None):
         if purpose is None:
@@ -292,12 +313,6 @@ class Archive:
         """Resolve only declared archive members. This never runs a program or follows old paths."""
         return {k: self.folder/n for k, n in (self.uses[purpose].get("bindings") or {}).items()}
 
-    def provenance(self, purpose):
-        """The selected recovery receipt must not leak other inline records."""
-        use = self.uses[purpose]
-        return encode(dict(version=self.version, purpose=purpose, use=use,
-                           items={k: self.items[k] for k in use["requires"]})).encode()
-
     def check_absences(self, purpose):
         keys = self.uses[purpose]["requires"] if purpose else self.items
         for k in keys:
@@ -306,14 +321,17 @@ class Archive:
 
 
 def inspect_archive(folder, *, expected=None):
-    """Read only archive.json. An externally retained version can detect a substituted description."""
+    """Read just one manifest. A portable source description never grants production authority."""
     folder = Path(folder).absolute()
-    path = folder / "archive.json"
+    restored = (folder/"source.json").exists()
+    if restored and (folder/"archive.json").exists():
+        raise ValueError("Ambiguous manifest")
+    path = folder / ("source.json" if restored else "archive.json")
     stamp = _stable(path)
     raw = path.read_bytes()
     _stable(path, stamp)
     data = parse_parameters(raw)
-    if data.get("format") != _FORMAT:
+    if data.get("format") != (_RESTORE if restored else _FORMAT):
         raise ValueError("Unsupported archive format")
     try:
         version = data["id"], sha256(raw).hexdigest()
@@ -328,9 +346,98 @@ def inspect_archive(folder, *, expected=None):
             if (type(entry["size"]) is not int or entry["size"] <= 0 or len(digest) != 64
                     or bytes.fromhex(digest).hex() != digest):
                 raise ValueError("Invalid archive file evidence")
-        return Archive(folder, version, snapshot(items), snapshot(files), snapshot(uses), data["created_at"])
+        origins = data["origins"] if restored else None
+        if restored:
+            if not isinstance(origins, dict) or not origins:
+                raise ValueError("Missing recovery origins")
+            for key, (ident, digest) in origins.items():
+                if UUID(hex=ident).hex != ident or len(digest) != 64 or bytes.fromhex(digest).hex() != digest:
+                    raise ValueError("Invalid recovery origin")
+                if key:
+                    member_path(key)
+        return Archive(folder, version, snapshot(items), snapshot(files), snapshot(uses), data["created_at"],
+                       snapshot(origins))
     except (AttributeError, KeyError, TypeError) as exc:
         raise ValueError("Malformed archive description") from exc
+
+
+class RestoreSource(NamedTuple):
+    folder: Path
+    purposes: tuple[str, ...]
+    expected: tuple[str, str] | None = None
+    selected: tuple[str | tuple[str, str], ...] = ()
+
+
+def recovery(sources, *, ident=None, created=None):
+    """Project declared dependencies once. Only explicit aliases combine separate archives."""
+    items, uses, files, expected, inputs = {}, {}, {}, {}, {}
+    blockers, selected = [], []
+    for alias, spec in sources.items():
+        if (alias or len(sources) > 1) and (not alias or "/" in member_path(alias)):
+            raise ValueError("Specify a single source alias")
+        if isinstance(spec, RestoreSource):
+            spec = dict(path=spec.folder, purposes=spec.purposes, selected=spec.selected,
+                        version=spec.expected, anchored=spec.expected is not None)
+        a = inspect_archive(spec["path"], expected=spec["version"])
+        purposes, extra, subsets = spec["purposes"], [], {}
+        for key in spec["selected"]:
+            if isinstance(key, tuple):
+                key, member = key
+                if member not in a.items[key].get("members", {}):
+                    raise ValueError("Unknown result member")
+                subsets.setdefault(key, set()).add(member)
+            if key not in extra:
+                extra.append(key)
+        if not _names(purposes) or not _names(extra) or not (purposes or extra):
+            raise ValueError("Select named purposes or items")
+        if not set(purposes) <= a.uses.keys() or not set(extra) <= a.items.keys():
+            raise ValueError("Unknown recovery selection")
+        inputs[alias] = dict(spec, path=str(a.folder), version=a.version)
+        prefix = alias + "/" if alias else ""
+        chosen = set(extra)
+        for purpose in purposes:
+            chosen.update(a.uses[purpose]["requires"])
+        projection = {k: dict(a.items[k]) for k in sorted(chosen)}
+        for k, subset in subsets.items():
+            if k in spec["selected"] or any(k in a.uses[u]["requires"] for u in purposes):
+                raise ValueError("Cannot narrow a required result")
+            item = projection[k]
+            members = {m: ns for m, ns in item["members"].items() if m in subset}
+            item.update(partial=True, members=members, files=tuple(dict.fromkeys(n for ns in members.values() for n in ns)))
+        names = {n: "data/"+prefix+n[5:] for item in projection.values() for n in item.get("files", ())}
+        for n in sorted(names):
+            path, meta = a.folder/n, a.files[n]
+            try:
+                stamp = _stable(path)
+                if stamp[2] != meta["size"]:
+                    raise ValueError("Length changed")
+            except (ValueError, OSError, RuntimeError) as exc:
+                blockers.append(f"{path}: {exc}")
+                stamp = (None, None, meta["size"])
+            files[names[n]] = _Copy(path, stamp)
+            expected[names[n]] = meta["sha256"]
+        for k, item in projection.items():
+            if "files" in item:
+                _check_absences(item, (a.folder/n for n in item["files"]))
+                item["files"] = [names[n] for n in item["files"]]
+                if "members" in item:
+                    item["members"] = {m: [names[n] for n in ns] for m, ns in item["members"].items()}
+            items[prefix+k] = item
+        for purpose in purposes:
+            use = dict(a.uses[purpose])
+            use["requires"] = [prefix+k for k in use["requires"]]
+            if use.get("bindings"):
+                use["bindings"] = {k: names[n] for k, n in use["bindings"].items()}
+            uses[prefix+purpose] = use
+        if extra:
+            if prefix+"selected" in uses:
+                raise ValueError("Conflicting selection name")
+            uses[prefix+"selected"] = Use(tuple(prefix+k for k in extra))._asdict()
+        selected.extend(prefix+k for k in sorted(chosen))
+    _validate(items, files, uses)
+    return Selection(tuple(sorted(selected)), snapshot(items), snapshot(uses), MappingProxyType(files),
+                     snapshot({}), (), ident or uuid4().hex, created or datetime.now(timezone.utc).isoformat(),
+                     snapshot(expected), snapshot(inputs), tuple(blockers))
 
 
 class Member(NamedTuple):
@@ -345,6 +452,7 @@ class Evidence(NamedTuple):
     aspect: str
     outcome: str
     basis: str
+    scope: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,6 +474,24 @@ class Check:
     @property
     def requirements(self):
         return self.archive.uses[self.purpose] if self.purpose else None
+
+    def attest(self, aspect, outcome, basis, *, context=()):
+        """Bind the caller's observation to this use, its material inputs and relevant conditions."""
+        scope = encode((str(self.archive.folder), self.members, context))
+        if (not self.purpose or aspect not in ("source", "recovery", "science", "native")
+                or outcome not in ("confirmed", "rejected", "insufficient", "not_applicable")
+                or not _name(basis) or outcome == "confirmed" and self.content != "verified"):
+            raise ValueError("Unbound recovery evidence")
+        return Evidence(self.archive.version, self.purpose, aspect, outcome, basis, sha256(scope.encode()).hexdigest())
+
+    def bindings(self):
+        """Resolve verified bytes only. External requirements still need their own explicit inputs."""
+        if not self.purpose or self.content != "verified":
+            raise ValueError("Require verified inputs for a declared use")
+        self.archive.check_absences(self.purpose)
+        for member in self.members:
+            _stable(self.archive.folder/member.path, member.stamp)
+        return MappingProxyType(self.archive.bindings(self.purpose))
 
     @property
     def support(self):
@@ -401,12 +527,13 @@ def check_tree(folder, names):
 
 
 def check_archive(folder, purpose=None, *, expected=None, deep=False, previous=None, evidence=(),
-                  before=None, progress=None):
+                  contexts=None, before=None, progress=None):
     """Verify only named members. Reuse an explicit attestation only at the same unchanged location."""
     archive = inspect_archive(folder, expected=expected)
     archive.check_absences(purpose)
     if deep and purpose is None:
-        check_tree(archive.folder, ("archive.json", *archive.files))
+        docs = ("source.json", "index.sqlite") if archive.origins else ("archive.json",)
+        check_tree(archive.folder, (*docs, *archive.files))
     known = {}
     if previous is not None:
         if previous.archive.version != archive.version:
@@ -416,11 +543,6 @@ def check_archive(folder, purpose=None, *, expected=None, deep=False, previous=N
     evidence = tuple(evidence)
     if len({e.aspect for e in evidence}) != len(evidence):
         raise ValueError("Ambiguous evidence for one aspect")
-    for fact in evidence:
-        if (fact.version != archive.version or not purpose or fact.purpose != purpose
-                or fact.aspect not in ("source", "recovery", "science", "native")
-                or fact.outcome not in ("confirmed", "rejected", "insufficient", "not_applicable") or not _name(fact.basis)):
-            raise ValueError("Unbound recovery evidence")
     results = []
     for name in archive.members(purpose):
         if before is not None:
@@ -446,4 +568,49 @@ def check_archive(folder, purpose=None, *, expected=None, deep=False, previous=N
         results.append(Member(name, status, stamp))
         if progress is not None:
             progress(results[-1])
-    return Check(archive, purpose, tuple(results), evidence)
+    report = Check(archive, purpose, tuple(results), evidence)
+    for fact in evidence:
+        if fact != report.attest(fact.aspect, fact.outcome, fact.basis, context=(contexts or {}).get(fact.aspect, ())):
+            raise ValueError("Changed evidence scope")
+    return report
+
+
+def admit_restore(check):
+    """Explicitly adopt one complete projection as new study inputs, never as past attempts."""
+    a = check.archive
+    if not a.origins or check.purpose or check.content != "verified":
+        raise ValueError("Require a verified restoration")
+    check_tree(a.folder, ("source.json", *a.files))
+    stamps = {m.path: m.stamp for m in check.members}
+    stamps["source.json"] = _stable(a.folder/"source.json")
+    inspect_archive(a.folder, expected=a.version)
+    outputs = [("input", use, ("source.json", *a.members(use))) for use in a.uses]
+    sources = [Reference(*item["origin"]) for item in a.items.values() if "files" in item]
+    return record_result(a.folder, a.version[0], outputs, basis=encode(a.version), sources=sources, expected=stamps)
+
+
+def switch_binding(consumer, previous, claim, check, *, stopped, contexts=None):
+    """Replace one explicit dependency. Interruption can retain both holds, never release a file."""
+    a, use = check.archive, check.purpose
+    if (not a.origins or stopped is not True or claim.reason != "binding" or claim.purpose != use
+            or claim.owner != batch_id(consumer, require_owner=True) or claim not in bindings(consumer)
+            or claim.result.batch != batch_id(previous, require_owner=True)):
+        raise ValueError("Require a stopped dependency for this consumer and use")
+    fresh = check_archive(a.folder, use, expected=a.version, previous=check, evidence=check.evidence,
+                          contexts=contexts)
+    if (fresh.support["independence"] != "self-contained"
+            or any(fresh.support[k] != "confirmed" for k in ("source", "recovery"))
+            or any(fresh.support[k] not in ("confirmed", "not_applicable") for k in ("science", "native"))):
+        raise ValueError("Insufficient independent recovery evidence")
+    if not any(a.items[k]["origin"] == claim.result and not a.items[k].get("partial")
+               for k in fresh.requirements["requires"]):
+        raise ValueError("No whole replacement for this exact result")
+    ref = Reference(batch_id(a.folder, require_owner=True), a.version[0], "input", use)
+    record, = inventory(a.folder, [ref], verify=True)
+    if record.method != encode(a.version) or set(f.path for f in record.files) != {
+            a.folder/"source.json", *(a.folder/m.path for m in fresh.members)}:
+        raise ValueError("Different admitted recovery")
+    bind_published(consumer, a.folder, ref, kind="record", purpose=use)
+    if not end_protection(previous, claim, stopped=True, consumer=consumer):
+        raise ValueError("Old protection unavailable")
+    return ref

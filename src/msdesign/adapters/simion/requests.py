@@ -488,44 +488,68 @@ def _check_interfaces(work, meta, cfg, sources=None):
 
 
 def _workbench(work):
+    """Read the launcher-independent roles. A detached set never resolves historical paths."""
+    bound = isinstance(work, Mapping)
+    if not bound:
+        work = _absolute(work)
     stamp_for = cache(file_stamp)
-    if (work/"fly_completed").read_bytes() != b"completed\n":
+
+    def local(name):
+        if bound and name not in work:
+            raise ValueError(f"Missing workbench input: {name}")
+        return _absolute(work[name]) if bound else work/name
+
+    def original(name, pair):
+        if bound:
+            return local(name)
+        path, stamp = pair
+        if stamp_for(Path(path)) != stamp:
+            raise ValueError(f"Shared workbench input changed: {name}")
+        return Path(path)
+
+    paths = {n: local(n) for n in ("run.fly2", "run.lua", "fly_completed", "config.lua")}
+    if paths["fly_completed"].read_bytes() != b"completed\n":
         raise ValueError("Require a completed flight")
-    binding, header, cfg = (work/"config.lua").read_text(encoding="ascii").split("\n", 2)
+    binding, header, cfg = paths["config.lua"].read_text(encoding="ascii").split("\n", 2)
     meta = json.loads(header.removeprefix("-- msdesign terminal "))
-    arrays = meta["arrays"]
-    shared = meta.get("shared", {})
-    local = [p.name for pat in ("carrier.pa*", "window*.pa*", "collision*.pa*") for p in work.glob(pat)]
-    if not arrays or sorted(arrays) != sorted([*local, *shared]):
+    arrays, shared = meta["arrays"], meta.get("shared", {})
+    patterns = ("carrier.pa*", "window*.pa*", "collision*.pa*")
+    if bound:
+        family = [n for n in work if any(Path(n).match(p) for p in patterns)]
+    else:
+        family = [p.name for pat in patterns for p in work.glob(pat)]
+        family.extend(shared)
+    if not arrays or sorted(arrays) != sorted(family) or not shared.keys() <= set(arrays):
         raise ValueError("Incomplete or ambiguous workbench PA family")
-    names = ["run.fly2", "run.lua", "fly_completed", *arrays]
+    for name in arrays:
+        paths[name] = original(name, shared[name]) if name in shared else local(name)
     if "hs1" in meta:
-        names.append("collision_hs1.lua")
-    sources = {name: work/name for name in names}
-    for name, (path, stamp) in shared.items():
-        if Path(name).name != name or stamp_for(Path(path)) != stamp:
-            raise ValueError("Shared workbench input changed")
-        sources[name] = Path(path)
-    regions = None
+        paths["collision_hs1.lua"] = local("collision_hs1.lua")
     if "regional_inputs" in meta:
-        sources["regional.lua"] = work/"regional.lua"
-        layout, _ = (work/"regions.lua").read_text(encoding="ascii").split(",\n", 1)
-        regions = layout+"\n"
-        for name, (path, stamp) in meta["regional_inputs"].items():
-            if stamp_for(Path(path)) != stamp or Path(name).name != name:
-                raise ValueError("Regional original changed or invalid name")
-            sources[name] = Path(path)
-    iob = work/"run.iob"
+        paths["regional.lua"] = local("regional.lua")
+        paths["regions.lua"] = local("regions.lua")
+        for name, pair in meta["regional_inputs"].items():
+            paths[name] = original(name, pair)
+    if not bound or not shared or "run.iob" in work:
+        paths["run.iob"] = local("run.iob")
     if shared:
-        path, stamp = meta["template"]
-        iob = Path(path)
-        if stamp_for(iob) != stamp:
-            raise ValueError("Original local workbench layout changed")
-    for path in (*sources.values(), iob):
+        paths["layout.iob"] = original("layout.iob", meta["template"])
+        if not bound:
+            _check_shared(paths["layout.iob"].parent, shared)
+    if bound:
+        # Each PA family comes intact from the flight or from the shared layout producer.
+        # Never let a same-named array from a different voltage setting replace a member.
+        for name in arrays:
+            producer = paths["layout.iob" if name in shared else "config.lua"].parent
+            if paths[name] != producer/name:
+                raise ValueError(f"Different PA generation: {name}")
+        for folder in {paths[n].parent for n in arrays}:
+            _check_shared(folder, {n for n in arrays if paths[n].parent == folder})
+    for name, path in paths.items():
+        if not name or Path(name).name != name or ":" in name or name == "..":
+            raise ValueError("Invalid workbench role")
         stamp_for(path)
-    # A previously absent sidecar or new response changes the native family on reload.
-    _check_shared(iob.parent, shared)
-    return sources, iob, binding, meta, cfg, regions
+    return paths, binding, meta, cfg
 
 
 def _check_shared(folder, names):
@@ -535,12 +559,8 @@ def _check_shared(folder, names):
 
 
 def workbench_bindings(work):
-    """Map each local workbench name to its actual input, before any desktop rewriting."""
-    work = _absolute(work)
-    sources, iob, _, _, _, regions = _workbench(work)
-    if regions:
-        sources["regions.lua"] = work/"regions.lua"
-    return {"config.lua": work/"config.lua", "run.iob": iob, **sources}
+    """Preserve the executed IOB independently of a relocatable layout from another flight."""
+    return _workbench(work)[0]
 
 
 def workbench_inputs(work):
@@ -548,11 +568,18 @@ def workbench_inputs(work):
 
 
 def export_workbench(work, target):
-    """Make an independent, moveable desktop copy from a verified published flight."""
-    work, target = _absolute(work), _absolute(target)
-    if work in target.parents:
+    """Build an independent desktop copy from published work or verified, explicit role bindings."""
+    target = _absolute(target)
+    sources, binding, meta, cfg = _workbench(work)
+    if any(p.parent in target.parents for p in sources.values()):
         raise ValueError("Deliver separately from completed original")
-    sources, iob, binding, meta, cfg, regions = _workbench(work)
+    sources.pop("config.lua")
+    iob = sources.pop("layout.iob" if meta.get("shared") else "run.iob")
+    sources.pop("run.iob", None)
+    regions = None
+    if "regions.lua" in sources:
+        layout, _ = sources.pop("regions.lua").read_text(encoding="ascii").split(",\n", 1)
+        regions = layout+"\n"
     _check_interfaces(work, meta, cfg, sources)
     target.mkdir()
     for name, path in sources.items():

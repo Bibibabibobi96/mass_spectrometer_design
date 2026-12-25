@@ -68,6 +68,16 @@ def test_static_map_rotates_positions_and_vectors_without_filling_gaps(tmp_path)
             read_grid(path, quantity=quantity, region=np.s_[:4, :, :], **binding)
         with pytest.raises(ValueError, match="(?i)source"):
             read_grid(path, quantity=quantity, frame="assembly", basis="other")
+    import h5py
+    with h5py.File(path, "r+") as data:
+        grid = data[quantity]
+        shape = grid["x"].shape
+        layout = h5py.VirtualLayout(shape=shape, dtype="f8")
+        layout[:] = h5py.VirtualSource("missing.h5", "x", shape=shape)
+        del grid["x"]
+        grid.create_virtual_dataset("x", layout, fillvalue=0.)
+    with pytest.raises(ValueError, match="self-contained"):
+        read_grid(path, quantity=quantity, **binding)
 
 
 def test_paired_tiles_keep_nodes_clock_order_and_small_residuals():

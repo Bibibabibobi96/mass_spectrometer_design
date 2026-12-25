@@ -7,10 +7,13 @@ from time import time
 import pytest
 
 from msdesign.execution import maintenance as m, ownership
-from msdesign.store.archives import Evidence, Inline, Use, check_archive, inspect_archive, select
+from msdesign.store.archives import (Inline, RestoreSource, Use, admit_restore, check_archive, inspect_archive,
+                                     select, switch_binding)
+from msdesign.store.assets import Inputs
 from msdesign.store.index import batch_id, initialize, operation_status, read_index
 from msdesign.store.locations import DataRoot
-from msdesign.store.results import Protection, protect, record_result, register_replica
+from msdesign.store.results import (Protection, bind_published, bindings, end_protection, protect, record_result,
+                                    register_replica)
 
 
 @pytest.fixture
@@ -118,14 +121,17 @@ def test_archive_detached_partial_independent_and_bound_to_its_version(fixture, 
     with pytest.raises(FileExistsError):
         target.new_study("recovery")
     plan = m.preview_restore(independent, copy, target, purpose="read", expected=version)
-    receipt = plan.review.archive.provenance("read")
-    assert set(json.loads(receipt)["items"]) == {"events"}
-    assert not plan.blockers and plan.scope["bytes"] == 17 + len(receipt)
+    assert set(plan.review.items) == {"events"}
+    assert not plan.blockers and plan.scope["content_bytes"] == 17 + plan.review.description_bytes
+    limited = m.preview_restore(independent, copy, target, purpose="read", scratch={tmp_path: 1024},
+                                space=m.Space(budget=plan.scope["bytes"]))
+    assert limited.blockers and limited.volumes[0]["budget_shortfall"] == 1024
     assert m.preview_restore(independent, copy, target, purpose="reduce").blockers
     assert list((target.path/"studies").iterdir()) == [independent]
     assert not any(path.exists() for path in plan.changes)
-    proof = Evidence(version, "read", "science", "confirmed", "analysis-3")
-    report = check_archive(copy, "read", deep=True, evidence=[proof])
+    first = check_archive(copy, "read", deep=True)
+    proof = first.attest("science", "confirmed", "analysis-3")
+    report = check_archive(copy, "read", previous=first, evidence=[proof])
     assert report.content == "verified" and report.verified_bytes == 17 and report.evidence == (proof,)
     assert report.support["independence"] == "self-contained" and report.support["science"] == "confirmed"
     assert report.support["native"] == report.support["source"] == report.support["recovery"] == "unchecked"
@@ -133,6 +139,34 @@ def test_archive_detached_partial_independent_and_bound_to_its_version(fixture, 
     assert check_archive(copy, "reduce").requirements["external"] == ("gain/v1",)
     with pytest.raises(ValueError):
         check_archive(copy, "reduce", evidence=[proof])
+    with pytest.raises(ValueError):
+        check_archive(copy, "read", previous=first, evidence=[proof], contexts={"science": "new source"})
+    completed = m.restore(plan, _once(plan))
+    assert completed["result"]["anchored"] == ("",)
+    copied_owner = tmp_path/"copied-owner"
+    copied_owner.mkdir()
+    shutil.copyfile(independent/"index.sqlite", copied_owner/"index.sqlite")
+    with pytest.raises(ValueError, match="owner"):
+        m.open_restore(copied_owner, plan.id)
+    copy.rename(tmp_path/"detached")
+    restored = m.open_restore(independent, plan.id)
+    assert restored.verified_bytes == 17 and restored.archive.origins[""] == version
+    assert not (restored.archive.folder/"index.sqlite").exists()
+    ref, = admit_restore(restored)
+    assert ref.batch != items["events"].batch and ref.member == "read"
+    consumer = target.new_study("consumer")
+    initialize(consumer)
+    with monkeypatch.context() as mp:
+        mp.setattr("msdesign.store.assets.fingerprint", lambda _: pytest.fail("unexpected hash"))
+        bound = bind_published(consumer, restored.archive.folder, ref, kind="record")
+        source = bound/"source.json"
+        assert Inputs(consumer).identify(source).startswith("record:")
+        assert check_archive(bound, deep=True, previous=restored).verified_bytes == 17
+    claim = Protection(ref, batch_id(consumer), "reuse", "record", "binding")
+    assert end_protection(bound, claim, stopped=True, consumer=consumer)
+    (tmp_path/"detached").rename(copy)
+    (bound/restored.members[0].path).write_bytes(b"edited")
+    assert m.open_restore(independent, plan.id, "read").content != "verified"
     with monkeypatch.context() as mp:
         mp.setattr("msdesign.store.archives.fingerprint", lambda _: pytest.fail("unexpected hash"))
         assert check_archive(copy, "read", deep=True, previous=report).content == "verified"
@@ -156,6 +190,59 @@ def test_archive_detached_partial_independent_and_bound_to_its_version(fixture, 
             inspect_archive(copy)
 
 
+@pytest.mark.parametrize("stop", ["copying", "copied", "published"])
+def test_join_independent_studies_and_switch_only_accepted_use(fixture, tmp_path, stop):
+    root, target, items = fixture
+    archive = _sample(_selection(root, items), target.path/"first")
+    point = select({"point": Inline("scan/1", "scan", {"id": 2**53+1})}, {"read": Use(("point",))})
+    other = _sample(point, target.path/"second")
+    users = [tmp_path/name for name in ("analysis", "baseline")]
+    for path in users:
+        initialize(path)
+        bind_published(path, root, items["events"], kind="record", purpose="beam/read")
+    consumer, baseline = users
+    claim, = bindings(consumer)
+    original = bindings(baseline)
+    sources = {"beam": RestoreSource(archive, ("read", "reduce"), inspect_archive(archive).version),
+               "scan": RestoreSource(other, (), selected=("point",))}
+    plan = m.preview_restore(root, sources, target)
+    assert len(plan.review.files) == 3
+
+    def interrupt(event):
+        if event["phase"] == stop:
+            raise OSError("stopped")
+
+    with pytest.raises(OSError, match="stopped"):
+        m.restore(plan, _once(plan), progress=interrupt)
+    assert m.restore(plan, _once(plan))["state"] == "unknown"
+    m.reconcile(root, plan.id, stopped_by="stopped writer")
+    if stop == "published":
+        archive.rename(tmp_path/"unmounted")
+    resume = m.preview_resume(root, plan.id)
+    done = m.resume_archive(resume, _once(resume))
+    assert done["result"]["anchored"] == ("beam",)
+    full = m.open_restore(root, resume.id)
+    assert full.archive.items["scan/point"]["value"]["id"] == 2**53+1
+    refs = admit_restore(full)
+    report = m.open_restore(root, resume.id, "beam/read")
+    with pytest.raises(ValueError, match="Insufficient"):
+        switch_binding(consumer, root, claim, report, stopped=True)
+    proof = [report.attest(k, "not_applicable" if k == "native" else "confirmed", "independent event read")
+             for k in ("source", "science", "recovery", "native")]
+    ready = replace(report, evidence=proof)
+    with pytest.raises(ValueError, match="stopped"):
+        switch_binding(consumer, root, claim, ready, stopped=False)
+    with pytest.raises(ValueError, match="stopped"):
+        switch_binding(consumer, baseline, claim, ready, stopped=True)
+    assert bindings(consumer) == (claim,)
+    assert switch_binding(consumer, root, claim, ready, stopped=True) in refs
+    assert bindings(baseline) == original and bindings(consumer, retired=True) == (claim,)
+    assert bindings(consumer)[0].result.member == "beam/read"
+    with pytest.raises(ValueError, match="Retired"):
+        Inputs(consumer).identify(root/"events")
+    assert Inputs(baseline).identify(root/"events")
+
+
 def test_grouped_members_preserve_shared_support_and_reject_linked_data(fixture):
     root, target, _ = fixture
     left, right = record_result(root, "channels", [
@@ -168,6 +255,14 @@ def test_grouped_members_preserve_shared_support_and_reject_linked_data(fixture)
     folder = _sample(pair, target.path/"pair")
     members = inspect_archive(folder).items["pair"]["members"]
     assert len(pair.files) == 3 and members["a"][1] == members["b"][1]
+    choices = (("pair", "b"),)
+    with pytest.raises(ValueError, match="narrow"):
+        m.preview_restore(root, folder, target, purpose="read", selected=choices)
+    plan = m.preview_restore(root, folder, target, selected=choices)
+    assert not m.restore(plan, _once(plan))["result"]["anchored"]
+    restored = m.open_restore(root, plan.id, "selected")
+    assert restored.archive.items["pair"]["partial"] and set(restored.archive.files) == set(members["b"])
+    assert restored.support["source"] == "unchecked"
     (target.path/"alias").hardlink_to(folder/members["a"][1])
     assert check_archive(folder, "read").content == "conflict"
 

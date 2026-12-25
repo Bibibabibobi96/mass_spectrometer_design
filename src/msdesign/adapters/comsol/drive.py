@@ -44,23 +44,14 @@ class CollisionSamples:
 
 
 @dataclass(frozen=True)
-class ElectrodeResult:
-    """Fields use time_s. Particle frames include any extra observations on the same clock."""
-    work: Path
-    source: ParticleRelease
+class StoredField:
+    """Only stored field frames. Model times are relative to the recorded experiment origin."""
     time_s: np.ndarray
-    particle_time_s: np.ndarray
     probes_m: np.ndarray
     potential_v: np.ndarray
     field_v_m: np.ndarray
     force_field_v_m: np.ndarray
     recovered_field_v_m: np.ndarray | None
-    walls: tuple[WallBinding, ...]
-    tracks: tuple[SampledTrack, ...] | None
-    collisions: tuple[CollisionSamples, ...] | None = None
-    mesh_edges_m: tuple[tuple[int, float], ...] = ()
-    origin: MotionOrigin | None = None
-    grid_faces: tuple[tuple[int, ...], ...] = ()  # Installed grid order, never terminal wall numbers.
 
     def readings(self, frame, *, quantity, condition, source):
         """One stored field frame, never a particle frame or an integration callback."""
@@ -77,6 +68,19 @@ class ElectrodeResult:
         if values is None:
             raise ValueError("No recorded field at this processing stage")
         return Readings(quantity, condition, self.probes_m, self.time_s[i], values[i], source=source)
+
+
+@dataclass(frozen=True)
+class ElectrodeResult(StoredField):
+    work: Path
+    source: ParticleRelease
+    particle_time_s: np.ndarray
+    walls: tuple[WallBinding, ...]
+    tracks: tuple[SampledTrack, ...] | None
+    collisions: tuple[CollisionSamples, ...] | None = None
+    mesh_edges_m: tuple[tuple[int, float], ...] = ()
+    origin: MotionOrigin | None = None
+    grid_faces: tuple[tuple[int, ...], ...] = ()  # Installed grid order, never terminal wall numbers.
 
     def snapshots_at(self, time_s, *, velocity_side=None, max_gap_s=None):
         if self.tracks is not None and velocity_side != "recorded":
@@ -203,8 +207,19 @@ def _drive_inputs(nodes, drives, source, times_s, max_step_s, magnetic_field=Non
     return settings
 
 
-def _read_arrays(data, cfg, npoints):
-    t, field, track = (np.array(data[k], dtype=float) for k in ("time_s", "field", "track"))
+def _clock(label, clock, expected):
+    # Even one ulp can cross a switch.
+    if clock.shape != expected.shape or not clock.size or not np.isfinite(clock).all() or np.any(np.diff(clock) <= 0):
+        raise ValueError(f"Invalid {label} clock {clock.shape}, expected {expected.shape}")
+    changed = np.flatnonzero(clock != expected)
+    if changed.size:
+        i = changed[0]
+        raise ValueError(f"{label} clock first differs at index {i} ({clock[i]} s vs {expected[i]} s) "
+                         f"({len(changed)} differing frames)")
+
+
+def _field_values(data, cfg, npoints):
+    field = np.array(data["field"], dtype=float)
     times = np.fromstring(cfg["times"], sep=" ")
     columns = 4
     if "half_turn" in cfg:
@@ -215,24 +230,23 @@ def _read_arrays(data, cfg, npoints):
         if cfg["recover"] != "ppr":
             raise ValueError("Invalid field recovery")
         columns = 7
-    # Both solvers store requested instants. Even one ulp can cross a switch.
-    particle = np.fromstring(cfg.get("particle_times", cfg["times"]), sep=" ")
-    for label, clock, expected in (("Field", np.asarray(data["field_time_s"]), times), ("Particle", t, particle)):
-        if clock.shape != expected.shape:
-            raise ValueError(f"{label} clock shape {clock.shape} differs from {expected.shape}")
-        changed = np.flatnonzero(clock != expected)
-        if changed.size:
-            i = changed[0]
-            raise ValueError(f"{label} clock first differs at index {i} ({clock[i]} s vs {expected[i]} s) "
-                             f"({len(changed)} differing frames)")
-    if (field.shape != (columns, len(times), npoints)
-            or ("bodies" not in cfg and not np.isfinite(track).all())):
-        raise ValueError("Transient field or particle mismatch")
+    _clock("Field", np.asarray(data["field_time_s"], dtype=float), times)
+    if field.shape != (columns, len(times), npoints):
+        raise ValueError("Transient field mismatch")
     invalid = ~np.isfinite(field)
     if invalid.any():
         component, frame, index = np.unravel_index(invalid.argmax(), field.shape)
         point = cfg["probes"].split(";")[index] if "probes" in cfg else index
         raise ValueError(f"Missing field column {component} at probe {point}, model time {times[frame]} s")
+    return field
+
+
+def _read_arrays(data, cfg, npoints):
+    field = _field_values(data, cfg, npoints)
+    t, track = (np.array(data[k], dtype=float) for k in ("time_s", "track"))
+    _clock("Particle", t, np.fromstring(cfg.get("particle_times", cfg["times"]), sep=" "))
+    if "bodies" not in cfg and not np.isfinite(track).all():
+        raise ValueError("Transient particle mismatch")
     return t, field, track
 
 
@@ -568,6 +582,45 @@ def trace_saved_field(scope, bin_dir, version, work, original, source, *, trial=
     return _run_drive(scope, bin_dir, version, cfg, work/"drive.mph", "electrode-solve", check)
 
 
+def _columns(field):
+    field = immutable(field)
+    raw = np.moveaxis(field[1:4], 0, -1)
+    recovered = np.moveaxis(field[4:7], 0, -1) if len(field) > 4 else None
+    force = raw if recovered is None else recovered
+    if len(field) == 10:
+        force = np.moveaxis(field[7:], 0, -1)
+    return field[0], raw, force, recovered
+
+
+def _stored_field(work, cfg):
+    data = json.loads((work/"drive.json").read_text(encoding="ascii"))
+    probes = np.array([s.split(",") for s in cfg["probes"].split(";")], dtype=float)
+    _reprobe(cfg, probes)
+    field = _field_values(data, cfg, len(probes))
+    clock = cfg["var.ms_t"]
+    if not clock.startswith("t/1[s]+(") or not clock.endswith(")"):
+        raise ValueError("Unknown experiment clock")
+    times = np.asarray(data["field_time_s"]) + real64(float(clock.removeprefix("t/1[s]+(")[:-1]))
+    if np.any(np.diff(times) <= 0) or not np.isfinite(times).all():
+        raise ValueError("Experiment clock cannot resolve the native field samples")
+    return StoredField(immutable(times), immutable(probes), *_columns(field))
+
+
+def stored_field(work):
+    """Read recorded field observations without opening the model or requiring a particle population."""
+    work = Path(work)
+    return _stored_field(work, _settings(work, "field-read", "electrode-solve", "electrode-read"))
+
+
+def read_stored_field(scope, bin_dir, version, work, *, model=None, probes_m=None):
+    """Sample fdata/sol2 of one explicit electrode model. No particle evaluation or study run."""
+    work = Path(work)
+    cfg = _settings(work, "electrode-solve")
+    _reprobe(cfg, probes_m)
+    path = work/"drive.mph" if model is None else Path(model)
+    return _run_drive(scope, bin_dir, version, cfg, path, "field-read", lambda w: _stored_field(w, cfg))
+
+
 def read_electrodes(scope, bin_dir, version, work, source, *, probes_m=None, trial=None):
     """Re-sample a saved solution at original or explicit locations. Never solve."""
     work = Path(work)
@@ -690,12 +743,6 @@ def _result(work, cfg, source, *, trial=None, data=None):
                                          immutable(np.r_[counts[keep], counts[-1]].astype(np.int64)), end, last)
         else:
             tracks[i] = SampledTrack(stamps, states[:, :3], states[:, 3:], end, origin=origin)
-    field = immutable(field)
-    raw = np.moveaxis(field[1:4], 0, -1)
-    recovered = np.moveaxis(field[4:7], 0, -1) if len(field) > 4 else None
-    force = raw if recovered is None else recovered
-    if len(field) == 10:
-        force = np.moveaxis(field[7:], 0, -1)
     mesh = tuple((integer(n), real64(h)) for n, h in data.get("mesh_edges_m", ()))
     if "mesh_expr" in cfg and (len(mesh) != 1+len(list(filter(None, cfg["mesh_regions"].split(";"))))
                                or any(n <= 0 or h <= 0 for n, h in mesh)):
@@ -703,6 +750,6 @@ def _result(work, cfg, source, *, trial=None, data=None):
     field_times = np.asarray(data["field_time_s"])
     if not np.isin(field_times, t).all():
         raise ValueError("Particle clock must include every field frame")
-    return ElectrodeResult(work.absolute(), source, immutable(absolute[np.searchsorted(t, field_times)]),
-                           immutable(absolute), immutable(probes), field[0], raw, force, recovered, walls,
+    return ElectrodeResult(immutable(absolute[np.searchsorted(t, field_times)]), immutable(probes), *_columns(field),
+                           work.absolute(), source, immutable(absolute), walls,
                            None if gas else tuple(tracks), tuple(tracks) if gas else None, mesh, origin, grids)

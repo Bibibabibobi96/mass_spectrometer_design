@@ -18,6 +18,8 @@ def pa_files(work, stem, names):
 def observe(work, code, *, action):
     log = work/"process.log"
     lines = log.read_bytes().splitlines() if log.is_file() else []
+    # A segment can fail while the outer Lua script still prints its completion marker.
+    failed = any(line.lstrip().lower().startswith(b"error,") for line in lines)
     start, end = work/"fly_started", work/"fly_completed"
     started = start.is_file() and start.read_bytes() == b"started\n"
     count = max(int(started), lines.count(_FLY[1]))
@@ -31,7 +33,9 @@ def observe(work, code, *, action):
             return Evidence(False, "fly", 0 if rejected else None)
         done = (started and end.is_file() and end.read_bytes() == b"completed\n"
                 and [line for line in lines if line in _FLY] == _FLY)
-        return Evidence(done, "fly", count)
+        return Evidence(done and not failed, "fly", count)
+    if failed:
+        return Evidence(False)
     if action == "refine":
         start, end = b"MSDESIGN_REFINE_STARTED ", b"MSDESIGN_FIELD_COMPLETED"
         events = [line for line in lines if line.startswith(start) or line == end]

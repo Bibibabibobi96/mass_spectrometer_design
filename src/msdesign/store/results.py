@@ -479,7 +479,7 @@ def extraction_source(work, output):
     return root, source
 
 
-def record_result(root, producer, outputs, *, basis, sources):
+def record_result(root, producer, outputs, *, basis, sources, expected=None):
     """Bind an existing independent production, e.g. a paired observation, exactly once."""
     root = Path(root).resolve(strict=True)
     outputs = tuple((k, m, tuple((root / f).relative_to(root).as_posix() for f in files)) for k, m, files in outputs)
@@ -507,6 +507,8 @@ def record_result(root, producer, outputs, *, basis, sources):
                     or path.name == "index.sqlite" or Path(name).parts[0] == "work"):
                 raise ValueError("Expected a local, immutable result file")
             products[name] = identity(path)
+        if expected is not None and {n: tuple(stamp) for n, stamp in products.items()} != expected:
+            raise ValueError("Input changed during admission")
         db.execute("INSERT INTO records VALUES(?,?,?,?,?)",
                    (producer, encode(products), encode(outputs), encode(sources), basis))
     return tuple(Reference(batch, producer, k, m) for k, m, _ in outputs)
@@ -531,6 +533,12 @@ def protect(root, claim):
         record = _Inventory(db, root).verified(claim.result)
         db.execute("INSERT OR IGNORE INTO protections VALUES(?,?)", (record.producer, encode(claim)))
     return claim
+
+
+def _reference(root, record, path):
+    if record.kind == "record":
+        return f"record:{record.batch}/{record.producer}/{path.relative_to(root).as_posix()}"
+    return receipt(record.batch, record.producer, path.name)
 
 
 def end_protection(root, claim, *, stopped, consumer=None):
@@ -564,7 +572,7 @@ def end_protection(root, claim, *, stopped, consumer=None):
                     if file.path in active:
                         raise ValueError("Input still in use")
                     target.execute("UPDATE frozen_inputs SET retired=1 WHERE path=? AND digest=?",
-                                   (str(file.path), receipt(claim.result.batch, ident, file.path.name)))
+                                   (str(file.path), _reference(Path(root).resolve(), selected, file.path)))
         return True
 
 
@@ -578,7 +586,7 @@ def bind_published(root, source_root, ident, *, kind, purpose="reuse"):
         raise ValueError("Cross-batch reuse requires identified batches and prerequisite action")
     with transaction(source_root) as db:
         record = _Inventory(db, source_root).verified(ref)
-        if record.kind != kind or record.state != "published":
+        if record.kind != kind or record.state != ("recorded" if kind == "record" else "published"):
             raise ValueError("Actual action differs from prerequisite")
         if owner == batch and root != source_root:
             raise ValueError("Conflicting batch locations")
@@ -590,6 +598,6 @@ def bind_published(root, source_root, ident, *, kind, purpose="reuse"):
             if not db.execute("SELECT 1 FROM protections WHERE producer=? AND requirement=?",
                               (ident, encode(claim))).fetchone():
                 raise ValueError("Protection ended during handoff")
-            _register(root, {f.path: (receipt(batch, ident, f.path.name), list(f.stamp)) for f in record.files},
+            _register(root, {f.path: (_reference(source_root, record, f.path), list(f.stamp)) for f in record.files},
                       binding=claim)
-    return record.files[0].path.parent
+    return source_root if kind == "record" else record.files[0].path.parent

@@ -35,7 +35,7 @@ Python 负责组织与读取，Java 负责模型 API。`compiled_class(scope, bi
 
 ## 已安装实体的瞬态驱动
 
-**复用已求场。** 纯提取用 `read_electrodes`。从原始实体解改变确定性释放行时，用 `trace_saved_field(scope, bin_dir, version, work, original, source)`。这是一次新的粒子求解。需同物种、同一实验纪元、相同释放时刻集合、域内出生和不受粒子反馈影响的已保存场。继承并核对原几何、驱动、网格、场时刻、力表达式与边界。禁止气体碰撞、串接重追踪和把探针表当连续场。
+**复用已求场。** 从原始实体解改变确定性释放行时，用 `trace_saved_field(scope, bin_dir, version, work, original, source)`。这是一次新的粒子求解。需同物种、同一实验纪元、相同释放时刻集合、域内出生和不受粒子反馈影响的已保存场。继承并核对原几何、驱动、网格、场时刻、力表达式与边界。禁止气体碰撞、串接重追踪和把探针表当连续场。
 
 **恢复范围。** 实体电极的 `drive.MOTION_FILES` 对应属性与读回表，独立读取优先选 `readback`。`field` 可能只来自重开。重追踪须核对原求解的 `drive.FIELD_FILES` 与 `saved_field_inputs`，后者只检查已有记录和模型前提。另按实际保存的数据集、选择、变量、外部输入与时空范围核实。部分域解不能推断整机可继续，插值输出帧不能充当全部内部步。轻量设计、网格、含解模型、压缩重存和已提取结果分别判断。可能回退为求解的 `-recover` 必须按执行动作单独授权。
 
@@ -72,7 +72,8 @@ work, result = solve_electrodes(
 - [Null collision method, cold gas approximation](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.04.html) 描述碰撞检测。不能据名称把背景温度记作零。另查父节点的 T、流速、物种和反应子项来源。无场 70 eV 恒截面氮气试验，默认 293.15 K 和显式 0 K 的单次主电子能损分别为 15.5673–15.6018 与 15.5812–15.5858 eV。零温时再扣除由主电子动量差计算的冷靶反冲能，与 15.581 eV 之差小于 2×10⁻⁷ eV。该项用于核对主电子散射，不得补写成静止产物的动能。
 - 6.4 实测，产物初值中直接取 `cpt.pidx` 得到产物自身槽号。原电子释放时用零导数辅助量存 `mslaunch=cpt.pidx`。Ionization 新产物同时取 `msparent=mslaunch` 和 `mslaunch=cpt.pidx`，前者记录直接母槽，后者供下一代继承。另存发生时刻和坐标。按释放表映射原始整数 ID，按母槽、发生时空、物种和每母计数核对。时空匹配不唯一时保持未知。禁止按相邻槽配对。零导数辅助量仍可能有数值噪声。实测辅助槽号偏离整数约 10⁻¹⁴，同一事件的两个产物按浮点时空完全相等分组会把 21 组拆成 22 组。辅助槽先核有限值、唯一近整数和有效范围，再同原生 `pidx`、母槽与计数交叉核对。时空公差须能分开相邻事件。禁用直接截断或将原始整数 ID 转入求解变量。三母电子场中试验有 21 次电离，第一代 16、第二代 26 个产物。容量减到 1 的另一解有 12 次电离，仅一个产物。
 - 产物辅助初值直接读取 `cpt.vx/vy/vz` 时，同一对电子和正离子读到相同的高速值，与实际两种运动不符。不得当作产物初速度，首个可见帧也不能代替出生瞬间。增加记录量还可能改变随机历程。[6.4 碰撞理论](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/particle_ug_acdc.07.34.html)规定该 Ionization 模型新增的电子和离子均从静止开始。本机零场对照 `08ea76260979` 中三个入射电子各有一次电离，六个产物从首个可见帧起位移和速度均为零，独立重开一致。有场时首帧速度已受加速影响。零初速只能注明来自该模型假设，不能当作测量值、母电子散射速度或其他反应的通则。真实能量分配与截面适用性待验。冷气体近似按零背景速度计算碰撞频率，界面有温度值不证明采用了热靶频率。
-- `electrode_result(work, source)` 离线读数。`read_electrodes(run.scope("read", compile_first=True), bin_dir, version, work, source)` 另开已求解 MPH 副本，复查设置与结果，不重算。可显式传 `probes_m` 替换本次读取的测点，例如在每块实体的平端面内取一点核对真实电势。测点参与读取身份，原求解、粒子和时间表均不变。曲面离散会改变实际位置，不能用域外自动外推证明电极电势。求解和重开都返回工作目录和 `ElectrodeResult`。
+- 只要实体电极场时，`stored_field(work)` 从 `input.properties` 和 `drive.json` 读已有测点，不打开 MPH。`read_stored_field(run.scope("read", compile_first=True), bin_dir, version, work, model=..., probes_m=...)` 可显式绑定原版或压缩重存版，默认同目录 `drive.mph`。核对实际驱动、面选择、`fdata/sol2`、精确输出时刻及测点。只接收单一明确工况，[多个外部参数解](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/api/com/comsol/model/SolutionInfo.html#getOuterSolnum())须先显式分开。空解、无效位置或缺值不能自动外推或启动求解。`StoredField` 按实验时钟区分原始场、恢复场和力表达式，不能据此断定粒子实际运动。
+- 需要运动时，`electrode_result(work, source)` 离线读数。`read_electrodes(run.scope("read", compile_first=True), bin_dir, version, work, source)` 另开已求解 MPH 副本，复查设置与结果，不重算。两者都要求原母群及出生核验，不能从原生行号或摘要重造稳定 ID。可显式传 `probes_m` 替换本次读取的测点。测点参与读取身份，原求解、粒子和时间表均不变。曲面离散会改变实际位置，不能用域外自动外推证明电极电势。求解和重开都返回工作目录和 `ElectrodeResult`。
 - 需要在原网格比较场求解器时，用 [`solve_saved_mesh`](modeling.md#网格与场) 明确提交新计算。原求解有内部错误时，读回仅供诊断。
 
 ## 气体弹性碰撞

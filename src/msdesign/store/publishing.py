@@ -71,7 +71,7 @@ def staging(destination, job, saved):
             if key.startswith("verified/"):
                 _stable(stage/member_path(key.removeprefix("verified/")), stamp)
         if "ready" in saved:
-            _stable(stage/"archive.json", saved["ready"][1])
+            _stable(stage/("source.json" if "restore" in saved["recipe"] else "archive.json"), saved["ready"][1])
     return stage, identity
 
 
@@ -134,7 +134,7 @@ def prepare_manifest(stage, selection, saved, operation):
         raise ValueError("Archive staging changed")
     raw = selection.description({n: saved[n]["digest"] for n in selection.files})
     version = selection.id, sha256(raw).hexdigest()
-    path = stage/"archive.json"
+    path = stage/selection.manifest
     if not path.exists():
         part = stage.parent/(operation+".manifest")
         with part.open("xb") as stream:
@@ -151,9 +151,10 @@ def confirm_folder(folder, device, saved):
     if _directory(folder, device) != saved["stage"]:
         raise ValueError("Different archive directory")
     version, manifest = saved["ready"]
-    _stable(folder/"archive.json", manifest)
+    name = "source.json" if "restore" in saved["recipe"] else "archive.json"
+    _stable(folder/name, manifest)
     archive = inspect_archive(folder, expected=version)
-    check_tree(folder, ("archive.json", *archive.files))
+    check_tree(folder, (name, *archive.files))
     for name, meta in archive.files.items():
         if "verified/"+name not in saved or saved[name]["digest"] != meta["sha256"]:
             raise ValueError(f"Missing independent verification: {name}")
@@ -162,7 +163,7 @@ def confirm_folder(folder, device, saved):
 
 
 def publish_archive(stage, destination, saved):
-    target = destination.location("archives", saved["ready"][0][0])
+    target = destination.location("studies" if "restore" in saved["recipe"] else "archives", saved["ready"][0][0])
     device = destination.path.stat().st_dev
     confirm_folder(stage, device, saved)
     target.parent.mkdir(exist_ok=True)

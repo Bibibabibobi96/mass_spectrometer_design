@@ -65,9 +65,22 @@ def iter_grid_regions(path, *, frame, basis, quantity, regions):
         if (quantity not in _UNITS or m["quantity"] != quantity or m["unit"] != _UNITS[quantity]
                 or m["version"] != 1 or m["axes"] != "xyz" or m["frame"] != frame or m["basis"] != basis):
             raise ValueError("Field map revision, frame, source, quantity or unit mismatch")
-        axes = [f[f"axes_m/{axis}"] for axis in "xyz"]
+
+        def datasets(group):
+            if not isinstance(f.get(group, getlink=True), h5py.HardLink):
+                raise ValueError("Expected a local grid group")
+            node = f[group]
+            if not isinstance(node, h5py.Group) or not all(
+                    isinstance(node.get(k, getlink=True), h5py.HardLink) for k in "xyz"):
+                raise ValueError("Missing or redirected grid component")
+            parts = [node[k] for k in "xyz"]
+            if any(not isinstance(d, h5py.Dataset) or d.is_virtual or d.external for d in parts):
+                raise ValueError("Grid requires self-contained datasets")
+            return parts
+
+        axes = datasets("axes_m")
         shape = tuple(map(len, axes))
-        components = [f[f"{quantity}/{axis}"] for axis in "xyz"]
+        components = datasets(quantity)
         if any(a.ndim != 1 or a.dtype != "float64" for a in axes) or any(
                 d.shape != shape or d.dtype != "float64" for d in components):
             raise ValueError("Map axes or components differ from float64 grid")

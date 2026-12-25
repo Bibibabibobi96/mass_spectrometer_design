@@ -939,6 +939,14 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     assert set(bindings) == {
         "config.lua", "run.iob", "run.lua", "run.fly2", "fly_completed", *artifacts.copies}
     assert simion.export_workbench(work, target) == target/"run.iob"
+    detached = tmp_path/"detached"
+    roles = {**bindings, "events.parquet": tmp_path/"unused"}
+    assert simion.export_workbench(roles, detached).read_bytes() == b"fixture"
+    assert not (detached/"events.parquet").exists()
+    with pytest.raises(ValueError, match="generation"):
+        simion.export_workbench({**bindings, "carrier.pa0": detached/"carrier.pa0"}, tmp_path/"mixed")
+    with pytest.raises(ValueError, match="family"):
+        simion.export_workbench({**bindings, "carrier.pa99": work/"run.iob"}, tmp_path/"extra")
     assert not (target/"launch.lua").exists() and not (target/"process.log").exists()
     assert tmp_path.as_posix() not in (target/"config.lua").read_text()
     with pytest.raises(FileExistsError):
@@ -1173,6 +1181,8 @@ def test_native_callbacks_report_one_start_and_require_ordered_completion(tmp_pa
     assert observe(tmp_path, 0, action="fly") == Evidence(False, "fly", 1)
     log.write_bytes(b"\n".join(lines))
     assert observe(tmp_path, 0, action="fly") == Evidence(True, "fly", 1)
+    log.write_bytes(b"error,Failure in running Lua segment.\n"+log.read_bytes())
+    assert observe(tmp_path, 0, action="fly") == Evidence(False, "fly", 1)
 
 
 def test_transparent_plates_keep_adjustable_interfaces_on_export(tmp_path):

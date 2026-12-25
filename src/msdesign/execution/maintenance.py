@@ -9,7 +9,7 @@ from time import time
 from typing import Mapping
 from uuid import UUID, uuid4
 
-from ..store.archives import Check, Selection, check_archive, reselect
+from ..store.archives import Check, Member, RestoreSource, Selection, check_archive, recovery, reselect
 from ..store.index import batch_id, encode, operation_status, save_operation, snapshot
 from ..store.locations import DataRoot
 from ..store.publishing import (checkpoint, checkpoints, confirm_folder, copy_member, index_allowances, prepare_manifest,
@@ -94,18 +94,22 @@ def _plan(owner, action, review, selected, facts, *, destination=None, target=No
 
 def preview_archive(owner, selection, destination, *, migrate=False, scratch=None, space=None):
     """Migration starts with an independent archive. Source retirement requires a separate decision."""
+    if selection.inputs:
+        raise ValueError("Use a restoration plan")
     return _creation(owner, selection, destination, "migrate" if migrate else "archive", scratch, space, {})
 
 
 def _selection_facts(selection):
+    if selection.inputs:
+        return selection.recipe(), sorted((n, f.stamp) for n, f in selection.files.items())
     return selection.recipe(), sorted(_impact(r) for r in selection.reviews)
 
 
 def _creation(owner, selection, destination, action, scratch, space, saved):
     if UUID(hex=selection.id).hex != selection.id:
         raise ValueError("Invalid archive identity")
-    target = destination.location("archives", selection.id)
-    changes = (target/"archive.json", *(target/n for n in selection.files))
+    target = destination.location("studies" if selection.inputs else "archives", selection.id)
+    changes = (target/selection.manifest, *(target/n for n in selection.files))
     sizes = [f.stamp[2] for n, f in selection.files.items() if n not in saved]
     description = 0
     if "ready" not in saved:
@@ -116,7 +120,7 @@ def _creation(owner, selection, destination, action, scratch, space, saved):
     estimates = index_allowances(owner, selection.roots, selection.items, description_bytes=description)
     plan = _plan(owner, action, selection, selection.selected, _selection_facts(selection),
                  destination=destination, target=target, changes=changes, scratch=scratch, space=space,
-                 amount=remaining, indexes=estimates)
+                 amount=remaining, indexes=estimates, blockers=selection.blockers)
     return replace(plan, scope=snapshot(dict(plan.scope, content_bytes=sum(sizes), unit=unit)))
 
 
@@ -136,7 +140,7 @@ def preview_resume(owner, ident, *, space=None):
     destination = DataRoot(root_id, target.parents[1])
     stamp = destination.path.stat()
     if ((stamp.st_dev, stamp.st_ino) != (device, inode)
-            or destination.location("archives", recipe["id"]) != target):
+            or destination.location("studies" if "restore" in recipe else "archives", recipe["id"]) != target):
         raise ValueError("Archive destination changed")
     stage = destination.path/".staging"/job
     pending = tuple(k for k in recipe["roots"] if "registered/"+k not in saved)
@@ -165,27 +169,25 @@ def preview_resume(owner, ident, *, space=None):
                                              copy=copy, verify=verify, checkpoint=_key(saved))))
 
 
-def _from_archive(owner, check, destination, scratch, space, operation):
-    a = check.archive
-    missing = [f"{m.status}: {m.path}" for m in check.members if not m.stamp or m.status == "conflict"]
-    target = destination.location("studies", operation) if destination else None
-    selected = check.requirements["requires"] if check.purpose else tuple(a.items)
-    files = tuple(m.path for m in check.members)
-    return _plan(owner, "restore" if target else "verify", check, selected,
-                 (str(a.folder), a.version, check.purpose, check.members), operation=operation,
-                 destination=destination, target=target, scratch=scratch, space=space, blockers=missing,
-                 changes=(target/"source.json", *(target/n for n in files)) if target else (),
-                 amount=len(a.provenance(check.purpose)) + sum(a.files[n]["size"] for n in files) if target else 0)
-
-
-def preview_restore(owner, folder, destination, *, purpose, expected=None, scratch=None, space=None):
-    """Materialize selected bytes in a new workspace, never revive the source index."""
-    return _from_archive(owner, check_archive(folder, purpose, expected=expected), destination, scratch, space,
-                         uuid4().hex)
+def preview_restore(owner, folder, destination, *, purpose=(), expected=None, selected=(), scratch=None, space=None):
+    """Use one archive or explicitly named RestoreSources. No implicit dependency search."""
+    if isinstance(folder, Mapping):
+        if purpose or expected is not None or selected or not all(isinstance(v, RestoreSource) for v in folder.values()):
+            raise ValueError("Specify selection and version per source")
+        sources = folder
+    else:
+        purposes = (purpose,) if isinstance(purpose, str) else tuple(purpose)
+        sources = {"": RestoreSource(folder, purposes, expected, tuple(selected))}
+    return _creation(owner, recovery(sources), destination, "restore", scratch, space, {})
 
 
 def preview_verify(owner, folder, *, purpose=None, expected=None):
-    return _from_archive(owner, check_archive(folder, purpose, expected=expected), None, None, None, uuid4().hex)
+    check = check_archive(folder, purpose, expected=expected)
+    a = check.archive
+    missing = [f"{m.status}: {m.path}" for m in check.members if not m.stamp or m.status == "conflict"]
+    selected = check.requirements["requires"] if purpose else tuple(a.items)
+    return _plan(owner, "verify", check, selected, (str(a.folder), a.version, purpose, check.members),
+                 blockers=missing)
 
 
 def preview_release(owner, items, paths, *, action="release", required=(), devices=None, destination=None):
@@ -223,11 +225,9 @@ def _refresh(plan, space, devices):
     if "resume" in plan.scope:
         fresh = preview_resume(plan.owner, plan.scope["resume"], space=space)
     elif isinstance(r, Selection):
-        fresh = preview_archive(plan.owner, r.refresh(), plan.destination, migrate=plan.action == "migrate",
-                                space=space, scratch=scratch)
+        fresh = _creation(plan.owner, r.refresh(), plan.destination, plan.action, scratch, space, {})
     elif isinstance(r, Check):
-        check = check_archive(r.archive.folder, r.purpose, expected=r.archive.version)
-        fresh = _from_archive(plan.owner, check, plan.destination, scratch, space, plan.id)
+        fresh = preview_verify(plan.owner, r.archive.folder, purpose=r.purpose, expected=r.archive.version)
     else:
         selected = [v if isinstance(v, str) else Reference(*v) for v in plan.scope["selected"]]
         report = preview(plan.owner, selected, remove=r.selected, required=r.required, devices=devices)
@@ -370,7 +370,7 @@ def _operation(plan, lookup, *, task=None, space=None, devices=None):
         op = _Operation(fresh, running, lookup, task, devices)
         try:
             yield op, None
-            if not op.entry["result"] or (plan.action in ("archive", "migrate", "register", "resume")
+            if not op.entry["result"] or (plan.action in ("archive", "migrate", "restore", "register", "resume")
                                            and "registered" not in op.entry["result"]):
                 raise RuntimeError("Missing operation evidence")
         except _Stopped as exc:
@@ -411,6 +411,26 @@ def create_archive(plan, lookup, *, task=None, space=None, progress=None):
     if plan.action not in ("archive", "migrate"):
         raise ValueError("Require a new archive plan")
     return _write(plan, lookup, task, space, progress)
+
+
+def restore(plan, lookup, *, task=None, space=None, progress=None):
+    """Publish only the selected material, without admitting it to a study or launching software."""
+    if plan.action != "restore":
+        raise ValueError("Require a restoration plan")
+    return _write(plan, lookup, task, space, progress)
+
+
+def open_restore(owner, ident, purpose=None):
+    """Reuse the independent target read only at the same location and unchanged file identities."""
+    entry = operation_status(owner, ident)
+    if (not entry or entry["state"] != "completed" or "restored" not in entry["result"]
+            or entry["scope"]["owner"] != batch_id(owner, require_owner=True)):
+        raise ValueError("Require a completed recovery")
+    receipt = entry["result"]
+    check = check_archive(receipt["folder"], purpose, expected=receipt["published"])
+    stamps = receipt["restored"]
+    return replace(check, members=tuple(Member(m.path, "verified", m.stamp)
+                                        if m.stamp and m.stamp == stamps[m.path] else m for m in check.members))
 
 
 def resume_archive(plan, lookup, *, task=None, space=None, progress=None):
@@ -461,6 +481,11 @@ def _write(plan, lookup, task, space, progress):
             remember("registered/"+batch, True)
             op.confirm(**{"registered/"+batch: True})
             report("registered", batch)
+        if archive.origins:
+            op.before_step()
+            confirm_folder(archive.folder, archive.folder.stat().st_dev, saved)
+            op.confirm(restored={n: saved["verified/"+n] for n in archive.files},
+                       anchored=sorted(k for k, v in saved["recipe"]["restore"].items() if v["anchored"]))
         op.confirm(registered=sorted(roots))
     return op.entry
 
