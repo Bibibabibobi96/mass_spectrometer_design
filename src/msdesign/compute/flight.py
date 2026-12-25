@@ -7,7 +7,7 @@ from ..invocations.operation import Submission
 from ..physics.quantities import boolean, real64
 from ..store.codecs.observations import (ObservationCoverageMismatch, observation_members,
                                          publish_observations, read_observations)
-from ..store.results import extraction_source, record_result, verify_extraction
+from ..store.results import Reference, extraction_source, open_result, record_result, verify_extraction
 from ..tracing.crossings import observe_tracks
 from ..tracing.observations import Observation, Recording, recording_planes
 
@@ -49,6 +49,46 @@ def extract(work, source, planes, *, reader, tracks=None, max_bracket_s=None):
     return _observe(work, source, reader, tracks, *_selection(planes, max_bracket_s))
 
 
+def read_recorded(root, results, *, planes=(), replica=None):
+    """Read registered ends or disjoint events, without a workbench, solver or new extraction."""
+    planes = recording_planes(planes)
+    parts, motion = [], None
+    for ref in (results,) if isinstance(results, Reference) else results:
+        names = {"particles.parquet"}
+        if ref.output == "observations":
+            names.add("events.parquet")
+        elif ref.output != "ends" or planes:
+            raise ObservationCoverageMismatch("Require the recorded planes or independent ends")
+        with open_result(root, ref, replica=replica) as record:
+            folder = record.files[0].path.parent
+            if (len(record.sources) != 1 or record.kind != "record"
+                    or {f.path for f in record.files} != {folder / n for n in names}):
+                raise ValueError("Require one registered observation production")
+            parent, = record.sources
+            if motion is not None and parent != motion:
+                raise ValueError("Different motion sources")
+            motion = parent
+            version, _, obs = read_observations(folder, attempt=motion.producer, method=record.method,
+                                                ends_only=not planes, members=planes or None, with_version=True)
+            if version != ref.producer:
+                raise ValueError("Observation version mismatch")
+            parts.append(obs)
+    if not parts:
+        raise ValueError("Select at least one result")
+    return Observation.assemble(planes, parts)
+
+
+def read_motion(root, result, source, *, reader, planes=(), max_bracket_s=None, replica=None):
+    """Derive observations in memory from one selected native recording, with no publication."""
+    planes, limit = _selection(planes, max_bracket_s)
+    with open_result(root, result, replica=replica, required=reader.MOTION_FILES) as record:
+        work = record.files[0].path.parent
+        if (record.kind not in ("fly", "read", "solve") or work.name != result.producer
+                or any(f.path.parent != work for f in record.files)):
+            raise ValueError("Require one registered motion directory")
+        return _from_motion(work, source, reader, None, planes, _method(reader, limit), limit)
+
+
 def _method(reader, max_bracket_s):
     method = reader.EXTRACTION_METHOD
     if max_bracket_s is not None:
@@ -85,18 +125,23 @@ def _observe(work, source, reader, tracks, planes, max_bracket_s):
         if not missing:
             return Observation.assemble(planes, parts)
     root, parent = extraction_source(work, "motion")
+    obs = _from_motion(work, source, reader, tracks, missing, method, max_bracket_s)
+    result = Observation.assemble(planes, [*parts, obs])
+    version, tables = publish_observations(work, source, obs, replace=parent is None)
+    if parent:
+        record_result(root, version, (("observations", None, tables), ("ends", None, tables[:1])),
+                      sources=(parent,), basis=method)
+    return result
+
+
+def _from_motion(work, source, reader, tracks, planes, method, limit):
     if tracks is None and hasattr(reader, "read_flight"):
-        obs = reader.read_flight(work, source, missing, trial=work.name, method=method, max_bracket_s=max_bracket_s)
+        obs = reader.read_flight(work, source, planes, trial=work.name, method=method, max_bracket_s=limit)
     else:
         if tracks is None:
             tracks = reader.read_trajectories(work, source, trial=work.name)
             reader.require_tracks(work, source, tracks, trial=work.name)
-        obs = observe_tracks(source, tracks.tracks, missing, method=method, max_bracket_s=max_bracket_s)
-    if obs.method != method or not obs.covers(missing):
+        obs = observe_tracks(source, tracks.tracks, planes, method=method, max_bracket_s=limit)
+    if obs.method != method or not obs.covers(planes):
         raise ValueError("New observations differ in method, plane or coverage")
-    result = Observation.assemble(planes, [*parts, obs])
-    version, tables = publish_observations(work, source, obs, replace=parent is None)
-    if parent:
-        record_result(root, version, (("observations", None, tables),),
-                      sources=(parent,), basis=method)
-    return result
+    return obs

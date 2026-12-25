@@ -940,6 +940,17 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     shifted = replace(src, time_s=[5., 5.1])
     with pytest.raises(ValueError, match="clock"):
         drive.trace_saved_field(None, None, None, tmp_path, src, shifted)
+    times = np.fromstring(cfg["times"], sep=" ")
+    data = dict(time_s=times.tolist(), field_time_s=times.tolist(), track=[],
+                field=np.zeros((4, len(times), 1)).tolist(), faces=[], mesh_edges_m=[])
+    table = tmp_path/"drive.json"
+    table.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="Missing or locked"):
+        drive.saved_field_inputs(tmp_path, src, src)
+    data["field_time_s"][-1] = float(np.nextafter(times[-1], 0.))
+    table.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="clock"):
+        drive.saved_field_inputs(tmp_path, src, src)
     log = tmp_path/"batch.log"
     from msdesign.adapters.comsol.batch import _solver_settings
     line = "<---- Time-Dependent Solver 1 in Trace only in stored electrode fields/Solution 3"

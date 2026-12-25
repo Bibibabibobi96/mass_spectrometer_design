@@ -4,6 +4,10 @@
 
 ## 求场、飞行与补提取
 
+**先判断缺哪一步。** 查摘要只读原记录。要从[确定成果](../store/README.md#容量与证据)重分析，用 `read_recorded(root, refs, planes=...)`。按来源、版本、母群、方法、实际面和终态组合，不用各表的局部面号拼接。新登记的 `ends` 直接引用已有粒子表，无需运动或事件文件。旧 `observations` 仍核对原登记的两表，不按名称补认新能力。
+
+缺观测时，`read_motion(root, ref, source, reader=..., planes=...)` 只从所选原生记录在内存提取，不发布、不调用软件。两种读取均可指定 `replica`。若仅有离线副本，先接入核对。缺时间或空间覆盖时，按所需量另选已保存的解做原生补提取、从工作点继续或明确提出新计算。没有满足条件的依据时停止。读取失败不切换方法，不启动恢复或重算。
+
 直接调用已选能力。例如 `simion.prepare_basis(run.scope("prepare"), projection, convergence=1e-7, …)` 返回响应文件。COMSOL 的 `solve_electrodes` 同时返回工作区和场与运动记录。已有内存轨迹可直接交给 `observe_tracks`。求场、耦合、采样和运动方法按实际需要选用，各自只接收[相应的提交范围](../execution/README.md#单次原生请求)。
 
 [flight.trace](flight.py) 组合一次返回已发布工作区的运动方法与离线观测。调用形式为 `trace(source, scope=scope, method=method, reader=reader, planes=planes, **conditions)`。方法仅收到 `method(scope, source, **conditions)`。首个动作可能命中可复用试次，也可能启动实际计算。结果 `Flight` 的 `work` 定位试次，`observation` 给出观测。`tracks` 默认是 `None`，指定 `with_tracks=True` 才交付配套轨迹，补提取共用这一次读取。使用已发布试次的标识绑定轨迹与观测，改变被动面不改变物理运动。显式精简记录必须覆盖所需面，要求完整轨迹时省略 `recording`。按需取状态用 `Snapshots.from_motion(flight.tracks, times_s, …)`。同一 `ReplayPass` 中的轨迹、快照和观测若带运动来源，须能确认来自同一试次，终态相同不足以证明。

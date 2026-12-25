@@ -278,12 +278,19 @@ def test_shared_support_and_missing_member_only_affect_actual_requirements(tmp_p
         basis="calibration/v1", sources=())
     size = usage(inventory(tmp_path, [field, motion, *members], verify=True))
     assert (size.referenced_bytes, size.verified_bytes, size.unresolved) == (69, 29, ())
+    from msdesign.store.retention import preview
+    assert not preview(tmp_path, [field], remove=[model]).potential_by_volume
+    linked = preview(tmp_path, [motion], remove=[model, tmp_path/"alias", model])
+    assert linked.potential_by_volume == ((model.stat().st_dev, 5),)
     whole = members[0]._replace(member=None)
     first = Protection(members[0], "EI", "repeat", "electrode-1/v1", "reuse")
     all_six = Protection(whole, "alignment", "continue", "stage-3")
     lock = Protection(motion, "operator", "archive", "release-v1", "lock")
     for requirement in (first, first, all_six, lock):
         protect(tmp_path, requirement)
+    selected = preview(tmp_path, [field], remove=[model])
+    assert "pinned original" in selected.blockers
+    assert {p for i in selected.impacts for p in i.requirements} == {first, all_six, lock}
     with pytest.raises(ValueError):
         end_protection(tmp_path, first, stopped=False)
     assert end_protection(tmp_path, first, stopped=True)
@@ -305,8 +312,96 @@ def test_shared_support_and_missing_member_only_affect_actual_requirements(tmp_p
         record_result(tmp_path, "bad", (("x", None, ("../other",)),), basis="v1", sources=())
 
 
+def test_replica_identity_and_collective_loss(tmp_path, monkeypatch, private_volume):
+    import shutil
+    from pathlib import Path
+    from msdesign.execution.space import Space, SpaceError
+    from msdesign.store.locations import DataRoot
+    from msdesign.store.results import Protection, access, protect, record_result, register_replica
+    from msdesign.store.retention import preview
+
+    root = tmp_path/"producer"
+    root.mkdir()
+    model, table = root/"drive.mph", root/"table"
+    model.write_bytes(b"field")
+    table.write_bytes(b"data")
+    field, readback = record_result(root, "one", (("field", None, (model, table)),
+                                                 ("samples", None, (table,))), basis="v1", sources=())
+    archive = DataRoot.create(tmp_path/"vault")
+    base = archive.path/field.batch
+    base.mkdir()
+    backup = base/model.name
+    backup.write_bytes(b"wrong")
+    shutil.copyfile(table, base/table.name)
+    with pytest.raises(ValueError, match="content"):
+        register_replica(root, field, archive)
+    shutil.copyfile(model, backup)
+    register_replica(root, readback, archive)
+    assert preview(root, [field], remove=[model]).blockers
+    register_replica(root, field, archive)
+    with monkeypatch.context() as patch:
+        old = Path.open
+        def guarded(p, *args, **kw):
+            assert p.suffix != ".mph"
+            return old(p, *args, **kw)
+        patch.setattr(Path, "open", guarded)
+        register_replica(root, field, archive)
+        first = preview(root, [field], remove=[model])
+        assert not first.blockers and first.restore_bytes == 9
+        assert preview(root, [field], remove=[backup]).blockers == ()
+        assert preview(root, [field], remove=[model], required=[model]).blockers
+        assert preview(root, [field], remove=[root/"unknown"]).restore_bytes is None
+        assert Space().preview_restore(first, root, scratch={root: 14})[0]["peak"] == 23
+        assert first.impacts[0].before.independent == 1
+        known = preview(root, [field], devices={root.stat().st_dev: 0})
+        assert known.impacts[0].before.unknown_volumes == ()
+        both = preview(root, [field, readback], remove=[model, backup, backup])
+        assert both.blockers and both.occupied.verified_bytes == 18
+        with pytest.raises(SpaceError):
+            Space().preview_restore(both, root, scratch={})
+        assert both.impacts[1].after.status == "original"
+        claim = protect(root, Protection(field, "paper", "review", "v1", policy="formal", online=False))
+        changed = preview(root, [field], remove=[model])
+        assert changed != first and changed.blockers and changed.impacts[0].requirements == (claim,)
+    model.unlink()
+    with access(root, field, replica=archive) as files:
+        assert files[0] == backup
+    with pytest.raises(ValueError, match="changed during read"):
+        with access(root, readback):
+            table.write_bytes(b"changed")
+    archive.path.rename(tmp_path/"offline")
+    lost = preview(root, [field])
+    assert lost.impacts[0].before.status == "reconnect"
+    DataRoot.create(archive.path)
+    swapped = preview(root, [field])
+    assert swapped.impacts[0].before.status == "incomplete"
+    assert swapped.replicas[0][1].files[0].status == "conflict"
+
+
+def test_member_handoff_and_shared_hold(tmp_path):
+    from msdesign.store.results import (Reference, bind_published, bindings, end_protection, inventory)
+    source, target = Run(tmp_path/"producer"), Run(tmp_path/"consumer")
+    def collect(work):
+        (work/"p1").write_bytes(b"first")
+        (work/"p2").write_bytes(b"second")
+        return Files(("signal.dat", "p1", "p2"), outputs=tuple(
+            ("response", k, ("signal.dat", k)) for k in ("p1", "p2")))
+    work = source.submit(replace(_op("prepare"), collect=collect))
+    for key in ("p1", "p2"):
+        ref = Reference(batch_id(source.root), work.name, "response", key)
+        bind_published(target.root, source.root, ref, kind="prepare")
+    first, second = sorted(bindings(target.root))
+    assert end_protection(source.root, first, stopped=True, consumer=target.root)
+    with pytest.raises(ValueError, match="Retired"):
+        target.inputs.identify(work/"p1")
+    for name in ("p2", "signal.dat"):
+        assert target.inputs.identify(work/name).endswith("/"+name)
+    assert all(f.protections == (second,) for f in inventory(source.root, [ref])[0].files)
+
+
 def test_interrupted_binding_and_active_input_remain_visible(tmp_path, monkeypatch):
-    from msdesign.store.results import bind_published, end_protection, inventory
+    from msdesign.store.results import bind_published, bindings, end_protection, inventory
+    from msdesign.store.retention import preview
     source, target = Run(tmp_path/"basis"), Run(tmp_path/"consumer")
     work = source.submit(_op("prepare"))
     with pytest.raises(ValueError, match="protected"):
@@ -329,7 +424,14 @@ def test_interrupted_binding_and_active_input_remain_visible(tmp_path, monkeypat
     assert before == ledger.read_bytes() and item.files[0].users == (ident,)
     assert item.files[0].protections[0].owner == batch_id(target.root)
     claim, = item.files[0].protections
+    pending = preview(source.root, [claim.result], remove=[work/"signal.dat"])
+    assert any("Active use" in s for s in pending.blockers)
     bind_published(target.root, source.root, work.name, kind="prepare")
+    bind_published(target.root, source.root, claim.result, kind="prepare", purpose="continuation")
+    second = claim._replace(purpose="continuation")
+    assert set(bindings(target.root)) == {claim, second}
+    assert end_protection(source.root, second, stopped=True, consumer=target.root)
+    assert bindings(target.root) == (claim,) and bindings(target.root, retired=True) == (second,)
     field = work/"signal.dat"
     assert target.inputs.identify(field) == receipt
     trial, _ = reserve(target.root, "fixture", "read", "scan", None, fresh=False,
@@ -1261,7 +1363,7 @@ assert not any(n.startswith(("msdesign.store.codecs", "msdesign.tracing", "msdes
 
 
 def test_only_registered_copies_are_visible_and_required_ones_stay_protected(tmp_path):
-    from msdesign.store.results import preview_copies
+    from msdesign.store.retention import preview, cache_shortfall
 
     def prepare(work):
         for name in ("left", "right", "unlisted"):
@@ -1271,13 +1373,14 @@ def test_only_registered_copies_are_visible_and_required_ones_stay_protected(tmp
     op = replace(_op(), prepare=prepare, collect=lambda _: Files(("left",), ("left", "right")))
     run = Run(tmp_path)
     work = run.submit(op)
-    copies = preview_copies(tmp_path, [work.name])["copies"]
+    plan = preview(tmp_path, [work.name], remove=[work/"left", work/"right"])
+    copies = plan.records[0].files
     def changed():
         raise ValueError("stale input")
     with pytest.raises(ValueError, match="stale input"):
         run.submit(replace(op, check_inputs=changed))
-    assert [name for name, *_ in copies] == [str(work/"left"), str(work/"right")]
-    assert "Protected" in copies[0][2] and "Working copy" in copies[1][2]
+    assert [(f.path.name, f.product) for f in copies if f.copy] == [("left", True), ("right", False)]
+    assert plan.blockers and cache_shortfall(80, 21, 100, 70) == 31
     (work/"right").unlink()
     assert run.submit(op) == work
     with pytest.raises(ValueError, match="(?i)filename"):

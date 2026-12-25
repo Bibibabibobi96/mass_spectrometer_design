@@ -528,8 +528,12 @@ def solve_saved_mesh(scope, bin_dir, version, work, source, *, linear_solver, tr
                       lambda w: _result(w, cfg, source, trial=trial))
 
 
-def trace_saved_field(scope, bin_dir, version, work, original, source, *, trial=None):
-    """Replace only deterministic release rows on an unchanged stored field and experiment clock."""
+MOTION_FILES = ("input.properties", "drive.json")
+FIELD_FILES = (*MOTION_FILES, "drive.mph")
+
+
+def saved_field_inputs(work, original, source):
+    """Check the recorded release and field prerequisites without submitting a solve."""
     work = Path(work)
     cfg = _bound(work, original)
     epoch, order, offsets = _release_order(source)
@@ -541,9 +545,19 @@ def trace_saved_field(scope, bin_dir, version, work, original, source, *, trial=
             or not np.all((lo < source.position_m) & (source.position_m < hi))):
         raise ValueError("Reuse requires the original species, release clock and collision-free domain")
     previous = json.loads((work/"drive.json").read_text(encoding="ascii"))
+    _read_arrays(previous, cfg, len(cfg["probes"].split(";")))
+    if not (work/"drive.mph").is_file() or (work/"drive.mph.lock").exists():
+        raise ValueError("Missing or locked original field model")
     # Only the stored field and selections are shared. Do not reconstruct the old particle tracks.
     baseline = {k: previous[k] for k in ("field_time_s", "field", "faces", "mesh_edges_m")}
     cfg.update(table, particle_only="on")
+    return cfg, baseline
+
+
+def trace_saved_field(scope, bin_dir, version, work, original, source, *, trial=None):
+    """Replace only deterministic release rows on an unchanged stored field and experiment clock."""
+    work = Path(work)
+    cfg, baseline = saved_field_inputs(work, original, source)
 
     def check(w):
         data = json.loads((w/"drive.json").read_text(encoding="ascii"))

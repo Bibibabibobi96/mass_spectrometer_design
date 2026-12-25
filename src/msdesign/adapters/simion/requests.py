@@ -34,7 +34,7 @@ from .regional import region_paths, stage_regions
 from .terminal import voltage_nodes
 from .windows import TRANSFER, collision_windows, grid_header, install, install_collisions, native_windows
 from .voltages import VoltageSettings, response_scales, scalable_inputs, voltage_settings
-from .inputs import (_BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
+from .inputs import (MOTION_FILES, _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _resource,
                      _wire, _write, birth_binding, pa_header, write_births)
 
 
@@ -487,16 +487,14 @@ def _check_interfaces(work, meta, cfg, sources=None):
                 raise ValueError(f"Invalid interface electrode flags in {name} at {z} mm")
 
 
-def export_workbench(work, target):
-    """Make an independent, moveable desktop copy from a verified published flight."""
-    work, target = _absolute(work), _absolute(target)
-    if work in target.parents or (work/"fly_completed").read_bytes() != b"completed\n":
-        raise ValueError("Deliver separately from completed original")
+def _workbench(work):
+    if (work/"fly_completed").read_bytes() != b"completed\n":
+        raise ValueError("Require a completed flight")
     binding, header, cfg = (work/"config.lua").read_text(encoding="ascii").split("\n", 2)
     meta = json.loads(header.removeprefix("-- msdesign terminal "))
     arrays = meta["arrays"]
     shared = meta.get("shared", {})
-    local = [p.name for pat in ("carrier.pa*", "window*.pa*", "collision*.pa") for p in work.glob(pat)]
+    local = [p.name for pat in ("carrier.pa*", "window*.pa*", "collision*.pa*") for p in work.glob(pat)]
     if not arrays or sorted(arrays) != sorted([*local, *shared]):
         raise ValueError("Incomplete or ambiguous workbench PA family")
     names = ["run.fly2", "run.lua", "fly_completed", *arrays]
@@ -524,6 +522,30 @@ def export_workbench(work, target):
             raise ValueError("Original local workbench layout changed")
     for path in (*sources.values(), iob):
         file_stamp(path)
+    # A previously absent sidecar or new response changes the native family on reload.
+    _check_shared(iob.parent, shared)
+    return sources, iob, binding, meta, cfg, regions
+
+
+def _check_shared(folder, names):
+    for stem in {Path(n).stem for n in names}:
+        if any(p.name not in names for p in Path(folder).glob(stem+".pa*")):
+            raise ValueError("Unexpected member in shared PA family")
+
+
+def workbench_inputs(work):
+    """Resolve desktop delivery dependencies, including shared PA states and the actual IOB."""
+    work = _absolute(work)
+    sources, iob, _, _, _, regions = _workbench(work)
+    return (work/"config.lua", iob, *sources.values(), *((work/"regions.lua",) if regions else ()))
+
+
+def export_workbench(work, target):
+    """Make an independent, moveable desktop copy from a verified published flight."""
+    work, target = _absolute(work), _absolute(target)
+    if work in target.parents:
+        raise ValueError("Deliver separately from completed original")
+    sources, iob, binding, meta, cfg, regions = _workbench(work)
     _check_interfaces(work, meta, cfg, sources)
     target.mkdir()
     for name, path in sources.items():
@@ -841,10 +863,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
         bound.check()
         if _family(carrier) != family or any(_family(r["path"]) != r["files"] for r in windows[1:]):
             raise ValueError("Native response files changed")
-        if shared:
-            for stem in {p.stem for p in shared.values()}:
-                if any(p.name not in shared for p in Path(shared_from).glob(stem+".pa*")):
-                    raise ValueError("Unexpected member in shared PA family")
+        _check_shared(shared_from, shared)
 
     sidecar = carrier.with_suffix(".pa-surf")
     parts = family + ((sidecar,) if sidecar.exists() else ())
@@ -902,8 +921,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
                              dependencies=current, **options)
 
     def collect(work):
-        names = ("process.log", "fly_started", "fly_completed", "trajectory.jsonl", "terminal.json", "field_samples.json",
-                 "config.lua", "run.iob", "run.fly2", "run.lua")
+        names = ("process.log", *MOTION_FILES, "field_samples.json", "run.iob", "run.lua")
         # A regional response is saved only when a particle actually enters its window.
         adjusted = tuple(f"region{i}.pa0" for i, r in enumerate(regions, 1)
                          if "volts" in r and (work/f"region{i}.pa0").is_file())
@@ -915,18 +933,16 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
             names += ("regions.lua", "regional.lua")
         if shared:
             names += ("shared.lua",)
-        births = ("config.lua", "run.fly2")
-        proof = (*births, "fly_started", "fly_completed", "terminal.json")
-        outputs = (("births", None, births),
-                   ("motion", None, (*proof, "trajectory.jsonl")),
-                   ("terminals", None, (*proof, "trajectory.jsonl")),
+        outputs = (("births", None, MOTION_FILES[:2]),
+                   ("motion", None, MOTION_FILES),
+                   ("terminals", None, MOTION_FILES),
                    ("samples", None, ("config.lua", "field_samples.json")))
         if drive_record:
             outputs += (("drive", None, ("config.lua", "drive.jsonl")),)
         for stem in states:
             members = tuple(n for n in copied if Path(n).stem == stem)
             if members and not regional:
-                outputs += (("working", stem, ("config.lua", *members)),)
+                outputs += (("working", stem, ("config.lua", "run.iob", *members)),)
         return Files(names + copied + adjusted, copied + adjusted, outputs)
 
     return Operation(method="simion.driven.v4" if drives is not None else "simion.fly.v4", kind="fly", key=key,

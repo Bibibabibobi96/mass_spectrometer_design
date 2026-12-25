@@ -62,10 +62,13 @@ def bind_inputs(root, expected):
         _register(root, pending)
 
 
-def _register(root, pending, *, owner=None):
+def _register(root, pending, *, binding=None):
     with transaction(root) as db:
-        if owner is not None and owner != origin(db):
-            raise ValueError("Consuming batch changed during handoff")
+        if binding is not None:
+            if binding.owner != origin(db):
+                raise ValueError("Consuming batch changed during handoff")
+            db.execute("CREATE TABLE IF NOT EXISTS bindings(requirement TEXT PRIMARY KEY, retired INTEGER)")
+            db.execute("INSERT OR REPLACE INTO bindings VALUES(?,0)", (encode(binding),))
         for path, (reference, stamp) in pending.items():
             if identity(path) != stamp:
                 raise ValueError(f"Original changed during handoff {path}")

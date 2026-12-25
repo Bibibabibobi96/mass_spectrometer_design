@@ -13,7 +13,7 @@ from ...particles.release import ParticleRelease
 from ...physics.quantities import vector
 from ...tracing.crossings import observe_tracks
 from ...tracing.motion import MotionOrigin, SampledTrack, checked_tracks
-from .inputs import birth_binding, selected_window
+from .inputs import MOTION_FILES, birth_binding, selected_window
 from .terminal import TerminalEvidence, terminal
 from .voltages import _accepted_fields_v_m
 
@@ -69,6 +69,16 @@ def occupied_nodes(work, source, *, slot, axis, index):
     if evidence is None:
         raise ValueError("Missing native array evidence")
     return evidence.occupied_nodes(slot, axis, index)
+
+
+def contact_inputs(work, source):
+    """Preserve all active contact grids for reattribution, not the separate force grids."""
+    work = Path(work).absolute()
+    evidence = _evidence(work, source)
+    if evidence is None:
+        raise ValueError("Missing contact evidence")
+    grids = evidence.grids[evidence.field_slots:] if "collision" in evidence.config else evidence.grids
+    return tuple(work/name for name in MOTION_FILES) + tuple(g.label_path() for g in grids)
 
 
 def _track_clock_s(stamps_us, birth_s, edges_s):

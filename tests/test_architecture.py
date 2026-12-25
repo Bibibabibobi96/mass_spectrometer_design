@@ -12,7 +12,7 @@ EXECUTION_ONLY = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
                   "msdesign.store.index.reserve", "msdesign.store.index.update_attempt",
                   "msdesign.store.commitments.commitments"}
 STATE_MODULES = {"msdesign.store.index", "msdesign.store.assets", "msdesign.store.workpoints", "msdesign.store.results",
-                 "msdesign.store.commitments"}
+                 "msdesign.store.commitments", "msdesign.store.retention"}
 COORDINATION = {"concurrent.futures.CancelledError", "threading.Condition", "threading.get_ident", "threading.Event"}
 ALLOWED = {
     "physics": set(),

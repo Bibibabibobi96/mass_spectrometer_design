@@ -40,7 +40,7 @@ def write_raw(work, rows):
 
 def test_managed_extraction_is_one_independent_pair_not_a_second_flight(tmp_path):
     from msdesign.adapters.simion import trajectories
-    from msdesign.compute.flight import extract, preview_extraction
+    from msdesign.compute.flight import extract, preview_extraction, read_recorded, read_motion
     from msdesign.execution import Run
     from msdesign.invocations.operation import Evidence, Files, Operation
     from msdesign.store.index import batch_id
@@ -80,6 +80,24 @@ def test_managed_extraction_is_one_independent_pair_not_a_second_flight(tmp_path
     np.testing.assert_array_equal(reversed_order.time_s, original_order.time_s[::-1])
     assert extract(work, source(), (), reader=trajectories).ends == joined.ends
     assert len(derived(tmp_path, parent)) == 4
+    ref = Reference(parent.batch, next(r.producer for r in records if r.method == trajectories.EXTRACTION_METHOD),
+                    "observations")
+    with pytest.raises(ValueError, match="coverage"):
+        read_motion(tmp_path, parent, source(), reader=trajectories)
+    (work/"trajectory.jsonl").unlink()
+    assert read_recorded(tmp_path, ref, planes=[plane]).particle_id.tolist() == [17]
+    with pytest.raises(ValueError, match="Missing observation planes"):
+        read_recorded(tmp_path, ref, planes=[far])
+    event_table = next(f.path for r in records if r.producer == ref.producer for f in r.files
+                       if f.path.name == "events.parquet")
+    old = event_table.rename(event_table.with_suffix(".offline"))
+    ends = ref._replace(output="ends")
+    assert read_recorded(tmp_path, ends).ends == joined.ends
+    with pytest.raises(ValueError, match="independent ends"):
+        read_recorded(tmp_path, ends, planes=[plane])
+    with pytest.raises(ValueError, match="unverified"):
+        read_recorded(tmp_path, ref, planes=[plane])
+    old.rename(event_table)
     with pytest.raises(ValueError, match="trials"):
         joined.assemble(ordered, [joined, replace(joined, origin=MotionOrigin(source(), "other"))])
     # A syntactically valid pair copied over the current version still loses its physical binding.
@@ -897,6 +915,8 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     labels = pa.with_suffix(".pa#")
     assert dict(op.inputs)[str(labels)][2] == labels.stat().st_size
     assert set(artifacts.copies) == {"carrier.pa0", "carrier.pa1", "carrier.pa2", "carrier.pa-surf"}
+    family, = (files for key, _, files in artifacts.outputs if key == "working")
+    assert set(family) == {*artifacts.copies, "run.iob", "config.lua"}
     assert dict((k, files) for k, _, files in artifacts.outputs)["motion"] == (
         "config.lua", "run.fly2", "fly_started", "fly_completed", "terminal.json", "trajectory.jsonl")
     settings["voltages_v"]["A","g"] = 40.
@@ -911,6 +931,8 @@ def test_fast_adjust_is_saved_before_launch_with_independent_native_files(tmp_pa
     (work/"run.iob").write_bytes(b"fixture")
     (work/"fly_completed").write_bytes(b"completed\n")
     target = tmp_path/"desktop"
+    assert {p.name for p in simion.workbench_inputs(work)} == {
+        "config.lua", "run.iob", "run.lua", "run.fly2", "fly_completed", *artifacts.copies}
     assert simion.export_workbench(work, target) == target/"run.iob"
     assert not (target/"launch.lua").exists() and not (target/"process.log").exists()
     assert tmp_path.as_posix() not in (target/"config.lua").read_text()
@@ -1053,6 +1075,13 @@ def test_grid_identity_departure_and_ambiguous_contact(tmp_path, mode):
 
     obs = read()
     assert obs.end_for(17).boundary.target == ("A","rod")
+    assert simion.contact_inputs(tmp_path, source())[-1] == labels
+    with pytest.raises(ValueError, match="numbered"):
+        config["stamp"][2] += 1
+        read()
+    with pytest.raises(ValueError, match="numbered"):
+        simion.contact_inputs(tmp_path, source())
+    config["stamp"] = file_stamp(labels)
     data["mirror"] = [True, False, False]
     with pytest.raises(ValueError, match="mirror"):
         read()

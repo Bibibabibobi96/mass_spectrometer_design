@@ -217,6 +217,14 @@ class Space:
         with commitments(ownership._directory()) as rows:
             return self._check(rows, amounts, exploratory=exploratory)
 
+    def preview_restore(self, impact, destination, *, scratch):
+        """Include staging peaks explicitly. Never credit hypothetical future releases."""
+        if impact.restore_bytes is None:
+            raise SpaceError("No complete recovery set")
+        amounts = dict(scratch)
+        amounts[destination] = _count(amounts.get(destination, 0)) + impact.restore_bytes
+        return self.preview(amounts)
+
     @staticmethod
     def progress():
         with commitments(ownership._directory()) as rows:

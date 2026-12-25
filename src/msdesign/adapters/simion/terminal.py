@@ -54,10 +54,16 @@ class _ContactGrid:
             raise ValueError("SIMION requires 3D Cartesian array")
         self.nodes = None
 
-    def _labels(self):
+    def label_path(self):
+        if not self.config.get("owners") or "labels" not in self.config:
+            raise ValueError("Missing numbered electrode owners")
         path = Path(self.config["labels"])
         if file_stamp(path) != self.config["stamp"]:
             raise ValueError("Original numbered array changed")
+        return path
+
+    def _labels(self):
+        path = self.label_path()
         with path.open("rb") as stream:
             sym, maximum, nx, ny, nz, flags, pitch = pa_header(stream)
             offset = stream.tell()

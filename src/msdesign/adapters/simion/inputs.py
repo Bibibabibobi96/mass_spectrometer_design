@@ -12,6 +12,7 @@ from ...physics.species import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C
 
 _GEOMETRY_ONLY_PREFIX = "; MSDesign geometry only: "
 _BATCH_ARGS = ("--quiet", "--nogui", "--noprompt")
+MOTION_FILES = ("config.lua", "run.fly2", "fly_started", "fly_completed", "terminal.json", "trajectory.jsonl")
 
 
 def pa_header(stream):

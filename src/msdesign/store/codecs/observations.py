@@ -167,7 +167,7 @@ def _read(pq, file, role, *, plane_index=None):
 
 
 def read_observations(path, *, attempt=None, source=None, planes=None, method=None, plane=None, with_version=False,
-                      members=None):
+                      members=None, ends_only=False):
     """Optionally project one plane. Preserve all births, stops and any recorded selection."""
     import pyarrow.parquet as pq
 
@@ -189,6 +189,15 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
     else:
         stored.require_same_births(source)
     spec = particle_meta["observation"].copy()
+    trial = particle_meta["attempt"]
+    origin = MotionOrigin(source, trial) if trial is not None else None
+    if method is not None and method != spec["method"]:
+        raise ValueError("Event extraction method mismatch")
+    if ends_only:
+        if planes or plane is not None or members is not None:
+            raise ObservationCoverageMismatch("Terminal evidence does not include plane crossings")
+        obs = Observation.from_ends(source, ends, method=spec["method"], origin=origin)
+        return (particle_meta["result_id"], source, obs) if with_version else (source, obs)
     spec["planes"] = [ObservationPlane(**p) for p in spec["planes"]]
     index = None
     if plane is not None:
@@ -197,10 +206,13 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
             raise ObservationCoverageMismatch("Cannot change plane selection or claim full coverage")
         spec["selected_plane"] = index
     if members is not None:
-        if (plane is not None or spec["planes"] != list(planes)
+        if (plane is not None or planes is not None and spec["planes"] != list(planes)
                 or any(spec[k] is not None for k in ("selected_plane", "selected_direction", "selected_crossing"))
                 or spec["planes"] and set(spec["directions"]) != {-1, 1}):
             raise ObservationCoverageMismatch("Require unfiltered plane members")
+        if planes is None:
+            # Multiple registered pairs can contribute disjoint parts of one request.
+            members = tuple(p for p in members if p in spec["planes"])
         index = [spec["planes"].index(p) for p in members]
         spec.update(planes=members, directions=spec["directions"] if members else ())
         planes = members
@@ -215,11 +227,7 @@ def read_observations(path, *, attempt=None, source=None, planes=None, method=No
             events = {key: data[order] for key, data in events.items()}
     if particle_meta != event_meta:
         raise ValueError("Population and events differ in result or metadata")
-    trial = particle_meta["attempt"]
-    obs = Observation(**spec, **events, ends=ends, source=source,
-                      origin=MotionOrigin(source, trial) if trial is not None else None)
-    if method is not None and method != obs.method:
-        raise ValueError("Event extraction method mismatch")
+    obs = Observation(**spec, **events, ends=ends, source=source, origin=origin)
     if planes is not None and not obs.covers(planes):
         raise ObservationCoverageMismatch("Plane or coverage mismatch")
     return (particle_meta["result_id"], source, obs) if with_version else (source, obs)

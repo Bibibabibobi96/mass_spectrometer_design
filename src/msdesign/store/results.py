@@ -1,13 +1,13 @@
 """Look up recorded outputs without reading their contents or deciding scientific fitness."""
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 from typing import NamedTuple
 
 from .assets import _register, _saved, check_outputs, identity, receipt
 from .index import _writer, batch_id, decode, encode, has_index, origin, read_index, transaction
-from .locations import _component, batch_of, directory
+from .locations import DataRoot, _component, batch_of, directory
 
 
 class Reference(NamedTuple):
@@ -23,6 +23,17 @@ class Protection(NamedTuple):
     purpose: str
     basis: str
     reason: str = "required"
+    policy: str = "continuation"
+    online: bool = True
+
+    @property
+    def pinned(self):
+        return self.reason in ("original", "lock", "use", "binding")
+
+
+# Recommended number of independent sets, minimum after ordinary disposition.
+RELIABILITY = {"raw": (3, 2), "formal": (2, 2), "baseline": (2, 2), "continuation": (2, 1),
+               "cache": (1, 0), "working": (0, 0), "temporary": (0, 0)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +62,7 @@ class Record:
     outputs: tuple
     files: tuple[File, ...]
     authoritative: bool
+    selection: Reference | None = None
 
     @property
     def affected(self):
@@ -95,11 +107,23 @@ def _users(db):
     return active
 
 
+def _claims(rows):
+    for raw, in rows:
+        target, *terms = decode(raw)
+        yield Protection(Reference(*target), *terms)
+
+
+def bindings(root, *, retired=False):
+    """Return the consumer's chosen references, even with a disconnected producer."""
+    with read_index(root) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='bindings'").fetchone():
+            return ()
+        return tuple(_claims(db.execute("SELECT requirement FROM bindings WHERE retired=?", (retired,))))
+
+
 def _holds(db, ident, products, outputs):
     holds = {}
-    for raw, in db.execute("SELECT requirement FROM protections WHERE producer=?", (ident,)):
-        target, *terms = decode(raw)
-        claim = Protection(Reference(*target), *terms)
+    for claim in _claims(db.execute("SELECT requirement FROM protections WHERE producer=?", (ident,))):
         names = products if claim.result.output == "native" else _names(outputs, claim.result)
         for n in names:
             holds.setdefault(n, []).append(claim)
@@ -167,7 +191,7 @@ def _inspect(db, root, items, verify):
             files.append(File(file, stamp, status, n in products, n in copies, entry.get("source"),
                               entry.get("receipt"), entry.get("adjusted_from"), tuple(holds.get(n, ())),
                               tuple(sorted(active.get(file, ())))))
-        yield Record(batch, ident, kind, state, method, upstream, sources, outputs, tuple(files), authority)
+        yield Record(batch, ident, kind, state, method, upstream, sources, outputs, tuple(files), authority, ref)
 
 
 def inventory(root, items, *, verify=False):
@@ -195,6 +219,8 @@ def usage(records):
         if not record.files:
             unaccounted.append((record.batch, record.producer))
         for file in record.files:
+            if file.status == "unrecorded":
+                continue
             device, inode, size = file.stamp[:3]
             referenced += size
             if file.status != "verified" or not inode:
@@ -205,18 +231,102 @@ def usage(records):
     return Size(referenced, sum(volumes.values()), tuple(unresolved), tuple(sorted(volumes.items())), tuple(unaccounted))
 
 
-@contextmanager
-def access(root, result):
-    """Hold a short shared index snapshot while reading selected evidence, with no durable write."""
+def _replicas(db, record):
+    """One alternative per marked root, same relative layout. Never combine partial roots."""
+    if not record.authoritative or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='replicas'").fetchone():
+        return
+    for key, folder, raw in db.execute("SELECT location,folder,files FROM replicas WHERE producer=?",
+                                       (record.producer,)):
+        yield DataRoot(key, Path(folder)), decode(raw)
+
+
+def _at(root, record, location, stamps):
+    base = location.path / record.batch
+    status = location.status
+    files = []
+    for f in record.files:
+        name = f.path.relative_to(root).as_posix()
+        path = base / name
+        stamp = stamps.get(name)
+        state = "unrecorded" if not stamp else (_status(path, stamp, True) if status == "verified" else status)
+        files.append(replace(f, path=path, stamp=stamp or f.stamp, status=state, users=(),
+                             copy=True, product=False, source=str(f.path)))
+    return replace(record, files=tuple(files), authoritative=False)
+
+
+def register_replica(root, result, location):
+    """Attest an existing byte copy in <marked root>/<batch>. Never copy or adopt an index."""
+    root = Path(root).resolve()
+    if not isinstance(location, DataRoot):
+        raise TypeError("Specify a marked data root")
     with read_index(root) as db:
-        record = _verified(db, root, result)
+        original = _verified(db, root, result)
+        if not original.authoritative or location.status != "verified":
+            raise ValueError("Require the original producer and a verified location")
+        previous = dict(_replicas(db, original)).get(location, {})
+    stamps = {}
+    for file in original.files:
+        name = file.path.relative_to(root).as_posix()
+        path = location.path / result.batch / name
+        if path.resolve() != path or path.is_relative_to(root) or path.stat().st_nlink != 1:
+            raise ValueError("Require an independent replica path")
+        stamp = tuple(identity(path))
+        if name in previous:
+            if previous[name] != stamp:
+                raise ValueError("Registered replica changed")
+            continue
+        if not stamp[1] or stamp[:2] == file.stamp[:2] or stamp[2] != file.stamp[2]:
+            raise ValueError("Linked or different replica")
+        with file.path.open("rb") as source, path.open("rb") as target:
+            for block in iter(lambda: source.read(1024*1024), b""):
+                if target.read(len(block)) != block:
+                    raise ValueError("Different replica content")
+        stamps[name] = stamp
+    with transaction(root) as db:
+        current = _verified(db, root, result)
+        db.execute("""CREATE TABLE IF NOT EXISTS replicas(
+            producer TEXT, location TEXT, folder TEXT, files TEXT, PRIMARY KEY(producer,location))""")
+        if db.execute("SELECT 1 FROM replicas WHERE location=? AND folder<>?",
+                      (location.id, str(location.path))).fetchone():
+            raise ValueError("Conflicting replica location")
+        registered = dict(_replicas(db, current)).get(location, {})
+        merged = {**registered, **stamps}
+        if (registered != previous or current.files != original.files or
+                any(f.status != "verified" for f in _at(root, current, location, merged).files)):
+            raise ValueError("Evidence changed during verification")
+        if stamps:
+            db.execute("INSERT OR REPLACE INTO replicas VALUES(?,?,?,?)",
+                       (result.producer, location.id, str(location.path), encode(merged)))
+
+
+@contextmanager
+def open_result(root, result, *, replica=None, required=()):
+    """Read only the selected evidence, retaining the index snapshot through consumption."""
+    root = Path(root).resolve()
+    with read_index(root) as db:
+        record = _verified(db, root, result, replica=replica)
+        if missing := set(required).difference(f.path.name for f in record.files):
+            raise ValueError(f"Insufficient recorded coverage: {sorted(missing)}")
+        yield record
+        if ((replica and replica.status != "verified")
+                or any(_status(f.path, f.stamp, True) != "verified" for f in record.files)):
+            raise ValueError("Evidence changed during read")
+
+
+@contextmanager
+def access(root, result, **selection):
+    with open_result(root, result, **selection) as record:
         yield tuple(file.path for file in record.files)
 
 
-def _verified(db, root, result):
+def _verified(db, root, result, *, replica=None):
     if not isinstance(result, Reference):
         raise TypeError("Specify a stable result reference")
-    record, = _inspect(db, Path(root).resolve(), (result,), True)
+    root = Path(root).resolve()
+    record, = _inspect(db, root, (result,), replica is None)
+    if replica is not None:
+        record = _at(root, record, replica, dict(_replicas(db, record))[replica])
     if not record.files or any(file.status != "verified" for file in record.files):
         raise ValueError("Missing or unverified result evidence")
     return record
@@ -297,7 +407,9 @@ def derived(root, source):
 
 def protect(root, claim):
     """One producer-side requirement per exact owner, purpose, reason, scope and basis."""
-    if (not all(isinstance(v, str) and v.strip() for v in claim[1:])
+    if (not isinstance(claim, Protection) or type(claim.online) is not bool
+            or not all(isinstance(v, str) and v.strip() for v in claim[1:-1])
+            or claim.policy not in RELIABILITY or (claim.policy == "continuation" and not claim.online)
             or claim.reason not in ("required", "original", "reuse", "temporary", "lock", "use")):
         raise ValueError("Specify owner, purpose, basis and protection reason")
     with transaction(root) as db:
@@ -313,8 +425,8 @@ def end_protection(root, claim, *, stopped, consumer=None):
     with transaction(root) as db:
         if not isinstance(claim, Protection) or claim.result.batch != origin(db):
             raise ValueError("Wrong producer")
-        changed = db.execute("DELETE FROM protections WHERE producer=? AND requirement=?",
-                             (claim.result.producer, encode(claim)))
+        ident = claim.result.producer
+        changed = db.execute("DELETE FROM protections WHERE producer=? AND requirement=?", (ident, encode(claim)))
         if not changed.rowcount:
             return False
         if claim.reason == "binding":
@@ -324,30 +436,36 @@ def end_protection(root, claim, *, stopped, consumer=None):
             with transaction(consumer) as target:
                 if origin(target) != claim.owner:
                     raise ValueError("Confirm the consuming batch")
-                prefix = receipt(claim.result.batch, claim.result.producer, "")
+                selected, = _inspect(db, Path(root).resolve(), (claim.result,), False)
                 active = _users(target)
-                if active and any(Path(p) in active for p, in target.execute(
-                        "SELECT path FROM frozen_inputs WHERE instr(digest,?)=1", (prefix,))):
-                    raise ValueError("Input still in use")
-                target.execute("UPDATE frozen_inputs SET retired=1 WHERE instr(digest,?)=1", (prefix,))
+                if target.execute("SELECT 1 FROM sqlite_master WHERE name='bindings'").fetchone():
+                    target.execute("UPDATE bindings SET retired=1 WHERE requirement=?", (encode(claim),))
+                for file in selected.files:
+                    if any(p.reason == "binding" and p.owner == claim.owner for p in file.protections):
+                        continue
+                    if file.path in active:
+                        raise ValueError("Input still in use")
+                    target.execute("UPDATE frozen_inputs SET retired=1 WHERE path=? AND digest=?",
+                                   (str(file.path), receipt(claim.result.batch, ident, file.path.name)))
         return True
 
 
-def bind_published(root, source_root, ident, *, kind):
+def bind_published(root, source_root, ident, *, kind, purpose="reuse"):
     """Protect at the producer before exposing a cross-batch handoff. Leave protection on interruption."""
     root, source_root = (Path(p).resolve(strict=True) for p in (root, source_root))
     batch = batch_id(source_root)
-    ref = Reference(batch, ident)
-    if not kind or not batch or not (owner := batch_id(root)):
+    ref = ident if isinstance(ident, Reference) else Reference(batch, ident)
+    ident = ref.producer
+    if not kind or not batch or not (owner := batch_id(root)) or not isinstance(purpose, str) or not purpose.strip():
         raise ValueError("Cross-batch reuse requires identified batches and prerequisite action")
     with transaction(source_root) as db:
-        if db.execute("SELECT 1 FROM attempts WHERE id=? AND kind=?", (ident, kind)).fetchone() is None:
+        if not db.execute("SELECT 1 FROM attempts WHERE id=? AND kind=? AND status='published'", (ident, kind)).fetchone():
             raise ValueError("Actual action differs from prerequisite")
         record = _verified(db, source_root, ref)
         if owner == batch and root != source_root:
             raise ValueError("Conflicting batch locations")
         if root != source_root:
-            claim = Protection(ref, owner, "reuse", kind, "binding")
+            claim = Protection(ref, owner, purpose, kind, "binding")
             db.execute("INSERT OR IGNORE INTO protections VALUES(?,?)", (ident, encode(claim)))
     if root != source_root:
         with transaction(source_root) as db:
@@ -355,27 +473,5 @@ def bind_published(root, source_root, ident, *, kind):
                               (ident, encode(claim))).fetchone():
                 raise ValueError("Protection ended during handoff")
             _register(root, {f.path: (receipt(batch, ident, f.path.name), list(f.stamp)) for f in record.files},
-                      owner=owner)
+                      binding=claim)
     return record.files[0].path.parent
-
-
-def preview_copies(root, attempts, *, cache_bytes=None, added_bytes=0, limit_bytes=None, target_bytes=None):
-    """Only report explicitly registered working files. No disposal or recovery inference."""
-    entries = []
-    for record in inventory(root, attempts, verify=True):
-        if record.state != "published":
-            entries.append((record.producer, None, "Protected unregistered or unpublished copy"))
-            continue
-        for file in record.files:
-            if file.copy:
-                protected = file.product or file.status != "verified" or file.protections or file.users
-                reason = ("Protected original, use or " + file.status if protected else
-                          "Working copy requires source, usage and reference checks before cleanup")
-                entries.append((str(file.path), file.stamp[2] if file.status == "verified" else None, reason))
-    excess = 0
-    if limit_bytes is not None:
-        if cache_bytes is None or target_bytes is None or not (0 <= target_bytes < limit_bytes) or min(cache_bytes, added_bytes) < 0:
-            raise ValueError("Specify cache usage, growth and target below limit")
-        if cache_bytes + added_bytes > limit_bytes:
-            excess = cache_bytes + added_bytes - target_bytes
-    return {"copies": entries, "soft_shortfall_bytes": excess}
