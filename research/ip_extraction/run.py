@@ -20,7 +20,7 @@ from msdesign.physics.collisions.rates import Channel, collision_rate
 from msdesign.physics import Species
 from msdesign.physics import ATOMIC_MASS_KG, ELEMENTARY_CHARGE_C, ion
 from msdesign.physics.quantities import integer, real64
-from msdesign.store.archive import find_references
+from msdesign.store.legacy import find_references
 
 
 REFERENCE = "20261016_121423__sim__simion__ion-processor-thermal-n100-auto"

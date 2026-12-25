@@ -30,9 +30,42 @@ def origin(db):
     return None  # Historical indexes have no transferable batch identity.
 
 
-def batch_id(root):
+def batch_id(root, *, require_owner=False):
     with read_index(root) as db:
-        return origin(db)
+        batch = origin(db)
+        if require_owner and (not batch or db.execute("SELECT writer FROM batch").fetchone()[0] != _writer(root)):
+            raise ValueError("Require the original managed owner")
+        return batch
+
+
+def operation_status(root, ident):
+    """A query alone creates neither a table nor an operation."""
+    with read_index(root) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='maintenance'").fetchone():
+            row = db.execute("SELECT * FROM maintenance WHERE id=?", (ident,)).fetchone()
+            if row:
+                return snapshot(dict(row, scope=decode(row["scope"]), authorization=decode(row["authorization"]),
+                                     result=decode(row["result"])))
+
+
+def save_operation(root, entry, *, previous):
+    """Compare and advance a single owner's record in a short transaction."""
+    with transaction(root) as db:
+        if origin(db) != entry["scope"]["owner"]:
+            raise ValueError("Different operation owner")
+        if previous is None:
+            db.execute("""CREATE TABLE IF NOT EXISTS maintenance(
+                id TEXT PRIMARY KEY, action TEXT, scope TEXT, authorization TEXT, state TEXT, result TEXT, error TEXT)""")
+            db.execute("INSERT INTO maintenance VALUES(?,?,?,?,?,?,?)", (
+                entry["id"], entry["action"], encode(entry["scope"]), encode(entry["authorization"]),
+                entry["state"], encode(entry["result"]), entry["error"]))
+        else:
+            changed = db.execute("""UPDATE maintenance SET state=?, result=?, error=?
+                WHERE id=? AND scope=? AND state=? AND result=?""", (
+                entry["state"], encode(entry["result"]), entry["error"], entry["id"], encode(entry["scope"]),
+                previous["state"], encode(previous["result"])))
+            if not changed.rowcount:
+                raise RuntimeError("Operation changed during review")
 
 
 def encode(value):

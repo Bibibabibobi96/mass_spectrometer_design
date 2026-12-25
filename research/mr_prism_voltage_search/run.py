@@ -14,7 +14,7 @@ from msdesign.compute.dual_stripe_mr_tof.tuning import (
 
 from msdesign.assemblies.models.prism_injection import forward_angle_rad
 from msdesign.assemblies.models.return_phase import measure_stripe_phase
-from msdesign.store.archive import open_archive
+from msdesign.store.legacy import open_archive
 
 
 CONTRACT = "8e1c001d46ddce16040ce72f212872ce"

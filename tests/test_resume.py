@@ -29,7 +29,7 @@ def test_old_index_stays_readable_without_resetting_candidate_history(tmp_path):
 
 def test_archived_evidence_needs_an_external_snapshot_and_matching_content(tmp_path):
     from contextlib import closing
-    from msdesign.store.archive import open_archive
+    from msdesign.store.legacy import open_archive
     from msdesign.store.assets import fingerprint
     root = tmp_path / "originals"
     root.mkdir()
@@ -374,6 +374,10 @@ def test_replica_identity_and_collective_loss(tmp_path, monkeypatch, private_vol
         changed = preview(root, [field], remove=[model])
         assert changed != first and changed.blockers and changed.impacts[0].requirements == (claim,)
     other, = record_result(root, "two", (("report", None, (table,)),), basis="v2", sources=(readback,))
+    affected = preview(root, [readback], remove=[table])
+    assert other in {r.selection for r in affected.records} and "no remaining verified set" in affected.blockers
+    alternate = preview(root, [readback], remove=[base/table.name])
+    assert affected.selected == (table,) and alternate.blockers == ("insufficient independent sets",)
     register_replica(root, other, archive)
     hold = protect(root, Protection(other, "second", "report", "v2", policy="formal"))
     report = preview(root, [readback], remove=[base/table.name])
@@ -1353,6 +1357,11 @@ def test_frozen_inputs_bind_together_and_reuse_without_reads(tmp_path, monkeypat
     copied = new.submit(read)/"input.dat"
     assert verify_copy(original, copied, receipt, producer="prepare", consumer="read") == receipt
     both = new.submit(replace(read, key="both", collect=lambda _: Files(("input.dat",), ("input.dat",))))/"input.dat"
+    from msdesign.store.retention import preview
+    pure = preview(root, [copied.parent.name], remove=[copied])
+    assert not pure.blockers and pure.working[0][:2] == (copied, original)
+    assert preview(root, [both.parent.name], remove=[both]).blockers
+    assert preview(root, [copied.parent.name], remove=[copied, original]).blockers
     from msdesign.store.index import decode
     assert "stamp" not in decode(attempt(root, both.parent.name)["copies"])["input.dat"]
     assert verify_copy(original, both, receipt, producer="prepare", consumer="read") == receipt

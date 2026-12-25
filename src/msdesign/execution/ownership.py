@@ -24,11 +24,11 @@ def _directory():
 
 
 @contextmanager
-def workstation(root, *, recovering=False):
-    """The OS releases the byte lock on exit. A crash leaves the last index to review."""
+def _exclusive(name):
+    """Lock byte zero. Preserve the remaining bytes for interruption recovery."""
     folder = _directory()
     folder.mkdir(exist_ok=True)
-    with (folder/"native.owner").open("a+b") as owner:
+    with (folder/name).open("a+b") as owner:
         owner.seek(0)
         try:
             if os.name == "nt":
@@ -38,8 +38,15 @@ def workstation(root, *, recovering=False):
                 import fcntl
                 fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
-            raise RuntimeError("Native workstation already owned") from exc
+            raise RuntimeError(f"Workstation already owned: {name}") from exc
         owner.seek(1)
+        yield owner
+
+
+@contextmanager
+def workstation(root, *, recovering=False):
+    """The OS releases the byte lock on exit. A crash leaves the last index to review."""
+    with _exclusive("native.owner") as owner:
         previous = owner.read().decode()
         if previous and (not recovering or Path(previous) != root) and outstanding(Path(previous)):
             raise RuntimeError(f"Review pending trials in {previous}")

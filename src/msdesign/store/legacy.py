@@ -1,4 +1,4 @@
-"""Read evidence from a consistent snapshot of the old repository's catalog."""
+"""Read historical evidence from a consistent snapshot of the old repository's catalog."""
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256

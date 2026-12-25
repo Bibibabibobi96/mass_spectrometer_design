@@ -1,11 +1,11 @@
 """Explicit, portable file sets. No directory discovery and no general-purpose archive extraction."""
 from hashlib import file_digest, sha256
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from .parameters import parse_parameters
+from ..portable import member_path, parse_parameters
 
 
 def fingerprint(path):
@@ -16,11 +16,7 @@ def fingerprint(path):
 
 
 def _member(name):
-    parts = name.split("/")
-    if any(not p or p in (".", "..") or p.endswith((" ", ".")) or PureWindowsPath(p).is_reserved()
-           or any(c in '<>:"\\|?*' or ord(c) < 32 for c in p) for p in parts):
-        raise ValueError("Unsafe delivery member")
-    return "files/" + name
+    return "files/" + member_path(name)
 
 
 def _copy(source, target, size, digest):

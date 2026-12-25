@@ -10,9 +10,10 @@ DESIGN = {"components", "assemblies"}
 EXECUTION_ONLY = {"msdesign.store.assets.publish", "msdesign.store.assets.seal",
                   "msdesign.store.assets.staging_directory", "msdesign.store.index.initialize",
                   "msdesign.store.index.reserve", "msdesign.store.index.update_attempt",
-                  "msdesign.store.commitments.commitments"}
+                  "msdesign.store.commitments.commitments", "msdesign.store.index.save_operation"}
 STATE_MODULES = {"msdesign.store.index", "msdesign.store.assets", "msdesign.store.workpoints", "msdesign.store.results",
-                 "msdesign.store.commitments", "msdesign.store.retention", "msdesign.store.locations"}
+                 "msdesign.store.commitments", "msdesign.store.retention", "msdesign.store.locations",
+                 "msdesign.store.archives", "msdesign.store.legacy", "msdesign.execution.maintenance"}
 COORDINATION = {"concurrent.futures.CancelledError", "threading.Condition", "threading.get_ident", "threading.Event"}
 ALLOWED = {
     "physics": set(),
@@ -98,7 +99,7 @@ def _check(source, target, families, where):
         assert owner == "execution", where
     module, _, member = target.rpartition(".")
     if module in STATE_MODULES and (member.startswith("_") or member in {"transaction", "read_index"}):
-        assert owner == "store", where
+        assert owner == module.split(".")[1], where
     if owner in SCIENCE | DESIGN | {"visualization"}:
         assert external != "pathlib", where
     if target.startswith("msdesign.tracing.solvers"):
@@ -191,7 +192,9 @@ def _check(source, target, families, where):
         assert group in {"query", "samples"} or (group == "electric" and source in {
             "tracing.solvers.axial", "tracing.uniform"}), where
     if owner == "store":
-        assert (first == "codecs") == (other != "store" or group == "codecs"), where
+        assert first != "portable", where
+        if not (other == "store" and group == "portable"):
+            assert (first == "codecs") == (other != "store" or group == "codecs"), where
     if owner == "execution" and other == "store":
         assert group != "codecs", where
     if other == "tracing":

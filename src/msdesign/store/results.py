@@ -254,27 +254,39 @@ class _Inventory:
                                  users=self.active.get(path, ()), copy=True, product=False, source=str(f.path)))
         return replace(record, files=tuple(files), authoritative=False)
 
-    def related(self, records):
-        """Find protection groups by original path, including aliases of the same replica."""
+    def related(self, records, removed):
+        """Match protection groups and directly affected outputs, even without explicit claims."""
         paths = {f.path for r in records.values() for f in r.files}
         if not paths or not self.authority:
-            return ()
+            return (), ()
+        touched = paths.intersection(removed)
+        if removed:
+            for record in records.values():
+                for location, stamps in self.replicas(record).items():
+                    base = location.path / self.batch
+                    for p in removed:
+                        if p.is_relative_to(base) and p.relative_to(base).as_posix() in stamps:
+                            touched.add(self.root / p.relative_to(base))
         names = [p.relative_to(self.root).as_posix() for p in paths]
         owners = {p.parent.name for p in paths if p.parent.parent in (self.root/"results", self.root/"work")}
         owners.update(k for k, in self.db.execute("""SELECT DISTINCT records.id FROM records, json_each(records.products) AS file
-            WHERE records.id IN (SELECT producer FROM protections)
-            AND file.key COLLATE NOCASE IN (SELECT value FROM json_each(?))""", (encode(names),)))
+            WHERE (? OR records.id IN (SELECT producer FROM protections))
+            AND file.key COLLATE NOCASE IN (SELECT value FROM json_each(?))""", (bool(touched), encode(names))))
         keys = {p.group for r in records.values() for f in r.files for p in f.protections}
-        for owner in owners.difference(r.producer for r in records.values() if r.selection is None):
+        related = []
+        for owner in sorted(owners):
             if info := self._production(owner):
-                _, folder, _, _, holds, _ = info
+                record, folder, _, _, holds, _ = info
                 keys.update(p.group for name, claims in holds.items() if folder/name in paths for p in claims)
+                if touched and record.state in ("published", "recorded"):
+                    related.extend(Reference(self.batch, owner, k, m) for k, m, files in record.outputs
+                                   if any(folder/n in touched for n in files))
         groups = defaultdict(list)
         if keys:
             for claim in _claims(self.db.execute("SELECT requirement FROM protections")):
                 if claim.group in keys:
                     groups[claim.group].append(claim)
-        return tuple(tuple(g) for g in groups.values())
+        return tuple(tuple(g) for g in groups.values()), related
 
     def verified(self, result, *, replica=None):
         if not isinstance(result, Reference):

@@ -4,11 +4,12 @@ import json
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from .index import has_index
+from .index import has_index, transaction
 
 
 _MARKER = "msdesign-root.json"
-_AREAS = {"designs", "conditions", "instruments", "experiments", "simulations", "studies", "deliveries"}
+_AREAS = {"designs", "conditions", "instruments", "experiments", "simulations", "studies",
+          "deliveries", "archives", "quarantine"}
 
 
 def _component(name):
@@ -65,6 +66,13 @@ class DataRoot:
         if path.resolve() != path:
             raise ValueError("Linked location")
         return path
+
+    def new_study(self, name):
+        """Create a fresh, empty authority, including after loss of the original workstation."""
+        root = self.location("studies", name)
+        root.mkdir(parents=True, exist_ok=False)
+        with transaction(root, create=True):
+            return root
 
 
 def directory(root, ident, *, published, historical=False):

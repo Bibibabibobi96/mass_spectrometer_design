@@ -3,7 +3,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from .index import read_index
+from .assets import receipt
+from .index import decode, read_index
 from .locations import DataRoot
 from .results import RELIABILITY, Protection, Record, Reference, Size, _Inventory, usage
 
@@ -48,6 +49,7 @@ class Preview:
     unavailable: tuple[Path, ...]
     unresolved: tuple[Path, ...]
     blockers: tuple[str, ...]
+    working: tuple[tuple[Path, Path, tuple], ...]
 
     @property
     def restore_bytes(self):
@@ -114,6 +116,37 @@ def _space(files, selected):
     return tuple(sorted(volumes.items())), tuple(unresolved)
 
 
+def _working(view, records, removed):
+    """Only exact, single-role copies of current local products or active cross-batch inputs."""
+    for record in records.values():
+        if not record.authoritative or record.state != "published" or record.selection:
+            continue
+        for f in record.files:
+            if (f.path not in removed or not f.copy or f.product or not f.source or f.links != 1
+                    or f.status != "verified" or f.protections or f.adjusted_from):
+                continue
+            source = Path(f.source)
+            if source in removed or not f.receipt or not f.receipt.startswith("managed:"):
+                continue
+            # A later independent record may have adopted this same file as evidence.
+            if view.db.execute("""SELECT 1 FROM records, json_each(records.products) AS file
+                    WHERE file.key=? COLLATE NOCASE LIMIT 1""", (f.path.relative_to(view.root).as_posix(),)).fetchone():
+                continue
+            stamp = ()
+            if source.parent.parent == view.root/"results":
+                info = view._production(source.parent.name)
+                if (info and info[0].state == "published"
+                        and f.receipt == receipt(view.batch, source.parent.name, source.name)):
+                    stamp = info[2].get(source.name)
+            elif "bindings" in view.tables:
+                row = view.db.execute("SELECT stamp FROM frozen_inputs WHERE path=? AND digest=? AND retired=0",
+                                      (str(source), f.receipt)).fetchone()
+                if row:
+                    stamp = decode(row[0])
+            if stamp and view._probe(source) == (list(stamp), 1) and stamp[2] == f.stamp[2]:
+                yield f.path, source, tuple(stamp)
+
+
 def preview(root, items, *, remove=(), devices=None, required=()):
     """Assess the union at one producer. Select exact absolute paths, never folders or glob patterns.
 
@@ -133,11 +166,11 @@ def preview(root, items, *, remove=(), devices=None, required=()):
     with read_index(root) as db:
         view = _Inventory(db, root)
         records = {item: view.read(item, verify=True) for item in items}
-        groups = view.related(records)
-        for group in groups:
-            for claim in group:
-                if claim.result not in records:
-                    records[claim.result] = view.read(claim.result, verify=True)
+        working = tuple(_working(view, records, removed)) if removed else ()
+        groups, related = view.related(records, removed)
+        for ref in (*related, *(claim.result for group in groups for claim in group)):
+            if ref not in records:
+                records[ref] = view.read(ref, verify=True)
         for ref, record in records.items():
             saved = isinstance(ref, Reference) and ref.output == "saved" and record.state == "failed"
             if not record.authoritative or (record.state not in ("published", "recorded") and not saved):
@@ -167,6 +200,7 @@ def preview(root, items, *, remove=(), devices=None, required=()):
     all_records = (*records.values(), *(r for _, r in replicas))
     scoped = {f.path for r in items if r in locations for copy in locations[r].values()
               for f in copy.files if f.status != "unrecorded"}
+    scoped.update(path for path, _, _ in working)
     files = {}
     for record in all_records:
         for f in record.files:
@@ -189,7 +223,7 @@ def preview(root, items, *, remove=(), devices=None, required=()):
     if unresolved:
         blockers.append("Unverified selection")
     return Preview(tuple(records.values()), tuple(replicas), tuple(impacts), selected, required, usage(all_records),
-                   volumes, tuple(restore.items()), tuple(unavailable), unresolved, tuple(dict.fromkeys(blockers)))
+                   volumes, tuple(restore.items()), tuple(unavailable), unresolved, tuple(dict.fromkeys(blockers)), working)
 
 
 def cache_shortfall(cache_bytes, added_bytes, limit_bytes, target_bytes):
