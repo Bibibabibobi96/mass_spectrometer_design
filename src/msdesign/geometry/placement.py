@@ -7,6 +7,10 @@ import numpy as np
 from ..physics.quantities import array64, immutable, real64, vector
 
 
+# Extrude a local (y, z) profile along the positive x axis.
+YZ_TO_X = ((0, 0, 1), (1, 0, 0), (0, 1, 0))
+
+
 def xyz(values, *, allow_absent=False):
     """One or more Cartesian triples. Only an explicit absent sample can be all NaN."""
     points = array64(values, allow_missing=allow_absent)

@@ -38,7 +38,7 @@ def historical():
         plate_size_m=(g["electrode_width"],)*2, aperture_size_m=(g["bore_width"],)*2,
         ring_thickness_m=g["ring_thickness"], repeller_thickness_m=g["repeller_thickness"],
         shield_gap_m=(g["shield_inner_width"]-g["electrode_width"])/2, shield_thickness_m=g["shield_wall"],
-        port_width_m=g["numerical_port_width"], port_height_m=g["numerical_port_height"])
+        port_size_m=(g["numerical_port_width"], g["numerical_port_height"]))
     pulse = case["pulse"]
     start = pulse["time_us"]*1e-6
     pulse_stop_s = start + pulse["width_us"]*1e-6

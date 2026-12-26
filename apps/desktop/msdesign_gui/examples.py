@@ -46,8 +46,8 @@ def analyzer():
                                    ("back", Plate(.05, .1, .003))), (.004,)*3,
                                   tuple((s, s) for s in ("guard", "a", "b", "back")), ("guard",))
     optics = DualStripeAnalyzer(mirror, .05, .04, stripe(.028), stripe(.01), .08)
-    return AnalyzerDesign(optics, StripeCut(AffineLength(), .024, None),
-                          StripeCut(AffineLength(), .024, None), True, .004)
+    return AnalyzerDesign(optics, StripeCut(AffineLength(), .024),
+                          StripeCut(AffineLength(), .024), True, .004)
 
 
 def guide(angle):

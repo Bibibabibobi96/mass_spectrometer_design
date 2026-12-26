@@ -5,13 +5,20 @@ from functools import cached_property
 from ....components.ion_mirror.planar_gridless import PlanarGridlessMirror
 from ....components.stripe_corrector import StripeCorrector, StripeProfile
 from ....geometry.placement import Placement, scale_factor
-from ....geometry.curves import Path
 from ....geometry.stack import AffineLength
 from ....physics.quantities import real64
 from ...assembly import Assembly, Mount
 
 
 _OPPOSITE = Placement(((-1, 0, 0), (0, 1, 0), (0, 0, -1)))
+
+
+def _widths_m(outer, inner, y_m, entrance_z_m):
+    a, b = outer.interval_m(y_m)
+    c, d = inner.interval_m(y_m)
+    if not 0 < c < d < a < b < entrance_z_m:
+        raise ValueError("Expected separate stripe intervals inside the mirror entrances")
+    return 2*(b-a), 2*(d-c)
 
 
 @dataclass(frozen=True)
@@ -38,11 +45,7 @@ class DualStripeAnalyzer:
 
     def widths_m(self, y_m):
         """One transit across four intervals at two biases. Check the actual evaluated section."""
-        a, b = self.outer.interval_m(y_m)
-        c, d = self.inner.interval_m(y_m)
-        if not 0 < c < d < a < b < self.entrance_z_m:
-            raise ValueError("Expected separate stripe intervals inside the mirror entrances")
-        return 2*(b-a), 2*(d-c)
+        return _widths_m(self.outer, self.inner, y_m, self.entrance_z_m)
 
     def scaled(self, factor):
         f = scale_factor(factor)
@@ -84,24 +87,18 @@ class DualStripeAnalyzer:
 
 @dataclass(frozen=True)
 class StripeCut:
-    """Straight closure of the paired profile, or an independent engineering path."""
+    """Flat end sections. Bridge widths are measured inward from the physical ends."""
     opening_m: float | AffineLength
     thickness_m: float = field(metadata={"label": "Overall stock thickness", "axis": "x"})
-    slot_y_m: tuple[float, float] | None
-    contour: Path | None = None
+    start_bridge_m: float = 0.
+    end_bridge_m: float = 0.
     extend_start_m: float = 0.
+    extend_end_m: float = 0.
 
     def build(self, profile, common_m):
-        gap = self.opening_m
-        if isinstance(gap, AffineLength):
-            gap = gap.at(common_m)
-        outline = self.contour if self.contour is not None else profile
-        if real64(self.extend_start_m):
-            if self.contour is not None:
-                raise ValueError("An independent contour already defines its ends")
-            outline = profile.outline(extend_start_m=self.extend_start_m)
-        wall = (real64(self.thickness_m) - real64(gap))/2
-        return StripeCorrector(outline, gap, wall, self.slot_y_m)
+        gap = self.opening_m.at(common_m) if isinstance(self.opening_m, AffineLength) else real64(self.opening_m)
+        return StripeCorrector(profile, gap, (real64(self.thickness_m)-gap)/2,
+                               self.start_bridge_m, self.end_bridge_m, self.extend_start_m, self.extend_end_m)
 
 
 @dataclass(frozen=True)
@@ -126,6 +123,11 @@ class AnalyzerDesign:
             outer=self.outer.build(self.optics.outer, self.common_opening_m),
             inner=self.inner.build(self.optics.inner, self.common_opening_m),
             share_mirror_supplies=self.share_mirror_supplies, negative=self.negative)
+
+    def widths_m(self, y_m):
+        """Open metal sections, including extensions outside the nominal drift interval."""
+        return _widths_m(self.assembly.extract("outer"), self.assembly.extract("inner"),
+                         y_m, self.optics.entrance_z_m)
 
     def edit_plate(self, side, key, **changes):
         """A single-side edit explicitly detaches that side. Keep the opposite design intact."""

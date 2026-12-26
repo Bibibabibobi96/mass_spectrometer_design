@@ -58,8 +58,9 @@ def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
 
 @pytest.mark.parametrize("plate", [(.014, .010), (.014,)])
 @pytest.mark.parametrize("aperture", [(.008, .006), (.008,)])
-def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture):
-    oa = coaxial_design(plate_size_m=plate, aperture_size_m=aperture, port_width_m=.010,
+@pytest.mark.parametrize("port", [(.010, .001), (.004,)])
+def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture, port):
+    oa = coaxial_design(plate_size_m=plate, aperture_size_m=aperture, port_size_m=port,
                         shield_gap_m=.0015, shield_thickness_m=.001).accelerator
     assembly = Assembly((Mount("oa", oa),))
     electrodes, _ = assembly.electrical("accelerator")
@@ -70,6 +71,8 @@ def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture):
     assert projected["b1.volume"] == pytest.approx((outer-area)*oa.ring_thickness_m)
     assert projected["g0.area"] == pytest.approx(area)
     assert projected["g0.shape"] == ("Circle" if len(aperture) == 1 else "Rectangle")
+    assert projected["b2.2.shape"] == ("Cylinder" if len(port) == 1 else "Block")
+    assert (projected["b2.2.rx"], projected["b2.2.ry"]) == (port[0]/2, port[-1]/2)
     ring, wall, cap = oa.bodies[1:]
     for index, axis in enumerate(("rx", "ry")):
         half = plate[index % len(plate)]/2
@@ -89,12 +92,15 @@ def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture):
     grid = project_grid(electrodes, ideal_grids=grids, required_bores=assembly.required_bores)
     assert grid.open_bores["oa", "ring1"] > 0
     # Off center, a wall-thick tangent cut would leave a lip in the cylindrical port.
-    x, y, z = np.rint((np.array([0., .0045, .0025])-grid.origin_m)/grid.pitch_m).astype(int)
+    offset = .0015 if len(port) == 1 else .0045
+    x, y, z = np.rint((np.array([0., offset, .0025])-grid.origin_m)/grid.pitch_m).astype(int)
     assert not grid.nodes[:x, y, z].any()
     ground = grid.groups["oa", "grounded_shield"]
-    assert ground in grid.nodes[x:, y, z] and ground in grid.nodes[:x, y, z+2]
-    assert not wall.contains((-.008, .0045, .0025))
-    assert wall.contains((.008 if len(plate) == 1 else .009, .0045, .0025))
+    # At (+1.5, +1.5) mm a 4 mm diameter must retain metal inside its bounding square.
+    assert ground in grid.nodes[x:, y, z] and ground in grid.nodes[:x, y, z+3]
+    radius = np.sqrt(.009**2-offset**2) if len(plate) == 1 else .009
+    assert not wall.contains((-radius, offset, .0025))
+    assert wall.contains((radius, offset, .0025)) and wall.contains((-radius, offset, .004))
 
 
 def test_curved_slotted_blade_with_oa_ideal_grids():
@@ -130,7 +136,8 @@ def test_oa_rejects_invalid_dimensions_and_no_clearance():
     with pytest.raises(ValueError, match="clearance"):
         replace(oa, ring_thickness_m=.005)
     for edits in (dict(shield_gap_m=0.), dict(shield_thickness_m=-.001), dict(shield_setback_m=.019),
-                  dict(port_width_m=.016), dict(port_height_m=.005), dict(ring_centers_m=(.007, .0072))):
+                  dict(port_size_m=(.016, .001)), dict(port_size_m=(.005,)), dict(port_size_m=()),
+                  dict(port_size_m=(0.,)), dict(port_size_m=(.001,)*3), dict(ring_centers_m=(.007, .0072))):
         with pytest.raises(ValueError):
             replace(oa, **edits)
 

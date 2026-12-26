@@ -1,6 +1,6 @@
 """Local planar electrodes of the orthogonal accelerator. Dimensions in metres."""
 from ...geometry.electrodes import Body, Electrode
-from ...geometry.placement import Placement
+from ...geometry.placement import Placement, YZ_TO_X
 from ...geometry.solids import Boolean, Box, Cylinder, Moved, bored
 from ...physics.quantities import real64
 
@@ -40,14 +40,13 @@ def shielded_plates(design):
     outer = tuple(side + 2*wall for side in inner)
     rear = back - gap
     length = design.edges_m[-1] - design.shield_setback_m - rear
-    width, height = design.port_width_m, design.port_height_m
-    if width >= inner[-1] or height >= grid-start:
-        raise ValueError("The OA side port must fit inside the shield width and first gap")
     shell = bored(_solid(outer, length), _solid(inner, length))
     # Cut from outside to the axis. A wall-thick tool leaves metal at the sides of a curved port.
     reach = outer[0]/2 + wall
-    port = Moved(Box(reach, width, height),
-                 Placement(translation_m=(-reach/2, 0., (start+grid-height)/2-rear)))
+    cutter = _solid(design.port_size_m, reach)
+    if design.port_size_m[0] >= inner[-1] or design.port_size_m[-1] >= grid-start:
+        raise ValueError("The OA side port must fit inside the shield width and first gap")
+    port = Moved(cutter, Placement(YZ_TO_X, (-reach, 0., (start+grid)/2-rear)))
     shape = Boolean("difference", shell.base, (*shell.tools, port))
     body = Body("shield_wall", shape, Placement(translation_m=(*center, rear)))
     result.append(Electrode(body, "grounded_shield"))

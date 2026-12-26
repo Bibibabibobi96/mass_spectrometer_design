@@ -12,7 +12,7 @@ from ..fields.drive import StaticDrive
 from ..fields.electric import UniformField
 from ..fields.response import GridDomain
 from ..geometry.extent import Extent
-from ..geometry.solids import Sweep, bore
+from ..geometry.solids import Extrude, Sweep, bore, primitives
 from ..physics.quantities import array64, integer, real64
 from ..store.assets import asset
 from ..tracing.crossings import observe_tracks
@@ -218,9 +218,10 @@ def _comsol(scope, settings, study, geometry, grids, drives, source, planes, mag
     measurements = None
     if sampled and real64(study.sample_atol_m) <= 0:
         raise ValueError("Specify the sample bounds tolerance for swept conductors")
-    # Compound openings need an independent volume. A simple bore formula misses the side cut.
+    # Profile extrusions and compound cuts have no simple analytic volume in this projection.
     compound = tuple((k, e) for k, e in geometry.members
-                     if bore(e.body.shape) is not None and len(e.body.shape.tools) > 1)
+                     if (bore(e.body.shape) is not None and len(e.body.shape.tools) > 1)
+                     or any(isinstance(s, Extrude) for s in primitives(e.body.shape)))
     if sampled or compound:
         from ..adapters.cadquery import measure_solid, placed_solids
         target = geometry if sampled else replace(geometry, members=compound)

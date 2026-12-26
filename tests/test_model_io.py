@@ -152,11 +152,11 @@ def test_independent_inputs_fixed_stack_and_normalized_curve(tmp_path):
         x.wiring("mirror")
     line = BSplineCurve(degree=1, knots=(0., 0., 1., 1.), control_points_m=((0., 0.), (1., .3)))
     curve = NormalizedProfile(StripeProfile.flat_top(line, 1.), .2, .05)
-    stripe = StripeCorrector(curve, .004, .01, (.002, .195))
+    stripe = StripeCorrector(curve, .004, .01, .002, .005, .001, .006)
     save_model(path, stripe)
     y = open_model(path)
     assert y.outline == stripe.outline and y.electrodes == stripe.electrodes
-    assert replace(y.outline_yz, length_m=.4).resolve().width_m(.2) == pytest.approx(.0425)
+    assert replace(y.profile, length_m=.4).resolve().width_m(.2) == pytest.approx(.0425)
 
 
 def test_processor_edits_and_open_oa_have_independent_saved_inputs(tmp_path):

@@ -1,4 +1,4 @@
-# MSDesign Desktop 0.6.0 for Windows
+# MSDesign Desktop 0.7.0 for Windows
 
 Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
 
@@ -38,7 +38,11 @@ In **Geometry → Processor → Changes**, select **Add electrode…** and choos
 
 For **Orthogonal accelerator**, double-click the **Value** of **Plate size** and **Aperture size**. In mm, enter `[12, 8]` and `[6, 4]` for rectangular full X and Y lengths or `[12]` and `[6]` for circular diameters. Apply both edits together.
 
-The shield wall and rear cap always follow the outer plate shape. **Shield gap** is the one-sided clearance, including behind the repeller. **Shield thickness** sets both metal thicknesses. **Shield setback** moves the open rim back from the exit. **Port width** and **Port height** control the negative X inlet centered in the first gap. Check inlet alignment and clearance to nearby parts after editing. The shield uses local 0 V. Open older unshielded models in their original release and rebuild the OA before using new geometry.
+The shield wall and rear cap always follow the outer plate shape. **Shield gap** is the one-sided clearance, including behind the repeller. **Shield thickness** sets both metal thicknesses. **Shield setback** moves the open rim back from the exit. **Port size** controls the negative X inlet centered in the first gap. Set full Y and Z lengths such as `[3, 1]` or a diameter such as `[1]` in mm. Choose the inlet independently of the plate shape. Check inlet alignment and clearance to nearby parts after editing. The shield uses local 0 V. Open earlier OA, prism and stripe designs in their original release. Rebuild these parts before applying old operating conditions.
+
+For **Prism** and **Stripe**, set **Start bridge** and **End bridge** independently in mm, measured inward from minimum and maximum local Y. Zero leaves that end open. On the prism only the grounded frame is bridged. **Shield gap** separates the triangle from the frame, **Frame width** sets the minimum rim and **Shield thickness** sets its X thickness per side.
+
+For **Stripe** or each pair in **Dual stripe analyzer**, **Extend start** and **Extend end** continue both edge curves to flat cuts beyond the original Y interval. Set extensions larger than the corresponding bridges to leave room beyond the endpoints. Check the clear channel after changing either value.
 
 For R05 capture, **Results → Capture** shows all tied occupancy peaks by weight and the earliest selected time. The peak becomes known at the end of the window. **Births** marks particles present at that peak. **Preflight** compares aperture arrivals before and after replay.
 

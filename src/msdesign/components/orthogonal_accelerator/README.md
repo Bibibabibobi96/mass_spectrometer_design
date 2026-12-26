@@ -9,16 +9,16 @@ from msdesign.components.orthogonal_accelerator import ShieldedAccelerator
 oa = ShieldedAccelerator(edges_m=(0., .005, .010, .020),
                          plate_size_m=(.014, .010), aperture_size_m=(.008,),
                          shield_gap_m=.0015, shield_thickness_m=.00075)
-variant = replace(oa, plate_size_m=(.014,), aperture_size_m=(.008, .006))
+variant = replace(oa, plate_size_m=(.014,), aperture_size_m=(.008, .006), port_size_m=(.003,))
 ```
 
 屏蔽罩跟随栅框**外轮廓**，与孔形无关。圆框配圆筒，矩形框配矩形筒，方形是两边相等的矩形。
 
 - `shield_gap_m` 是每侧净间隙，也用于推斥板背面。内径或两条内边长各比栅框外尺寸大两倍间隙。外尺寸再加两倍 `shield_thickness_m`，后盖与侧壁等厚。间隙、厚度必须为正。上例换形后内径 17 mm、外径 18.5 mm。
-- 入口位于局部 −X 侧，沿 +X 入射，中心对准第一区中点。`port_width_m`、`port_height_m` 为沿 Y、Z 的全宽和全高，须分别小于罩内净宽和第一间距。圆筒切口贯通整个近侧壁，保留对侧壁。装配时用安装姿态对准上游出口，另查外部通道和周边净空。
+- 入口位于局部 −X 侧，沿 +X 入射，中心对准第一区中点。侧孔形状独立于罩形和栅孔。`port_size_m=(.003, .001)` 为默认矩形，沿 Y、Z 的全宽和全高为 3、1 mm。`port_size_m=(.003,)` 为直径 3 mm 的圆孔。两种入口沿 Y、Z 的跨度须分别小于罩内净宽和第一间距。切口贯通近侧壁，保留对侧壁。装配时用安装姿态对准上游出口，另查外部通道和周边净空。
 - 开口端默认齐平出口栅，`shield_setback_m` 为向上游退回的距离，不能为负或退到末个实体环上。侧壁与后盖同接本地 0 V，随装配平台浮动，不增加独立输入。
 - `edges_m` 严格递增。推斥板前表面位于第一边界。默认在第二边界放同电势首栅框，其下游面须早于第三边界。指定非空 `ring_centers_m` 时，改用独立接线的环列，中心坐标沿局部 Z 递增，环须在首栅之后、罩口之前，彼此和各理想栅保持净空。历史二十环实例见[原工况](../../../../research/oa_time_focus/run.py)。
-- 板厚分别由 `repeller_thickness_m`、`ring_thickness_m` 决定。通孔必须完全在板内且有余边。矩形扫描轴以 `.x`、`.y` 结尾，圆形以 `.diameter` 结尾，换形后须重新选轴。旧无罩文档须在原版打开，重新设计带罩模型后再核对接线与净空，旧场解不可直接沿用。
+- 板厚分别由 `repeller_thickness_m`、`ring_thickness_m` 决定。通孔必须完全在板内且有余边。矩形板和栅孔的扫描轴以 `.x`、`.y` 结尾，矩形入口以 `.y`、`.z` 结尾，圆形以 `.diameter` 结尾，换形后须重新选轴。旧无罩文档须在原版打开，重新设计带罩模型后再核对接线与净空，旧场解不可直接沿用。
 
 只算理想轴向运动用 `axial_accelerator(edges_m=...)`，以 N+1 个边界定义 N 区。此参考没有金属实体，不能用作实体装配的 OA。矩形观测面用 `half_widths_m=(a, b)` 给两个半宽，圆面用 `radius_m=r` 给半径。未指定时观测面无限，不能用作理想栅。
 

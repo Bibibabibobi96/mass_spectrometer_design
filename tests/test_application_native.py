@@ -115,7 +115,7 @@ def test_grid_study_projects_every_surface_and_uses_the_lab_clock(tmp_path, monk
     from msdesign.adapters.comsol import geometry
 
     oa = ShieldedAccelerator(edges_m=(-.0015, -.0005, .0005, .0015), plate_size_m=(.003, .003),
-                             aperture_size_m=(.002, .002), port_height_m=.0005)
+                             aperture_size_m=(.002, .002), port_size_m=(.003, .0005))
     design = Assembly((Mount("source", oa),))
     table = design.wiring().bind(dict.fromkeys(design.wiring().inputs, StaticDrive(0.)) |
                                  {("source", "exit_grid"): PulseDrive(7., 3.e-6, 4.e-6)})

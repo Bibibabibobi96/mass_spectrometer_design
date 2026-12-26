@@ -4,16 +4,16 @@
 
 ## 修改并交付分析器
 
-`AnalyzerDesign` 保留双镜和两组理论轮廓、工程选择及供电关系。未给 `negative` 时负侧跟随正侧。单侧改片用 `edit_plate` 显式解除两侧共同设计，保留对侧原定义。镜组接线是否共用单独确定，不能随几何解除对称而擅改。`StripeCut.thickness_m` 是包含开口的总厚度。开口由共同尺寸和 `AffineLength` 联动或直接指定，单侧剩余厚度为总厚度与开口之差的一半。独立工程轮廓与理论边沿直线延长互斥。
+`AnalyzerDesign` 保留双镜和两组理论轮廓、工程选择及供电关系。未给 `negative` 时负侧跟随正侧。单侧改片用 `edit_plate` 显式解除两侧共同设计，保留对侧原定义。镜组接线是否共用单独确定，不能随几何解除对称而擅改。`StripeCut.thickness_m` 是包含开口的总厚度。开口由共同尺寸和 `AffineLength` 联动或直接指定，单侧剩余厚度为总厚度与开口之差的一半。外、内两组分别按[条带实体规则](../../../components/stripe_corrector/README.md#实体)设置平切延长和桥宽。用 `AnalyzerDesign.widths_m(y)` 查两组实际通道，可越过名义折返点。
 
-下面以保留调节和历史的私有记录为输入。正侧第三片按稳定键 `b` 选取，首片是屏蔽片。若上游几何有其他联动，先决定是否解除，再改独立输入。
+下面以保留基准驱动和历史的私有记录为输入。正侧第三片按稳定键 `b` 选取，首片是屏蔽片。若上游几何有其他联动，先决定是否解除，再改独立输入。
 
 ```python
 from dataclasses import replace
 from msdesign.assemblies.assembly import geometry_only
 from msdesign.model_io import open_model, save_model, save_package
 
-local = open_model("MR-original.msd.json")
+local = open_model("MR-shielded.msd.json")
 device = local.items["design"]
 pair = device.extract("analyzer")
 width, length = dict(pair.optics.mirror.plates)["b"].slot_m
@@ -25,9 +25,9 @@ save_package("MR-wired.msd.zip", new)
 save_model("revision.msd.json", local.updated(design=new, revision="widened-1"))
 ```
 
-[工程重建](../../../../../research/compact_mr/geometry.py)按原尺寸恢复两副七片镜、四条带和两对棱镜。独立重开验证正侧 B 槽由 30 改为 31 mm，负侧仍为 30 mm。四条带净开口从 4 改为 5 mm，总厚度保持 24 mm。原始样条结点和控制点未变，机械投影的 22 个 STEP 实体与接线版独立重建吻合。工作条件保留为原设计的历史依据，不代表改后性能。
+[工程重建](../../../../../research/compact_mr/geometry.py)按原尺寸恢复两副七片镜、四条带和两对棱镜。独立重开验证正侧 B 槽由 30 改为 31 mm，负侧仍为 30 mm。四条带净开口从 4 改为 5 mm，总厚度保持 24 mm。原始样条结点和控制点未变，旧版 22 个 STEP 实体的核对仅适用于当时无框模型。工作条件保留为原设计的历史依据，不代表改后性能。
 
-该例采用直线接端，起点向前延长 2 mm，槽口取 y 为 0 至 385 mm。原记录的桥长文字说明和有向尺寸表先后相反，本例采用尺寸表和工程拓扑记录。未复原端部修剪、支架、接地框、源与探测器，不能作完整制造图。几何着色偏压不能充当工作电压。
+当前示例名义折返位置 340 mm，原样条覆盖 0 至 390 mm。低 y 端沿原方程延长 2 mm，低、高端分别留 2、5 mm 桥，通道为 0 < y < 385 mm。需要越过 0 时再加长或减小起端桥宽。两对棱镜各增加两个无桥矩形屏蔽框，共 26 个实体。支架、源与探测器不在此模型内。几何着色偏压不能充当工作电压。
 
 ## 从哪个物理量开始
 

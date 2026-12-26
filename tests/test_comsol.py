@@ -314,7 +314,7 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     outer = shield.body.shape.base
     inner, port = shield.body.shape.tools
     section = outer.width_m*outer.depth_m - inner.width_m*inner.depth_m
-    removed = (outer.width_m-inner.width_m)/2 * port.shape.depth_m * port.shape.length_m
+    removed = (outer.width_m-inner.width_m)/2 * port.shape.width_m * port.shape.depth_m
     measure = SolidMeasure(shield.body.bounds_m, section*outer.length_m-removed, straight_generators=True)
     measurements = {(front.name, shield.body.name): measure}
     projected = projection(instrument.electrode_geometry, ideal_grids=device.ideal_grids, measurements=measurements)
@@ -326,8 +326,9 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     assert parameters["b1.0.shape"] == "Block" and parameters["b1.1.rx"] == .004
     assert parameters["b2.count"] == 3 and parameters["b2.2.shape"] == "Block"
     assert parameters["b2.group"] == parameters["b3.group"] != parameters["b1.group"]
-    center, half = parameters["b2.2.x"], parameters["b2.2.rx"]
-    assert center-half <= -parameters["b2.0.rx"] and -parameters["b2.1.rx"] <= center+half < parameters["b2.1.rx"]
+    start, depth = parameters["b2.2.x"], parameters["b2.2.h"]
+    assert start <= -parameters["b2.0.rx"] and -parameters["b2.1.rx"] <= start+depth < parameters["b2.1.rx"]
+    assert parameters["b2.2.angle"] == pytest.approx(120.)
     other = replace(front, name="second", placement=Placement(translation_m=(.05, 0., .1)))
     pair, _ = projection(replace(instrument, instances=(front, other)).electrode_geometry)
     second = f"b{len(front.electrodes)}."

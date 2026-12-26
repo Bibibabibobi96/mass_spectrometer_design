@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import groupby
+from math import factorial
 
 import numpy as np
-from scipy.interpolate import BSpline, PPoly, insert
+from scipy.interpolate import BPoly, BSpline, PPoly, insert
 
 from ..physics.quantities import array64, circle_direction, integer, real64, vector
 from .placement import scale_factor
@@ -52,6 +53,35 @@ class BSplineCurve:
         if np.any((t < low) | (t > high)):
             raise ValueError("Curve parameter outside domain")
         return self._spline(t)
+
+    def extended(self, *, before_m, after_m):
+        """Continue the end polynomials by distances along a strictly increasing first coordinate."""
+        degree, knots, points = self.degree, self.knots, self.control_points_m
+        if np.any(np.diff(points, axis=0)[:, 0] <= 0):
+            raise ValueError("Extension requires increasing first-coordinate controls")
+        for index, direction, distance in ((0, -1, real64(before_m)), (-1, 1, real64(after_m))):
+            if distance < 0:
+                raise ValueError("Extension lengths must be nonnegative")
+            if not distance:
+                continue
+            t = self.parameter_range[index]
+            # Taylor coefficients in outward parameter distance, exact for the terminal span.
+            coeff = np.array([self._spline(t, nu=i)*direction**i/factorial(i) for i in range(degree+1)])
+            roots = np.polynomial.polynomial.polyroots([-direction*distance, *coeff[1:, 0]])
+            step = min((r.real for r in roots if r.imag == 0 and r.real > 0), default=None)
+            if step is None:
+                raise ValueError("Extension cannot reach the requested coordinate")
+            piece = PPoly(coeff[::-1, None, :], [0., step])
+            extra = BPoly.from_power_basis(piece).c[1:, 0]
+            if np.any(direction*np.diff([coeff[0, 0], *extra[:, 0]]) <= 0):
+                raise ValueError("Extension must stay on the monotone branch")
+            extra[-1, 0] = coeff[0, 0]+direction*distance
+            bound = (t+direction*step,)*(degree+1)
+            if direction < 0:
+                knots, points = bound+knots[1:], tuple(extra[::-1])+points
+            else:
+                knots, points = knots[:-1]+bound, points+tuple(extra)
+        return BSplineCurve(degree=degree, knots=knots, control_points_m=points)
 
     def reversed(self):
         low, high = self.parameter_range
@@ -250,6 +280,17 @@ def bezier_spans(curve, *, split_extrema=False):
                  for i in range(0, degree*(len(cuts)+1), degree))
 
 
+def bisect_bezier(points):
+    """Split a control polygon at half parameter without sampling the curve."""
+    p = np.asarray(points)
+    left, right = [p[0]], [p[-1]]
+    while len(p) > 1:
+        p = (p[1:]+p[:-1])/2
+        left.append(p[0])
+        right.append(p[-1])
+    return np.asarray(left), np.asarray(right[::-1])
+
+
 def polyline_m(path, *, deflection_m, max_segments=100000):
     """Bound each arc sagitta or Bézier control hull. Helix height is linear in angle."""
     tol, limit = real64(deflection_m), integer(max_segments)
@@ -279,10 +320,5 @@ def polyline_m(path, *, deflection_m, max_segments=100000):
             if np.linalg.norm(q, axis=1).max() <= tol:
                 points.append(p[-1])
                 continue
-            left, right = [p[0]], [p[-1]]
-            while len(p) > 1:
-                p = (p[1:]+p[:-1])/2
-                left.append(p[0])
-                right.append(p[-1])
-            stack.extend((right[::-1], left))
+            stack.extend(reversed(bisect_bezier(p)))
     return np.array(points)

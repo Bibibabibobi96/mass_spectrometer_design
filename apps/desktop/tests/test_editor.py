@@ -189,12 +189,23 @@ def test_editor(tmp_path):
         assert inputs.candidate().planes[0].half_widths_m == (.003, .002)
         inputs.entries["plate_size_m",][0].setText(1, "[12]")
         inputs.entries["aperture_size_m",][0].setText(1, "[6]")
+        inputs.entries["port_size_m",][0].setText(1, "[3]")
         inputs.entries["shield_gap_m",][0].setText(1, "1.5")
         inputs.entries["shield_thickness_m",][0].setText(1, "0.75")
         circular = inputs.candidate()
         assert circular.bodies[-1].shape.radius_m == pytest.approx(.00825)
         assert circular.bodies[-2].shape.tools[0].radius_m == pytest.approx(.0075)
         assert circular.planes[0].radius_m == .003
+        assert circular.port_size_m == (.003,)
+        for part in ("Stripe", "Prism"):
+            inputs.set_object(COMPONENTS[part]())
+            inputs.entries["end_bridge_m",][0].setText(1, "1")
+            if part == "Stripe":
+                inputs.entries["extend_end_m",][0].setText(1, "3")
+                assert inputs.candidate().physical_profile.lower.control_points_m[-1][0] == pytest.approx(.083)
+            assert len(inputs.candidate().electrodes) == (1 if part == "Stripe" else 3)
+            inputs.entries["end_bridge_m",][0].setText(1, "0")
+            assert len(inputs.candidate().electrodes) == (2 if part == "Stripe" else 4)
         win.load(Document(circular), None)
         ready()
         for grid in win.doc.assembly.ideal_grids:

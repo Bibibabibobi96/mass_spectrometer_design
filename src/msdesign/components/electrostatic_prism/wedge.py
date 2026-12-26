@@ -1,17 +1,17 @@
 """Isosceles 90-degree electrostatic prism with its apex at y=z=0."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import asin, cos, pi, sin, sqrt
 
 import numpy as np
 
-from ...fields.wiring import Wiring
+from ...fields.wiring import Connection, Wiring
 from ...geometry.curves import Path
 from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.electrodes import facing_plates
 from ...geometry.shapes import ObservationPlane
 from ...physics.interfaces import potential_step
-from ...physics.quantities import real64, vector
+from ...physics.quantities import real64, real_fields, vector
 
 
 @dataclass(frozen=True)
@@ -37,19 +37,37 @@ class RightAnglePrism:
     height_m: float
     gap_m: float
     plate_thickness_m: float
+    shield_gap_m: float = field(default=.001, metadata={"hint": "Normal clearance from each triangle edge."})
+    frame_width_m: float = field(default=.002, metadata={"hint": "Minimum rim width in the YZ plane."})
+    shield_thickness_m: float = field(default=.003, metadata={"hint": "Thickness of each shield plate along X."})
+    start_bridge_m: float = field(default=0., metadata={"hint": "Bridge width at minimum Y. Zero leaves this end open."})
+    end_bridge_m: float = field(default=0., metadata={"hint": "Bridge width at maximum Y. Zero leaves this end open."})
 
     def __post_init__(self):
-        for name in ("height_m", "gap_m", "plate_thickness_m"):
-            value = real64(getattr(self, name))
-            if value <= 0:
-                raise ValueError("Specify positive prism dimensions")
-            object.__setattr__(self, name, value)
+        real_fields(self, "height_m", "gap_m", "plate_thickness_m", "shield_gap_m", "frame_width_m",
+                    "shield_thickness_m", "start_bridge_m", "end_bridge_m")
+        if min(self.height_m, self.gap_m, self.plate_thickness_m, self.shield_gap_m,
+               self.frame_width_m, self.shield_thickness_m) <= 0:
+            raise ValueError("Specify positive prism and shield dimensions")
+        lower_rim = self.frame_width_m + (sqrt(2.)-1)*self.shield_gap_m
+        if not (0 <= self.start_bridge_m <= lower_rim and 0 <= self.end_bridge_m <= self.frame_width_m):
+            raise ValueError("Each prism bridge must fit within its end of the frame")
 
     @property
     def electrodes(self):
-        h = self.height_m
+        h, c, w = self.height_m, self.shield_gap_m, self.frame_width_m
         triangle = Path.polygon((0., 0.), (-h, h), (-h, -h))
-        return facing_plates(triangle, gap_m=self.gap_m, thickness_m=self.plate_thickness_m, group="bias")
+        plates = facing_plates(triangle, gap_m=self.gap_m, thickness_m=self.plate_thickness_m, group="bias")
+        # Offset the two slopes by c normal to the edge. Keep the rectangle centered on the original triangle.
+        tip = sqrt(2.)*c
+        corner = h+c+tip
+        aperture = Path.polygon((tip, 0.), (-h-c, corner), (-h-c, -corner))
+        lo, hi, z = -h-tip-w, tip+w, corner+w
+        frame = Path.polygon((lo, -z), (hi, -z), (hi, z), (lo, z))
+        shield = facing_plates(frame, gap_m=self.gap_m, thickness_m=self.shield_thickness_m,
+                               group="grounded_shield", name="shield", aperture=aperture,
+                               start_bridge_m=self.start_bridge_m, end_bridge_m=self.end_bridge_m)
+        return plates + shield
 
     @property
     def planes(self):
@@ -59,7 +77,8 @@ class RightAnglePrism:
                      for sign, name in ((-1, "negative_z"), (1, "positive_z")))
 
     def wiring(self, instance):
-        return Wiring.direct(instance, ("bias",))
+        bias = instance, "bias"
+        return Wiring({bias: Connection(0., {bias: 1.}), (instance, "grounded_shield"): Connection(0., {})})
 
     @property
     def frames(self):

@@ -4,9 +4,30 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import brentq
 
-from ...geometry.curves import BSplineCurve, Line, Path
+from ...geometry.curves import BSplineCurve, Line, Path, bezier_spans, bisect_bezier
 from ...physics.kinematics import barrier_factors
 from ...physics.quantities import real64
+
+
+def _check_width(lower, upper):
+    """Certify positive width by separating Bézier hulls, including between the end cuts."""
+    stack = [(np.asarray(a), np.asarray(b)) for a in bezier_spans(lower) for b in bezier_spans(upper)
+             if a[0][0] < b[-1][0] and b[0][0] < a[-1][0]]
+    while stack:
+        a, b = stack.pop()
+        if a[0, 0] >= b[-1, 0] or b[0, 0] >= a[-1, 0] or a[:, 1].max() < b[:, 1].min():
+            continue
+        # A sloping separator also handles narrow parallel strips without tiny steps.
+        dy, dz = a[-1]-a[0]
+        normal = np.array([-dz, dy])
+        if (a @ normal).max() < (b @ normal).min():
+            continue
+        if a[:, 1].min() >= b[:, 1].max() or max(dy, b[-1, 0]-b[0, 0]) <= 1e-12:
+            raise ValueError("Stripe edges cross or cannot be separated")
+        if dy >= b[-1, 0]-b[0, 0]:
+            stack.extend((half, b) for half in bisect_bezier(a))
+        else:
+            stack.extend((a, half) for half in bisect_bezier(b))
 
 
 def _stripe_z_m(edge, y_m):
@@ -16,7 +37,10 @@ def _stripe_z_m(edge, y_m):
     endpoint_tolerance_m = 4e-12 * (high - low)
     if not low - endpoint_tolerance_m <= y_m <= high + endpoint_tolerance_m:
         raise ValueError("outside the stripe edge")
-    y_m = min(high, max(low, y_m))
+    if y_m <= low:
+        return edge.control_points_m[0][1]
+    if y_m >= high:
+        return edge.control_points_m[-1][1]
     parameter = brentq(lambda p: float(edge.position_m(p)[0]) - y_m,
                        *edge.parameter_range, xtol=1e-14)
     return float(edge.position_m(parameter)[1])
@@ -43,6 +67,7 @@ class StripeProfile:
             other_y, top = self.upper.control_points_m[index]
             if abs(y-other_y) > 1e-12 or z >= top:
                 raise ValueError("Edges must share the y range and enclose a positive width")
+        _check_width(self.lower, self.upper)
 
     @classmethod
     def flat_top(cls, lower, upper_z_m):
@@ -70,18 +95,18 @@ class StripeProfile:
         _, inverse = barrier_factors(energy_v, barrier)
         return float(self.width_m(y_m) * inverse / np.sqrt(2*abs(species.charge_to_mass_c_kg)))
 
-    def outline(self, *, extend_start_m=0.):
-        """Explicit straight end joins for a proposed plate, never a recovered CAD topology."""
+    def extended(self, *, before_m=0., after_m=0.):
+        """Preserve the active profile. Invert each parametric edge independently."""
+        if not before_m and not after_m:
+            return self
+        return StripeProfile(*(edge.extended(before_m=before_m, after_m=after_m)
+                               for edge in (self.lower, self.upper)))
+
+    def outline(self):
+        """Close at constant y on both ends, allowing only roundoff between edge endpoints."""
         lo, hi = self.lower.control_points_m, self.upper.control_points_m
-        length = real64(extend_start_m)
-        if length < 0:
-            raise ValueError("An extension cannot trim the active profile")
-        tail = (Line(hi[0], lo[0]),)
-        if length:
-            y = lo[0][0]-length
-            a, b = (y, hi[0][1]), (y, lo[0][1])
-            tail = (Line(hi[0], a), Line(a, b), Line(b, lo[0]))
-        return Path((self.lower, Line(lo[-1], hi[-1]), self.upper.reversed(), *tail))
+        return Path((self.lower, Line(lo[-1], (lo[-1][0], hi[-1][1])), self.upper.reversed(),
+                     Line((lo[0][0], hi[0][1]), lo[0])))
 
 
 @dataclass(frozen=True)

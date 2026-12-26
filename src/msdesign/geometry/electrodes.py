@@ -7,9 +7,9 @@ from urllib.parse import quote
 import numpy as np
 
 from ..physics.quantities import real64, vector
-from .placement import Placement
+from .placement import Placement, YZ_TO_X
 from .shapes import ObservationPlane, box_faces, cylinder_faces
-from .solids import Box, Extrude, Cylinder, EllipticCylinder, Frustum, Solid, bore, bounds_m, inside, require_solid
+from .solids import Boolean, Box, Extrude, Moved, Cylinder, EllipticCylinder, Frustum, Solid, bore, bounds_m, inside, require_solid
 
 
 @dataclass(frozen=True)
@@ -105,15 +105,38 @@ class Electrode:
         return (self.group,) if isinstance(self.group, str) else (self.group.front, self.group.back)
 
 
-def facing_plates(outline_yz, *, gap_m, thickness_m, group):
-    """Two equal extrusions facing across x=0, thickness specified per plate."""
-    gap = real64(gap_m)
-    if gap <= 0:
-        raise ValueError("Specify a positive plate gap")
-    shape = Extrude(outline_yz, thickness_m)
-    axes = ((0, 0, 1), (1, 0, 0), (0, 1, 0))
-    return tuple(Electrode(Body(name, shape, Placement(axes, (x, 0., 0.))), group)
-                 for name, x in (("left", -gap/2-shape.length_m), ("right", gap/2)))
+def facing_plates(outline_yz, *, gap_m, thickness_m, group, name="", aperture=None,
+                  start_bridge_m=0., end_bridge_m=0.):
+    """Opposed plates or one slotted body. Bridges span the x gap at the low/high y ends."""
+    gap, wall = real64(gap_m), real64(thickness_m)
+    start, end = real64(start_bridge_m), real64(end_bridge_m)
+    if min(gap, wall) <= 0 or min(start, end) < 0:
+        raise ValueError("Specify positive plate dimensions and nonnegative bridge widths")
+
+    def blank(thickness):
+        stock = Extrude(outline_yz, thickness)
+        if aperture is None:
+            return stock
+        hole = Moved(Extrude(aperture, 3*thickness), Placement(translation_m=(0., 0., -thickness)))
+        return Boolean("difference", stock, (hole,))
+
+    if not (start or end):
+        shape = blank(wall)
+        prefix = name+"_" if name else ""
+        return tuple(Electrode(Body(prefix+side, shape, Placement(YZ_TO_X, (x, 0., 0.))), group)
+                     for side, x in (("left", -gap/2-wall), ("right", gap/2)))
+
+    span = gap + 2*wall
+    stock = Moved(blank(span), Placement(YZ_TO_X, (-span/2, 0., 0.)))
+    lo, hi = bounds_m(stock, Placement())
+    if start+end >= hi[1]-lo[1]:
+        raise ValueError("The bridge widths must leave an open beam channel")
+    # Extend the tool beyond free ends, including both z faces, to avoid grid caps.
+    a = lo[1]+start if start else lo[1]-wall
+    b = hi[1]-end if end else hi[1]+wall
+    cut = Box(gap, b-a, hi[2]-lo[2]+2*wall)
+    tool = Moved(cut, Placement(translation_m=(0., (a+b)/2, lo[2]-wall)))
+    return (Electrode(Body(name or "pair", Boolean("difference", stock, (tool,))), group),)
 
 
 @dataclass(frozen=True)

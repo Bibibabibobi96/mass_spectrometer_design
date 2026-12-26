@@ -96,8 +96,14 @@ def test_two_stage_reflection_passes_grids_and_hits_detector():
     size = "design.accelerator.aperture_size_m."
     wide, _, _ = candidate(device, drives, study, size+"x", .009)
     assert wide.accelerator.planes[0].half_widths_m == pytest.approx((.0045, .004))
-    round_oa = replace(device, accelerator=replace(device.accelerator, aperture_size_m=(.008,)))
+    port = "design.accelerator.port_size_m."
+    tall, _, _ = candidate(device, drives, study, port+"z", .002)
+    assert tall.accelerator.port_size_m == (.003, .002)
+    round_oa = replace(device, accelerator=replace(device.accelerator, aperture_size_m=(.008,), port_size_m=(.003,)))
     assert parameters(round_oa, drives, study)[size+"diameter"] == .008
+    assert parameters(round_oa, drives, study)[port+"diameter"] == .003
+    with pytest.raises(ValueError, match="port_size"):
+        candidate(round_oa, drives, study, port+"y", .002)
     with pytest.raises(ValueError, match="aperture_size"):
         candidate(round_oa, drives, study, size+"x", .009)
     variant, wired, _ = candidate(device, drives, study, "design.accelerator.shield_gap_m", .0015)

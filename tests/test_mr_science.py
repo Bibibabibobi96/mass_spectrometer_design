@@ -129,7 +129,7 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
     record["dual_stripe"]["theory_profile"]["active_y_span_mm"] = (0., 30.)
     record["prisms"] = dict(electrodes=[dict(x_bands_mm=((-12, -2), (2, 12)), station="entry",
                                              polygons_yz_mm=[(-4, 0, -24, -20, -24, 20)]*2)])
-    pair = geometry.editable_analyzer(record, slot_y_m=(0., .025), share_mirror_supplies=True)
+    pair = geometry.editable_analyzer(record, start_bridge_m=.002, end_bridge_m=.005, share_mirror_supplies=True)
     file = tmp_path / "paired.msd.json"
     save_model(file, pair)
     original = open_model(file)
@@ -142,7 +142,14 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
     for key in ("outer", "inner", "outer_opposite", "inner_opposite"):
         plate = revised.extract("analyzer/" + key)
         assert plate.gap_m == .005 and plate.plate_thickness_m == .0095
-        assert plate.slot_y_m == (0., .025)
+        assert (plate.start_bridge_m, plate.end_bridge_m, plate.extend_start_m) == (.002, .005, .002)
+    longer = replace(design.outer, extend_start_m=.004, extend_end_m=.007)
+    extended = replace(design, outer=longer, inner=longer)
+    for y in (-.001, .031):
+        assert extended.widths_m(y) == pytest.approx((.024, .012))
+    for y in (-.003, .033):
+        with pytest.raises(ValueError, match="bridge"):
+            extended.widths_m(y)
     save_model(file, geometry_only(revised))
     mechanical = open_model(file)
     assert mechanical.solids("mr") == revised.solids("mr")
@@ -165,11 +172,11 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
     with pytest.raises(ValueError, match="(?i)cubic"):
         geometry.from_physical_model(record)
 
-    outer = StripeCorrector(mr.outer.outline(), .004, .010, slot_y_m=(.002, .025))
-    inner = StripeCorrector(mr.inner.outline(), .004, .010)
+    outer = StripeCorrector(mr.outer, .004, .010, .002, .005)
+    inner = StripeCorrector(mr.inner, .004, .010)
     assert len(outer.electrodes) == 1 and len(inner.electrodes) == 2
     with pytest.raises(ValueError, match="bridge"):
-        replace(outer, slot_y_m=(0., .028)).electrodes
+        replace(outer, start_bridge_m=.029)
     assembly = mr.build_assembly(outer=outer, inner=inner, share_mirror_supplies=True)
     installed = assembly.layout("test", planes=True)
     assert [plane.key for plane in installed.planes] == [("positive", "entrance"), ("negative", "entrance")]
@@ -188,7 +195,38 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
                              (0.,), (("a", "A"), ("b", "B")))
 
 
+def test_flat_stripe_ends_continue_both_parametric_edges_and_leave_free_ends_open():
+    from msdesign.adapters.simion.grid import project_grid
+    from msdesign.components.stripe_corrector import StripeProfile
+    from msdesign.geometry.electrodes import ElectrodeSet
+
+    # y = 10(t + t^2) mm and z = 2t mm. Upper edge uses a different parametrization.
+    curve = BSplineCurve(degree=2, knots=(0., 0., 0., 1., 1., 1.),
+                         control_points_m=((0., 0.), (.005, .001), (.020, .002)))
+    profile = StripeProfile.flat_top(curve, .008)
+    extended = profile.extended(before_m=.002, after_m=.003)
+    for y in (-.002, -.001, 0., .010, .020, .023):
+        assert extended.interval_m(y) == pytest.approx((.001*(math.sqrt(1+400*y)-1), .008), abs=1.e-14)
+    for edge in extended.outline().segments[1::2]:
+        assert edge.start_m[0] == edge.end_m[0]
+    with pytest.raises(ValueError, match="Extension"):
+        profile.extended(before_m=.003)
+    hump = replace(curve, control_points_m=((0., -.003), (.0005, -.001), (.001, 0.)))
+    with pytest.raises(ValueError, match="Stripe edges cross"):
+        StripeProfile.flat_top(hump, .0005).extended(after_m=.002)
+    for a, b in ((0., 0.), (.001, 0.), (0., .002), (.001, .002)):
+        strip = StripeCorrector(profile, .002, .001, a, b, .002, .003)
+        assert len(strip.electrodes) == (1 if a or b else 2)
+        grid = project_grid(ElectrodeSet.local("s", strip.electrodes), deflection_m=1.e-6)
+        xyz = np.array([(0., y, .004) for y in (-.002, -.0015, 0., .020, .022, .023)])
+        nodes = np.rint((xyz-grid.origin_m)/grid.pitch_m).astype(int)
+        assert list(grid.nodes[tuple(nodes.T)] != 0) == [bool(a)]*2 + [False]*2 + [bool(b)]*2
+
+
 def test_prism_bias_agrees_with_two_physical_steps_and_both_charge_signs():
+    from msdesign.adapters.simion.grid import project_grid
+    from msdesign.geometry.electrodes import ElectrodeSet
+
     prism = RightAnglePrism(.01, .002, .003)
     for face in prism.planes:
         frame = prism.frames[face.name]
@@ -218,12 +256,29 @@ def test_prism_bias_agrees_with_two_physical_steps_and_both_charge_signs():
     with pytest.raises(ValueError, match="transmitted"):
         exit_angle_rad(energy, a, -energy)
     prism = RightAnglePrism(.025, .004, .010)
-    assert len(prism.electrodes) == 2
     left, right = prism.planes
     assert np.dot(left.normal, right.normal) == pytest.approx(0.)
     assert left.in_aperture((0., -.0125, -.0125)) and not left.in_aperture((.003, -.0125, -.0125))
     assert prism.electrodes[0].body.bounds_m[0] == pytest.approx((-.012, -.025, -.025))
     assert set(prism.wiring("p1").inputs).isdisjoint(prism.wiring("p2").inputs)
+    assert prism.wiring("p1").inputs == {("p1", "bias")}
+    ground = prism.wiring("p1").rows["p1", "grounded_shield"]
+    assert not ground.gains and ground.offset_v == 0.
+    # Probe the two lands, then the sloping clearance and its adjacent frame.
+    probes = np.array([[0., -28., 0.], [0., 3., 0.], [3., -12.5, 13.5], [3., -12.5, 14.5]])*.001
+    for low, high in ((0., 0.), (.001, 0.), (0., .002), (.001, .002)):
+        pair = replace(prism, start_bridge_m=low, end_bridge_m=high)
+        plates = pair.electrodes
+        assert len(plates) == (3 if low or high else 4)
+        lo, hi = plates[2].body.bounds_m
+        assert (lo[0], lo[1]+hi[1], lo[2]+hi[2]) == pytest.approx((-.005, -.025, 0.))
+        grid = project_grid(ElectrodeSet.local("p1", plates), deflection_m=1e-6)
+        indices = np.rint((probes-grid.origin_m)/grid.pitch_m).astype(int)
+        metal = grid.groups["p1", "grounded_shield"]
+        assert list(grid.nodes[tuple(indices.T)]) == [metal if low else 0, metal if high else 0, 0, metal]
+    for invalid in (dict(start_bridge_m=.0025), dict(end_bridge_m=.0021), dict(end_bridge_m=-.001)):
+        with pytest.raises(ValueError, match="bridge"):
+            replace(prism, **invalid)
 
 
 def test_single_tilt_and_two_parallel_bands_match_locally_but_not_across_energy():

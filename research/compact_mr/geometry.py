@@ -133,12 +133,13 @@ def from_physical_model(model) -> DualStripeAnalyzer:
                               metres(model["dual_stripe_l0"]["manufactured_design_abs_drift_length_L_mm"]))
 
 
-def editable_analyzer(model, *, slot_y_m, share_mirror_supplies):
-    """Reconstruct two prism pairs and a proposed straight-ended build from audited dimensions."""
+def editable_analyzer(model, *, start_bridge_m, end_bridge_m, share_mirror_supplies):
+    """Build a new flat-ended proposal using surveyed electrode positions and profile spans."""
     spec = model["dual_stripe"]
-    start = real64(spec["y_span_mm"][0]) * .001
-    active = real64(spec["theory_profile"]["active_y_span_mm"][0]) * .001
-    cut = StripeCut(AffineLength(), spec["thickness_x_mm"]*.001, slot_y_m, extend_start_m=active-start)
+    start, end = vector(spec["y_span_mm"], 2)
+    low, high = vector(spec["theory_profile"]["active_y_span_mm"], 2)
+    cut = StripeCut(AffineLength(), spec["thickness_x_mm"]*.001, start_bridge_m, end_bridge_m,
+                    (low-start)*.001, (end-high)*.001)
     analyzer = AnalyzerDesign(from_physical_model(model), cut, cut, share_mirror_supplies,
                               common_opening_m=spec["beam_slot_width_mm"]*.001)
     mounts = [Mount("analyzer", analyzer)]
@@ -150,7 +151,8 @@ def editable_analyzer(model, *, slot_y_m, share_mirror_supplies):
         if (a != b or left != -right or lo != -hi or y0 != y1
                 or not np.allclose([z-z0, z1-z], h, rtol=0., atol=1e-12)):
             raise ValueError("Prism is not a symmetric right-angle pair")
-        shape = RightAnglePrism(.001*h, .002*hi, .001*(right-hi))
+        wall = .001*(right-hi)
+        shape = RightAnglePrism(.001*h, .002*hi, wall, shield_thickness_m=wall)
         pose = Placement(translation_m=(0., .001*y, .001*z))
         mounts.append(Mount(prism["station"], shape, pose))
     return Assembly(tuple(mounts))

@@ -37,7 +37,7 @@ def reference(model, base, *, scale, quadrature_order, energy_bounds_v, action_s
 
     physical = read_parameters(checked("physical_model.json"))
     design = items["design"]
-    if design != editable_analyzer(physical, slot_y_m=(0., .385), share_mirror_supplies=True):
+    if design != editable_analyzer(physical, start_bridge_m=.002, end_bridge_m=.005, share_mirror_supplies=True):
         raise ValueError("Edited design cannot inherit the archived mirror field")
     fit = read_parameters(checked("mirror.json"))
     operating = read_parameters(checked("drift_period.json"))

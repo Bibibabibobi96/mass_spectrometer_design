@@ -142,8 +142,9 @@ def _planes(edges, center, widths, radius):
                  for name, z in zip(_groups(len(edges)), edges, strict=True))
 
 
-_SIZE = {"hint": "Full lengths [X, Y] or circle [diameter].",
-         "axis_names": lambda size: ("diameter",) if len(size) == 1 else ("x", "y")}
+def _size_metadata(*axes):
+    return {"hint": f"Full lengths [{', '.join(axes).upper()}] or circle [diameter].",
+            "axis_names": lambda size: ("diameter",) if len(size) == 1 else axes}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -151,27 +152,26 @@ class ShieldedAccelerator(_Axial):
     """Repeller, rings and ideal grids inside a side-entry shield at local reference potential."""
     geometric_inputs_only = True
     edges_m: tuple[float, ...]
-    plate_size_m: tuple[float, ...] = field(default=(.012, .012), metadata=_SIZE)
-    aperture_size_m: tuple[float, ...] = field(default=(.008, .008), metadata=_SIZE)
+    plate_size_m: tuple[float, ...] = field(default=(.012, .012), metadata=_size_metadata("x", "y"))
+    aperture_size_m: tuple[float, ...] = field(default=(.008, .008), metadata=_size_metadata("x", "y"))
     repeller_thickness_m: float = .001
     ring_thickness_m: float = .0005
     shield_gap_m: float = field(default=.001, metadata={
         "hint": "One-sided clearance around the plates and behind the repeller."})
     shield_thickness_m: float = field(default=.001, metadata={"hint": "Side wall and rear cap thickness."})
     shield_setback_m: float = field(default=0., metadata={"hint": "Distance back from the exit grid to the open rim."})
-    port_width_m: float = field(default=.003, metadata={"hint": "Full Y span of the inlet on the negative X side."})
-    port_height_m: float = field(default=.001, metadata={"hint": "Full Z span, centered in the first gap."})
+    port_size_m: tuple[float, ...] = field(default=(.003, .001), metadata=_size_metadata("y", "z"))
     center_m: tuple[float, float] = (0., 0.)
     ring_centers_m: tuple[float, ...] = field(default=(), metadata={
         "hint": "Empty for a frame at grid 1. Supply ordered Z centers instead for individually biased rings."})
     electrodes: tuple[Electrode, ...] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
-        for name in ("edges_m", "plate_size_m", "aperture_size_m", "ring_centers_m"):
+        for name in ("edges_m", "plate_size_m", "aperture_size_m", "port_size_m", "ring_centers_m"):
             object.__setattr__(self, name, tuple(map(real64, getattr(self, name))))
         object.__setattr__(self, "center_m", vector(self.center_m, 2))
         real_fields(self, "repeller_thickness_m", "ring_thickness_m", "shield_gap_m",
-                    "shield_thickness_m", "shield_setback_m", "port_width_m", "port_height_m")
+                    "shield_thickness_m", "shield_setback_m")
         edges = self.edges_m
         if len(edges) < 3 or any(a >= b for a, b in zip(edges, edges[1:])):
             raise ValueError("Specify increasing OA boundaries")

@@ -8,7 +8,7 @@
 
 ## 固定工况的理论复核
 
-用原始私有记录和小型冻结依据复核。`reference` 显式读取与镜、条带相关的四个小文件，检查历史指纹、直线封端版装配及对应驱动。它不读 PA、MPH，不运行商业软件，不把改槽宽后的设计套在原场上。
+用原始私有记录和小型冻结依据复核。`reference` 显式读取与镜、条带相关的四个小文件，检查历史指纹、带矩形屏蔽框与平切条带的重建设计及对应驱动。旧镜轴数据只用于理想漂移对照，不能据此声称已求出新屏蔽框附近的场。它不读 PA、MPH，不运行商业软件，不把改槽宽后的设计套在原场上。
 
 ```python
 from pathlib import Path
@@ -16,7 +16,7 @@ from research.compact_mr.theory import reference
 
 base = Path("D:/msdesign")
 response, seed, conserved = reference(
-    base / "c1j0/MR-original.msd.json", base / "mr-baseline",
+    base / "prism-stripe/Study/MR-shielded.msd.json", base / "mr-baseline",
     scale=1., quadrature_order=128, energy_bounds_v=(4370., 4382.))
 ```
 
