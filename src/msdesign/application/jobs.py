@@ -16,7 +16,7 @@ from .conditions import Study
 from .projects import inputs
 
 _METHOD = "research/1"
-_SIMION_ELECTRODES = _METHOD + "/simion-electrodes/3"
+_SIMION_ELECTRODES = _METHOD + "/simion-electrodes/4"
 _COMSOL_VOLUME = _METHOD + "/comsol-volume-size/2"
 
 
@@ -83,13 +83,14 @@ def _reference_inputs(study, values):
 
 def preview(record, settings):
     design, drives, study, search = inputs(record)
+    effective = study.resolved(design)
     if study.backend not in ("simion", "comsol", "reference"):
         raise ValueError("Unknown calculation backend")
     if study.action == "voltages" and study.backend != "reference":
         raise ValueError("Use Reference for installed voltages")
     if study.action in ("trace", "replay") and study.analysis:
         from .signals import check_readout
-        check_readout(study)
+        check_readout(effective)
     if search:
         from .studies import validate_search
         validate_search(design, drives, study, search)
@@ -128,8 +129,10 @@ def preview(record, settings):
         plan.update(points=study.points_m)
     else:
         condition = record["conditions"][record["active"]]
+        if not search:
+            condition = dict(condition, study=asdict(effective))
         if study.backend == "reference" and not search:
-            condition = dict(condition, study=_reference_inputs(study, condition["study"]))
+            condition = dict(condition, study=_reference_inputs(effective, condition["study"]))
         plan.update(design=record["design"], settings=condition, maps=list(_maps(study)))
         if study.action in ("trace", "replay") and not search:
             motion = dict(condition, study=dict(condition["study"], analysis={}))

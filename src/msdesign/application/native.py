@@ -12,7 +12,6 @@ from ..fields.drive import StaticDrive
 from ..fields.electric import UniformField
 from ..fields.response import GridDomain
 from ..geometry.extent import Extent
-from ..geometry.solids import Extrude, Sweep, bore, primitives
 from ..physics.quantities import array64, integer, real64
 from ..store.assets import asset
 from ..tracing.crossings import observe_tracks
@@ -210,24 +209,18 @@ def _mesh(overall_m, refinements=()):
 
 def _comsol(scope, settings, study, geometry, grids, drives, source, planes, magnetic):
     from ..adapters.comsol import drive
-    from ..adapters.comsol.geometry import run_geometry
+    from ..adapters.comsol.geometry import measurement_targets, run_geometry
 
     if source is not None and grids and study.recover_field:
         raise ValueError("Disable field recovery across ideal grids to preserve jumps")
     mesh = dict(accuracy=_mesh(**study.accuracy)) if study.accuracy else dict(mesh_level=study.mesh_level)
     program = settings.bin_dir, settings.version
-    sampled = {(k, e.body.name): study.sample_atol_m for k, e in geometry.members if isinstance(e.body.shape, Sweep)}
+    targets, sampled = measurement_targets(geometry, sample_atol_m=study.sample_atol_m)
     measurements = None
-    if sampled and real64(study.sample_atol_m) <= 0:
-        raise ValueError("Specify the sample bounds tolerance for swept conductors")
-    # Profile extrusions and compound cuts have no simple analytic volume in this projection.
-    compound = tuple((k, e) for k, e in geometry.members
-                     if (bore(e.body.shape) is not None and len(e.body.shape.tools) > 1)
-                     or any(isinstance(s, Extrude) for s in primitives(e.body.shape)))
-    if sampled or compound:
-        from ..adapters.cadquery import measure_solid, placed_solids
-        target = geometry if sampled else replace(geometry, members=compound)
-        measurements = {k: measure_solid(o) for k, o in placed_solids(target).items()}
+    if targets:
+        from ..adapters.cadquery import checked_solids, measure_solid
+        target = replace(geometry, members=targets)
+        measurements = {k: measure_solid(o) for k, o in checked_solids(target).items()}
     prepared, _ = run_geometry(scope("prepare"), *program, geometry=geometry, ideal_grids=grids,
                                measurements=measurements, sample_atol_m=sampled)
     args = scope("solve", prepared.name), *program, prepared, geometry

@@ -195,25 +195,51 @@ class Inputs(W.QTreeWidget):
 
     def set_object(self, obj):
         self.clear()
+        self.derived = None
         self.original, self.entries, self._electrodes = obj, {}, {}
         if obj is None:
             return
 
+        advanced = []
+
+        def fields(parent, owner, trail):
+            group = None
+            rows = sorted(parameters(owner), key=lambda row: (bool(row[2].get("electrode_changes")),
+                                                               bool(row[2].get("advanced"))))
+            for k, value, info in rows:
+                target = parent
+                if info.get("advanced"):
+                    if group is None:
+                        group = W.QTreeWidgetItem(parent, ["Advanced"])
+                        advanced.append(group)
+                    target = group
+                if axes := info.get("display_axes"):
+                    for i, (axis, x) in enumerate(zip(axes, value, strict=True)):
+                        label = info["label"]+" "+axis.upper()
+                        add(target, i, x, info | {"label": label}, (*trail, k, i), owner)
+                else:
+                    add(target, k, value, info, (*trail, k), owner)
+
         def add(parent, name, value, meta, trail, owner=obj):
             title = meta.get("label", str(name))
             unit = meta.get("display_unit") or ""
-            scale = {"mm": 1000., "deg": degrees(1.), "µs": 1e6}.get(unit, 1.)
+            factor = meta.get("display_factor", 1.)
+            scale = factor * {"mm": 1000., "deg": degrees(1.), "µs": 1e6}.get(unit, 1.)
             if unit and title.lower().endswith(" "+str(meta.get("unit")).lower()):
                 title = title.rsplit(" ", 1)[0]
             item = W.QTreeWidgetItem(parent, [title, "", ""])
-            item.setToolTip(0, str(meta.get("hint", title)))
+            hint = str(meta.get("hint", title))
+            if factor == 2.:
+                hint += "\nFull dimension. The model and sweep axes use the half dimension in metres."
+            item.setToolTip(0, hint)
             if meta.get("electrode_changes"):
                 self._edit_electrodes(item, owner, trail, value, get_args(meta["annotation"])[0], add)
                 return
             if is_dataclass(value):
                 item.setText(1, type(value).__name__)
-                for k, x, info in parameters(value):
-                    add(item, k, x, info, (*trail, k), value)
+                fields(item, value, trail)
+                if isinstance(value, Placement):
+                    self.setItemWidget(item, 1, button("Move / rotate…", lambda: self._pose(trail)))
                 return
             if isinstance(value, tuple) and any(is_dataclass(x) or (
                     isinstance(x, tuple) and any(is_dataclass(v) for v in x)) for x in value):
@@ -234,9 +260,25 @@ class Inputs(W.QTreeWidget):
                 item.setData(1, C.Qt.UserRole, list(map(str, options)))
             self.entries[trail] = item, s, scale, value
 
-        for k, v, meta in parameters(obj):
-            add(self, k, v, meta, (k,))
+        fields(self, obj, ())
         self.expandToDepth(0)
+        for item in advanced:
+            item.setExpanded(False)
+
+    def show_installed(self, rows, title):
+        """Read-only values from the same resolved assembly as the preview."""
+        if self.original is None:
+            return
+        with C.QSignalBlocker(self):
+            if self.derived is None:
+                self.derived = W.QTreeWidgetItem(self, ["Installed values"])
+            self.derived.takeChildren()
+            self.derived.setHidden(not rows)
+            self.derived.setText(1, title)
+            for label in rows:
+                item = W.QTreeWidgetItem(self.derived, [label])
+                item.setFirstColumnSpanned(True)
+                item.setToolTip(0, label)
 
     def _edit_electrodes(self, item, owner, trail, original, kind, add):
         """Address drafts by name so removing one row never renumbers another."""
@@ -287,6 +329,20 @@ class Inputs(W.QTreeWidget):
         return (any(item.text(1) != s for item, s, _, _ in self.entries.values())
                 or any(tuple(rows.values()) != old for old, rows in self._electrodes.values()))
 
+    def _pose(self, trail):
+        try:
+            def read(k):
+                item, _, scale, _ = self.entries[(*trail, k)]
+                return _scaled(json.loads(item.text(1)), 1./scale)
+
+            pose = pose_dialog(self, Placement(read("rotation"), read("translation_m")))
+            if pose is not None:
+                for k in ("rotation", "translation_m"):
+                    item, _, scale, _ = self.entries[(*trail, k)]
+                    item.setText(1, _text(getattr(pose, k), scale))
+        except (TypeError, ValueError) as exc:
+            W.QMessageBox.warning(self, "Check placement", str(exc))
+
     def candidate(self):
         patches = {}
 
@@ -332,15 +388,16 @@ class Inputs(W.QTreeWidget):
                                                list(units).index(row.text(2)), False)
                 if ok:
                     old = row.text(1)
-                    baseline = _text(value, units[u])
+                    next_scale = units[u] * (scale / units[row.text(2)])
+                    baseline = _text(value, next_scale)
                     try:
                         new = (baseline if old == self.entries[trail][1] else
-                               _text(json.loads(old), units[u]/scale))
+                               _text(json.loads(old), next_scale/scale))
                     except ValueError:
                         return
                     row.setText(1, new)
                     row.setText(2, u)
-                    self.entries[trail] = row, baseline, units[u], value
+                    self.entries[trail] = row, baseline, next_scale, value
             if column == 0 and trail[-1] == "control_points_m":
                 try:
                     spline = self.candidate()

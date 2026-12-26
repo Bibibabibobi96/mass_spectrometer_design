@@ -569,6 +569,10 @@ def test_crossed_source_spare_and_shared_anode():
     layout = device.layout("ei", planes=True)
     assert len(layout.electrode_geometry.members) == 5 and len(layout.planes) == 3
     assert device.instances["collector"][1].translation_m[2] == .004
+    np.testing.assert_allclose(device.frame("collector", "active").rotation, np.diag((1., -1., -1.)), atol=1.e-15)
+    longer = device.with_part("cell", replace(cell, length_m=.008))
+    assert longer.frame("collector", "active").translation_m[2] == .005
+    assert longer.instances["a"] == device.instances["a"]
     assert len(device.wiring().inputs) == 5
     source = thermal_emission(wire, [91], temperature_k=2500, seed=10, sample_group="dual").physical
     assert device.births("a", source).position_m[0, 0] < 0 < device.births("b", source).position_m[0, 0]
@@ -590,11 +594,33 @@ def test_crossed_source_spare_and_shared_anode():
     ref = example_gun()
     optics = replace(ref.design.optics, anode=None)
     gun = wehnelt_gun(ref.design.emitter, optics, placement=transverse(ref.design.emitter))
-    mount = upstream_gun(gun, gun.frame("optics", "cup_exit"), tube, gap_m=.012)
+    mount = upstream_gun(gun, "optics/cup_exit", gap_m=.012)
     shared = electron_ionization_source(tube, supplies=(mount,))
     assert len(shared.layout("shared").electrode_geometry.members) == 4
     assert shared.frame("gun/optics", "cup_exit").translation_m[2] == pytest.approx(-.013)
     assert ("gun/optics", "anode") not in shared.wiring().inputs
+    changed = shared.with_part("cell", replace(tube, thickness_m=.0015))
+    assert changed.frame("gun/optics", "cup_exit").translation_m[2] == pytest.approx(-.0135)
+    assert changed.extract("cell").planes == tube.planes
+
+
+def test_ei_reopened_gun_tracks_cell_and_anode_without_freezing_emitter():
+    from msdesign.assemblies.designs.electron_ionization_source.design import electron_ionization_source, upstream_gun
+    from msdesign.components.ionization_cell import CrossedCell
+    from msdesign.model_io.model import document, restore
+
+    gun = example_gun().design
+    cell = CrossedCell.square(.003, .006, .0005, .001)
+    mount = upstream_gun(gun, "optics/anode_exit", gap_m=.001)
+    device = electron_ionization_source(cell, supplies=(mount,))
+    again = restore(document(device))
+    changed = replace(gun, emitter=replace(gun.emitter, pitch_m=.00025),
+                      optics=replace(gun.optics, anode=replace(gun.optics.anode, gap_m=.013)))
+    edited = again.with_part("cell", replace(cell, length_m=.008)).with_part("gun", changed)
+    assert device.frame("gun/optics", "anode_exit").translation_m[2] == pytest.approx(-.004)
+    assert edited.frame("gun/optics", "anode_exit").translation_m[2] == pytest.approx(-.005)
+    assert edited.instances["gun/emitter"][1].translation_m[0] == pytest.approx(-.000625)
+    assert edited.wiring() == device.wiring()
 
 
 def test_partial_rates_competing_first_events_and_rare_weights():

@@ -56,7 +56,8 @@ class DualStripeAnalyzer:
     def mirror_mounts(self, negative: PlanarGridlessMirror | None = None):
         """The surveyed mirror solids are independent of the stripe end cuts."""
         def pose(mirror):
-            return Placement(translation_m=(0., self.center_y_m, self.entrance_z_m - mirror.positions[0][0]))
+            front = mirror.frames["front"].translation_m[2]
+            return Placement(translation_m=(0., self.center_y_m, self.entrance_z_m - front))
 
         negative = self.mirror if negative is None else negative
         return (Mount("positive", self.mirror, pose(self.mirror)),
@@ -117,6 +118,11 @@ class AnalyzerDesign:
         if linked != (self.common_opening_m is not None) or linked and real64(self.common_opening_m) <= 0:
             raise ValueError("A linked stripe requires one positive common opening")
         self.assembly
+
+    @property
+    def frames(self):
+        """Nominal drift origin, with local +Z along the analyzer's +Y drift axis."""
+        return {"drift": Placement(((1, 0, 0), (0, 0, 1), (0, -1, 0)))}
 
     @cached_property
     def assembly(self):

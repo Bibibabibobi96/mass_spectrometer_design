@@ -361,6 +361,14 @@ def test_hs1_scope_readback_and_witnessed_jump(tmp_path):
     across = replace(moving, position_m=[[-.001, 0, 0], [0, 0, 0]])
     left, right = mixed.birth_rates_s_inv(across)
     assert left == 2*right
+    for axis in [(-1., 0., 0.), (-.6, .8, 0.)]:
+        oriented = replace(mixed, gas=replace(mixed.gas, axis=axis))
+        assert tuple(oriented.birth_rates_s_inv(across)) == (right, right)
+        visible = replace(hs1, bath=oriented).settings(group)
+        assert tuple(visible[f"_gas_n{a}"] for a in "xyz") == axis
+        code = _profile(oriented.gas)
+        assert all(f"adjustable _gas_n{a} = 0" in code and f"ion_p{a}_mm*_gas_n{a}" in code for a in "xyz")
+        assert visible["_gas_s1_mm"] == 0 and "if x < (_gas_s1_mm-" in code and "math.abs(ion_px_mm)" in code
     front = replace(bath, gas=AxialGas("x", (0.,), (Gas.ideal(n, 0, 300), bath.gas), "step"))
     vacuum, dense = _streams(across, replace(hs1, bath=front)).splitlines()[1:3]
     assert "nil" in vacuum and "nil" not in dense

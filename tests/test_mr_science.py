@@ -185,6 +185,11 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
     starts = [part.body.bounds_m[0][2] for key, part in layout.members if key == "positive"]
     assert starts == pytest.approx([.102, .107, .167, .229, .261, .291, .320])
     assert assembly.frame("negative", "entrance").translation_m == pytest.approx((0., .158, -.102))
+    shifted = mr.mirror.with_plate(mr.mirror.plates[0][0], offset_m=(.001, -.002))
+    moved = mr.build_assembly(outer=outer, inner=inner, share_mirror_supplies=True, negative=shifted)
+    assert moved.frame("negative", "front") == assembly.frame("negative", "front")
+    assert moved.frame("negative", "entrance") == moved.layout("test", planes=True).planes[1].placement
+    assert moved.frame("negative", "entrance") != moved.frame("negative", "front")
     wiring = assembly.wiring()
     assert len(wiring.inputs) == 6 and wiring.rows["negative", "A"].gains == {}
     assert wiring.rows["negative", "E"].gains == {("positive", "E"): 1.}

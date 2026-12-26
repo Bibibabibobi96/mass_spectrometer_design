@@ -43,6 +43,23 @@ def test_physical_gaps_wiring_and_ideal_wall_are_independent():
                    group_v={"outer": 0, "bias": 1})
 
 
+def test_named_ring_scan_follows_tapered_bore_and_rejects_removed_ring():
+    from msdesign.application.conditions import Study
+    from msdesign.application.studies import candidate
+    from msdesign.assemblies.measurements import sites
+
+    lens = _lens()
+    axis = "design.rings.right.sections_m[1][1]"
+    for original in (lens, RoundLens(lens.rings[1:])):
+        changed, _, _ = candidate(original, None, Study(), axis, .003)
+        exit_site = sites(changed)["exit"]
+        assert exit_site.radius_m == .003
+        assert exit_site.frame == changed.frames["exit"]
+        assert changed.measurement_sites["ring", "right"].radius_m == pytest.approx(.0025)
+    with pytest.raises(ValueError, match="right"):
+        candidate(RoundLens(lens.rings[:-1]), None, Study(), axis, .003)
+
+
 def test_hole_and_immersion_energy_and_signed_cardinal_points():
     p = ion(100, 1)
     energy = 100*p.charge_c

@@ -82,7 +82,7 @@ def _maps(record):
 
 def open_project(path):
     data = read_parameters(path)
-    inputs(data)
+    _validate(data)
     base = Path(path).resolve().parent
     for item, _ in _maps(data):
         if item.get("path") and not Path(item["path"]).is_absolute():
@@ -104,7 +104,8 @@ def _validate(record):
         if revision["active"] not in revision["conditions"]:
             raise ValueError("Select an existing condition")
         for name in revision["conditions"]:
-            inputs(revision, name)
+            design, _, settings, _ = inputs(revision, name)
+            settings.resolved(design)
 
 
 def save_project(path, record):

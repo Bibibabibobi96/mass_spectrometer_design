@@ -24,6 +24,23 @@ class AffineLength:
 StackFace = Literal["front", "center", "back"]
 
 
+def ring_sizes(rows, names, *, opening):
+    """Sparse overrides follow the physical ring order, independent of input row order."""
+    sizes = {}
+    for name, thickness, aperture in rows:
+        if not isinstance(name, str) or name in sizes or (thickness is None and aperture is None):
+            raise ValueError("Specify thickness or aperture once per named ring")
+        if thickness is not None:
+            thickness = real64(thickness)
+            if thickness <= 0:
+                raise ValueError("Ring thickness must be positive")
+        sizes[name] = thickness, None if aperture is None else opening(aperture)
+    ordered = tuple((name, *sizes[name]) for name in names if name in sizes)
+    if len(ordered) != len(sizes):
+        raise ValueError("Unknown ring in size overrides")
+    return ordered
+
+
 def stack_positions(thicknesses_m, gaps_m, *, anchor=0, face="front", length_m=None):
     """Return starts and actual gaps relative to the named plate's chosen face."""
     sizes = tuple(map(real64, thicknesses_m))

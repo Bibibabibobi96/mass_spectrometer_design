@@ -8,7 +8,7 @@ import re
 from ...particles.streams import particle_rngs
 from ...physics.quantities import integer
 from ...physics.species import ATOMIC_MASS_KG
-from ..gas import ElasticBath
+from ..gas import ElasticBath, step_edge
 from .inputs import _absolute, _number
 
 
@@ -40,8 +40,7 @@ class HS1:
 
         if len(self.bath.states) > 1:
             profile = self.bath.gas
-            for i, x in enumerate(profile.knots_m, 1):
-                values[f"_gas_{profile.axis}{i}_mm"] = x*1000
+            values.update(_coordinates(profile)[0])
             for i, state in enumerate(profile.states[1:], 2):
                 values[f"_pressure{i}_pa"] = state.ideal_pressure_pa
                 for axis, v in zip("xyz", state.velocity_m_s):
@@ -130,13 +129,26 @@ local function rand()
 end"""
 
 
+def _coordinates(gas):
+    params = {}
+    if isinstance(gas.axis, str):
+        axis, coord = gas.axis, f"ion_p{gas.axis}_mm"
+    else:
+        params = {f"_gas_n{a}": n for a, n in zip("xyz", gas.normal)}
+        axis, coord = "s", "+".join(f"ion_p{a}_mm*_gas_n{a}" for a in "xyz")
+    knots = [f"_gas_{axis}{i+1}_mm" for i in range(len(gas.knots_m))]
+    params.update((key, x*1000) for key, x in zip(knots, gas.knots_m))
+    return params, knots, coord
+
+
 def _profile(gas):
-    knots = [f"_gas_{gas.axis}{i+1}_mm" for i in range(len(gas.knots_m))]
+    params, knots, coord = _coordinates(gas)
+    knots = [step_edge(gas, k, ("ion_px_mm", "ion_py_mm", "ion_pz_mm"), "math.abs") for k in knots]
     rows = [["_pressure_pa", *(f"_v{a}_bar_gas_mmusec" for a in "xyz")]]
     rows.extend([f"_pressure{i}_pa", *(f"_v{a}{i}_gas_mmusec" for a in "xyz")]
                 for i in range(2, len(gas.states)+1))
-    lines = [f"adjustable {key} = 0" for key in knots+sum(rows[1:], [])]
-    lines += ["local function sample(...)", f"  local x = ion_p{gas.axis}_mm",
+    lines = [f"adjustable {key} = 0" for key in [*params, *sum(rows[1:], [])]]
+    lines += ["local function sample(...)", f"  local x = {coord}",
               "  local a = select(1, ...)", f"  if x < {knots[0]} then return a end"]
     for i, knot in enumerate(knots[1:], 1):
         lines.append(f"  local b = select({i+1}, ...)")

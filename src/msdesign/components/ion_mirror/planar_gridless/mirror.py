@@ -20,7 +20,7 @@ class Plate:
     thickness_m: float
     slot_m: tuple[float | AffineLength, float] | None = field(
         default=None, metadata={"axes": ("Width X", "Length Y"), "optional": "Solid cover"})
-    offset_m: tuple[float, float] = (0., 0.)
+    offset_m: tuple[float, float] = field(default=(0., 0.), metadata={"axis_names": lambda value: ("x", "y")})
 
     def __post_init__(self):
         for key in ("width_m", "length_m", "thickness_m"):
@@ -36,7 +36,7 @@ class Plate:
             width, length = self.slot_m
             if real64(length) <= 0 or length+2*abs(self.offset_m[1]) >= self.length_m:
                 raise ValueError("Slot requires positive clearance on all four sides")
-            object.__setattr__(self, "slot_m", (width, real64(length)))
+            object.__setattr__(self, "slot_m", (width if isinstance(width, AffineLength) else real64(width), real64(length)))
             if not isinstance(width, AffineLength):
                 self.opening()
 
@@ -83,7 +83,8 @@ class PlanarGridlessMirror:
         return {("plate", name): Section(Placement(translation_m=(*p.offset_m, z+p.thickness_m/2)))
                 for (name, p), z in zip(self.plates, self.positions[0], strict=True)}
 
-    plates: tuple[tuple[str, Plate], ...]
+    plates: tuple[tuple[str, Plate], ...] = field(metadata={
+        "axis_names": lambda rows: ((key, ("name", "size")) for key, _ in rows)})
     gaps_m: tuple[float | None, ...]
     groups: tuple[tuple[str, str], ...] | None = None
     grounded: tuple[str, ...] = ()
@@ -100,7 +101,7 @@ class PlanarGridlessMirror:
                 or plates[0][1].slot_m is None or any(p.slot_m is None for _, p in plates[:-1])):
             raise ValueError("Supply unique plate keys and apertures except for an optional solid cover")
         object.__setattr__(self, "plates", plates)
-        object.__setattr__(self, "gaps_m", tuple(self.gaps_m))
+        object.__setattr__(self, "gaps_m", tuple(None if g is None else real64(g) for g in self.gaps_m))
         object.__setattr__(self, "grounded", tuple(self.grounded))
         if self.anchor is None:
             object.__setattr__(self, "anchor", names[0])
@@ -146,8 +147,10 @@ class PlanarGridlessMirror:
     def frames(self):
         starts = self.positions[0]
         front, back = starts[0], starts[-1]+self.plates[-1][1].thickness_m
-        return {key: Placement(translation_m=(0., 0., z)) for key, z in
-                (("entrance", front), ("rear", back), ("center", (front+back)/2))}
+        return {"entrance": self.planes[0].placement,
+                "front": Placement(translation_m=(0., 0., front)),
+                "rear": Placement(translation_m=(0., 0., back)),
+                "center": Placement(translation_m=(0., 0., (front+back)/2))}
 
     @property
     def planes(self):

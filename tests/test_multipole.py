@@ -109,6 +109,22 @@ def test_segment_platforms_and_free_connections():
     assert len(staggered.electrodes) == 8 and len(staggered.wiring("A").rows) == 2
 
 
+def test_scan_stays_on_named_bank_and_rod_after_reordering():
+    from msdesign.application.conditions import Study
+    from msdesign.application.studies import candidate
+
+    sections = (Segment("front", 0., .01), Segment("back", .012, .02))
+    edits = (RodChange("front_rod_1"), RodChange("back_rod_2"))
+    for banks, changes in ((sections, edits), (sections[::-1], edits[::-1])):
+        base = Multipole(2, .002, Round(.0006), banks, changes=changes)
+        guide, _, _ = candidate(base, None, Study(), "design.segments.back.stop_m", .024)
+        assert guide.frames["exit"].translation_m[2] == .024
+        assert guide.measurement_sites["segment", "back"].frame.translation_m[2] == pytest.approx(.018)
+        axis = "design.changes.front_rod_1.adjustment.translation_m[0]"
+        shifted, _, _ = candidate(guide, None, Study(), axis, .0001)
+        assert [b.name for a, b in zip(guide.bodies, shifted.bodies) if a != b] == ["front_rod_1"]
+
+
 def test_local_change_breaks_half_turn_without_relabeling():
     q = round_rods(2, .002, .001, 0., .005)
     shifted = replace(q, changes=(RodChange("rod_1", adjustment=Placement(translation_m=(1e-5,0,0))),))

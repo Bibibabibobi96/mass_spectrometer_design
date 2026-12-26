@@ -16,7 +16,7 @@
 
 保留原生 `geometry.mph`。定义摘要只读几何节点的 Comments，实体或栅面与电势组的绑定只读各自最终特征的 Comments。缺失或格式错误时拒绝读回，禁止从显示名补取。只把核对所需的定义摘要、单位、包络、顶点、体积、栅面面积及选择映射提取到 `geometry.json`。机器标识按实例路径段数和各段长度编码。重开时核对定义摘要、长度单位、各实体唯一域、组的全部域和独立面号。域号、面号只对本次建模有效。摘要仅用于辨别输入，不证明孔未堵或物理条件已绑定。
 
-解析体和凸多面体的包络与体积按设计计算。其他实体按「实例、实体」提供 `measurements`，已有安装后实体时直接用 [measure_solid](../cadquery/README.md#查询复杂实体) 构造 `{k: measure_solid(s) for k, s in solids.items()}`。只给 `(上下界_m, 体积_m3)` 时曲面类型未知。精确导入缺参考即停止。其他缺项进入 `unchecked_volumes`。
+应用层按 [measurement_targets](geometry.py) 选择需要 CAD 独立测量的安装件。可直接计算的解析体和凸多面体按设计给包络和体积。偏心开孔等复合体不能套用同轴孔公式。嵌套扫掠仍需指定采样容差。独立测量前检查所选实体之间的体积干涉。核实整机须另查包括解析件和机械件在内的总装。其他实体按「实例、实体」提供 `measurements`，已有安装后实体时直接用 [measure_solid](../cadquery/README.md#查询复杂实体) 构造 `{k: measure_solid(s) for k, s in solids.items()}`。只给 `(上下界_m, 体积_m3)` 时曲面类型未知。精确导入缺参考即停止。其他缺项进入 `unchecked_volumes`。
 
 [体积和面积读数](https://doc.comsol.com/6.4/doc/com.comsol.help.comsol/comsol_api_geom.48.047.html)使用显示网格。显示体积须为正，保留相对参考的带符号偏差 `relative_render_volume_errors`。半径 0.2 mm、长 8 mm 的圆柱曾低估约 0.507%，与内接正 36 边形的误差相符。不得据此改杆径、扩大包络容差或补填原生测量。
 

@@ -168,6 +168,27 @@ def test_pressure_interface_and_funnel_flow_match_the_installed_axis():
         replace(jet, knots_m=(0., 0.))
     with pytest.raises(ValueError, match="(?i)isothermal"):
         replace(split, states=(HP, replace(low, temperature_k=320)))
+    with pytest.raises(ValueError, match="unit"):
+        replace(jet, axis=(2., 0., 0.))
+    assert replace(split, axis=(0., 0., 1.)) == split
+    oblique = replace(jet, axis=(.6, -.8, 0.)).field()
+    assert oblique.sample((.001, 0., 0.), 0.).gases[0].velocity_m_s[2] == pytest.approx(100.)
+
+
+@pytest.mark.parametrize("normal", [(-1., 0., 0.), (.6, -.8, 0.)])
+def test_directed_gas_plane_and_first_collision(normal):
+    depth = event_rng(0, "root", 1, 1, "depth", sample_group="B4").exponential()
+    dense = Gas(N2, depth/(.001*HS.area_m2), 0.)
+    vacuum = Gas(N2, 0., 0.)
+    profile = AxialGas(normal, (.002,), (vacuum, dense), "step")
+    field = profile.field()
+    n = np.array(normal)
+    start = np.cross(n, (0., 0., .003))
+    assert field.sample(start, 0.).vacuum
+    assert field.sample(start+.002*n, 0.).gases == (dense,)
+    source = replace(ROOT, position_m=[start], velocity_m_s=[1000*n])
+    run = trace_field(source, collisions=replace(BATH, gas=field), duration_s=4e-6, max_step_s=4e-6)
+    assert run.collisions.events[0].position_m == pytest.approx(start+.003*n, abs=1e-12)
 
 
 def test_dual_cone_rz_and_rotated_xyz_do_not_fill_missing_or_exterior():
@@ -215,7 +236,7 @@ def test_accumulated_opportunity_in_installed_ip_then_residual_bath_and_wall():
     hp = Gas(N2, .5*depth/(.001*HS.area_m2), 0)
     lp = replace(hp, density_m3=hp.density_m3/2)
     pose = Placement([[0, 0, -1], [0, 1, 0], [1, 0, 0]])
-    ip = dual_pressure(hp_start_m=.001, hp_end_m=.002, radius_m=.002, query_min_m=(0, -.01, -.01),
+    ip = dual_pressure(edges_m=(.001, .002, .003), half_widths_m=(.002, .002), query_min_m=(0, -.01, -.01),
                        query_max_m=(.003, .01, .01), placement=pose, high=(hp,), low=(lp,))
     residual = replace(hp, density_m3=hp.density_m3/20)
     bath = replace(BATH, gas=GasField.priority(ip, GasField.uniform((residual,))),

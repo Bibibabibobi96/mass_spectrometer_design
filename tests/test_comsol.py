@@ -300,6 +300,26 @@ def test_fixed_release_audit(tmp_path, defect):
         with pytest.raises(ValueError):
             compare.audit(java, tmp_path)
 
+def test_comsol_measurement_targets_include_offset_cuts_and_nested_sweeps():
+    from msdesign.adapters.comsol.geometry import measurement_targets
+    from msdesign.geometry.curves import Helix, Path
+    from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
+    from msdesign.geometry.placement import Placement
+    from msdesign.geometry.solids import Boolean, Box, Moved, Sweep, bored
+
+    plate = Box(.012, .002, .0005)
+    slot = Box(.008, .0008, plate.length_m)
+    offset = Placement(translation_m=(.001, 0., 0.))
+    shifted = Boolean("difference", plate, (Moved(slot, offset),))
+    coil = Moved(Sweep(Path((Helix(.003, .002, 2, 1),)), .0002), offset)
+    parts = {"centered": bored(plate, slot), "shifted": shifted, "coil": coil}
+    geometry = ElectrodeSet.local("source", [Electrode(Body(k, s), "v") for k, s in parts.items()])
+    with pytest.raises(ValueError, match="tolerance"):
+        measurement_targets(geometry, sample_atol_m=0.)
+    targets, sampled = measurement_targets(geometry, sample_atol_m=1e-6)
+    assert targets == geometry.members[1:] and sampled == {("source", "coil"): 1e-6}
+
+
 def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch):
     from msdesign.adapters.comsol.geometry import geometry_batch, projection, verify_geometry
     from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_design
@@ -1230,6 +1250,13 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     assert settings2["par.msgasz0_m"] == .0055 and settings2["density"] == "msgasn*1"
     assert settings2["var.msgasn"] == "if((z/1[m])<msgasz0_m,msgasn0,msgasn1)"
     assert settings2["par.msgasvy0"] == 2 and settings2["par.msgasvy1"] == 0
+    tilted = replace(profile, axis=(.6, 0., -.8))
+    projected = _inputs(geo, drives, src, **args, elastic=replace(bath, gas=tilted))
+    assert tuple(projected[f"par.msgasn{a}"] for a in "xyz") == tilted.normal
+    assert projected["par.msgas_s0_m"] == .0055
+    expr = projected["var.msgasn"]
+    assert expr.startswith("if(((x*msgasnx+y*msgasny+z*msgasnz)/1[m])<(msgas_s0_m-")
+    assert "abs(z/1[m])" in expr and "abs(y/1[m])" not in expr
     states = tuple(Gas.ideal(n, p, 300, (0, 0, v)) for p, v in ((12, 850), (6, 600), (1, 300)))
     jet = AxialGas("z", (-.003, 0., .003), states, "linear")
     settings3 = _inputs(geo, drives, src, **args, elastic=replace(bath, gas=jet))

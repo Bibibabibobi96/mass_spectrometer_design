@@ -54,7 +54,7 @@ def automatic(source, trace, *, basis, instance, placement, candidate_times_s, w
 
 def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=None):
     ip = two_pressure_design()
-    start, end = (ip.split_m, ip.split_m+ip.low_m) if capture_axial_m is None else capture_axial_m
+    start, end = (ip.split_m, ip.low_m) if capture_axial_m is None else capture_axial_m
     if not np.isfinite([start, end]).all() or start >= end:
         raise ValueError("Capture window must be finite and increasing")
     # A boundary counterexample: two admitted particles and one late birth.
@@ -62,7 +62,7 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=None):
     source = ParticleRelease(ion(524, 1), [24, 64, 80], [1, 3, 5], [0, 0, 4e-6],
                              np.zeros((3, 3)), np.zeros((3, 3)))
     local = np.full((3, 3, 3), np.nan)
-    local[:, :2] = [0., 0., 0.]
+    local[:, :2] = [ip.split_m, 0., 0.]
     local[0, 0, 0] = ip.extraction_x_m
     local[1:3, 1, 0] = ip.extraction_x_m
     world = IP_COMPATIBLE_FRAME.position(local, allow_absent=True)
@@ -71,7 +71,7 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=None):
               (24, State(1e-6, world[0, 0], np.zeros(3)))]
     times = (1e-6, 2e-6, 3e-6)
 
-    basis = ReplayBasis("fixture-clock-v1", "fixture-positions-v2", "no-field", None)
+    basis = ReplayBasis("fixture-clock-v1", "fixture-positions-v3", "no-field", None)
     ends = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=max(t, times[-1]))
                  for pid, t in zip(source.particle_id, source.time_s, strict=True))
 

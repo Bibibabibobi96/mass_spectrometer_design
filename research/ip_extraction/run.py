@@ -168,8 +168,8 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     relative_speed = float(np.linalg.norm(source.velocity_m_s[0]))
     nitrogen = Species("N2", 28*ATOMIC_MASS_KG, 0.)
     bath = {label: Gas.ideal(nitrogen, p, temperature) for label, p in pressure.items()}
-    environment = dual_pressure(high=(bath["hp"],), low=(bath["lp"],), hp_start_m=hp_start,
-                                hp_end_m=hp_end, radius_m=radius, query_min_m=query_min, query_max_m=query_max)
+    environment = dual_pressure(high=(bath["hp"],), low=(bath["lp"],), edges_m=(hp_start, hp_end, xmax),
+                                half_widths_m=(radius, radius), query_min_m=query_min, query_max_m=query_max)
     masks = [s.zone.split(".")[-1] if s.zone else "vacuum" if s.vacuum else "unavailable"
              for s in (environment.sample(p, 0) for p in test_points)]
     if masks != ["vacuum", "hp", "lp", "vacuum", "unavailable"]:

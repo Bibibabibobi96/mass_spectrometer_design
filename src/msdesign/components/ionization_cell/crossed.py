@@ -22,7 +22,7 @@ class CrossedCell:
     def measurement_sites(self):
         return {"interaction": Section(), "ion_exit": Section(self.frames["extraction"], self.ion_radius_m)}
 
-    half_gap_m: float
+    half_gap_m: float = field(metadata={"label": "Cell gap X", "display_factor": 2.})
     width_m: float = field(metadata={"label": "Electron channel width Y"})
     length_m: float = field(metadata={"label": "Electron channel length Z"})
     repeller_size_m: tuple[float, float] = field(metadata={"hint": "Full repeller lengths [Y, Z]."})
@@ -51,18 +51,10 @@ class CrossedCell:
     @property
     def frames(self):
         d = self.length_m/2
-        return {"entrance": Placement(translation_m=(0., 0., -d)),
-                "exit": Placement(translation_m=(0., 0., d)),
+        start, stop = Placement(translation_m=(0., 0., -d)), Placement(translation_m=(0., 0., d))
+        return {"entrance": start, "exit": stop, "entrance_face": start, "exit_face": stop,
                 "extraction": Placement(((0, 0, 1), (1, 0, 0), (0, 1, 0)),
                                         (self.half_gap_m+self.extractor_thickness_m, 0., 0.))}
-
-    @property
-    def entrance_face(self):
-        return self.frames["entrance"]
-
-    @property
-    def exit_face(self):
-        return self.frames["exit"]
 
     @property
     def electrodes(self):

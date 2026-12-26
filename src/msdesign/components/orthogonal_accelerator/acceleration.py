@@ -15,6 +15,7 @@ from ...fields.drive import PulseDrive, StaticDrive
 from ...fields.electric import AxialVoltages
 from ...geometry.electrodes import Electrode, IdealGrid
 from ...geometry.shapes import ObservationPlane
+from ...geometry.stack import ring_sizes
 from ...physics.quantities import integer, real64, real_fields, vector
 from .geometry import shielded_plates
 
@@ -32,7 +33,7 @@ class _Axial:
 
     @property
     def measurement_sites(self):
-        return {("stage", a.name, b.name): Section(Placement(translation_m=(0., 0., (a.z_m+b.z_m)/2)))
+        return {("stage", a.name, b.name): Section(Placement(translation_m=np.add(a.center_m, b.center_m)/2))
                 for a, b in zip(self.planes, self.planes[1:])}
 
     def refinements(self, *, divisions, fringe_m):
@@ -142,9 +143,13 @@ def _planes(edges, center, widths, radius):
                  for name, z in zip(_groups(len(edges)), edges, strict=True))
 
 
+def _size_axes(size, axes=("x", "y")):
+    return ("diameter",) if size and len(size) == 1 else axes
+
+
 def _size_metadata(*axes):
     return {"hint": f"Full lengths [{', '.join(axes).upper()}] or circle [diameter].",
-            "axis_names": lambda size: ("diameter",) if len(size) == 1 else axes}
+            "axis_names": lambda size: _size_axes(size, axes)}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -164,7 +169,12 @@ class ShieldedAccelerator(_Axial):
     center_m: tuple[float, float] = (0., 0.)
     ring_centers_m: tuple[float, ...] = field(default=(), metadata={
         "hint": "Empty for a frame at grid 1. Supply ordered Z centers instead for individually biased rings."})
+    ring_sizes_m: tuple[tuple[str, float | None, tuple[float, ...] | None], ...] = field(default=(), metadata={
+        "advanced": True, "axis_names": lambda rows: (
+            (name, ("name", "thickness", ("aperture", _size_axes(size)))) for name, _, size in rows),
+        "hint": 'Per independent ring ["ring_0001", thickness, [diameter] or [X, Y]]. Use null to inherit.'})
     electrodes: tuple[Electrode, ...] = field(init=False, repr=False, compare=False)
+    entrance: Placement = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         for name in ("edges_m", "plate_size_m", "aperture_size_m", "port_size_m", "ring_centers_m"):
@@ -177,16 +187,24 @@ class ShieldedAccelerator(_Axial):
             raise ValueError("Specify increasing OA boundaries")
         if min(self.shield_gap_m, self.shield_thickness_m) <= 0 or self.shield_setback_m < 0:
             raise ValueError("Specify positive OA shield gap and thickness and nonnegative setback")
-        end = edges[-1] - self.shield_setback_m
-        t, rings = self.ring_thickness_m, self.ring_centers_m
-        if rings:
-            if (rings[0]-t/2 <= edges[1] or rings[-1]+t/2 >= end
-                    or any(b-a <= t for a, b in zip(rings, rings[1:]))
-                    or any(abs(z-e) <= t/2 for z in rings for e in edges[2:-1])):
-                raise ValueError("Independent OA rings must clear one another, the grids and the shield rim")
-        elif edges[1]+t >= min(edges[2], end):
-            raise ValueError("Specify clearance after the first ring")
-        object.__setattr__(self, "electrodes", shielded_plates(self))
+        if self.ring_thickness_m <= 0:
+            raise ValueError("Ring thickness must be positive")
+        names = tuple(f"ring_{i+1:04d}" for i in range(len(self.ring_centers_m)))
+        sizes = ring_sizes(self.ring_sizes_m, names, opening=lambda size: tuple(map(real64, size)))
+        object.__setattr__(self, "ring_sizes_m", sizes)
+        electrodes, entrance = shielded_plates(self, names)
+        object.__setattr__(self, "electrodes", electrodes)
+        object.__setattr__(self, "entrance", entrance)
+
+    def inactive_inputs(self):
+        if (self.ring_centers_m and len(self.ring_sizes_m) == len(self.ring_centers_m)
+                and all(t is not None for _, t, _ in self.ring_sizes_m)):
+            return {"ring_thickness_m"}
+        return set()
+
+    @property
+    def frames(self):
+        return {**super().frames, "entrance": self.entrance}
 
     @property
     def inputs(self):

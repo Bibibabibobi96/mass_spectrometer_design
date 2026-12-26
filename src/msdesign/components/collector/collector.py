@@ -3,10 +3,11 @@ from dataclasses import dataclass, field, replace
 
 from ...fields.wiring import Connection, Wiring
 from ...geometry.electrodes import Body, Electrode
+from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane
 from ...geometry.solids import Boolean, Box, Cylinder, Frustum, Moved, half_widths
-from ...physics.quantities import real64, vector
+from ...physics.quantities import real64, real_fields, vector
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,10 @@ class PlanarCollector:
     @property
     def frames(self):
         return {"active": Placement()}
+
+    @property
+    def measurement_sites(self):
+        return {"active": Section(self.frames["active"], self.planes[0].radius_m)}
 
     @property
     def planes(self):
@@ -78,9 +83,10 @@ class FaradayCup:
 
     def __post_init__(self):
         _ground(self.grounded)
+        real_fields(self, "length_m", "outer_radius_m")
         rows = tuple(vector(p, 2) for p in self.cavity_m)
-        if (len(rows) < 2 or rows[0][0] != 0 or rows[-1][0] >= real64(self.length_m)
-                or any(not 0 < r < real64(self.outer_radius_m) for _, r in rows)
+        if (len(rows) < 2 or rows[0][0] != 0 or rows[-1][0] >= self.length_m
+                or any(not 0 < r < self.outer_radius_m for _, r in rows)
                 or any(a > b or (a == b and (r == s or not 0 < a < rows[-1][0]))
                        for (a, r), (b, s) in zip(rows, rows[1:]))
                 or any(a[0] == c[0] for a, c in zip(rows, rows[2:]))):
@@ -90,6 +96,10 @@ class FaradayCup:
     @property
     def frames(self):
         return {"mouth": Placement(), "floor": Placement(translation_m=(0., 0., -self.cavity_m[-1][0]))}
+
+    @property
+    def measurement_sites(self):
+        return {"floor": Section(self.frames["floor"], self.cavity_m[-1][1])}
 
     @property
     def planes(self):

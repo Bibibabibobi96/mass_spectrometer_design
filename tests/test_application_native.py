@@ -83,6 +83,14 @@ def test_emission_and_first_event_products_keep_full_parent_weights():
     from msdesign.tracing.terminal import TrackEnd
 
     design, _, study = CASES["R07 Gun and EI cell electrostatics"]()
+    settings = study.resolved(design)
+    np.testing.assert_allclose(settings.bounds_m, ((-.009, -.009, -.021), (.009, .009, .006)))
+    gun = design.extract("gun")
+    shifted = design.with_part("gun", replace(gun, optics=replace(gun.optics,
+                               anode=replace(gun.optics.anode, thickness_m=gun.optics.anode.thickness_m+.0001))))
+    expected = shifted.extract("gun", installed=True).placement.position(study.points_m)
+    np.testing.assert_allclose(study.resolved(shifted).points_m, expected)
+    assert not np.allclose(settings.points_m, expected)
     emitted = electron_study(design, study, emitter="gun/emitter", cell="cell", count=2)
     physical = emitted.source.origin
     beam = births(emitted.source)

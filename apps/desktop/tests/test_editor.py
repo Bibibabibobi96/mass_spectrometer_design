@@ -19,7 +19,7 @@ from msdesign_gui.document import Document
 from msdesign_gui.inspection import input_changes
 
 
-def test_editor(tmp_path):
+def test_editor(tmp_path, monkeypatch):
     app = W.QApplication.instance() or W.QApplication([])
     win = Window(settings=C.QSettings(str(tmp_path/"view.ini"), C.QSettings.IniFormat))
     win.resize(1250, 780)
@@ -98,20 +98,39 @@ def test_editor(tmp_path):
         win.load(Document(processor), None)
         ready()
         tree = win.editor
-        changes, = tree.findItems("Changes", C.Qt.MatchExactly)
+        changes, = tree.findItems("Local changes", C.Qt.MatchExactly)
         picker = tree.itemWidget(changes, 1)
         assert not changes.childCount() and picker.findText("pull") >= 0
         assert all(picker.findText(k) < 0 for k in ("end", "entrance", "high_shield", "low_shield"))
         assert ("part", "split_insulator") in win.doc.assembly.mechanical_keys
-        tree.entries["shield_half_size_m",][0].setText(1, "[4, 3.2]")
+        y, z = [tree.entries["shield_half_size_m", i][0] for i in (0, 1)]
+        assert [(item.text(0), float(item.text(1))) for item in (y, z)] == [
+            ("Shield inside Y", 6.), ("Shield inside Z", 6.)]
+        assert float(tree.entries["blade_half_width_m",][0].text(1)) == 2.
+        assert not tree.entries["split_half_gap_m",][0].parent().isExpanded()
+        y.setText(1, "8")
+        z.setText(1, "6.4")
+        with monkeypatch.context() as patch:
+            patch.setattr(W.QInputDialog, "getItem", lambda *args: ("µm", True))
+            tree.special(y, 2)
+        assert float(y.text(1)) == 8000. and y.text(2) == "µm"
         tree.entries["shield_thickness_m",][0].setText(1, "0.7")
         assert tree.candidate().frames["extraction"].translation_m[1] == pytest.approx(.0047)
+        win.preview_inputs()
+        rows = [tree.derived.child(i) for i in range(tree.derived.childCount())]
+        assert tree.derived.text(1) == "Draft" and all(not r.flags() & C.Qt.ItemIsEditable for r in rows)
+        assert any("pressure_split XYZ" in r.text(0) for r in rows)
+        assert any("extraction XYZ" in r.text(0) and "4.7" in r.text(0) for r in rows)
         QTest.keyClick(picker, C.Qt.Key_Down)
         picker.setCurrentIndex(picker.findText("pull")-1)
         QTest.keyClick(picker, C.Qt.Key_Down)
         assert tree.changed() and picker.findText("pull") < 0
         tree.entries["changes", "pull", "edge_sag_m"][0].setText(1, "0.1")
-        tree.entries["changes", "pull", "adjustment", "translation_m"][0].setText(1, "[0, 0.02, 0]")
+        position = tree.entries["changes", "pull", "adjustment", "translation_m"][0]
+        with monkeypatch.context() as patch:
+            patch.setattr("msdesign_gui.editors.pose_dialog",
+                          lambda _, pose: replace(pose, translation_m=(0., .00002, 0.)))
+            tree.itemWidget(position.parent(), 1).click()
         tree.itemWidget(changes.child(0), 1).click()
         assert not processor.changes
         win.apply()
@@ -119,7 +138,7 @@ def test_editor(tmp_path):
         edit, = win.doc.design.changes
         assert edit.name == "pull" and edit.edge_sag_m == .0001
         assert tuple(edit.adjustment.translation_m) == (0., .00002, 0.)
-        changes, = tree.findItems("Changes", C.Qt.MatchExactly)
+        changes, = tree.findItems("Local changes", C.Qt.MatchExactly)
         tree.itemWidget(changes.child(0), 1).click()
         assert tree.changed() and not tree.candidate().changes
         win.apply()
@@ -188,6 +207,11 @@ def test_editor(tmp_path):
         assert numbers("-9 5", 2, .001) == (-.009, .005)
         assert numbers("5 9", 2, 1e-6) == (5e-6, 9e-6)
         inputs = Inputs()
+        inputs.set_object(COMPONENTS["Ionization cell"]())
+        gap = inputs.entries["half_gap_m",][0]
+        assert float(gap.text(1)) == 10.
+        gap.setText(1, "12")
+        assert inputs.candidate().half_gap_m == .006
         inputs.set_object(COMPONENTS["Hyperbolic quadrupole"]())
         assert ("sizing", "aperture_m") not in inputs.entries
         inputs.entries["aperture_m",][0].setText(1, "3.1")

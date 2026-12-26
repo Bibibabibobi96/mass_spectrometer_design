@@ -53,7 +53,8 @@ def electron_study(design, study, *, emitter, cell, count=48, temperature_k=2700
     source = Source(species_name="electron", mass_u=electron().mass_kg/ATOMIC_MASS_KG, charge_e=-1,
                     weight_kind="relative", shape="table", rows=rows, origin=origin, count=count,
                     seed=seed, cohort=launch.cohort, birth_s=time_s)
-    return replace(study, source=source, plane=_plane(design, cell, "electron_exit"), action="trace",
+    return replace(study, bindings={k:v for k,v in study.bindings.items() if k not in ("source", "plane")},
+                   source=source, plane=_plane(design, cell, "electron_exit"), action="trace",
                    duration_s=duration_s, max_step_s=max_step_s, field_step_s=5*max_step_s,
                    particle_times_s=(), analysis={})
 
@@ -61,7 +62,7 @@ def electron_study(design, study, *, emitter, cell, count=48, temperature_k=2700
 def ion_study(design, study, tracks, *, cell, density_m3=1.e19, draws=3, seed=509, max_gap_s=1.2e-10,
               duration_s=1.8e-6, max_step_s=2.e-9, parent_job=""):
     """Cold N2, only first parent ionization. Each sample retains the paired electron state."""
-    parents = births(study.source)
+    parents = births(study.resolved(design).source)
     if (parents.species != electron() or parents.state_kind != "birth" or study.gas.kind != "vacuum"
             or study.action != "trace" or integer(draws) < 1):
         raise ValueError("Require prescribed vacuum electron motion and positive draws per parent")
@@ -112,7 +113,8 @@ def ion_study(design, study, tracks, *, cell, density_m3=1.e19, draws=3, seed=50
                     seed=seed, count=len(rows), weight_kind="importance", origin=origin,
                     weight_basis="Cold N2 first parent ionization on recorded electron motion")
     origin["product_digest"] = births(source).birth_digest
-    return replace(study, source=source, plane=_plane(design, cell, "ion_exit"), action="trace",
+    return replace(study, bindings={k:v for k,v in study.bindings.items() if k not in ("source", "plane")},
+                   source=source, plane=_plane(design, cell, "ion_exit"), action="trace",
                    duration_s=duration_s, max_step_s=max_step_s, field_step_s=5*max_step_s,
                    particle_times_s=(), analysis={})
 
@@ -125,7 +127,7 @@ def from_job(folder, record, **samples):
     if search or study.backend == "reference" or not projects.matches(record, snapshot):
         raise ValueError("Open the inputs of the selected native electron trace first")
     trial = Path(jobs.result(folder, only=("work",))["work"]).name
-    raw = read_native_motion(folder/"native", trial, births(study.source), (), backend=study.backend)
+    raw = read_native_motion(folder/"native", trial, births(study.resolved(design).source), (), backend=study.backend)
     return ion_study(design, study, raw["tracks"], parent_job=folder.name, **samples)
 
 
@@ -144,13 +146,15 @@ def extraction(folder):
     folder = Path(folder)
     record = jobs.snapshot(folder)
     design, _, study, search = projects.inputs(record)
+    study = study.resolved(design)
     source = study.source
     origin = source.origin
     parent = next((p for p in jobs.folders(folder.parent.parent) if p.name == origin.get("parent_job")), None)
     if parent is None or search or study.action != "trace":
         raise ValueError("Select the completed ion trace with its original electron job available")
     original = jobs.snapshot(parent)
-    _, _, prior, _ = projects.inputs(original)
+    parent_design, _, prior, _ = projects.inputs(original)
+    prior = prior.resolved(parent_design)
     plane = _plane(design, origin["cell"], "ion_exit")
     if (record["design"] != original["design"] or study.backend != prior.backend or study.magnet != prior.magnet
             or record["conditions"][record["active"]]["drives"] != original["conditions"][original["active"]]["drives"]

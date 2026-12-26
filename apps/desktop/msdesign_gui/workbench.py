@@ -241,7 +241,7 @@ class Workbench(C.QObject):
         if grid:
             sources = self.forms.magnets.read() if self.forms.solve.controls["action"].currentText()=="magnetostatic" else ()
             points = magnetic_points(**grid, sources=sources)
-            self.forms.probes.load({"points_m": points.tolist()})
+            self.forms.set_lab_probes(points.tolist())
             self.edited()
 
     def export_magnet(self):
@@ -259,7 +259,7 @@ class Workbench(C.QObject):
                 W.QMessageBox.information(self.w, "Map saved", f"{info['path']}\nFrame: {info['frame']}\n"
                                           f"Basis: {info['basis']}\nUse as a map instead of the solved sources.")
             return
-        bounds = self.forms.solve.read()["bounds_m"]
+        bounds = study.resolved(self.w.doc.design).bounds_m
         sources = self.forms.magnets.read()
         shape, ok = W.QInputDialog.getText(self.w, "Sample magnetic field",
             f"Domain from Simulation (m)\n{bounds}\nXYZ node counts (interpolation accuracy depends on spacing)",
@@ -459,6 +459,7 @@ class Workbench(C.QObject):
 
     def description(self, record):
         design, table, s, search = projects.inputs(record)
+        s = s.resolved(design)
         population = len(s.source.rows) if s.source.shape == "table" else s.source.count
         details = [f"{record['active']}    /    {s.backend.upper()}    /    {s.action.title()}",
                    f"Electric: {s.electric}   •   Magnetic sources: {len(s.magnet)}   •   Gas: {s.gas.kind}",
@@ -469,6 +470,10 @@ class Workbench(C.QObject):
         if s.action in ("trace","replay"):
             details.extend([f"Births: {population}   •   Window: {s.duration_s:g} s   •   Step limit: {s.max_step_s:g} s",
                             f"Aperture: {s.plane.name}   •   Radius: {s.plane.radius_m:g} m   •   Direction: {s.plane.direction:+}"])
+            details.append(f"Lab center (m): {tuple(map(float, s.plane.center_m))}   Normal: {tuple(map(float, s.plane.normal))}")
+        if s.gas.kind in ("linear", "step") and s.action not in ("voltages", "magnetostatic"):
+            axis = s.gas.axis if isinstance(s.gas.axis, str) else tuple(map(float, s.gas.axis))
+            details.append(f"Gas axis: {axis}   Lab knots (m): {tuple(map(float, s.gas.knots_m))}")
         if search:
             from msdesign.application.studies import axes
             variables = axes(search)

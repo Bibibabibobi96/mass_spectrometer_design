@@ -10,7 +10,7 @@ from ...geometry.electrodes import AxialPotential, Body, Electrode
 from ...geometry.placement import Placement
 from ...geometry.shapes import ObservationPlane
 from ...geometry.solids import Boolean, Box, Cylinder, half_widths
-from ...physics.quantities import real64, vector
+from ...physics.quantities import real64, real_fields, vector
 
 
 @dataclass(frozen=True)
@@ -22,10 +22,11 @@ class Channels:
     open_fraction: float | None = None
 
     def __post_init__(self):
-        real64(self.azimuth_rad)
-        if (not 0 < real64(self.diameter_m) < real64(self.pitch_m)
-                or not 0 <= real64(self.tilt_rad) < pi/2
-                or self.open_fraction is not None and not 0 < real64(self.open_fraction) <= 1):
+        real_fields(self, "diameter_m", "pitch_m", "tilt_rad", "azimuth_rad")
+        if self.open_fraction is not None:
+            real_fields(self, "open_fraction")
+        if (not 0 < self.diameter_m < self.pitch_m or not 0 <= self.tilt_rad < pi/2
+                or self.open_fraction is not None and not 0 < self.open_fraction <= 1):
             raise ValueError("Specify resolved pore dimensions, tilt and measured open fraction")
 
     @property
@@ -71,15 +72,18 @@ class MicrochannelPlate:
                 or a.center_m != (0., 0., 0.) or a.normal != (0., 0., 1.)
                 or self.channels is not None and type(self.channels) is not Channels):
             raise ValueError("Specify an input area in the local plate frame")
+        if a.name == "output":
+            raise ValueError("The input area cannot replace the output datum")
         if self.boundary is None:
             if self.basis is not None:
                 raise ValueError("Specify the boundary described by the basis")
         elif (type(self.boundary) is not AxialPotential or (self.boundary.front, self.boundary.back)
                 != ("input", "output") or not self.basis or not self.basis.strip()):
             raise ValueError("Declare input and output, rim and bore closure and physical basis")
-        r = real64(self.hole_radius_m)
+        real_fields(self, "hole_radius_m", "input_margin_m", "output_margin_m")
+        r = self.hole_radius_m
         x, y = half_widths(self.plate)
-        margins = real64(self.input_margin_m), real64(self.output_margin_m)
+        margins = self.input_margin_m, self.output_margin_m
         if not 0 <= r < min(x, y)-max(margins) or min(margins) < 0:
             raise ValueError("Coatings must fit around any physical hole")
         if isinstance(self.plate, Cylinder):

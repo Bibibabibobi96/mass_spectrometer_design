@@ -177,7 +177,7 @@ def test_processor_edits_and_open_oa_have_independent_saved_inputs(tmp_path):
     assert parts["ip"].bodies == processor.bodies
     with pytest.raises(ValueError, match="Inactive inputs"):
         updated_inputs(parts["ip"], {"changes": {1: {"edge_sag_m": 0.}}})
-    for version in (1, 2):
+    for version in (1, 2, 3):
         old["definitions"]["model"]["version"] = version
         with pytest.raises(ValueError, match="rectilinear_processor"):
             restore(old)

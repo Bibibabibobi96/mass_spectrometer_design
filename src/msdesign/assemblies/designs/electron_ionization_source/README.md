@@ -9,13 +9,15 @@ from msdesign.components.ionization_cell import CrossedCell
 from msdesign.components.collector.collector import PlanarCollector
 from msdesign.geometry.solids import Cylinder
 
-gun = example_gun().design.assembly
+gun = example_gun().design
 cell = CrossedCell.square(.003, .006, .0005, .001)
-supply = upstream_gun(gun, gun.frame("optics", "anode_exit"), cell, gap_m=.002)
+supply = upstream_gun(gun, "optics/anode_exit", gap_m=.002)
 plate = PlanarCollector(Cylinder(.002, .0005), grounded=False)
 device = electron_ionization_source(cell, supplies=(supply,), collector=plate, collector_gap_m=.001)
 geometry = device.layout("source", planes=True)
 ```
+
+电离室先安装，枪的具名出口和收集器的有效面分别对准电离室的 `entrance_face`、`exit_face`，间距从外端面量起。开孔长管的端片有厚度，内部气区的 `entrance`、`exit` 仍在端片内侧。交叉电离室两端开放，内外基准重合。平板收集器用 `active`，法拉第杯显式指定 `collector_frame="mouth"`。更改管长、端片厚度或阳极位置后，保存的对准关系重新求位姿。保留横置枪设计可随螺距调整灯丝中心。显式固定安装的发射器保持原位，历史固定坐标不推断为对准关系。
 
 用完整实例路径取位姿及接线。给定气体只覆盖实际规定空间。场、电压、外加磁场和实际出生共用实验时钟，联合求解不在阳极或离子出口重启。公共阳极工况移除枪内阳极，用杯口对准电离室真实入口板，两侧共用该板，不按同电压合并。独立两板明确间距和孔径。
 

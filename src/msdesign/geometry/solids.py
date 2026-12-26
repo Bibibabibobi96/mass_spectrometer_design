@@ -5,7 +5,7 @@ from typing import Literal, get_args
 import numpy as np
 
 from ..physics.quantities import boolean, real64, vector
-from .curves import Arc, BSplineCurve, Line, Path, bezier_spans, polyline_m
+from .curves import Arc, BSplineCurve, Helix, Line, Path, Polynomial, bezier_spans, polyline_m
 from .placement import Placement
 
 
@@ -386,6 +386,11 @@ def bounds_m(shape, pose):
             outer = Box(c-a, d-b, shape.length_m)
             offset = ((a+c)/2, (b+d)/2, 0.)
         return bounds_m(outer, pose.compose(Placement(translation_m=offset)))
+    if isinstance(shape, Sweep) and len(shape.path.segments) == 1 and isinstance(shape.path.segments[0], Helix):
+        wire = shape.path.segments[0]
+        ends = pose.position(((0., 0., 0.), (0., 0., wire.pitch_m*wire.turns)))
+        half = shape.radius_m + wire.radius_m*np.linalg.norm(pose.rotation[:, :2], axis=1)
+        return ends.min(axis=0)-half, ends.max(axis=0)+half
     if isinstance(shape, Sweep) and all(isinstance(part, BSplineCurve) for part in shape.path.segments):
         points = pose.position([p for part in shape.path.segments for p in part.control_points_m])
         return points.min(axis=0)-shape.radius_m, points.max(axis=0)+shape.radius_m
@@ -401,6 +406,37 @@ def bounds_m(shape, pose):
         rx, ry = half_widths(shape)
         a = b = (np.abs(rx*u) + np.abs(ry*v) if isinstance(shape, Box) else np.hypot(rx*u, ry*v))
     return np.minimum(bottom-a, top-b), np.maximum(bottom+a, top+b)
+
+
+def attained_bounds_m(shape, pose):
+    """Return only extrema attained on the solid. Unknown bounds require a kernel measurement."""
+    while isinstance(shape, Moved):
+        pose, shape = pose.compose(shape.placement), shape.shape
+    if isinstance(shape, Boolean) and len(shape.tools) == 1 and bore(shape):
+        shape = shape.base
+    if isinstance(shape, (Box, Cylinder, EllipticCylinder, Frustum, ConvexPolyhedron)):
+        lo, hi = bounds_m(shape, pose)
+    elif isinstance(shape, Extrude):
+        # Every extremum is on an end contour. Rotate before splitting at stationary points.
+        points = []
+        axes = pose.rotation[:, :2].T
+        for edge in shape.profile.segments:
+            if isinstance(edge, Line):
+                points.append(edge.start_m @ axes)
+                continue
+            if isinstance(edge, Polynomial):
+                edge = edge.as_bspline()
+            if not isinstance(edge, BSplineCurve):
+                return None
+            curve = replace(edge, control_points_m=edge.control_points_m @ axes)
+            for span in bezier_spans(curve, split_extrema=True):
+                points.extend((span[0], span[-1]))
+        sweep = pose.rotation[:, 2]*shape.length_m
+        lo = pose.translation_m+np.min(points, axis=0)+np.minimum(sweep, 0.)
+        hi = pose.translation_m+np.max(points, axis=0)+np.maximum(sweep, 0.)
+    else:
+        return None
+    return lo, hi
 
 
 def local_xyz(pose, x, y, z):

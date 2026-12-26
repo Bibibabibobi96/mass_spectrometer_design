@@ -120,12 +120,26 @@ def test_installed_capture_gas_refinement_and_magnetic_sources():
         layers = Layers(host, lambda: design)
         bounds = ((.009, -.001, -.001), (.011, .001, .001))
         layers.preview(replace(study, accuracy=dict(refinements=((("ip", "LP"), bounds, 1.e-4),))))
-        split, = study.gas.knots_m
-        assert layers.actors["Gas 1"].bounds[1] == layers.actors["Gas 2"].bounds[0] == split == .010
+        assert layers.actors["Gas 1"].bounds[0] == pytest.approx(.030)
+        assert layers.actors["Gas 2"].bounds[1] == pytest.approx(.030)
+        items = layers.groups[0].list
+        labels = [item.text() for item in items.findItems("Gas window", C.Qt.MatchStartsWith)]
+        assert "1 Pa" in labels[0] and "0.2 Pa" in labels[1]
         assert layers.actors["Region 1"].bounds[0] == .009
-        expected = pose.position(study.replay.capture["center_m"])
+        expected = pose.position((.007, 0., 0.))
         np.testing.assert_allclose(layers.actors["Capture window · ip"].center, expected)
+        np.testing.assert_allclose(layers.groups[0].result["points_m"], [expected])
+        c = np.sqrt(.5)
+        tilt = Placement(((c, -c, 0.), (c, c, 0.), (0., 0., 1.)), (.03, .01, 0.))
+        design = Assembly((Mount("ip", design.mounts[0].part, tilt),))
+        layers.set_result({}, study, "Tilted")
+        for key, side in (("Gas 1", -1), ("Gas 2", 1)):
+            points = layers.actors[key].mapper.dataset.points
+            distance = side * tilt.local_position(points)[:, 0]
+            assert distance.min() == pytest.approx(0., abs=1.e-9) and distance.max() > .005
         design = None
+        layers.preview(Study(gas=replace(study.gas, axis="y", knots_m=(.001,))))
+        assert layers.actors["Gas 1"].bounds[3] == pytest.approx(.001)
         layers.preview(Study(magnet=(
             dict(kind="coil", current_a=2., radius_m=.004, translation_m=(.001, 0., 0.)),
             dict(kind="wire", current_a=1., length_m=.008, rotation=((0, 0, 1), (0, 1, 0), (-1, 0, 0))),

@@ -6,6 +6,8 @@
 
 圆杆的 `with_bend(radius_m, sweep_rad, inlet_m=..., outlet_m=..., gap_m=...)` 从同一圆弧和直段求中心线与分段。零间隔为连续杆，正间隔以各接点为中心沿程留空，各段共用射频并有独立偏置。内外杆实际最小距离须检查实体。用 `section(s_m)` 取局部截面，用出口基准安装后件。
 
+扫描按杆段名和实体名选取，例如 `design.segments.back.stop_m`、`design.changes.front_rod_1.adjustment.translation_m[0]`。只有未命名的单段用 `segments[0]`。杆段中心跟随两端位置，入口、出口跟随全段范围。圆杆的孔径比例联动只控制公用杆径，单杆另给的截面按各自定义计算。
+
 ```python
 from msdesign.components.multipole import Multipole, Round, Segment, round_rods
 

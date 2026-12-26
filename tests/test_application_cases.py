@@ -39,6 +39,12 @@ def test_pareto_uses_installed_limits_and_retains_the_matching_trajectory():
     search = Search(parameter="supply.Entrance/Bias.amplitude_v", values=(10., 12., 14., 16.),
                     metric="mean_time_s", direction="min", objectives=({"metric": "max_abs_voltage_v", "direction": "min"},),
                     constraints=({"metric": "overall_size_m", "upper": .02}, {"metric": "max_abs_voltage_v", "upper": 14.}))
+    model, _, trial = candidate(*inputs, "design.Collector.placement.translation_m[2]", .015)
+    assert trial.resolved(model).axial_z_m == pytest.approx((0., .015))
+    assert trial.resolved(model).plane.center_m == inputs[2].plane.center_m
+    tilted, _, _ = candidate(*inputs, "design.Collector.placement.rotation_rad[1]", .002)
+    with pytest.raises(ValueError, match="lab Z"):
+        trial.resolved(tilted)
     result = explore(*inputs, search)
     assert result["best_indices"] == (0, 1, 2) and result["retained_index"] == 2
     assert result["best_values"] == (14.,) and result["metrics"]["size_z_m"] == pytest.approx(.012)
@@ -61,11 +67,68 @@ def test_voltage_peak_requires_a_calibrated_isolated_response():
 def test_processor_transfer_uses_right_hand_gas_at_split():
     original = CASES["R05 Two-pressure processor transfer"]()
     _, _, study = candidate(*original, "gas.pressures_pa[1]", .5)
+    study = study.resolved(original[0])
     x, y, z = study.plane.center_m
     gas = run(None, None, replace(study, backend="reference", action="field", electric="uniform",
                                   points_m=((x-.001, y, z), (x, y, z), (x+.001, y, z))))
     np.testing.assert_allclose(gas["density_m3"]/gas["density_m3"][1], [2., 1., 1.])
     assert original[2].gas.pressures_pa == (1., .2)
+
+
+def test_bound_processor_tracks_the_reopened_candidate_in_all_three_axes(tmp_path):
+    from msdesign.application import projects
+    from msdesign.application.diagnostics import preview
+    from msdesign.geometry.placement import Placement, YZ_TO_X
+
+    design, drives, study = CASES["R05 Two-pressure capture and quench"]()
+    origin = preview(study, design=design)
+    scan = Search(parameter="design.ip.low_m", values=(.02,), extra=(
+        dict(parameter="design.ip.high_m", values=(.018,)), dict(parameter="design.ip.extraction_offset_m", values=(.001,))))
+    changed, table, inputs = proposal(design, drives, study, scan, (.02, .018, .001))
+    pose = Placement(YZ_TO_X, (.01, .03, -.01))
+    changed = replace(changed, mounts=(replace(changed.mounts[0], placement=pose),))
+    path = tmp_path/"ip.json"
+    projects.save_project(path, projects.project(changed, {"A": projects.condition(table, inputs)}, "A"))
+    model, _, saved, _ = projects.inputs(projects.open_project(path))
+    current = saved.resolved(model)
+    assert current.resolved(model) is current and saved.bindings["gas"] == ["ip", "pressure_split"]
+    assert current.gas.axis == (0., 1., 0.) and current.gas.knots_m == (.03,)
+    assert current.replay.capture["center_m"] == pytest.approx((.011, 0., 0.))
+    assert current.plane.center_m == pytest.approx((.01, .041, -.006))
+    assert current.plane.normal == (0., 0., 1.)
+    assert current.points_m[0] == pytest.approx((.01, .041, -.01))
+    assert current.bounds_m[0][1] == pytest.approx(.011)
+    batch = preview(saved, design=model)
+    np.testing.assert_allclose(pose.local_position(batch["birth_position_m"]),
+                               origin["birth_position_m"]+(.004, 0., 0.), atol=1.e-17)
+    np.testing.assert_array_equal(batch["birth_velocity_m_s"], pose.vector(origin["birth_velocity_m_s"]))
+    assert study.resolved(design).plane.center_m == pytest.approx((.007, .004, 0.))
+    with pytest.raises(ValueError, match="references"):
+        replace(saved, bindings={"plane": ("ip", "lost")}).resolved(model)
+    with pytest.raises(ValueError, match="recorded"):
+        replace(saved, source=replace(saved.source, origin={"trial": "measured"})).resolved(model)
+
+
+def test_installed_path_and_fixed_lab_probes_are_independent():
+    from msdesign.application.diagnostics import preview
+    from msdesign.application.conditions import Source
+    from msdesign.geometry.placement import Placement, YZ_TO_X
+
+    design, _, study = CASES["R04 U-shaped octupole"]()
+    pose = Placement(YZ_TO_X, (.01, .03, -.01))
+    tilted = replace(design, mounts=(replace(design.mounts[0], placement=pose),))
+    before, after = (preview(study, design=d) for d in (design, tilted))
+    np.testing.assert_allclose(after["points_m"], pose.position(before["points_m"]))
+    assert after["hit_plane"]["center_m"] == pytest.approx(pose.position((-.006, 0., 0.)))
+    assert after["hit_plane"]["normal"] == (0., 0., -1.)
+    with pytest.raises(ValueError, match="fixed probes"):
+        replace(study, points_m=((0., 0., 0.),)).resolved(tilted)
+    bound = replace(study, source=Source(extent_m=(.001, .0005, 0.), half_angle_rad=.4),
+                    bindings=dict(source=("A","entrance"), plane=("A","exit")), points_m=((.02, 0., 0.),))
+    x, y = (preview(bound, design=d) for d in (design, tilted))
+    assert x["points_m"] == y["points_m"] == bound.points_m
+    np.testing.assert_allclose(y["birth_position_m"], pose.position(x["birth_position_m"]))
+    np.testing.assert_allclose(y["birth_velocity_m_s"], pose.vector(x["birth_velocity_m_s"]))
 
 
 def test_processor_sweep_follows_named_electrode_through_reordering_and_removal():
@@ -131,6 +194,18 @@ def test_two_stage_reflection_passes_grids_and_hits_detector():
         candidate(round_oa, drives, study, port+"y", .002)
     with pytest.raises(ValueError, match="aperture_size"):
         candidate(round_oa, drives, study, size+"x", .009)
+    local = replace(device.accelerator, ring_centers_m=(.007, .013),
+                    ring_sizes_m=(("ring_0002", .0007, (.006, .004)),))
+    aperture = "design.ring_sizes_m.ring_0002.aperture."
+    altered = candidate(local, None, study, aperture+"y", .005)[0]
+    assert altered.ring_sizes_m == (("ring_0002", .0007, (.006, .005)),)
+    circular = replace(local, ring_sizes_m=(("ring_0001", .001, None), ("ring_0002", .0007, (.006,))))
+    assert parameters(circular, None, study)[aperture+"diameter"] == .006
+    with pytest.raises(ValueError, match="aperture.x"):
+        candidate(circular, None, study, aperture+"x", .007)
+    mirror = replace(device.mirror, ring_sizes_m=(("stage2_ring_1", .001, .008),))
+    radius = "design.ring_sizes_m.stage2_ring_1.bore_radius"
+    assert candidate(mirror, None, study, radius, .009)[0].ring_sizes_m == (("stage2_ring_1", .001, .009),)
     variant, wired, _ = candidate(device, drives, study, "design.accelerator.shield_gap_m", .0015)
     assert variant.accelerator.bodies[-1].shape.width_m == pytest.approx(.017)
     for t in (0., 3.e-6):
@@ -177,10 +252,26 @@ def test_mr_sweep_respects_shared_end_sections_and_fixed_knots():
     cut = StripeCut(.004, .024)
     design = AnalyzerDesign(optics, cut, cut, None)
     study = Study()
+    from msdesign.application.cases import _lp_drift
+    from msdesign.assemblies.assembly import Alignment, Assembly, Mount, datums
+
+    ip = CASES["R05 Two-pressure processor transfer"]()[0].extract("ip")
+    line = Assembly((Mount("IP", ip), Mount("MR", design, Alignment("IP", "extraction", "drift", .03))))
+    assert "MR/drift" in datums(line)
+    old = _lp_drift().resolved(line)
+    tuned = line.with_part("IP", replace(ip, extraction_offset_m=.0005))
+    new = _lp_drift().resolved(tuned)
+    assert new.plane.center_m == pytest.approx(tuned.frame("MR", "drift").translation_m)
+    assert new.plane.center_m == pytest.approx((.0075, .0335, 0.))
+    np.testing.assert_allclose(new.points_m, np.asarray(old.points_m)+(.0005, 0., 0.))
+    assert new.source.rows[0][3:6] == pytest.approx(new.points_m[0])
+    assert new.accuracy["refinements"][1][1][1] == pytest.approx((.0105, .0345, .003))
+
     axes = parameters(design, None, study)
     assert "design.optics.drift_length_m" not in axes
-    assert not any("plates[1][1].offset_m" in k for k in axes)
-    assert "design.optics.mirror.plates[0][1].offset_m[0]" in axes
+    assert not any("plates.back.size.offset_m" in k for k in axes)
+    offset = "design.optics.mirror.plates.a.size.offset_m.x"
+    assert candidate(design, None, study, offset, .001)[0].optics.mirror.plates[0][1].offset_m == (.001, 0.)
     lower = "design.optics.outer.lower."
     assert [k for k in axes if k.startswith(lower+"knots")] == [lower+"knots[3]"]
     assert lower+"control_points_m[0][0]" not in axes

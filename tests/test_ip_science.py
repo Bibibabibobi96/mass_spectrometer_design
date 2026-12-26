@@ -33,7 +33,7 @@ def test_ip_independent_physical_slits_clearance_and_connection_groups():
     frames = two_pressure_design().frames
     assert frames["entrance"].rotation[:, 2] == pytest.approx((1., 0., 0.))
     assert frames["extraction"].rotation[:, 2] == pytest.approx((0., 1., 0.))
-    assert frames["extraction"].translation_m == pytest.approx((.14, .0035, 0.))
+    assert frames["extraction"].translation_m == pytest.approx((.04, .0035, 0.))
     d = two_pressure_design()
     parts = {e.body.name: e for e in d.electrodes}
     assert len(parts) == len(d.electrodes) == 22
@@ -45,9 +45,50 @@ def test_ip_independent_physical_slits_clearance_and_connection_groups():
     changed = {e.body.name: e for e in change.electrodes}
     assert changed["pull"] == parts["pull"]
     assert not changed["low_shield"].body.contains((d.extraction_x_m, .00325, .00045))
-    assert not parts["entrance"].body.contains((-.00025, 0., 0.))
+    assert not parts["entrance"].body.contains((-.10025, 0., 0.))
     with pytest.raises(ValueError, match="clearances"):
         replace(d, split_half_gap_m=d.auxiliary_thickness_m/2)
+
+
+def test_ip_lengths_and_extraction_shift_move_only_the_intended_features():
+    base = two_pressure_design()
+
+    def parts(ip):
+        assert ip.frames["pressure_split"] == ip.measurement_sites["pressure_split"].frame
+        assert ip.frames["pressure_split"].translation_m[0] == ip.split_m == 0.
+        assert ip.frames["hp_start"].translation_m[0] == -ip.high_m
+        assert ip.frames["end"].translation_m[0] == ip.low_m
+        return {b.name: b for b in ip.bodies}
+
+    hp = replace(base, high_m=.120)
+    lp = replace(base, low_m=.070)
+    a, b, c = map(parts, (base, hp, lp))
+    for name, body in a.items():
+        if body.bounds_m[1][0] < 0:
+            assert b[name] != body == c[name]
+        elif body.bounds_m[0][0] > 0:
+            assert b[name] == body != c[name]
+        else:
+            assert b[name] == body == c[name]
+    shifted = replace(lp, extraction_offset_m=-.006, gap_m=.0007, split_gap_m=.002)
+    s = parts(shifted)
+    for name, expected in (("high_y_plus", (-.0993, -.001)), ("corner_minus_0", (-.0993, -.001)),
+                           ("split_insulator", (-.001, .001)), ("side_minus_1", (.001, .0693)),
+                           ("push", (.001, .0693)), ("pull", (.001, .0693)),
+                           ("outer_plus", (.002, .068)), ("inner_plus", (.02775, .03025))):
+        assert [p[0] for p in s[name].bounds_m] == pytest.approx(expected)
+    for frame in ("extraction", "trap"):
+        assert shifted.frames[frame].translation_m[0] == pytest.approx(.029)
+    for name, y in (("pull", .00225), ("low_shield", .00325)):
+        assert not s[name].contains((.029, y, 0.))
+        assert s[name].contains((.035, y, 0.))
+    for offset in (-.030, .0303):
+        with pytest.raises(ValueError, match="Slit"):
+            replace(shifted, extraction_offset_m=offset)
+    with pytest.raises(ValueError, match="Inner"):
+        replace(shifted, inner_length_m=.057)
+    with pytest.raises(ValueError, match="outer"):
+        replace(shifted, outer_inset_m=(.03, .002))
 
 
 def test_ip_enclosure_closes_all_three_insulating_gaps_and_the_low_pressure_end():
@@ -55,11 +96,11 @@ def test_ip_enclosure_closes_all_three_insulating_gaps_and_the_low_pressure_end(
     d = replace(base, shield_half_size_m=(.004, .003), shield_thickness_m=.0007, gap_m=.0006)
     parts = {b.name: b for b in d.bodies}
     assert len(parts) == 25 and len(d.mechanical_bodies) == 3
-    assert d.frames["entrance"].translation_m == pytest.approx((-.0007, 0., 0.))
-    assert d.frames["extraction"].translation_m == pytest.approx((.14, .0047, 0.))
+    assert d.frames["entrance"].translation_m == pytest.approx((-.1007, 0., 0.))
+    assert d.frames["extraction"].translation_m == pytest.approx((.04, .0047, 0.))
     order = ("entrance", "entrance_insulator", "high_shield", "split_insulator",
              "low_shield", "end_insulator", "end")
-    last = -.0007
+    last = -.1007
     for name in order:
         body = parts[name]
         lo, hi = body.bounds_m
@@ -71,12 +112,12 @@ def test_ip_enclosure_closes_all_three_insulating_gaps_and_the_low_pressure_end(
             assert body.contains((x, y, z))
         assert body.contains((x, .0043, 0.)) == (name != "low_shield")
         last = hi[0]
-    assert last == pytest.approx(.1807)
-    assert parts["entrance"].contains((-.0003, .0011, 0.))
-    assert parts["low_shield"].contains((.14, .0043, .00045))
+    assert last == pytest.approx(.0807)
+    assert parts["entrance"].contains((-.1003, .0011, 0.))
+    assert parts["low_shield"].contains((.04, .0043, .00045))
     thick = replace(d, shield_thickness_m=.02)
     shell = next(b for b in thick.bodies if b.name == "low_shield")
-    assert shell.contains((.14, -.005, 0.)) and not shell.contains((.14, .005, 0.))
+    assert shell.contains((.04, -.005, 0.)) and not shell.contains((.04, .005, 0.))
     assert set(parts)-set(d.editable_electrodes) == set(order)
     for name in ("entrance", "high_shield", "low_shield", "end"):
         with pytest.raises(ValueError, match="enclosure"):
@@ -90,6 +131,32 @@ def test_ip_enclosure_closes_all_three_insulating_gaps_and_the_low_pressure_end(
         replace(d, changes=(ElectrodeChange("high_z_plus", .001),))
 
 
+def test_ip_edits_check_installed_extrema_against_shield_and_end_plates():
+    from msdesign.geometry.solids import Cylinder
+
+    d = replace(two_pressure_design(), high_m=.010, low_m=.014)
+    for name, shift in (("pull", (0., .0011, 0.)), ("push", (.0005, 0., 0.)),
+                        ("corner_minus_0", (-.001, 0., 0.)), ("outer_plus", (0., 0., .001))):
+        with pytest.raises(ValueError, match=f"{name}.*shield"):
+            replace(d, changes=(ElectrodeChange(name, adjustment=Placement(translation_m=shift)),))
+    with pytest.raises(ValueError, match="inner_plus.*shield"):
+        replace(d, changes=(ElectrodeChange("inner_plus", shape=Cylinder(.0001, .002)),))
+    c, s = np.cos(.3), np.sin(.3)
+    rotation = ((1., 0., 0.), (0., c, -s), (0., s, c))
+
+    def tilted(shift):
+        pose = Placement(rotation, (0., shift, 0.))
+        return replace(d, changes=(ElectrodeChange("pull", -.0004, pose),))
+
+    # The rotated box exceeds 3 mm in both cases. The true maximum is inside the curved edge.
+    peak = d.aperture_m+c*d.wall_m+(s*d.blade_half_width_m)**2/(4*c*.0004)
+    assert peak+.00044 < .003 < peak+.00049
+    pull = next(b for b in tilted(.00044).bodies if b.name == "pull")
+    assert pull.bounds_m[1][1] > .003
+    with pytest.raises(ValueError, match="pull.*shield"):
+        tilted(.00049)
+
+
 def test_ip_electrode_edits_preserve_connections_and_active_stock_dimensions():
     from msdesign.geometry.solids import Cylinder
 
@@ -97,16 +164,16 @@ def test_ip_electrode_edits_preserve_connections_and_active_stock_dimensions():
     fixed = {e.body.name: ElectrodeChange(e.body.name, shape=e.body.shape) for e in base.electrodes
              if e.body.name in base.editable_electrodes}
     one = replace(base, changes=(fixed["outer_plus"],))
-    tuned = replace(one, outer_span_m=(.032, .034))
+    tuned = replace(one, outer_inset_m=(.008, .006))
     assert [b.body.name for a, b in zip(one.electrodes, tuned.electrodes, strict=True) if a != b] == ["outer_minus"]
     all_fixed = replace(base, changes=tuple(fixed.values()))
     assert all_fixed.inactive_inputs() == {
-        "pull_slit_m", "wall_m", "outer_span_m", "outer_radii_m", "corner_radii_m", "inner_length_m"}
+        "pull_slit_m", "wall_m", "outer_inset_m", "outer_radii_m", "corner_radii_m", "inner_length_m"}
     assert all_fixed.electrodes == base.electrodes
     assert replace(all_fixed, inner_radius_m=.0013).electrodes != all_fixed.electrodes
-    shorter = replace(all_fixed, low_m=.07)
+    omitted = replace(all_fixed, outer_inset_m=(.04, .04))
     with pytest.raises(ValueError, match="outer"):
-        replace(shorter, changes=())
+        replace(omitted, changes=())
     offset = Placement(translation_m=(0., 0., .0001))
     rod = Cylinder(.0001, .0002)
     edited = replace(base, changes=(ElectrodeChange("inner_plus", shape=rod, adjustment=offset),))
@@ -125,11 +192,26 @@ def test_ip_electrode_edits_preserve_connections_and_active_stock_dimensions():
         ElectrodeChange("pull", .0001, shape=rod)
 
 
+def test_adjacent_curved_blades_can_collide_inside_a_clear_shell():
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import checked_solids
+    from msdesign.assemblies.assembly import as_assembly
+    from msdesign.adapters.comsol.geometry import measurement_targets
+
+    changes = tuple(ElectrodeChange(name, -.0014) for name in ("high_y_plus", "high_z_plus"))
+    model = replace(two_pressure_design(), high_m=.01, low_m=.014, changes=changes)
+    geometry, _ = as_assembly(model).electrical("IP")
+    chosen, _ = measurement_targets(geometry, sample_atol_m=0.)
+    with pytest.raises(ValueError, match="high_y_plus.*high_z_plus"):
+        checked_solids(replace(geometry, members=chosen))
+
+
 def test_curved_ip_preserves_projected_thickness_and_through_slit():
     pytest.importorskip("cadquery")
     from msdesign.adapters.cadquery.solids import build_bodies
 
-    d = replace(two_pressure_design(), changes=(ElectrodeChange("pull", .0001), ElectrodeChange("push", -.0001)))
+    d = replace(two_pressure_design(), extraction_offset_m=.01,
+                changes=(ElectrodeChange("pull", .0001), ElectrodeChange("push", -.0001)))
     parts = build_bodies({e.body.name: e.body for e in d.electrodes if e.body.name in ("pull", "push")})
     for name, sign in (("pull", 1), ("push", -1)):
         plate = parts[name]
@@ -137,12 +219,12 @@ def test_curved_ip_preserves_projected_thickness_and_through_slit():
         assert plate.Volume() == pytest.approx((79*2 - (8*.8 if name == "pull" else 0))*.5)
         # At half width the displacement is a quarter of the specified edge sag (CAD in mm).
         y = sign*2+.025
-        assert not plate.isInside((140., y-sign*.001, .5))
-        assert plate.isInside((140., y+sign*.001, .5))
-        assert plate.isInside((140., y+sign*.499, .5))
-        assert not plate.isInside((140., y+sign*.501, .5))
-    assert not parts["pull"].isInside((140., 2.25, 0.))
-    assert parts["pull"].isInside((145., 2.25, 0.))
+        assert not plate.isInside((50., y-sign*.001, .5))
+        assert plate.isInside((50., y+sign*.001, .5))
+        assert plate.isInside((50., y+sign*.499, .5))
+        assert not plate.isInside((50., y+sign*.501, .5))
+    assert not parts["pull"].isInside((50., 2.25, 0.))
+    assert parts["pull"].isInside((40., 2.25, 0.))
 
 
 def test_axial_well_uses_signed_energy_and_detects_secondary_minima():
@@ -508,14 +590,17 @@ def test_capture_scan_shares_preflight_keeps_ties_and_replays_distinct_controls(
 
 
 def test_bath_masks_and_random_restart():
-    points = [[0.03, 0, 0], [0.13, 0, 0], [0.13, 0, 0.002], [1, 0, 0]]
+    ip = replace(two_pressure_design(), high_m=.10, low_m=.06)
+    points = [[-.10, 0, 0], [0., 0, 0], [0., 0, .002], [1, 0, 0]]
     from msdesign.physics import ATOMIC_MASS_KG, Species
     from msdesign.physics.gas import Gas
 
     n = Species("N2", 28*ATOMIC_MASS_KG, 0)
     hp, lp = (Gas.ideal(n, p, 300) for p in (1, .2))
-    bath = dual_pressure(high=(hp,), low=(lp,), hp_start_m=.03, hp_end_m=.13, radius_m=.002,
-                         query_min_m=[0, -.01, -.01], query_max_m=[.2, .01, .01])
+    bath = dual_pressure(high=(hp,), low=(lp,), edges_m=ip.pressure_edges_m, half_widths_m=(.003, .002),
+                         query_min_m=[-.11, -.01, -.01], query_max_m=[.2, .01, .01])
+    assert bath.sample((.059, .0025, 0.), 0).gases == (lp,)
+    assert bath.sample((.061, 0., 0.), 0).vacuum
     a, b, edge, outside = (bath.sample(p, 0) for p in points)
     assert a.gases == (hp,) and b.gases == (lp,) and edge.vacuum and outside.status == "outside"
     random = particle_rng(100, 23, "collision", sample_group="A")

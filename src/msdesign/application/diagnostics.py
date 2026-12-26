@@ -138,10 +138,11 @@ def force(result, index, *, charge_e, velocity_m_s):
                            charge_c=real64(charge_e)*ELEMENTARY_CHARGE_C)
 
 
-def preview(study):
+def preview(study, *, design=None):
     """Realize one source preview with the same release and plane rules as the run."""
     from .simulation import births, observation_plane
 
+    study = study.resolved(design)
     if study.action in ("field", "magnetostatic", "voltages"):
         return dict(points_m=study.points_m if study.action != "voltages" else ())
     source = births(study.source)

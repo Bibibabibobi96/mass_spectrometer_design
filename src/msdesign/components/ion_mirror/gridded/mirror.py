@@ -1,6 +1,6 @@
 """Local gridded mirror from the entrance mesh to the backplate."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 
 import numpy as np
@@ -15,6 +15,7 @@ from ....geometry.solids import Cylinder, bored
 from ....geometry.extent import Extent
 from ....fields.accuracy import Refinement, Resolution
 from ....geometry.shapes import ObservationPlane
+from ....geometry.stack import ring_sizes
 from ....physics.quantities import integer, real64
 
 
@@ -36,6 +37,10 @@ class GriddedMirror:
     ring_radius_m: float | None = None
     ring_thickness_m: float | None = None
     ring_counts: tuple[int, ...] | None = None
+    ring_sizes_m: tuple[tuple[str, float | None, float | None], ...] = field(default=(), metadata={
+        "advanced": True, "axis_names": lambda rows: (
+            (name, ("name", "thickness", "bore_radius")) for name, _, _ in rows),
+        "hint": 'Per ring ["stage1_ring_1", thickness, bore radius]. Use null to inherit.'})
 
     def __post_init__(self):
         for name in ("bore_radius_m", "ring_radius_m", "ring_thickness_m"):
@@ -58,9 +63,11 @@ class GriddedMirror:
             if (radius is None or thickness is None or self.bore_radius_m is None
                     or radius <= self.bore_radius_m or thickness <= 0):
                 raise ValueError("Solid mirror requires positive thickness and outer radius beyond aperture")
-            for length, count in zip(stages, self.ring_counts or ()):
-                if count and thickness >= length/(count+1):
-                    raise ValueError("Ring thickness must be below spacing")
+        sizes = ring_sizes(self.ring_sizes_m, (name for name, *_ in self._rings()), opening=real64)
+        object.__setattr__(self, "ring_sizes_m", sizes)
+        for _, stage, _, divisions, t, bore in self._sized_rings():
+            if t >= stages[stage-1]/divisions or not 0 < bore < radius:
+                raise ValueError("Ring thickness must be below spacing and bore inside outer radius")
         if any(a >= b for a, b in zip(self.edges_m, self.edges_m[1:])):
             raise ValueError("Mirror coordinates must increase strictly")
 
@@ -110,6 +117,13 @@ class GriddedMirror:
             for index in range(1, count+1):
                 yield f"stage{stage}_ring_{index}", stage, index, count+1
 
+    def _sized_rings(self):
+        sizes = {name: (t, r) for name, t, r in self.ring_sizes_m}
+        for name, stage, index, divisions in self._rings():
+            t, r = sizes.get(name, (None, None))
+            yield (name, stage, index, divisions, self.ring_thickness_m if t is None else t,
+                   self.bore_radius_m if r is None else r)
+
     def refinements(self, *, divisions, fringe_m):
         n, margin = integer(divisions), real64(fringe_m)
         if n <= 0 or margin < 0 or self.ring_radius_m is None:
@@ -117,11 +131,16 @@ class GriddedMirror:
         x, y = 0., 0.
         r = self.ring_radius_m+margin
         t = self.ring_thickness_m
+        features = list(self.stages_m)
+        features[-1] = min(features[-1], t)
+        for _, stage, _, divisions, thickness, bore in self._sized_rings():
+            i = stage-1
+            features[i] = min(features[i], thickness, self.stages_m[i]/divisions-thickness,
+                              self.ring_radius_m-bore)
         items = []
-        for i, length in enumerate(self.stages_m, 1):
-            step = length/((self.ring_counts[i-1] if self.ring_counts else 0)+1)
+        for i, feature in enumerate(features, 1):
             box = Extent((x-r, y-r, self.edges_m[i-1]-margin), (x+r, y+r, self.edges_m[i]+t+margin))
-            items.append(Refinement(("local", f"stage{i}"), box, Resolution.isotropic(min(t, step-t)/n)))
+            items.append(Refinement(("local", f"stage{i}"), box, Resolution.isotropic(feature/n)))
         return tuple(items)
 
     @property
@@ -131,7 +150,7 @@ class GriddedMirror:
 
     @property
     def frames(self):
-        return {"entrance": Placement()}
+        return {p.name: Placement(translation_m=p.center_m) for p in (*self.planes, self.backplate)}
 
     def wiring(self, instance):
         keys = tuple((instance, name) for name in self.endpoints)
@@ -145,11 +164,10 @@ class GriddedMirror:
     def electrodes(self) -> tuple[Electrode, ...]:
         if self.ring_radius_m is None:
             raise ValueError("An axial model without dimensions has no solid mirror geometry")
-        thickness = self.ring_thickness_m
-        plate = Cylinder(self.ring_radius_m, thickness)
-        ring = bored(plate, Cylinder(self.bore_radius_m, thickness))
+        plate = Cylinder(self.ring_radius_m, self.ring_thickness_m)
         solids = []
-        for name, stage, index, divisions in self._rings():
+        for name, stage, index, divisions, thickness, bore in self._sized_rings():
+            ring = bored(Cylinder(self.ring_radius_m, thickness), Cylinder(bore, thickness))
             z = self.edges_m[stage-1] + index * (self.stages_m[stage-1]/divisions)
             body = Body(name, ring, Placement(translation_m=(0., 0., z-thickness/2)))
             solids.append(Electrode(body, name))

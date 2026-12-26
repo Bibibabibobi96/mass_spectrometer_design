@@ -2,9 +2,26 @@
 
 from dataclasses import dataclass
 
+import numpy as np
+
 from ..fields.gas import AxialGas
+from ..geometry.placement import projection_roundoff
 from ..physics.collisions.rates import Channel, collision_rate
 from ..physics.gas import Gas
+
+
+def step_edge(profile, knot, coordinates, absolute):
+    """A lower-side test must exclude roundoff at an oblique interface.
+
+    Expand the same plane error as boundary_distance_m in native length units.
+    The four terms multiply |x|, |y|, |z| and |knot|, respectively.
+    """
+    if isinstance(profile.axis, str) or profile.interpolation != "step":
+        return knot
+    basis = np.vstack((np.eye(3), profile.plane_center_m(1.)))
+    terms = projection_roundoff(basis, profile.normal)
+    error = "+".join(f"{c:.17g}*{absolute}({v})" for c, v in zip(terms, (*coordinates, knot)) if c)
+    return f"({knot}-({error}))"
 
 
 @dataclass(frozen=True)
@@ -31,7 +48,7 @@ class ElasticBath:
     def birth_rates_s_inv(self, source):
         """One local rate per release, in source order. No bound on later motion."""
         self.require_projectile(source)
-        axis = "xyz".index(self.gas.axis) if isinstance(self.gas, AxialGas) else None
+        profile = self.gas.field() if isinstance(self.gas, AxialGas) else None
         for x, v in zip(source.position_m, source.velocity_m_s, strict=True):
-            gas = self.gas if axis is None else self.gas.at(x[axis])
+            gas = self.gas if profile is None else profile.sample(x, 0.).gases[0]
             yield collision_rate(self.channel, gas, v)

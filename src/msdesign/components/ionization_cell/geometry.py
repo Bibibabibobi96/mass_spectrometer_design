@@ -43,20 +43,15 @@ class AperturedTube:
 
     @property
     def frames(self):
-        return {"entrance": Placement(), "exit": Placement(translation_m=(0., 0., self.length_m))}
-
-    @property
-    def entrance_face(self):
-        return Placement(translation_m=(0., 0., -self.thickness_m))
-
-    @property
-    def exit_face(self):
-        return Placement(translation_m=(0., 0., self.length_m+self.thickness_m))
+        return {"entrance": Placement(), "exit": Placement(translation_m=(0., 0., self.length_m)),
+                "entrance_face": Placement(translation_m=(0., 0., -self.thickness_m)),
+                "exit_face": Placement(translation_m=(0., 0., self.length_m+self.thickness_m))}
 
     @property
     def planes(self):
-        return tuple(ObservationPlane.axial(k, p.translation_m[2], radius_m=self.aperture_radius_m)
-                     for k, p in self.frames.items())
+        frames = self.frames
+        return tuple(ObservationPlane.axial(k, frames[k].translation_m[2], radius_m=self.aperture_radius_m)
+                     for k in ("entrance", "exit"))
 
     def wiring(self, instance):
         return Wiring.direct(instance, ("cathode", "anode"))

@@ -50,20 +50,22 @@ def geometry_relations(solids, *, distance_m=1e-8, volume_m3=1e-15, cross_instan
     return penetrations, contacts, minimum
 
 
-def _delivery(geometry, sources):
+def checked_solids(geometry, *, sources=None):
+    """Build the selected solids once, checking even pairs in the same instance."""
     solids = placed_solids(geometry, sources=sources)
-    if geometry_relations(solids, cross_instance_only=False)[0]:
-        raise ValueError("Intersecting solids prevent valid export")
+    overlaps, _, _ = geometry_relations(solids, cross_instance_only=False)
+    if overlaps:
+        raise ValueError(f"Intersecting solids: {next(iter(overlaps))}")
     return solids
 
 
 def export_step(geometry, path, *, mode="assembly", sources=None):
-    solids = _delivery(geometry, sources)
+    solids = checked_solids(geometry, sources=sources)
     return write_step(path, geometry.name, solids, geometry.groups, mode=mode)
 
 
 def export_stl(geometry, directory, *, deflection_m, angle_rad, sources=None):
-    solids = _delivery(geometry, sources)
+    solids = checked_solids(geometry, sources=sources)
     return write_meshes(directory, geometry, solids,
                                deflection_m=deflection_m, angle_rad=angle_rad)
 

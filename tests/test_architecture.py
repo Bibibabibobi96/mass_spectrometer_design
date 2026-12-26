@@ -75,7 +75,7 @@ def _check(source, target, families, where):
         assert external not in {"src", "apps", "research", "tests", "sqlite3"}, where
         if external == "msdesign":
             if name.startswith("application."):
-                assert name.split(".")[1] in {"conditions", "projects", "jobs", "signals", "studies", "examples",
+                assert name.split(".")[1] in {"conditions", "coordinates", "projects", "jobs", "signals", "studies", "examples",
                                                "diagnostics", "maintenance", "cases", "magnetics", "emission"}, where
                 return
             assert name.split(".")[0] in DESIGN | {"fields", "geometry", "visualization", "model_io"} or name in {

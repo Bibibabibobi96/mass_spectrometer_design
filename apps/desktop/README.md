@@ -1,6 +1,16 @@
-# MSDesign Desktop 0.8.0 for Windows
+# MSDesign Desktop 0.9.0 for Windows
 
 Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
+
+## Editing a design for another instrument
+
+In **Geometry** choose the instance and edit its design. Start with the main dimensions, then use **Advanced** or **Local changes**. Check **Installed values** after an edit. A full width in the editor can correspond to a half-width parameter in Python and Sweeps. Sweeps use the named SI quantity. Select named members again after changing profile, membership or aperture shape.
+
+In **Simulation → References**, choose which inputs follow a site. The values stay the same when you change a reference. Enter local offsets for attached inputs and lab coordinates for fixed ones. Use **Auto** for the radius only when the site supplies one. With geometry bounds, enter signed margins around the envelope. Generated path probes and explicit point lists are mutually exclusive. Preview before submitting.
+
+Try R05 capture with LP length changed from 14 to 20 mm and extraction offset set to +1 mm. With the pressure split fixed, the exit and capture center move from 7 to 11 mm along X. The two gas regions still meet at X = 0. A mount that holds the inlet fixed instead will move the split if you change HP length. Use the geometry inspection to check interference between customized electrodes before simulation.
+
+This release changes the IP origin, OA and gridded mirror inputs. Use the supplied 0.9 examples. Keep older project files with the version that created them.
 
 ## First run · Collector and pulse readout
 

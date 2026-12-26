@@ -62,6 +62,8 @@ def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
 def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture, port):
     oa = coaxial_design(plate_size_m=plate, aperture_size_m=aperture, port_size_m=port,
                         shield_gap_m=.0015, shield_thickness_m=.001).accelerator
+    assert oa.frames["entrance"].translation_m == pytest.approx((-.0095, 0., .0025))
+    assert oa.frames["entrance"].vector((0., 0., 1.)) == pytest.approx((1., 0., 0.))
     assembly = Assembly((Mount("oa", oa),))
     electrodes, _ = assembly.electrical("accelerator")
     grids = assembly.ideal_grids
@@ -108,23 +110,30 @@ def test_curved_slotted_blade_with_oa_ideal_grids():
     from msdesign.components.ion_processor import ElectrodeChange, two_pressure_design
     from msdesign.components.orthogonal_accelerator import ShieldedAccelerator
 
-    ip = replace(two_pressure_design(), high_m=.010, low_m=.014, outer_span_m=(.005, .005),
+    ip = replace(two_pressure_design(), high_m=.010, low_m=.014, extraction_offset_m=.001,
                  changes=(ElectrodeChange("pull", .0002),))
     oa = ShieldedAccelerator(edges_m=(0., .002, .004), plate_size_m=(.008, .006), aperture_size_m=(.004,))
-    pair = Assembly((Mount("ip", ip), Mount("oa", oa, Placement(translation_m=(.032, 0., 0.)))))
+    pair = Assembly((Mount("ip", ip), Mount("oa", oa, Placement(translation_m=(ip.low_m+.008, 0., 0.)))))
     electrodes, _ = pair.electrical("unit")
     grids = pair.ideal_grids
     settings, _ = projection(electrodes, ideal_grids=grids)
     index = next(i for i, (_, e) in enumerate(electrodes.members) if e.body.name == "pull")
     assert settings[f"b{index}.shape"] == "Difference" and settings[f"b{index}.0.shape"] == "Extrude"
+    assert settings[f"b{index}.x"] == pytest.approx(ip.low_m/2)
+    assert settings[f"b{index}.1.x"] == pytest.approx(ip.extraction_offset_m)
     grid = project_inputs(electrodes, ideal_grids=grids, required_bores=pair.required_bores, drives=None,
-                          origin_m=(-.002, -.006, -.005), extent_m=(.042, .012, .011), pitch_m=.0001,
+                          origin_m=(ip.hp_start_m-.002, -.006, -.005), extent_m=(.042, .012, .011), pitch_m=.0001,
                           deflection_m=1.e-6, surface="none", max_memory_bytes=None)
     metal = grid.groups["ip", "E05"]
-    # At z=0.8 mm the pull blade spans y=2.128 to 2.628 mm. Its central slit must remain open.
-    assert list(grid.nodes[190, 80:88, 58]) == [0, 0, metal, metal, metal, metal, metal, 0]
-    assert not grid.nodes[190, 80:88, 50].any()
-    assert grid.nodes[239, 80, 50] == metal
+    assert grid.open_bores["ip", "pull"] > 0
+    trap = pair.frame("ip", "trap").translation_m
+    assert trap == pytest.approx((.008, 0., 0.))
+    x, y, z = np.rint((trap+[0., ip.aperture_m, 0.]-grid.origin_m)/grid.pitch_m).astype(int)
+    # At z=0.8 mm the pull blade spans y=2.128 to 2.628 mm. The shifted slit must remain open.
+    assert list(grid.nodes[x, y:y+8, z+8]) == [0, 0, metal, metal, metal, metal, metal, 0]
+    assert not grid.nodes[x, y:y+8, z].any()
+    # These two points change sides of the cut when its centre moves by 1 mm.
+    assert grid.nodes[x-45, y, z] == metal and grid.nodes[x+35, y, z] == 0
     assert len(grid.grid_counts) == 2
 
 
@@ -140,6 +149,46 @@ def test_oa_rejects_invalid_dimensions_and_no_clearance():
                   dict(port_size_m=(0.,)), dict(port_size_m=(.001,)*3), dict(ring_centers_m=(.007, .0072))):
         with pytest.raises(ValueError):
             replace(oa, **edits)
+
+
+def test_named_ring_overrides_change_local_metal_only():
+    from msdesign.components.ion_mirror.gridded import GriddedMirror
+    from msdesign.physics.parameters import parameters, updated_inputs
+
+    oa = coaxial_design(ring_centers_m=(.007, .013), center_m=(.002, -.001)).accelerator
+    assert oa.frames["entrance"].translation_m == pytest.approx((-.006, -.001, .0025))
+    section = oa.measurement_sites["stage", "repeller", "intermediate_grid_1"]
+    assert section.frame.translation_m == pytest.approx((.002, -.001, .0025))
+    mirror = GriddedMirror(stages_m=(.012, .014), bore_radius_m=.003, ring_radius_m=.005,
+                           ring_thickness_m=.001, ring_counts=(1, 1))
+    assert mirror.frames["midgrid_1"].translation_m[2] == pytest.approx(.012)
+    assert mirror.frames["backplate"].translation_m[2] == pytest.approx(.026)
+    for model, name, t, opening, area, center in (
+            (oa, "ring_0001", .001, (.006,), .012**2-pi*.003**2, .007),
+            (mirror, "stage2_ring_1", .0005, .002, pi*(.005**2-.002**2), .019)):
+        variant = updated_inputs(model, {"ring_sizes_m": ((name, t, opening),)})
+        assert variant.ideal_grids == model.ideal_grids
+        assert variant.wiring("unit").rows == model.wiring("unit").rows
+        assert variant.electrodes[0] == model.electrodes[0] and variant.electrodes[2] == model.electrodes[2]
+        assembly = Assembly((Mount("unit", variant),))
+        electrodes, _ = assembly.electrical("rings")
+        projected, _ = projection(electrodes, ideal_grids=assembly.ideal_grids)
+        assert projected["b1.volume"] == pytest.approx(area*t)
+        assert projected["b1.z"] == pytest.approx(center-t/2)
+        grid = project_grid(electrodes, ideal_grids=assembly.ideal_grids, required_bores=assembly.required_bores)
+        assert grid.open_bores["unit", name] > 0
+        for rows in ((("unknown", t, None),), ((name, t, None),)*2, ((name, None, None),), ((name, .01, None),)):
+            with pytest.raises(ValueError):
+                replace(model, ring_sizes_m=rows)
+    assert variant.refinements(divisions=5, fringe_m=0.)[1].target.spacing_m[0] == pytest.approx(.0001)
+    covered = replace(oa, ring_sizes_m=(("ring_0002", .001, None), ("ring_0001", .0005, None)))
+    assert covered.ring_sizes_m[0][0] == "ring_0001"
+    assert "ring_thickness_m" not in {k for k, _, _ in parameters(covered)}
+    with pytest.raises(ValueError, match="Inactive"):
+        updated_inputs(covered, {"ring_thickness_m": .0007})
+    with pytest.raises(ValueError, match="Bore"):
+        replace(oa, aperture_size_m=(.02,), ring_sizes_m=(("ring_0001", None, (.004,)),
+                                                         ("ring_0002", None, (.005,))))
 
 
 def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
@@ -404,6 +453,7 @@ def test_required_passages_depend_on_geometry_and_request_not_the_name():
                          extent_m=(.012,.012,.006), surface="fractional", ideal_grids=())
         return body, project_grid(geom), gem.gem
     body, nodes, text = cut(.001, .002)
+    assert nodes.open_bores["device", "wall"] == 5
     assert "notin_inside {" in text and not body.contains((.001, .001, .001))
     for z in (0., .001, .002):
         for y, label in ((0., 0), (.001, 1)):
@@ -411,6 +461,14 @@ def test_required_passages_depend_on_geometry_and_request_not_the_name():
             assert nodes.nodes[tuple(index)] == label
     assert "notin_inside_or_on" in cut(.0035, .002)[2]  # Flush side port.
     assert "notin_inside_or_on" in cut(.001, .001)[2]  # Blind recess.
+    # A 50 um through-slot lies between two coarse rows after installation.
+    tool = Moved(Box(.001, .00005, .003), Placement(translation_m=(.00037, 0., -.0005)))
+    shifted = replace(wall, shape=replace(wall.shape, tools=(tool,)),
+                      placement=Placement(translation_m=(0., .00005, 0.)))
+    geometry = ElectrodeSet.local("device", [Electrode(shifted, "g")])
+    with pytest.raises(ValueError, match="through-bore axis"):
+        project_grid(geometry, pitch_m=.0001)
+    assert project_grid(geometry, pitch_m=.00005).open_bores["device", "wall"] == 41
     # Two touching cutters must not leave a sheet of metal on their shared face.
     pair = tuple(Moved(Box(.001, .002, .002), Placement(translation_m=(x, 0., 0.))) for x in (-.0005,.0005))
     split = replace(wall.shape, tools=pair)

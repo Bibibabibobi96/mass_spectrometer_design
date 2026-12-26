@@ -27,6 +27,7 @@ class Source:
     state_kind: Literal["birth", "secondary"] = "birth"
     weight_basis: str = ""
     origin: dict = field(default_factory=dict)
+    rotation: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -51,7 +52,7 @@ class Plane:
     name: str = "Exit"
     center_m: tuple = (0., 0., .002)
     normal: tuple = (0., 0., 1.)
-    radius_m: float = .001
+    radius_m: float | None = .001
     direction: Literal[1, -1] = 1
 
 
@@ -94,8 +95,20 @@ class Study:
     particle_times_s: tuple = ()
     recover_field: bool = False
     accuracy: dict = field(default_factory=dict)
+    bindings: dict = field(default_factory=dict)
+
+    def resolved(self, design):
+        """Resolve the editable offsets once for this installation. Unbound inputs stay in lab coordinates."""
+        if self.action in ("trace", "replay") and self.plane.radius_m is None and "plane" not in self.bindings:
+            raise ValueError("Auto radius requires a bound circular aperture")
+        if not self.bindings or self.action in ("voltages", "magnetostatic"):
+            return self
+        from .coordinates import resolve
+        return resolve(design, self)
 
     def __post_init__(self):
+        if not isinstance(self.bindings, dict):
+            raise ValueError("Specify study bindings by input name")
         for name, cls in (("source", Source), ("gas", GasSettings), ("plane", Plane), ("replay", Replay)):
             value = getattr(self, name)
             if isinstance(value, dict):
@@ -118,7 +131,8 @@ def axial_example():
                                    ("Collector", "Bias"): StaticDrive(0.)})
     study = Study(source=Source(center_m=(0., 0., .0005), spread_ev=2., pulse_s=.12e-6),
                   plane=Plane(center_m=(0., 0., .004)), electric="axial",
-                  axial_groups=("Entrance/Bias", "Collector/Bias"), axial_z_m=(0., .01),
+                  axial_groups=("Entrance/Bias", "Collector/Bias"),
+                  bindings=dict(axial=(("Entrance", "Plate", "max"), ("Collector", "Plate", "min"))),
                   points_m=((0., 0., .001), (0., 0., .005), (0., 0., .009)),
                   bounds_m=((-0.012, -.012, -.002), (.012, .012, .012)),
                   replay=Replay("Entrance/Bias", 1.e-8, 0.))

@@ -71,12 +71,6 @@ class HelicalFilament(_Cathode):
         if self.clearance_m <= 0:
             raise ValueError("Wire radius exceeds curvature or turn clearance")
 
-    def envelope_m(self, placement):
-        # A conservative screen for installation, not an adapter's solid measurement.
-        ends = placement.position(((0., 0., 0.), (0., 0., self.pitch_m*self.turns)))
-        half = self.wire_radius_m + self.coil_radius_m*np.linalg.norm(placement.rotation[:, :2], axis=1)
-        return ends.min(axis=0)-half, ends.max(axis=0)+half
-
     @property
     def path(self):
         return Helix(self.coil_radius_m, self.pitch_m, self.turns, self.handedness)

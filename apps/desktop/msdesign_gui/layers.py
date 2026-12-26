@@ -79,7 +79,7 @@ class Layers(C.QObject):
 
     def preview(self, study):
         self.clear()
-        self._add(diagnostics.preview(study), study, "Input preview", preview=True)
+        self._add(None, study, "Input preview", preview=True)
 
     def set_result(self, result, study, label, *, model=...):
         self.clear()
@@ -100,6 +100,9 @@ class Layers(C.QObject):
         return True
 
     def _add(self, result, study, label, preview=False):
+        study = study.resolved(self.design())
+        if preview:
+            result = diagnostics.preview(study)
         used = {g.color for g in self.groups}
         color = next((c for c in style.PALETTE if c not in used), style.TRACK)
         group = _Trial(self, result, label, color, preview)
@@ -327,20 +330,29 @@ class _Trial(W.QWidget):
                       opacity=style.OPACITY["plane"])
 
     def _gas(self, gas, box):
-        axis = "xyz".index(gas.axis)
+        # Layer order follows increasing n dot x, including reversed installations.
+        axis = gas.axis
+        n = np.eye(3)["xyz".index(axis)] if isinstance(axis, str) else np.asarray(axis)
+        surface = pv.Box()
+        surface.points = np.where(surface.points > 0, box.high_m, box.low_m)
+        projection = surface.points @ n
+        lo, hi = projection.min(), projection.max()
         knots = () if gas.kind == "uniform" else gas.knots_m
-        edges = [box.low_m[axis], *(x for x in knots if box.low_m[axis] < x < box.high_m[axis]),
-                 box.high_m[axis]]
+        edges = [lo, *(x for x in knots if lo < x < hi), hi]
+        direction = axis if isinstance(axis, str) else "n = " + " ".join(f"{x:.4g}" for x in n)
         for i, (a, b) in enumerate(zip(edges, edges[1:]), 1):
-            lo, hi = list(box.low_m), list(box.high_m)
-            lo[axis], hi[axis] = a, b
+            slab = surface
+            if a > lo:
+                slab = slab.clip(normal=n, origin=n*a, invert=False)
+            if b < hi:
+                slab = slab.clip(normal=n, origin=n*b, invert=True)
             pressure = gas.kind
             if gas.kind == "step":
                 pressure = f"{gas.pressures_pa[np.searchsorted(knots, a, side='right')]:g} Pa"
             elif gas.kind == "uniform":
                 pressure = f"{gas.pressure_pa:g} Pa"
-            name = f"Gas window · {gas.species} · {pressure} · {gas.axis} {a:g} to {b:g} m"
-            self._add(f"Gas {i}", scene.region(Extent(lo, hi)), "#119f96" if i % 2 else "#26849e",
+            name = f"Gas window · {gas.species} · {pressure} · {direction} · {a:g} to {b:g} m"
+            self._add(f"Gas {i}", slab.extract_feature_edges(), "#119f96" if i % 2 else "#26849e",
                       line_width=2, show=self.is_preview, caption=name)
         if "flow_m_s" in self.result:
             self._vectors("Gas flow", self.result["points_m"], self.result["flow_m_s"], "m/s", False)

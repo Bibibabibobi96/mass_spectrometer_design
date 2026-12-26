@@ -5,7 +5,7 @@ from math import hypot
 
 import numpy as np
 
-from ..geometry.placement import Placement
+from ..geometry.placement import Placement, unit_vector
 from ..geometry.shapes import ObservationPlane, box_faces, cylinder_faces
 from ..physics.gas import Gas
 from ..physics.quantities import array64, immutable, real64
@@ -114,11 +114,14 @@ class GasField:
         return cls((Region(faces, read, installed, cuts),))
 
 
+_LAB_AXES = {"x": (1., 0., 0.), "y": (0., 1., 0.), "z": (0., 0., 1.)}
+
+
 @dataclass(frozen=True)
 class AxialGas:
-    """Isothermal gas along one experiment axis. Steps are right continuous, linear ends held."""
+    """Isothermal profile over n dot position in the experiment frame."""
 
-    axis: str
+    axis: str | tuple[float, float, float]
     knots_m: tuple[float, ...]
     states: tuple[Gas, ...]
     interpolation: str
@@ -126,7 +129,13 @@ class AxialGas:
     def __post_init__(self):
         knots = tuple(map(real64, self.knots_m))
         states = tuple(self.states)
-        if (self.axis not in ("x", "y", "z") or self.interpolation not in ("step", "linear")
+        if isinstance(self.axis, str):
+            if self.axis not in _LAB_AXES:
+                raise ValueError("Specify x, y, z or a unit gas direction")
+        else:
+            n = unit_vector(self.axis)
+            object.__setattr__(self, "axis", next((k for k, v in _LAB_AXES.items() if v == n), n))
+        if (self.interpolation not in ("step", "linear")
                 or len(states) < 2 or len(states) != len(knots)+(self.interpolation == "step")
                 or any(a >= b for a, b in zip(knots, knots[1:]))
                 or any(type(g) is not Gas or g.species != states[0].species
@@ -134,6 +143,15 @@ class AxialGas:
             raise ValueError("Specify same isothermal gas along lab axis with step boundaries or increasing linear nodes")
         object.__setattr__(self, "knots_m", knots)
         object.__setattr__(self, "states", states)
+
+    @property
+    def normal(self):
+        return _LAB_AXES.get(self.axis, self.axis)
+
+    def plane_center_m(self, coordinate_m):
+        """Nearest point of n dot position = coordinate to the lab origin."""
+        n = np.asarray(self.normal)
+        return real64(coordinate_m)*n/(n @ n)
 
     def at(self, coordinate_m):
         x = real64(coordinate_m)
@@ -149,12 +167,12 @@ class AxialGas:
                        velocity_m_s=tuple((1-w)*u+w*v for u, v in zip(a.velocity_m_s, b.velocity_m_s)))
 
     def field(self):
-        j = "xyz".index(self.axis)
-        normal = np.eye(3)[j]
-        cuts = tuple(ObservationPlane(f"gas{i}", x*normal, normal=-normal) for i, x in enumerate(self.knots_m))
+        normal = np.asarray(self.normal)
+        cuts = tuple(ObservationPlane(f"gas{i}", self.plane_center_m(x), normal=-normal)
+                     for i, x in enumerate(self.knots_m))
         if self.interpolation == "linear":
             def read(p, t):
-                return GasSample(FieldStatus.VALID, (self.at(p[j]),))
+                return GasSample(FieldStatus.VALID, (self.at(normal @ p),))
             return GasField((Region((), read, cuts=cuts),))
         # Descending priority keeps the one-sided limits separate during integration.
         regions = [GasField.uniform((g,), faces=(cut,)) for cut, g in zip(cuts, self.states[1:])]

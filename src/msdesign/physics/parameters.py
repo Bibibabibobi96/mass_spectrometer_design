@@ -87,5 +87,9 @@ def parameters(model):
                 info["unit"] = info["unit"](model)
             if get_origin(info["annotation"]) is Literal:
                 info["choices"] = get_args(info["annotation"])
+            # Fixed dimensions can be edited independently. A variable tuple may
+            # change shape, for example between a diameter and two edge lengths.
+            if "axis_names" in info and all(t is float for t in get_args(info["annotation"])):
+                info["display_axes"] = tuple(info["axis_names"](getattr(model, f.name)))
             info.setdefault("display_unit", {"m": "mm", "s": "µs", "rad": "deg"}.get(info["unit"], info["unit"]))
             yield f.name, getattr(model, f.name), info

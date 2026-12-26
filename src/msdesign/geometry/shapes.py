@@ -1,6 +1,6 @@
 """Oriented surfaces in local or experiment coordinates."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from math import atan2
 
@@ -29,7 +29,8 @@ class ObservationPlane:
     instance: str = "default"
     normal: tuple[float, float, float] = (0., 0., 1.)
     radius_m: float | None = None
-    half_widths_m: tuple[float, float] | None = None
+    half_widths_m: tuple[float, float] | None = field(default=None, metadata={
+        "label": "Width, height", "display_factor": 2., "hint": "Full lengths along both axes in the plane."})
     width_axis: tuple[float, float, float] | None = None
     inner_radius_m: float = 0.
 

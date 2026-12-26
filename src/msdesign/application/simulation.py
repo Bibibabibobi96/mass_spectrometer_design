@@ -57,10 +57,10 @@ def births(source):
             raise ValueError("Check count, pulse duration and energy range (centre ± half spread)")
         ids = np.arange(1, count + 1, dtype=np.int64)
         u = uniforms(ids, 7, seed=source.seed, sample_group="source", process="release")
-        frame = ObservationPlane("Source", source.center_m, normal=source.direction).placement
+        frame = ObservationPlane("Source", (0., 0., 0.), normal=source.direction).placement
         width = np.asarray(vector(source.extent_m, 3))
         if source.shape == "box":
-            positions = frame.translation_m + uniform(u[:, :3], -width/2, width/2)
+            positions = uniform(u[:, :3], -width/2, width/2)
         elif source.shape == "disk" and width[0] == width[1] and width[2] == 0:
             positions = frame.position(np.c_[disk(u[:, :2], width[0]/2), np.zeros(count)])
         else:
@@ -70,6 +70,12 @@ def births(source):
         velocities = frame.vector(unit) * speed_m_s(species, energies * ELEMENTARY_CHARGE_C)[:, None]
         times = real64(source.birth_s) + uniform(u[:, 6], 0., source.pulse_s)
         weights = np.full(count, real64(source.weight))
+        if source.rotation:
+            from ..geometry.placement import Placement
+            axes = Placement(source.rotation)
+            positions = axes.vector(positions)
+            velocities = axes.vector(velocities)
+        positions += vector(source.center_m, 3)
     if not np.any(weights > 0):
         raise ValueError("A study needs a positive total birth weight")
     basis = source.weight_basis or ("specified per birth" if source.weight_kind == "count" else None)
@@ -390,6 +396,7 @@ def _controlled(design, flight, drives, study, source):
 
 def run(design, drives, study, *, native=None):
     """Run only the selected study. Native execution requires an explicitly bound submission scope."""
+    study = study.resolved(design)
     if study.action == "magnetostatic":
         if study.backend != "comsol" or native is None:
             raise ValueError("Magnetostatics requires a bound COMSOL session")

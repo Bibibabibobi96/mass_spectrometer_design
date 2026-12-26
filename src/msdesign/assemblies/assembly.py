@@ -104,9 +104,9 @@ def datums(part):
     child = installed_design(part)
     if not isinstance(child, Assembly):
         return getattr(child, "frames", {})
-    return {f"{path}/{name}": pose.compose(frame)
-            for path, (leaf, pose) in child.instances.items()
-            for name, frame in datums(leaf).items()}
+    nested = {f"{m.name}/{key}": m.placement.compose(pose)
+              for m in child.installed.values() for key, pose in datums(m.part).items()}
+    return {**getattr(part, "frames", {}), **nested}
 
 
 @dataclass(frozen=True)
@@ -212,8 +212,8 @@ class Assembly:
         if "/" in name:
             path, name = name.rsplit("/", 1)
             instance += "/" + path
-        part, pose = self.instances[instance]
-        return pose.compose(part.frames[name])
+        mount = self.extract(instance, installed=True)
+        return mount.placement.compose(mount.part.frames[name])
 
     def extract(self, instance, *, installed=False):
         """Follow one explicit installation, preserving the composed pose only on request."""
@@ -305,6 +305,15 @@ class Assembly:
                 bodies = (e.body for e in part.electrodes)
             members.extend((key, body.placed(pose)) for body in bodies)
         return tuple(members)
+
+    @property
+    def envelope_m(self):
+        """Conservative bounds of all installed bodies and ideal grids, or no geometry."""
+        boxes = [b.bounds_m for _, b in self.body_members] + [g.bounds_m for g in self.ideal_grids]
+        if not boxes:
+            return None
+        points = np.asarray(boxes).reshape(-1, 3)
+        return points.min(axis=0), points.max(axis=0)
 
     def solids(self, name):
         """Mechanical projection for editing, viewing and exchange."""

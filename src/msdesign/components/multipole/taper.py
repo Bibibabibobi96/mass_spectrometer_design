@@ -10,7 +10,7 @@ from scipy.optimize import brentq
 from ...geometry.electrodes import Body
 from ...geometry.placement import Placement
 from ...geometry.solids import Boolean, Box, Cylinder, Frustum, Moved
-from ...physics.quantities import paired_direction, real64
+from ...physics.quantities import paired_direction, real64, real_fields
 from .design import _sine
 
 
@@ -42,11 +42,15 @@ class Taper:
     exit_aperture_m: float
     exit_rod_radius_m: float | None = None
 
+    def __post_init__(self):
+        real_fields(self, "exit_aperture_m")
+        if self.exit_rod_radius_m is not None:
+            real_fields(self, "exit_rod_radius_m")
+
     def resolve(self, guide):
         a = guide.profile.radius_m
-        b = a if self.exit_rod_radius_m is None else real64(self.exit_rod_radius_m)
-        line = TiltedRods(guide.start_m, guide.stop_m, guide.aperture_m,
-                          real64(self.exit_aperture_m), a, b)
+        b = a if self.exit_rod_radius_m is None else self.exit_rod_radius_m
+        line = TiltedRods(guide.start_m, guide.stop_m, guide.aperture_m, self.exit_aperture_m, a, b)
         if min(line.exit_m, b) <= 0 or line.min_gap_m(guide.order) <= 0:
             raise ValueError("Invalid exit dimensions or intersecting rods")
         return line

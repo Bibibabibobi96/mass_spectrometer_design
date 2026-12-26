@@ -21,7 +21,7 @@ from ...physics.species import AVOGADRO_MOL_INV, ELEMENTARY_CHARGE_C
 from ...tracing.motion import MotionOrigin, SampledTrack
 from ...tracing.snapshots import Snapshots
 from ...tracing.terminal import TrackEnd
-from ..gas import ElasticBath
+from ..gas import ElasticBath, step_edge
 from .batch import _model_request, _run_model, _settings
 from .geometry import GRID_RENDER_RTOL, _ids
 from .voltages import boundary_expression, voltage_settings
@@ -280,11 +280,17 @@ def _run_drive(scope, bin_dir, version, settings, model, operation, check):
 
 def _gas_profile(settings, profile):
     # Dimensionless SI parameters remain editable in Global Definitions.
+    if isinstance(profile.axis, str):
+        axis, position = profile.axis, profile.axis
+    else:
+        settings.update({f"par.msgasn{a}": n for a, n in zip("xyz", profile.normal)})
+        axis, position = "_s", "(" + "+".join(f"{a}*msgasn{a}" for a in "xyz") + ")"
     knots = []
     for i, x in enumerate(profile.knots_m):
-        knots.append(f"msgas{profile.axis}{i}_m")
-        settings["par."+knots[-1]] = x
-    coord = f"({profile.axis}/1[m])"
+        tag = f"msgas{axis}{i}_m"
+        settings["par."+tag] = x
+        knots.append(step_edge(profile, tag, ("x/1[m]", "y/1[m]", "z/1[m]"), "abs"))
+    coord = f"({position}/1[m])"
     for name, series in zip(("n", "vx", "vy", "vz"),
                             zip(*((s.density_m3, *s.velocity_m_s) for s in profile.states))):
         tag = "msgas"+name

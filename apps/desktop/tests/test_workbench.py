@@ -7,6 +7,36 @@ from msdesign.application import jobs, projects
 from msdesign_gui.application import Window
 
 
+def test_study_references_round_trip_and_replace_generated_probes(tmp_path):
+    from msdesign.application.cases import CASES
+    from msdesign_gui.conditions import StudyForms
+
+    app = W.QApplication.instance() or W.QApplication([])
+    forms = StudyForms(app)
+    design, drives, study = CASES["R04 Tapered octupole"]()
+    forms.load(study)
+    forms.choices(design, drives, study)
+    assert forms.sim.tabText(4) == "References" and forms.sim.isTabVisible(4)
+    assert forms.source.controls["rotation"].parentWidget().isHidden()
+    assert not forms.sites["probes"].isEnabled()
+    assert forms.study({}).resolved(design).plane.radius_m == .002
+    plane = forms.sites["plane"]
+    plane.activated.emit(plane.findText("A · entrance"))
+    forms.set_lab_probes([[0., 0., 0.]])
+    assert forms.sites["probes"].isEnabled()
+    record = projects.condition(drives, forms.study({}))
+    path = tmp_path/"frames.msproj.json"
+    projects.save_project(path, projects.project(design, {"Test": record}, "Test"))
+    design, drives, loaded, _ = projects.inputs(projects.open_project(path))
+    assert loaded.bindings == {"source": ["A", "entrance"], "plane": ["A", "entrance"]}
+    assert loaded.plane.radius_m is None and loaded.resolved(design).plane.radius_m == .004
+    assert loaded.points_m == [[0., 0., 0.]]
+    forms.plane.controls["radius_m"].setText("0.0005")
+    assert forms.study({}).resolved(design).plane.radius_m == .0005
+    forms.plane.controls["radius_m"].clear()
+    assert forms.study({}).resolved(design).plane.radius_m == .004
+
+
 def test_research_desktop(tmp_path, monkeypatch):
     app = W.QApplication.instance() or W.QApplication([])
     win = Window(settings=C.QSettings(str(tmp_path/"preferences.ini"), C.QSettings.IniFormat))
@@ -28,7 +58,11 @@ def test_research_desktop(tmp_path, monkeypatch):
     app.processEvents()
     sim = desk.forms.sim
     assert sim.isTabVisible(3) and sim.tabBar().width() == sim.width()
+    assert desk.forms.bounds.isChecked()
+    assert desk.forms.sites["capture"].currentText() == "ip · trap"
+    assert desk.forms.sites["gas"].currentText() == "ip · pressure_split"
     desk.example("R01 Axial plate gap and replay")
+    assert desk.forms.electric.controls["axial_z_m"].parentWidget().isHidden()
     source = desk.forms.source.controls["energy_ev"]
     monkeypatch.setattr(W.QInputDialog, "getText", lambda *args: ("Slow", True))
     desk.duplicate()

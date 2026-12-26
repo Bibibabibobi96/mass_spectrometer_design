@@ -33,7 +33,8 @@ def rf_lens():
     points = (*map(tuple, probes.tolist()), *((0., 0., float(z)) for z in np.linspace(-.0035, .0035, 15)))
     local = ((-.001, -.001, -.0031), (.001, .001, .0041))
     study = Study(backend="simion", electric="electrodes", source=source, points_m=points,
-                  plane=Plane("Collector approach", (0., 0., .0035), radius_m=.002),
+                  plane=Plane("Collector approach", (0., 0., -.0005), radius_m=.002),
+                  bindings=dict(plane=("collector", "body_face")),
                   bounds_m=((-.003, -.003, -.004), (.003, .003, .005)), duration_s=3e-6,
                   max_step_s=2e-9, field_step_s=25e-9, pitch_m=62.5e-6, surface="fractional",
                   accuracy=dict(overall_m=.0009, refinements=((("vacuum", "center"), local, .00027),)),

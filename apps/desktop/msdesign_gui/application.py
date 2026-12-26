@@ -516,9 +516,11 @@ class Window(W.QMainWindow):
             rows = list(dimensions(doc.assembly, self.path))
             rows.sort(key=lambda s: "XYZ" in s)
             title = "Draft" if edited else "Resolved"
+            self.editor.show_installed(rows, title)
             self.preview.setText(title + "   /   " + "\n".join(rows[:2]) if rows else "")
             self.preview.setToolTip("\n".join(rows))
         except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, IndexError) as exc:
+            self.editor.show_installed((), "")
             self.preview.setText("Check draft   /   " + str(exc))
             self.preview.setToolTip(str(exc))
 

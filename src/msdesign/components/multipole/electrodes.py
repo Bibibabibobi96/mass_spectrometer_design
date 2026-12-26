@@ -62,9 +62,10 @@ class Multipole:
     order: int
     aperture_m: float
     sizing: Profile | AffineLength
-    segments: tuple[Segment, ...] = field(metadata={"sweep": _segment_axis})
+    segments: tuple[Segment, ...] = field(metadata={
+        "sweep": _segment_axis, "axis_names": lambda rows: (s.name for s in rows) if rows[0].name else None})
     angle_rad: float = 0.
-    changes: tuple[RodChange, ...] = ()
+    changes: tuple[RodChange, ...] = field(default=(), metadata={"axis_names": lambda rows: (r.name for r in rows)})
     connections: tuple[tuple[str, str], ...] | None = ()
     route: Taper | AlongPath | None = None
 

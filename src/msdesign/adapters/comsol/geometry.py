@@ -14,7 +14,7 @@ from ...geometry.electrodes import definition_signature, grid_members, members, 
 from ...geometry.placement import Placement
 from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved,
-    Revolve, SolidMeasure, Sweep, bore, half_widths,
+    Revolve, SolidMeasure, Sweep, bore, half_widths, primitives,
 )
 from ...physics.quantities import real64
 from ..desktop import BoundFiles, file_stamp
@@ -113,6 +113,16 @@ def _ruled_volume(s):
     if bore(s) is not None and len(s.tools) == 1:
         return _ruled_volume(s.base)-_ruled_volume(s.tools[0])
     return None
+
+
+def measurement_targets(geometry, *, sample_atol_m):
+    """Select only installed solids that lack the analytic reference used by projection."""
+    targets = tuple((k, e) for k, e in members(geometry) if _ruled_volume(e.body.shape) is None)
+    sampled = {(k, e.body.name): sample_atol_m for k, e in targets
+               if any(isinstance(s, Sweep) for s in primitives(e.body.shape))}
+    if sampled and real64(sample_atol_m) <= 0:
+        raise ValueError("Specify the sample bounds tolerance for swept conductors")
+    return targets, sampled
 
 
 def _names(instance, name, group):

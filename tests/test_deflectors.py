@@ -135,11 +135,20 @@ def test_fixed_energy_mass_dispersion_in_the_same_magnetic_field():
 
 
 def test_nested_magnetic_branch_does_not_invent_or_drop_electric_inputs():
+    from msdesign.assemblies.measurements import sites
+
     w = SectorWindow(.045, .055, .01, pi/2)
     sub = Assembly((Mount("magnet", MagneticSector(w)),))
     pair = Assembly((Mount("electric", ElectricSector(w, .001, "sphere")), Mount("branch", sub)))
     assert pair.wiring().inputs == {("electric", "inner"), ("electric", "outer")}
     assert len(pair.layout("pair", planes=True).planes) == 4
+    sphere = pair.extract("electric")
+    assert pair.frame("electric", "exit").translation_m[1] == pytest.approx(R)
+    plane = sphere.planes[-1]
+    envelope = sites(sphere)["exit"].frame.translation_m[1]
+    assert envelope < R
+    assert envelope + plane.half_widths_m[0] == pytest.approx(w.outer_m)
+    assert envelope - plane.half_widths_m[0] == pytest.approx(sqrt(w.inner_m**2-(w.height_m/2)**2))
     assert sub.wiring() == ()
 
 

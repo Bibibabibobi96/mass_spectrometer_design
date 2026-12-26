@@ -108,10 +108,12 @@ def _scalars(obj, label, path, names=None):
                     if sweep(obj, axis[2][len(child):]):
                         yield axis
     elif isinstance(obj, tuple):
-        suffixes = (f".{_axis_key(key)}" for key in names) if names is not None else (
-            f"[{i}]" for i in range(len(obj)))
-        for i, (suffix, value) in enumerate(zip(suffixes, obj, strict=True)):
-            yield from _scalars(value, label+suffix, (*path, i))
+        # A named row can also describe its columns. Numeric indices stay in the edit path.
+        keys = names if names is not None else (None,)*len(obj)
+        for i, (key, value) in enumerate(zip(keys, obj, strict=True)):
+            name, columns = key if isinstance(key, tuple) else (key, None)
+            suffix = f"[{i}]" if name is None else f".{_axis_key(name)}"
+            yield from _scalars(value, label+suffix, (*path, i), columns)
     elif isinstance(obj, (float, np.floating)):
         yield label, float(obj), path
 
@@ -327,11 +329,11 @@ def _metrics(design, drives, study, result, wanted, references):
     if design is not None and any(k.endswith("size_m") or k.startswith("size_") for k in wanted):
         assembly = as_assembly(design)
         try:
-            boxes = [body.bounds_m for _, body in assembly.body_members] + [g.bounds_m for g in assembly.ideal_grids]
+            envelope = assembly.envelope_m
         except ValueError:
-            boxes = []  # A missing bound invalidates the entire installed envelope.
-        if boxes:
-            size = np.ptp(np.asarray(boxes).reshape(-1, 3), axis=0)
+            envelope = None  # A missing bound invalidates the entire installed envelope.
+        if envelope is not None:
+            size = envelope[1]-envelope[0]
             metrics.update(zip(("size_x_m", "size_y_m", "size_z_m"), map(float, size), strict=True))
             metrics["overall_size_m"] = float(max(size))
     if "max_abs_voltage_v" in wanted:

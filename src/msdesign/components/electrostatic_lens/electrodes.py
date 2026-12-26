@@ -1,6 +1,6 @@
 """Finite round electrodes in local +z order. Potential groups describe fixed ties."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -64,7 +64,7 @@ class RoundLens:
         ("lens", ("axis_potential", "axial_gradient", "focal_shift", "aperture")),
     )
 
-    rings: tuple[Ring, ...]
+    rings: tuple[Ring, ...] = field(metadata={"axis_names": lambda rows: (r.name for r in rows)})
 
     def __post_init__(self):
         rings = tuple(self.rings)

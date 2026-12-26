@@ -8,7 +8,7 @@ import pytest
 from msdesign.analysis.detection.incidents import Incidents, Interactions
 from msdesign.analysis.detection.response import collection, independent_counts, linear_response, mixture_response, sample_outputs
 from msdesign.assemblies.assembly import Assembly, Mount, geometry_only
-from msdesign.components.collector.collector import FaradayCup
+from msdesign.components.collector.collector import FaradayCup, PlanarCollector
 from msdesign.components.microchannel_plate.plate import Channels, MicrochannelPlate
 from msdesign.components.part.part import Part
 from msdesign.fields.drive import StaticDrive
@@ -206,8 +206,14 @@ def test_response_scope_mixture_and_bounded_coordinates(tmp_path):
 
 def test_blind_collector_floor_taper_step_and_separate_suppressor():
     from msdesign.adapters.simion.grid import project_grid
+    from msdesign.assemblies.measurements import sites
 
     cup = FaradayCup(.003, .004, ((0., .002), (.001, .002), (.001, .0015), (.003, .001)))
+    floor = sites(cup)["floor"]
+    assert floor.frame.translation_m[2] == -.003 and floor.radius_m == .001
+    planar = sites(PlanarCollector(Cylinder(.003, .001), offset_m=.0003))
+    assert planar["incident"].frame.translation_m[2] == .0003
+    assert planar["active"].frame == Placement() and planar["active"].radius_m == .003
     ring = Part((Body("ring", bored(Cylinder(.003, .0005), Cylinder(.001, .0005))),), group="bias")
     body = cup.electrodes[0].body
     assert not body.contains([0., 0., -.0029]) and body.contains([0., 0., -.0031])
@@ -240,11 +246,20 @@ def test_two_plates_share_design_and_preserve_local_axes_graded_terminals_and_de
     from msdesign.adapters.simion.grid import profiles, project_grid
     from msdesign.adapters.simion.delivery import write_inputs
     from msdesign.adapters.comsol.delivery import write_inputs as comsol_inputs
+    from msdesign.application.conditions import Study
+    from msdesign.application.studies import parameters
 
     p = AxialPotential("input", "output", ((0., 0.), (.5, .25), (1., 1.)))
     active = ObservationPlane.axial("sensitive", 0., inner_radius_m=.0005, radius_m=.0016)
     c = Channels(6.e-6, 7.5e-6, np.deg2rad(5.), 0., .60)
     m = MicrochannelPlate(Cylinder(.002, .001), active, .0001, .00015, c, .0005, p, "rim and bore")
+    with pytest.raises(ValueError, match="output"):
+        replace(m, active=replace(active, name="output"))
+    thick = replace(m, plate=Cylinder(.002, .002))
+    assert thick.frames["output"].translation_m[2] == thick.coatings[1].center_m[2] == -.002
+    zero = replace(m, input_margin_m=0, channels=replace(c, tilt_rad=0))
+    axes = parameters(zero, None, Study())
+    assert axes["design.input_margin_m"] == axes["design.channels.tilt_rad"] == 0.
     assert c.triangular_area_ratio == pytest.approx(.580416, abs=1.e-6)
     assert m.coatings[0].radius_m == .0019 and m.coatings[1].normal == (0., 0., -1.)
     assert not m.bodies[0].contains([0., 0., -.0005])
