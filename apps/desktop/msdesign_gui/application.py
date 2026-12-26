@@ -742,7 +742,8 @@ class Window(W.QMainWindow):
                 if self.scopes.tabData(i) == self.scope.partition("/")[0]:
                     self.scopes.setCurrentIndex(i)
                     break
-        self.scope_title.setText(f"{label}  /  {len(members-self.grids)} solids")
+        count = len(members-self.grids)
+        self.scope_title.setText(f"{label}  /  {count} solid" + ("" if count == 1 else "s"))
         self.scope_title.setToolTip(self.scope_title.text())
         self.selection.clear()
         self.selection.addItem("All in " + label, (self.scope, None))

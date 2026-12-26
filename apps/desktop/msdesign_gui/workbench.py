@@ -53,7 +53,7 @@ class Workbench(C.QObject):
         self.layers = Layers(w.scene, lambda: w.doc.design)
         self.layers.picked.connect(self.results.select_particle)
         self.results.picked.connect(self.layers.select_particle)
-        self.layer_dock = self.dock("Layers", scrolled(self.layers.controls), C.Qt.LeftDockWidgetArea)
+        self.layer_dock = self.dock("Layers", panel(self.layers.tools, scrolled(self.layers.controls)), C.Qt.LeftDockWidgetArea)
         self.layer_dock.setMinimumWidth(260)
         self.condition = W.QComboBox()
         self.condition.setMinimumWidth(143)
@@ -91,7 +91,7 @@ class Workbench(C.QObject):
         run = self.action("Review run…", self.run)
         run.setObjectName("primary")
         self.overview = panel(self.tip, scrolled(self.summary), [self.action("Preview inputs", self.preview),
-                              self.action("Show layers", self.layer_dock.show), None, run])
+                              self.action("Show layers", self.show_layers), None, run])
         self.analysis = tabs(("Results", self.results), ("Spectra", self.spectra))
         for item in (self.overview, self.detection, self.analysis):
             w.lower.addWidget(item)
@@ -140,7 +140,7 @@ class Workbench(C.QObject):
             help_menu.addAction("User guide").triggered.connect(lambda: self.guide(guide))
         controls = [project, examples,
                     None, W.QLabel("Condition"), self.condition, self.action("Duplicate…", self.duplicate),
-                    self.current_button, None, self.action("Layers", self.layer_dock.show),
+                    self.current_button, None, self.action("Layers", self.show_layers),
                     self.activity, self.action("Data", lambda: DataManagement(w, self.root).exec()),
                     self.action("Settings…", self.configure)]
         center = w.takeCentralWidget()
@@ -206,6 +206,13 @@ class Workbench(C.QObject):
             w.lower.setCurrentWidget({5:self.detection, 8:self.analysis}.get(page, self.overview))
             if page in (5, 8):
                 w.split.setSizes([245, 510])
+
+    def show_layers(self):
+        dock = self.layer_dock
+        dock.show()
+        dock.raise_()
+        if not dock.isFloating() and self.w.dockWidgetArea(dock) == C.Qt.LeftDockWidgetArea:
+            self.w.resizeDocks([dock], [max(dock.height(), self.w.height() // 2)], C.Qt.Vertical)
 
     def show_currents(self):
         self.w.side.setCurrentWidget(self.currents)
@@ -447,7 +454,7 @@ class Workbench(C.QObject):
         rec = self.snapshot()
         study = projects.inputs(rec)[2]
         self.layers.preview(study)
-        self.layer_dock.show()
+        self.show_layers()
         self.summary.setText(self.description(rec))
 
     def description(self, record):
@@ -570,7 +577,7 @@ class Workbench(C.QObject):
             self.detection.compare(data, label)
             if rec is not None and not data.get("candidates"):
                 self.layers.overlay(data, projects.inputs(rec)[2], label, model=rec["design"])
-                self.layer_dock.show()
+                self.show_layers()
         else:
             self.layers.clear()
             self.displayed = folder

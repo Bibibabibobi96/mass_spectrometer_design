@@ -1,4 +1,4 @@
-# MSDesign Desktop 0.4.0 for Windows
+# MSDesign Desktop 0.4.1 for Windows
 
 Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
 
@@ -8,7 +8,7 @@ Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, 
 2. Select **Research examples → R12 Collector and pulse readout**. In **Simulation → Method**, keep `reference` and `trace`. Check the aperture direction. **Preview inputs** shows the source, aperture and probes without starting a solver.
 3. **Save project…** writes a `.msproj.json` file. Select **Review run…** in Simulation. Check the condition, backend and location before confirming. A matching job reopens if one exists.
 4. In **Jobs**, wait for **Completed** and select **Open result**. In **Analysis → Results**, inspect **Trajectories** and **Crossings**. Pick a row to locate that particle in **Layers**.
-5. Compare the voltage in **Detection** with the histogram in **Analysis → Spectra**. Eight crossings yield five timer records. Overlapping pulses can share one threshold crossing. In **Detection → Readout**, set **Threshold (mV)** to 120 and choose **Reprocess full voltage**. The new histogram has three records. The saved result stays unchanged.
+5. Compare the voltage in **Detection** with the histogram in **Analysis → Spectra**. Eight crossings yield five timer records. Overlapping pulses can share one threshold crossing. In **Detection → Readout**, set **Threshold (mV)** to 120 and choose **Reprocess full voltage**. While **Readout pending** is visible the chart still shows the previous acquisition. After reprocessing, the new histogram has three records. The saved result stays unchanged. For **Response pending**, use **Build from crossings** with the complete flight record.
 
 **Project** holds revisions, condition management and file exchange. **Tools** opens jobs, storage and local settings on every page. **Help** includes this guide. Ctrl+O and Ctrl+S open and save research projects. Use File for individual models.
 

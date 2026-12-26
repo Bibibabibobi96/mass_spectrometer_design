@@ -37,12 +37,12 @@ class _RecordPanel(W.QWidget):
         self.data = None
         self.current = None
 
-    def _layout(self, controls):
+    def _layout(self, controls, *actions):
         outer = W.QVBoxLayout(self)
         outer.setContentsMargins(4, 4, 4, 4)
         split = W.QSplitter()
         split.addWidget(scrolled(controls))
-        split.addWidget(panel(self.origin, self.canvas, self.toolbar, self.status))
+        split.addWidget(panel(*actions, self.origin, self.canvas, self.toolbar, self.status))
         split.setChildrenCollapsible(False)
         split.setStretchFactor(1, 1)
         split.setSizes([290, 500])
@@ -130,7 +130,7 @@ class DetectionPanel(_RecordPanel):
         self.extending = W.QCheckBox("Extend dead time on busy edges")
         self.fields = {}
         self.mode.currentIndexChanged.connect(self._mode)
-        self.channel.textEdited.connect(self.changed)
+        self.channel.textChanged.connect(self.changed)
         self.extending.toggled.connect(self.changed)
         tabs = W.QTabWidget()
         for name, rows in (("Response", self._response), ("Readout", self._readout), ("ADC", self._adc)):
@@ -141,7 +141,7 @@ class DetectionPanel(_RecordPanel):
                 form.addRow("Output", self.channel)
             for key, label, scale in rows:
                 field = self.fields[key] = _line("Auto" if scale is None else "")
-                field.textEdited.connect(self.changed)
+                field.textChanged.connect(self.changed)
                 form.addRow(label, field)
             if rows is self._readout:
                 form.addRow(self.extending)
@@ -155,16 +155,29 @@ class DetectionPanel(_RecordPanel):
                                    "contributes a finite double exponential. Use count weights."))
             tabs.addTab(page, name)
         self.build = self._action("Build from crossings", self.from_crossings)
+        self.replay = self._action("Reprocess full voltage", self.reprocess)
+        self.build.setToolTip("Apply Response and Readout to all recorded crossings. No new flight.")
+        self.replay.setToolTip("Apply Readout to the original voltage. Response edits require Build from crossings.")
+        actions = W.QWidget()
+        row = W.QFormLayout(actions)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setRowWrapPolicy(W.QFormLayout.WrapLongRows)
+        row.addRow(self.build, self.replay)
+        self.pending = note("")
+        self.pending.setObjectName("heading")
+        self.pending.setToolTip("Pending edits leave the displayed acquisition and saved copies unchanged. "
+                                "Reprocess the readout or build the full response from crossings.")
+        self.pending.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Preferred)
         self.load = self._action("Use saved settings", self.use_settings)
         controls = panel(note("Detector response and readout"), self.mode, tabs,
                          self._action("Open voltage or report…", self._choose),
-                         self.load, self.build,
-                         self._action("Reprocess full voltage", self.reprocess),
+                         self.load,
                          self._action("Shared timer…", self._shared),
                          self._action("Save acquisition copy…", self._save),
                          note("Build uses recorded crossings. Reprocess uses the original voltage and current "
                               "readout settings. Both work offline. Shared timer requires synchronized traces."))
-        self._layout(controls)
+        self._layout(controls, [actions, self.pending])
+        self.changed.connect(self._refresh)
         self.set_settings({})
         self.set_result(None)
 
@@ -187,6 +200,37 @@ class DetectionPanel(_RecordPanel):
                 self.fields[key].setText(("" if x is None else str(x)) if scale is None
                                          else format(Decimal(str(x))/Decimal(str(scale)), "f"))
             self._mode()
+        self._refresh()
+
+    def _refresh(self):
+        info = (self.data or {}).get("signal_info", {})
+        mode = self._modes[self.mode.currentIndex()]
+        self.replay.setEnabled(info.get("scope") == "hardware" and mode in ("counts", "adc"))
+        try:
+            self.pending.setText(self._state(info, mode))
+        except (ValueError, KeyError, ArithmeticError):
+            self.pending.setText("Invalid edits")
+
+    def _state(self, info, mode):
+        if not info:
+            return ""
+        if mode == "off":
+            return "Detection off"
+        if (info["scope"] == "expectation") != (mode == "expectation"):
+            return "Response pending"
+        if "timer" not in info and mode != "expectation":
+            return "Voltage only"
+        edited = self.settings()
+        keys = ("channel", "sample_s", *(k for k, _, _ in self._response))
+        if "detector" in info and any(edited[k] != info["detector"][k] for k in keys):
+            return "Response pending"
+        if mode == "expectation":
+            return "Expected voltage"
+        saved = signals.saved_settings(self.data)
+        window = [k for k in ("first_tick", "stop_tick") if edited[k] is not None or k not in self._auto]
+        if any(edited[k] != saved[k] for k in ("mode", *info["timer"], *window) if k in edited):
+            return "Readout pending"
+        return "Recorded readout"
 
     def _settings(self, rows, mode):
         values = dict(mode=mode, channel=self.channel.text().strip(), extending=self.extending.isChecked())
@@ -208,16 +252,17 @@ class DetectionPanel(_RecordPanel):
         mode = self._modes[self.mode.currentIndex()]
         return {} if mode == "off" else asdict(self._settings((*self._response, *self._readout), mode))
 
-    def set_result(self, result):
+    def set_result(self, result, *, readout=None):
         self.flight = result if result is not None and "event_id" in result else None
         self.build.setEnabled(bool(self.flight and self.flight.get("event_complete") and "duration_s" in self.flight))
-        self._show(result)
+        self._show(result, readout)
 
-    def _show(self, result):
+    def _show(self, result, readout=None):
         info = (result or {}).get("signal_info", {})
         self.load.setEnabled("timer" in info or "detector" in info)
         if result is None or "signal_info" not in result:
             self.data = None
+            self._refresh()
             message = "Open a tracking report or a full voltage CSV with time_s,voltage_v."
             if self.flight:
                 message = (f"{len(result['event_id']):,} crossings at {result['hit_plane']['name']}. "
@@ -227,6 +272,10 @@ class DetectionPanel(_RecordPanel):
             return
         wave = signals.waveform(result)
         self.data = result
+        # Stored windows have concrete bounds even when the operator selected Auto.
+        inputs = asdict(readout) if readout else info.get("detector", {})
+        self._auto = {key for key in ("first_tick", "stop_tick") if inputs.get(key) is None}
+        self._refresh()
         title = "Linear expectation" if info["scope"] == "expectation" else "Pre-discriminator voltage"
         self._plot(wave, title)
         self.origin.setText(f"{' / '.join(info['channel'])}   ·   {info.get('plane', 'External voltage')}"
@@ -309,12 +358,12 @@ class DetectionPanel(_RecordPanel):
 
     def shared(self, second, priority=0, output=0):
         channels = tuple(tuple(item["signal_info"]["channel"]) for item in (self.data, second))
-        results = signals.shared_timer(self.data, second, self._settings(self._readout, "counts"),
-                                       priority=(None, channels, channels[::-1])[priority])
+        readout = self._settings(self._readout, "counts")
+        results = signals.shared_timer(self.data, second, readout, priority=(None, channels, channels[::-1])[priority])
         if output:
-            self.set_result(results[output])
+            self.set_result(results[output], readout=readout)
         else:
-            self._show(results[output])
+            self._show(results[output], readout)
         counts = [f"{'/'.join(c)} {r['metrics']['independent_count']} → {r['metrics']['recorded_count']}"
                   for c, r in zip(channels, results, strict=True)]
         self.status.setText(self.status.text() + "\nIndependent → shared   ·   " + "   ·   ".join(counts))
@@ -326,8 +375,9 @@ class DetectionPanel(_RecordPanel):
         mode = self._modes[self.mode.currentIndex()]
         if mode not in ("counts", "adc"):
             raise ValueError("Choose individual pulses with a timer or ADC to reprocess voltage")
-        data = signals.reread(self.data, self._settings(self._readout, mode))
-        self._show(data)
+        readout = self._settings(self._readout, mode)
+        data = signals.reread(self.data, readout)
+        self._show(data, readout)
         self.recorded.emit(data)
 
 

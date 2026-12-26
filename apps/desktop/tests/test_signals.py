@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("msdesign_gui")
 pytest.importorskip("PySide6")
-from PySide6 import QtWidgets as W
+from PySide6 import QtCore as C, QtWidgets as W
 
 from msdesign.application import diagnostics, signals
 from msdesign.application.cases import CASES
@@ -31,6 +31,29 @@ def test_open_reprocess_and_analyze(tmp_path, monkeypatch):
     waveform.write_text("time_s,voltage_v\n0,0\n1e-9,.1\n2e-9,0\n3e-9,0\n4e-9,0\n")
     detector.open_file(waveform)
     detector.reprocess()
+    assert spectra.current.values.sum() == 1
+    detector.setAttribute(C.Qt.WA_DontShowOnScreen)
+    detector.resize(1502, 430)
+    detector.show()
+    detector.findChild(W.QTabWidget).setCurrentIndex(1)
+    threshold = detector.fields["threshold_v"]
+    threshold.setText("120")
+    view = detector.findChild(W.QScrollArea)
+    for width, height in ((1502, 430), (850, 320)):
+        detector.resize(width, height)
+        app.processEvents()
+        view.verticalScrollBar().setValue(view.verticalScrollBar().maximum() if height == 320 else 0)
+        assert detector.size() == C.QSize(width, height) and detector.pending.text() == "Readout pending"
+        for widget in (detector.build, detector.replay, detector.pending):
+            assert widget.visibleRegion().boundingRect() == widget.rect()
+    assert spectra.current.values.sum() == 1
+    detector.replay.click()
+    assert spectra.current.values.sum() == 0 and "pending" not in detector.pending.text()
+    threshold.setText("")
+    detector.replay.click()
+    assert "Invalid edits" in detector.pending.text() and "failed" in detector.status.text()
+    threshold.setText("25")
+    detector.replay.click()
     assert spectra.current.values.sum() == 1
     archived = tmp_path/"acquisition.h5"
     monkeypatch.setattr(W.QFileDialog, "getSaveFileName", lambda *args: (str(archived), ""))
@@ -110,7 +133,11 @@ def test_build_response_offline_from_retained_crossings(tmp_path):
     assert spectra.current.values.sum() == 5 and len(detector.data["incident_id"]) == 8
     detector.fields["delay_s"].setText("1")
     ticks = detector.data["signal_ticks"]
+    detector.replay.click()
+    assert "Response pending" in detector.pending.text()
+    np.testing.assert_equal(detector.data["signal_ticks"], ticks)
     detector.build.click()
+    assert "pending" not in detector.pending.text()
     np.testing.assert_equal(detector.data["signal_ticks"], ticks+1)
     spectra.triggered()
     assert spectra.current.axis.quantity == "flight_time" and spectra.current.unit == "V"

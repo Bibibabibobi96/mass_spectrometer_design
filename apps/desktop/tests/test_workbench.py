@@ -46,7 +46,8 @@ def test_research_desktop(tmp_path, monkeypatch):
         assert desk.page == page
     desk.nav.setCurrentIndex(6)
     desk.preview()
-    desk.layers.focus_source()
+    assert not desk.layers.tools[1].visibleRegion().isEmpty()
+    desk.layers.tools[1].click()
     assert "4 births" in desk.layers.detail.text()
     desk.run()
     folder = desk.selected()
