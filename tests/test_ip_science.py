@@ -50,29 +50,79 @@ def test_ip_independent_physical_slits_clearance_and_connection_groups():
         replace(d, split_half_gap_m=d.auxiliary_thickness_m/2)
 
 
-def test_ip_electrode_edits_preserve_connections_and_move_only_attached_datums():
-    from msdesign.geometry.solids import Cylinder, bored
+def test_ip_enclosure_closes_all_three_insulating_gaps_and_the_low_pressure_end():
+    base = two_pressure_design()
+    d = replace(base, shield_half_size_m=(.004, .003), shield_thickness_m=.0007, gap_m=.0006)
+    parts = {b.name: b for b in d.bodies}
+    assert len(parts) == 25 and len(d.mechanical_bodies) == 3
+    assert d.frames["entrance"].translation_m == pytest.approx((-.0007, 0., 0.))
+    assert d.frames["extraction"].translation_m == pytest.approx((.14, .0047, 0.))
+    order = ("entrance", "entrance_insulator", "high_shield", "split_insulator",
+             "low_shield", "end_insulator", "end")
+    last = -.0007
+    for name in order:
+        body = parts[name]
+        lo, hi = body.bounds_m
+        assert lo == pytest.approx((last, -.0047, -.0037))
+        assert hi[1:] == pytest.approx((.0047, .0037))
+        x = (lo[0]+hi[0])/2
+        assert body.contains((x, 0., 0.)) == (name == "end")
+        for y, z in ((0., .0033), (0., -.0033), (-.0043, 0.), (.0043, .0033)):
+            assert body.contains((x, y, z))
+        assert body.contains((x, .0043, 0.)) == (name != "low_shield")
+        last = hi[0]
+    assert last == pytest.approx(.1807)
+    assert parts["entrance"].contains((-.0003, .0011, 0.))
+    assert parts["low_shield"].contains((.14, .0043, .00045))
+    thick = replace(d, shield_thickness_m=.02)
+    shell = next(b for b in thick.bodies if b.name == "low_shield")
+    assert shell.contains((.14, -.005, 0.)) and not shell.contains((.14, .005, 0.))
+    assert set(parts)-set(d.editable_electrodes) == set(order)
+    for name in ("entrance", "high_shield", "low_shield", "end"):
+        with pytest.raises(ValueError, match="enclosure"):
+            replace(d, changes=(ElectrodeChange(name, adjustment=Placement(translation_m=(0., 0., .0001))),))
+    with pytest.raises(ValueError, match="Slit"):
+        replace(d, shield_slit_m=(.008, .0062))
+    with pytest.raises(ValueError, match="aperture"):
+        replace(d, entrance_radius_m=.0031)
+    assert replace(d, changes=(ElectrodeChange("pull", .001),)).frames == d.frames
+    with pytest.raises(ValueError, match="shield"):
+        replace(d, changes=(ElectrodeChange("high_z_plus", .001),))
+
+
+def test_ip_electrode_edits_preserve_connections_and_active_stock_dimensions():
+    from msdesign.geometry.solids import Cylinder
 
     base = two_pressure_design()
+    fixed = {e.body.name: ElectrodeChange(e.body.name, shape=e.body.shape) for e in base.electrodes
+             if e.body.name in base.editable_electrodes}
+    one = replace(base, changes=(fixed["outer_plus"],))
+    tuned = replace(one, outer_span_m=(.032, .034))
+    assert [b.body.name for a, b in zip(one.electrodes, tuned.electrodes, strict=True) if a != b] == ["outer_minus"]
+    all_fixed = replace(base, changes=tuple(fixed.values()))
+    assert all_fixed.inactive_inputs() == {
+        "pull_slit_m", "wall_m", "outer_span_m", "outer_radii_m", "corner_radii_m", "inner_length_m"}
+    assert all_fixed.electrodes == base.electrodes
+    assert replace(all_fixed, inner_radius_m=.0013).electrodes != all_fixed.electrodes
+    shorter = replace(all_fixed, low_m=.07)
+    with pytest.raises(ValueError, match="outer"):
+        replace(shorter, changes=())
     offset = Placement(translation_m=(0., 0., .0001))
-    lens = bored(Cylinder(.002, base.wall_m), Cylinder(.0009, base.wall_m))
-    edited = replace(base, changes=(ElectrodeChange("entrance", shape=lens, adjustment=offset),
-                                    ElectrodeChange("low_shield", adjustment=offset)))
+    rod = Cylinder(.0001, .0002)
+    edited = replace(base, changes=(ElectrodeChange("inner_plus", shape=rod, adjustment=offset),))
     for old, new in zip(base.electrodes, edited.electrodes, strict=True):
-        assert (old.body.name, old.group) == (new.body.name, new.group)
-        if new.body.name == "entrance":
-            assert new.body.shape == lens
-        elif new.body.name != "low_shield":
+        if new.body.name == "inner_plus":
+            assert old.group == new.group and new.body.shape == rod
+            assert new.body.placement.translation_m == pytest.approx(old.body.placement.translation_m+offset.translation_m)
+        else:
             assert old == new
-    for name in ("entrance", "extraction"):
-        assert edited.frames[name].translation_m == pytest.approx(base.frames[name].translation_m+offset.translation_m)
-    assert edited.frames["trap"] == base.frames["trap"]
+    assert edited.frames == base.frames
     for invalid in ((ElectrodeChange("guide_0"),), (ElectrodeChange("pull"),)*2,
-                    (ElectrodeChange("entrance", .0001),), (ElectrodeChange("pull", -base.aperture_m),)):
+                    (ElectrodeChange("outer_plus", .0001),), (ElectrodeChange("pull", -base.aperture_m),)):
         with pytest.raises(ValueError):
             replace(base, changes=invalid)
     with pytest.raises(ValueError):
-        ElectrodeChange("pull", .0001, shape=lens)
+        ElectrodeChange("pull", .0001, shape=rod)
 
 
 def test_curved_ip_preserves_projected_thickness_and_through_slit():

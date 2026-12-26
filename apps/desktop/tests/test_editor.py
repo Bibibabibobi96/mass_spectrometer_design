@@ -101,6 +101,11 @@ def test_editor(tmp_path):
         changes, = tree.findItems("Changes", C.Qt.MatchExactly)
         picker = tree.itemWidget(changes, 1)
         assert not changes.childCount() and picker.findText("pull") >= 0
+        assert all(picker.findText(k) < 0 for k in ("end", "entrance", "high_shield", "low_shield"))
+        assert ("part", "split_insulator") in win.doc.assembly.mechanical_keys
+        tree.entries["shield_half_size_m",][0].setText(1, "[4, 3.2]")
+        tree.entries["shield_thickness_m",][0].setText(1, "0.7")
+        assert tree.candidate().frames["extraction"].translation_m[1] == pytest.approx(.0047)
         QTest.keyClick(picker, C.Qt.Key_Down)
         picker.setCurrentIndex(picker.findText("pull")-1)
         QTest.keyClick(picker, C.Qt.Key_Down)
@@ -119,7 +124,7 @@ def test_editor(tmp_path):
         assert tree.changed() and not tree.candidate().changes
         win.apply()
         ready()
-        assert win.doc.design == processor
+        assert win.doc.design == replace(processor, shield_half_size_m=(.004, .0032), shield_thickness_m=.0007)
         win.stack.undo()
         ready()
         assert win.doc.design.changes == (edit,) and not tree.changed()
@@ -183,6 +188,10 @@ def test_editor(tmp_path):
         assert numbers("-9 5", 2, .001) == (-.009, .005)
         assert numbers("5 9", 2, 1e-6) == (5e-6, 9e-6)
         inputs = Inputs()
+        inputs.set_object(COMPONENTS["Hyperbolic quadrupole"]())
+        assert ("sizing", "aperture_m") not in inputs.entries
+        inputs.entries["aperture_m",][0].setText(1, "3.1")
+        assert inputs.candidate().aperture_m == pytest.approx(.0031)
         inputs.set_object(COMPONENTS["Orthogonal accelerator"]())
         inputs.entries["plate_size_m",][0].setText(1, "[12, 8]")
         inputs.entries["aperture_size_m",][0].setText(1, "[6, 4]")

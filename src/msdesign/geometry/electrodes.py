@@ -65,7 +65,8 @@ class AxialPotential:
     """
     front: str
     back: str
-    fractions: tuple[tuple[float, float], ...]
+    fractions: tuple[tuple[float, float], ...] = field(metadata={
+        "sweep": lambda profile, path: 0 < path[0] < len(profile.fractions)-1})
 
     def __post_init__(self):
         rows = tuple(vector(row, 2) for row in self.fractions)

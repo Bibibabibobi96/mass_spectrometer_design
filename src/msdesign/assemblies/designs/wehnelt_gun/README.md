@@ -4,6 +4,8 @@
 
 `example_gun()` 提供横置参考工况，`point.design.assembly` 保留实际安装，`point.drives` 按这份安装接线给出三路电势，未指定偏压时为 `None`。子装配带外层名字时传入完整实例路径。使用 `transverse` 保持螺旋中点沿 +y，轴向安装按局部 +z 和轴向起点另给位姿。杯极与阳极固定结构见[枪极设计](../../../components/gun_optics/geometry.py)。外部共用阳极选 `anode=None`，真实板只由另一件提供。
 
+杯腔顶面位置只用 `ceiling_m`，参考值为 1.5 mm。实际灯丝与腔顶之间的净空由安装后的包络确定。杯极的 `chamfer_m` 与专用阳极的 `anode.chamfer_m` 各自给出 45° 倒角的单边长度，参考值均为 0.1 mm。任一项置零仅将该电极改为直角。研究孔口场或材料接触时要复核真实倒角，不能沿用改变前的局部场结果。
+
 [TransverseGun](design.py) 保留发射器、枪极和中点位置，按圈数和螺距重建横置关系。`GunSetup.design` 取出固定设计。`GunSetup` 另含计算域、可选的三极电势及发射温度。用[模型读写](../../../model_io/README.md)独立交付相应内容。
 
 `emission_conditions()` 检查完整参考工况的三极电势与温度。独立抽样热发射只需几何与温度。实际抽样表面、数值发射偏移和实际出生分别保留，重开时不能重新抽样替代原母群。

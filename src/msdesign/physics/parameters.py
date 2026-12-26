@@ -37,13 +37,19 @@ def check_input(name, value, hint):
         raise ValueError(f"Invalid input for {name}")
 
 
+def _inactive(model):
+    """A design may keep dormant construction inputs for undo and model exchange."""
+    return model.inactive_inputs() if hasattr(model, "inactive_inputs") else ()
+
+
 def updated_inputs(model, changes):
     """Apply one explicit tree of field and tuple edits. Rebuild changed parents only."""
     if not isinstance(changes, dict):
         raise TypeError("Specify edits by field or tuple index")
     if not changes:
         return model
-    if isinstance(model, tuple):
+    if isinstance(model, (tuple, list)):
+        # Saved project vectors can arrive as JSON arrays. Rebuild immutable inputs.
         items = list(model)
         for i, patch in changes.items():
             if type(i) is not int or not 0 <= i < len(items):
@@ -59,7 +65,10 @@ def updated_inputs(model, changes):
     for k, patch in changes.items():
         values[k] = updated_inputs(getattr(model, k), patch) if isinstance(patch, dict) else patch
         check_input(k, values[k], hints[k])
-    return replace(model, **values)
+    updated = replace(model, **values)
+    if inactive := values.keys() & _inactive(updated):
+        raise ValueError(f"Inactive inputs for this design: {', '.join(sorted(inactive))}")
+    return updated
 
 
 _UNITS = {"m_s": "m/s", "m2": "m²", "s": "s", "m": "m", "v": "V", "rad": "rad", "k": "K",
@@ -68,8 +77,9 @@ _UNITS = {"m_s": "m/s", "m2": "m²", "s": "s", "m": "m", "v": "V", "rad": "rad",
 
 def parameters(model):
     """Editable inputs only. Metadata lives with the field, never in the GUI or the file."""
+    inactive = _inactive(model)
     for f in fields(model):
-        if f.init:
+        if f.init and f.name not in inactive:
             unit = next((v for k, v in _UNITS.items() if f.name.endswith("_"+k)), None)
             info = {"unit": unit, "label": f.name.replace("_", " ").capitalize(),
                     "annotation": input_types(type(model))[f.name], **f.metadata}

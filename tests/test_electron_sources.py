@@ -155,6 +155,17 @@ def test_wire_pitch_and_installed_pa_bounds(tmp_path):
 
 def test_gun_release_and_ei_probability_and_counting():
     gun = example_gun()
+    optics = gun.design.optics
+    cup, anode = optics.electrodes
+    square_cup, unchanged = replace(optics, chamfer_m=0.).electrodes
+    assert square_cup != cup and unchanged == anode
+    unchanged, square_anode = replace(optics, anode=replace(optics.anode, chamfer_m=0.)).electrodes
+    assert unchanged == cup and square_anode != anode
+    assert square_cup.body.contains((.00101, 0., .00199)) and not cup.body.contains((.00101, 0., .00199))
+    assert square_anode.body.contains((.00151, 0., .01401)) and not anode.body.contains((.00151, 0., .01401))
+    for part, size in ((optics, -1e-6), (optics.anode, optics.anode.thickness_m/2)):
+        with pytest.raises(ValueError, match="chamfer"):
+            replace(part, chamfer_m=size)
     assert replace(gun.design.emitter, turns=np.int32(5)) == gun.design.emitter
     for turns in (True, 5.):
         with pytest.raises(ValueError):
@@ -523,7 +534,16 @@ def test_crossed_source_spare_and_shared_anode():
     wire = StraightFilament(50e-6, .001, "W")
     supplies = tuple(Mount(name, wire, Placement(translation_m=(x, 0., -.005)))
                      for name, x in [("a", -.001), ("b", .001)])
-    cell = CrossedCell(.003, .006, .0005, .001)
+    cell = CrossedCell.square(.003, .006, .0005, .001)
+    wider = replace(cell, repeller_size_m=(.008, .006), repeller_thickness_m=.0008)
+    assert wider.electrodes[0] != cell.electrodes[0] and wider.electrodes[1] == cell.electrodes[1]
+    assert wider.frames == cell.frames and wider.planes == cell.planes
+    thicker = replace(cell, extractor_radius_m=.004, extractor_thickness_m=.001)
+    assert thicker.electrodes[0] == cell.electrodes[0] and thicker.planes[1] == cell.planes[1]
+    np.testing.assert_allclose(thicker.planes[0].center_m, (.004, 0., 0.))
+    assert replace(cell, length_m=.008, width_m=.004).electrodes == cell.electrodes
+    with pytest.raises(ValueError, match="aperture"):
+        replace(cell, extractor_radius_m=cell.ion_radius_m)
     from msdesign.geometry.material import clearance_m
     from msdesign.tracing.crossings import sampled_crossings
     from msdesign.tracing.motion import SampledTrack
@@ -564,6 +584,8 @@ def test_crossed_source_spare_and_shared_anode():
     assert field.problem == contact.problem and field.origin_m == contact.origin_m
     gas = Gas(Species("Ar", 6.63e-26, 0.), 1.e19, 300)
     assert cell.gas_field(gas).sample((0., 0., 0.), 0.).gases == (gas,)
+    assert wider.gas_field(gas).regions[0].faces == cell.gas_field(gas).regions[0].faces
+    assert not wider.gas_field(gas, size_m=(.005, .002, .006)).regions[0].covers((0., .002, 0.))
     tube = example_tube().design
     ref = example_gun()
     optics = replace(ref.design.optics, anode=None)

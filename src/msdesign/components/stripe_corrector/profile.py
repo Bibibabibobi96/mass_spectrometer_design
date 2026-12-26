@@ -46,11 +46,16 @@ def _stripe_z_m(edge, y_m):
     return float(edge.position_m(parameter)[1])
 
 
+def _edge_axis(edge, path):
+    """Only the end Y coordinates are shared across the two edges."""
+    return path[0] != "control_points_m" or path[2] != 0 or 0 < path[1] < len(edge.control_points_m)-1
+
+
 @dataclass(frozen=True)
 class StripeProfile:
     geometric_inputs_only = True
-    lower: BSplineCurve
-    upper: BSplineCurve
+    lower: BSplineCurve = field(metadata={"sweep": lambda p, path: _edge_axis(p.lower, path)})
+    upper: BSplineCurve = field(metadata={"sweep": lambda p, path: _edge_axis(p.upper, path)})
 
     def __post_init__(self):
         for key in ("lower", "upper"):

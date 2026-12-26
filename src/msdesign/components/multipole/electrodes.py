@@ -1,6 +1,6 @@
 """Finite arrays. The mechanical key survives changes to position and wiring."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from itertools import combinations
 from math import hypot
@@ -25,6 +25,16 @@ from .layout import Segment, rod_body, transverse_gap_m
 from .profiles import Ellipse, Equipotential, Profile, Round
 from .path import AlongPath
 from .taper import Taper, TiltedRods
+
+
+def _segment_axis(guide, path):
+    if not isinstance(guide.route, AlongPath):
+        return True
+    index, edge = path
+    # At least one segment must stay anchored at each end of the centerline.
+    limit = 0. if edge == "start_m" else guide.route.line.length_m
+    return (getattr(guide.segments[index], edge) != limit or
+            any(i != index and getattr(s, edge) == limit for i, s in enumerate(guide.segments)))
 
 
 @dataclass(frozen=True)
@@ -52,7 +62,7 @@ class Multipole:
     order: int
     aperture_m: float
     sizing: Profile | AffineLength
-    segments: tuple[Segment, ...]
+    segments: tuple[Segment, ...] = field(metadata={"sweep": _segment_axis})
     angle_rad: float = 0.
     changes: tuple[RodChange, ...] = ()
     connections: tuple[tuple[str, str], ...] | None = ()
@@ -64,9 +74,10 @@ class Multipole:
             return Round(self.sizing.at(self.aperture_m))
         return self.sizing
 
-    @classmethod
-    def equipotential(cls, profile: Equipotential, segments, **options):
-        return cls(profile.order, profile.aperture_m, profile, segments, **options)
+    def inactive_inputs(self):
+        """The nominal section no longer controls any rod after full replacement."""
+        count = sum(len(s.sites) or 2*self.order for s in self.segments)
+        return {"sizing"} if sum(c.profile is not None for c in self.changes) == count else set()
 
     def with_bend(self, radius_m, sweep_rad, *, inlet_m=0., outlet_m=0., gap_m=0.):
         """One continuous conductor per pole, or one independently biased bank per span.
@@ -107,8 +118,6 @@ class Multipole:
         if (n < 2 or r <= 0 or not names or len(names) != len(self.segments)
                 or len(names) > 1 and "" in names):
             raise ValueError("Require order >= 2, positive aperture and distinct segment names")
-        if type(self.profile) is Equipotential and self.profile.aperture_m != r:
-            raise ValueError("Use the profile's own aperture")
         if self.route is not None:
             if (type(self.route) not in (Taper, AlongPath) or type(self.profile) is not Round
                     or any(c.profile is not None for c in self.changes)):
@@ -117,10 +126,11 @@ class Multipole:
                 raise ValueError("Missing physical route")
         if any(not 0 <= i < 2*n for s in self.segments for i in s.sites):
             raise ValueError("Site outside the array")
-        if type(self.profile) is Path:
-            self.profile.require_loop()
-        elif transverse_gap_m(n, r, self.profile) <= 0:
-            raise ValueError("Adjacent electrodes intersect or touch")
+        if "sizing" not in self.inactive_inputs():
+            if type(self.profile) is Path:
+                self.profile.require_loop()
+            elif transverse_gap_m(n, r, self.profile) <= 0:
+                raise ValueError("Adjacent electrodes intersect or touch")
         # A regular design needs no CAD or mesh. Check changed and staggered rods
         # by body identity rather than assuming equal segment intervals.
         for i, s in enumerate(self.segments):
@@ -161,12 +171,17 @@ class Multipole:
         changes = {c.name: c for c in self.changes}
         if len(changes) != len(self.changes):
             raise ValueError("Duplicate change or connection")
+        contours = {}
         result = []
         for segment in self.segments:
             for i in segment.sites or range(2*self.order):
                 key = segment.label(f"rod_{i}")
                 edit = changes.pop(key, None)
                 profile = edit.profile if edit and edit.profile is not None else self.profile
+                if type(profile) is Equipotential:
+                    if profile not in contours:
+                        contours[profile] = profile.contour(self.order, self.aperture_m)
+                    profile = contours[profile]
                 body = (self.layout.body(self, segment, i) if self.route else
                         rod_body(self.order, i, self.angle_rad, segment, self.aperture_m, profile))
                 if edit:
@@ -301,7 +316,7 @@ class Multipole:
         elif not self.changes and len(self.segments) == 1 and type(self.profile) in (Ellipse, Equipotential):
             gap = transverse_gap_m(self.order, self.aperture_m, self.profile)
             feature = (min(self.profile.radial_m, self.profile.tangential_m)
-                       if type(self.profile) is Ellipse else self.profile.tip_curvature_radius_m)
+                       if type(self.profile) is Ellipse else self.aperture_m/(self.order-1))
         else:
             raise ValueError("Specify measured clearance and refinement for this layout")
         h = min(self.aperture_m, feature, gap)/n

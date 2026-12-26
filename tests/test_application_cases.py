@@ -86,14 +86,39 @@ def test_processor_sweep_follows_named_electrode_through_reordering_and_removal(
         assert base.extract("ip").changes == changes
         if push in changes:
             assert edited["push"] == push
+    shape = next(b.shape for b in ip.bodies if b.name == "pull")
+    custom = design.with_part("ip", replace(ip, changes=(ElectrodeChange("pull", shape=shape),)))
+    stock = "design.ip.pull_slit_m[1]"
+    assert stock in parameters(design, drives, study) and stock not in parameters(custom, drives, study)
+    with pytest.raises(ValueError, match="pull_slit"):
+        candidate(custom, drives, study, stock, .0011)
     without_pull = design.with_part("ip", replace(ip, changes=(push,)))
     with pytest.raises(ValueError, match="pull"):
         candidate(without_pull, drives, study, sag, .0001)
 
 
+def test_shield_sweep_distinguishes_named_and_nested_installations():
+    from msdesign.assemblies.assembly import Assembly, Mount
+
+    design, _, study = CASES["R05 Two-pressure processor transfer"]()
+    ip = design.extract("ip")
+    pair = Assembly((Mount("ion.ip", ip), Mount("ion", Assembly((Mount("ip", ip),)))))
+    edited, _, _ = candidate(pair, None, study, "design.ion%2Eip.shield_half_size_m.y", .004)
+    assert edited.extract("ion.ip").shield_half_size_m == (.004, .003)
+    assert edited.extract("ion/ip") == ip
+
+
 def test_two_stage_reflection_passes_grids_and_hits_detector():
     device, drives, study = CASES["R06 Axial OA and two-stage reflection"]()
     size = "design.accelerator.aperture_size_m."
+    plate = "design.accelerator.plate_size_m.x"
+    with pytest.raises(ValueError):
+        candidate(device, drives, study, plate, .007)
+    for (k, x), (j, y) in (((plate, .007), (size+"x", .004)), ((size+"x", .004), (plate, .007))):
+        search = Search(parameter=k, values=(x,), extra=(dict(parameter=j, values=(y,)),))
+        edited, _, _ = proposal(device, drives, study, search, (x, y))
+        assert edited.accelerator.plate_size_m[0] == .007
+        assert edited.accelerator.aperture_size_m[0] == .004
     wide, _, _ = candidate(device, drives, study, size+"x", .009)
     assert wide.accelerator.planes[0].half_widths_m == pytest.approx((.0045, .004))
     port = "design.accelerator.port_size_m."
@@ -134,3 +159,51 @@ def test_magnetic_lens_compares_same_births_at_fixed_aperture(tmp_path):
     np.testing.assert_array_equal(mapped["hit_id"], on["hit_id"])
     np.testing.assert_allclose(mapped["magnetic_t"], on["magnetic_t"], rtol=0., atol=2e-15)
     np.testing.assert_allclose(mapped["hit_position_m"], on["hit_position_m"], rtol=0., atol=2e-7)
+
+
+def test_mr_sweep_respects_shared_end_sections_and_fixed_knots():
+    from msdesign.application.conditions import Study
+    from msdesign.assemblies.designs.dual_stripe_mr_tof import AnalyzerDesign, DualStripeAnalyzer, StripeCut
+    from msdesign.components.ion_mirror.planar_gridless import PlanarGridlessMirror, Plate
+    from msdesign.components.stripe_corrector import StripeProfile
+    from msdesign.geometry.curves import BSplineCurve
+
+    plate = Plate(.05, .1, .003, (.03, .09))
+    mirror = PlanarGridlessMirror((("a", plate), ("back", replace(plate, slot_m=None))), (.004,))
+    edge = BSplineCurve(degree=2, knots=(0., 0., 0., .5, 1., 1., 1.),
+                        control_points_m=((0., .02), (.02, .021), (.06, .021), (.08, .02)))
+    outer = StripeProfile.flat_top(edge, .024)
+    optics = DualStripeAnalyzer(mirror, .05, .04, outer, outer.scaled(.5), .04)
+    cut = StripeCut(.004, .024)
+    design = AnalyzerDesign(optics, cut, cut, None)
+    study = Study()
+    axes = parameters(design, None, study)
+    assert "design.optics.drift_length_m" not in axes
+    assert not any("plates[1][1].offset_m" in k for k in axes)
+    assert "design.optics.mirror.plates[0][1].offset_m[0]" in axes
+    lower = "design.optics.outer.lower."
+    assert [k for k in axes if k.startswith(lower+"knots")] == [lower+"knots[3]"]
+    assert lower+"control_points_m[0][0]" not in axes
+    axis = lower+"control_points_m[0][1]"
+    changed = candidate(design, None, study, axis, .019)[0]
+    assert changed.outer == cut and changed.optics.outer.interval_m(0.) == (.019, .024)
+
+
+def test_detector_sweep_omits_fixed_datums_and_voltage_endpoints():
+    from msdesign.application.conditions import Study
+    from msdesign.components.collector.collector import FaradayCup
+    from msdesign.components.microchannel_plate.plate import MicrochannelPlate
+    from msdesign.geometry.electrodes import AxialPotential
+    from msdesign.geometry.shapes import ObservationPlane
+    from msdesign.geometry.solids import Cylinder
+
+    study = Study()
+    cup = FaradayCup.cylindrical(.003, .01, wall_m=.001, floor_m=.002)
+    axes = parameters(cup, None, study)
+    assert "design.cavity_m[0][0]" not in axes and "design.cavity_m[0][1]" in axes
+    plate = MicrochannelPlate(Cylinder(.012, .001), ObservationPlane.axial("active", 0., radius_m=.01),
+                              0., 0., boundary=AxialPotential("input", "output", ((0., 0.), (.5, .5), (1., 1.))),
+                              basis="Piecewise linear")
+    axes = parameters(plate, None, study)
+    assert {k for k in axes if k.startswith("design.active.")} == {"design.active.radius_m", "design.active.inner_radius_m"}
+    assert {k for k in axes if "fractions" in k} == {f"design.boundary.fractions[1][{i}]" for i in (0, 1)}

@@ -148,6 +148,8 @@ def native_session(root, settings: NativeSettings, study, *, solved=None):
             result = _comsol(*args)
         model = "Electrostatic snapshot at the selected experiment time" if source is None else (
             "SIMION adjustable response arrays" if backend == "simion" else "COMSOL transient electrode fields")
+        if design.mechanical_keys:
+            model += ". Electrode projection excludes mechanical bodies from field and collision boundaries."
         return dict(result, work=tasks[-1]["work"], tasks=tuple(tasks), field_model=model)
 
     return native

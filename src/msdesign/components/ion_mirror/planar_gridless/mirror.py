@@ -40,6 +40,9 @@ class Plate:
             if not isinstance(width, AffineLength):
                 self.opening()
 
+    def inactive_inputs(self):
+        return {"offset_m"} if self.slot_m is None else set()
+
     def opening(self, common_m=None):
         if self.slot_m is None:
             return None

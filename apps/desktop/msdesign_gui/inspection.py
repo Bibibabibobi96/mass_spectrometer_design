@@ -84,7 +84,7 @@ def index_tree(tree, mode, doc, circuit):
         for path, body in a.body_members:
             key = path, body.name
             kind = "Electrodes" if key in circuit.groups else (
-                "Mechanical" if getattr(a.instances[path][0], "mechanical", False) else "Physical bodies")
+                "Mechanical" if key in a.mechanical_keys else "Physical bodies")
             add(kind, physical_name(key), {key})
             members[path].add(key)
         for g in a.ideal_grids:

@@ -1,6 +1,6 @@
 """Parametric geometry in local SI coordinates, independent of CAD and solvers."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from itertools import groupby
 from math import factorial
@@ -12,12 +12,19 @@ from ..physics.quantities import array64, circle_direction, integer, real64, vec
 from .placement import scale_factor
 
 
+def _single_knot(curve, path):
+    """Move simple interior knots only. Repeated knots define continuity and clamping."""
+    i, = path
+    k = curve.knots
+    return 0 < i < len(k)-1 and k[i-1] < k[i] < k[i+1]
+
+
 @dataclass(frozen=True, kw_only=True)
 class BSplineCurve:
     """Continuous clamped, non-rational B-spline. Repeated knots encode multiplicity."""
 
     degree: int
-    knots: tuple[float, ...]
+    knots: tuple[float, ...] = field(metadata={"sweep": _single_knot})
     control_points_m: tuple[tuple[float, ...], ...]
 
     def __post_init__(self):

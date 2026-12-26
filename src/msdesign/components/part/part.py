@@ -17,6 +17,9 @@ class Part:
     gains: tuple[tuple[str, float], ...] | None = None
     offset_v: float = 0.
 
+    def inactive_inputs(self):
+        return set() if isinstance(self.group, str) else {"offset_v", "gains"}
+
     def __post_init__(self):
         bodies = tuple(self.bodies)
         if (not bodies or any(type(b) is not Body for b in bodies)

@@ -752,8 +752,7 @@ def test_angular_sector_and_contact_grid_keep_shared_rod_identity():
         _unanimous({0: 1}, {0: a}, {}, same)
 
     from msdesign.components.multipole import Equipotential
-    rods = Multipole.equipotential(Equipotential(2, .001, .45, .0022, 1e-7),
-                                   (Segment("", -.004, .004),))
+    rods = Multipole(2, .001, Equipotential(.45, .0022, 1e-7), (Segment("", -.004, .004),))
     geometry = ElectrodeSet.local("A", rods.electrodes)
     args.update(domain=Extent((-.004, -.004, -.006), (.004, .004, .006)),
                 drives=rods.group_drives("A", RFDrive(28., 2e6)))

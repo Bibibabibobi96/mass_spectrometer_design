@@ -1,7 +1,6 @@
 """Transverse sections. Local u points outwards, v is tangential."""
 
-from dataclasses import dataclass
-from functools import cached_property
+from dataclasses import dataclass, field
 from math import comb, cos, pi, sin, tan
 
 import numpy as np
@@ -39,43 +38,40 @@ class Ellipse:
 
 @dataclass(frozen=True)
 class Equipotential:
-    """Finite branch of Re[(u+iv)^n]=r0^n, cut at +/- half_angle_rad."""
+    """Cut of Re[(u+iv)^n]=r0^n. The array supplies n and r0."""
 
-    order: int
-    aperture_m: float
     half_angle_rad: float
     back_m: float
-    tolerance_m: float
+    tolerance_m: float = field(metadata={"sweep": False})
 
     def __post_init__(self):
-        object.__setattr__(self, "order", integer(self.order))
-        _positive(self, "aperture_m", "half_angle_rad", "back_m", "tolerance_m")
-        if self.order < 2 or self.half_angle_rad >= pi/(2*self.order):
-            raise ValueError("Cut must lie strictly inside the positive branch")
-        if self.back_m <= self.front_m(self.half_angle_rad)[0]:
-            raise ValueError("Back must be beyond both ends of the cut")
+        _positive(self, "half_angle_rad", "back_m", "tolerance_m")
 
-    def front_m(self, angle_rad):
-        angle = real64(angle_rad)
+    def front_m(self, order, aperture_m, angle_rad):
+        n, r, angle = integer(order), real64(aperture_m), real64(angle_rad)
+        if n < 2 or r <= 0 or self.half_angle_rad >= pi/(2*n):
+            raise ValueError("Cut must lie strictly inside the positive branch")
         if abs(angle) > self.half_angle_rad:
             raise ValueError("Outside the cut")
-        return self.aperture_m * circle_direction(angle) / cos(self.order*angle)**(1/self.order)
+        return r * circle_direction(angle) / cos(n*angle)**(1/n)
 
-    @property
-    def tip_curvature_radius_m(self):
-        return self.aperture_m/(self.order-1)
+    def endpoint_m(self, order, aperture_m):
+        end = self.front_m(order, aperture_m, self.half_angle_rad)
+        if self.back_m <= end[0]:
+            raise ValueError("Back must be beyond both ends of the cut")
+        return end
 
-    @cached_property
-    def contour(self):
+    def contour(self, order, aperture_m):
         # Cubic Hermite in v. Bound the entire residual polynomial by its Bernstein
         # hull and divide by a lower bound for d Re(w^n)/du on this sector.
-        n, cut, r = self.order, self.half_angle_rad, self.aperture_m
+        n, cut, r = integer(order), self.half_angle_rad, real64(aperture_m)
+        self.endpoint_m(n, r)
         minimum = n*cos((n-1)*cut)
         weights = np.array([comb(3*n, i) for i in range(3*n+1)], float)
         spans = []
 
         def fit(a, b, depth):
-            p, q = (complex(*self.front_m(t))/r for t in (a, b))
+            p, q = (complex(*self.front_m(n, r, t))/r for t in (a, b))
             h = (q.imag-p.imag)/3
             controls = np.array([p, p+h*(tan((n-1)*a)+1j), q-h*(tan((n-1)*b)+1j), q])
             coeff = controls * [1, 3, 3, 1]
@@ -109,7 +105,9 @@ def equipotential_width(order, aperture_m, half_width_m, *, back_m, tolerance_m)
         raise ValueError("Require order >= 2 and positive aperture and width")
     angle = brentq(lambda a: sin(a)/cos(n*a)**(1/n)-v/r, 0., np.nextafter(pi/(2*n), 0.),
                    xtol=1e-16)
-    return Equipotential(n, r, angle, back_m, tolerance_m)
+    profile = Equipotential(angle, back_m, tolerance_m)
+    profile.endpoint_m(n, r)
+    return profile
 
 
 Profile = Round | Ellipse | Equipotential | Path
@@ -121,8 +119,4 @@ def extruded(profile, aperture_m, length_m):
         return Cylinder(profile.radius_m, length_m), aperture_m+profile.radius_m
     if type(profile) is Ellipse:
         return EllipticCylinder(profile.radial_m, profile.tangential_m, length_m), aperture_m+profile.radial_m
-    if type(profile) is Equipotential:
-        if profile.aperture_m != aperture_m:
-            raise ValueError("Use the profile's own aperture")
-        profile = profile.contour
     return Extrude(profile, length_m), 0.

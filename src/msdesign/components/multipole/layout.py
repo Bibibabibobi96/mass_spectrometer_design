@@ -49,14 +49,14 @@ def transverse_gap_m(order, aperture_m, profile):
         a, b = profile.radial_m, profile.tangential_m
         return 2*((aperture_m+a)*s-hypot(a*s, b*c))
     if type(profile) is Equipotential:
-        # Minimum projection onto the normal of the bisecting plane.
-        alpha = min(profile.half_angle_rad, (pi/2-pi/(2*order))/(profile.order-1))
-        u, v = profile.front_m(alpha)
+        # For a matching order the bisector distance decreases up to the cut.
+        u, v = profile.endpoint_m(order, aperture_m)
         return 2*(s*u-c*v)
     raise ValueError("A free contour needs an independent clearance check")
 
 
 def rod_body(order, site, angle_rad, segment, aperture_m, profile):
+    """Install one resolved section (round, elliptic or a closed contour)."""
     c, s = paired_direction(order, site, angle_rad)
     shape, offset = extruded(profile, aperture_m, segment.stop_m-segment.start_m)
     base = (offset*c, offset*s, segment.start_m)

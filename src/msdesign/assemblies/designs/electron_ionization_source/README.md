@@ -10,7 +10,7 @@ from msdesign.components.collector.collector import PlanarCollector
 from msdesign.geometry.solids import Cylinder
 
 gun = example_gun().design.assembly
-cell = CrossedCell(.003, .006, .0005, .001)
+cell = CrossedCell.square(.003, .006, .0005, .001)
 supply = upstream_gun(gun, gun.frame("optics", "anode_exit"), cell, gap_m=.002)
 plate = PlanarCollector(Cylinder(.002, .0005), grounded=False)
 device = electron_ionization_source(cell, supplies=(supply,), collector=plate, collector_gap_m=.001)

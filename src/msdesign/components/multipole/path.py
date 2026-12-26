@@ -1,6 +1,6 @@
 """Circular sectors and continuous round conductors on transported sections."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import pi, sin
 
 import numpy as np
@@ -27,12 +27,22 @@ def _sector(radius, level, a, angle):
     return Boolean("intersection", ring, tuple(cuts))
 
 
+def _line_axis(route, path):
+    # Translating a lone arc preserves its length, tangents and all segment joins.
+    return len(route.line.path.segments) == 1 and path[:4] == ("path", "segments", 0, "center_m")
+
+
+def _station_axis(route, path):
+    i, column = path
+    return i != 0 and (column != 0 or i < len(route.stations)-1)
+
+
 @dataclass(frozen=True)
 class AlongPath:
     """Station offsets are (arclength, change of center radius, roll) in SI."""
-    line: Centerline
-    initial_x: tuple
-    stations: tuple = ()
+    line: Centerline = field(metadata={"sweep": _line_axis})
+    initial_x: tuple = field(metadata={"sweep": False})
+    stations: tuple = field(default=(), metadata={"sweep": _station_axis})
     spans: int | None = None
 
     @classmethod

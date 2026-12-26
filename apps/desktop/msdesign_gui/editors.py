@@ -248,7 +248,7 @@ class Inputs(W.QTreeWidget):
 
         def refresh():
             picker.clear()
-            picker.addItems([e.body.name for e in owner.electrodes if e.body.name not in selected])
+            picker.addItems([name for name in owner.editable_electrodes if name not in selected])
             picker.setCurrentIndex(-1)
             self.itemChanged.emit(item, 1)
 

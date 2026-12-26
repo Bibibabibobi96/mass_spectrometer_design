@@ -174,9 +174,13 @@ def test_processor_edits_and_open_oa_have_independent_saved_inputs(tmp_path):
     assert parts["oa"].ideal_grids == oa.ideal_grids
     assert parts["oa"].bodies == oa.bodies
     old = document(processor)
-    old["definitions"]["model"]["version"] = 1
-    with pytest.raises(ValueError, match="rectilinear_processor"):
-        restore(old)
+    assert parts["ip"].bodies == processor.bodies
+    with pytest.raises(ValueError, match="Inactive inputs"):
+        updated_inputs(parts["ip"], {"changes": {1: {"edge_sag_m": 0.}}})
+    for version in (1, 2):
+        old["definitions"]["model"]["version"] = version
+        with pytest.raises(ValueError, match="rectilinear_processor"):
+            restore(old)
 
 
 def test_mixed_designs_and_pure_geometry(tmp_path):
@@ -188,7 +192,7 @@ def test_mixed_designs_and_pure_geometry(tmp_path):
     designs = (coaxial_example().design, gun.design,
                RoundLens((ring,)), ElectricSector(window, .001, "cylinder"), MagneticSector(window),
                ParallelPlates(.005, .01, .02, .001), RightAnglePrism(.01, .002, .003),
-               CrossedCell(.005, .01, .001, .002), two_pressure_design(), guide,
+               CrossedCell.square(.005, .01, .001, .002), two_pressure_design(), guide,
                Multipole(4, .004, Round(.001), (Segment("", 0., .05),), route=Taper(.002)),
                PlanarCollector(Cylinder(.005, .001)))
     device = Assembly(tuple(Mount(f"m{i}", part) for i, part in enumerate(designs)))

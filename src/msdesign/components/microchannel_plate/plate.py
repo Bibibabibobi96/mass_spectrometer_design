@@ -1,6 +1,6 @@
 """One installed plate. The input is at z=0. Depth increases towards -z."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from math import atan2, cos, pi, sin, sqrt, tan
 
 import numpy as np
@@ -55,11 +55,13 @@ class Channels:
 class MicrochannelPlate:
     """Concentric disk, annulus or rectangle. Coating widths denote bare outer margins."""
     plate: Cylinder | Box
-    active: ObservationPlane
+    active: ObservationPlane = field(metadata={
+        "sweep": lambda p, path: path[0] in (("radius_m", "inner_radius_m") if isinstance(p.plate, Cylinder)
+                                              else ("half_widths_m",))})
     input_margin_m: float
     output_margin_m: float
     channels: Channels | None = None
-    hole_radius_m: float = 0.
+    hole_radius_m: float = field(default=0., metadata={"sweep": lambda p, _: isinstance(p.plate, Cylinder)})
     boundary: AxialPotential | None = None
     basis: str | None = None
 

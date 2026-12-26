@@ -13,8 +13,9 @@ from .types import model_type, type_name
 _FORMAT = "msdesign/1"
 _V2_FIELD = {"assembly": "platform", "alignment": "opposed"}
 _VERSIONS = {"assembly": 2, "alignment": 2, "gun_setup": 2, "primary_study": 2,
-             "rectilinear_processor": 2, "processor_extraction": 2, "stripe_corrector": 2,
-             "stripe_cut": 2, "right_angle_prism": 2, "shielded_accelerator": 2}
+             "rectilinear_processor": 3, "processor_extraction": 2, "stripe_corrector": 2,
+             "stripe_cut": 2, "right_angle_prism": 2, "shielded_accelerator": 2,
+             "anode": 2, "wehnelt_optics": 2, "crossed_cell": 2, "equipotential": 2}
 _DTYPES = {"float64", "int64", "bool"}
 
 

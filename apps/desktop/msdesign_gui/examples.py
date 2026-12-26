@@ -107,7 +107,7 @@ def reflectron():
 def crossed_source():
     setup = example_gun()
     gun = setup.design
-    cell = CrossedCell(.005, .01, .001, .002)
+    cell = CrossedCell.square(.005, .01, .001, .002)
     pair = Assembly((Mount("cell", cell),
                      Mount("left", gun, Alignment("cell", "entrance", "optics/anode_exit", -.006)),
                      Mount("right", gun, Alignment("cell", "exit", "optics/anode_exit", .006, opposed=True)),
@@ -144,7 +144,7 @@ SHAPES = ("Box", "Cylinder", "Cone", "Ellipse", "Polyhedron", "Extrude", "Revolv
 COMPONENTS = {
     "Quadrupole": rods,
     "Elliptic quadrupole": lambda: Multipole(2, .003, Ellipse(.0015, .001), rods().segments),
-    "Hyperbolic quadrupole": lambda: Multipole.equipotential(Equipotential(2, .003, .5, .006, 1e-7), rods().segments),
+    "Hyperbolic quadrupole": lambda: Multipole(2, .003, Equipotential(.5, .006, 1e-7), rods().segments),
     "Tapered octupole": lambda: Multipole(
         4, .004, Round(.001), (Segment("in", 0., .02), Segment("out", .022, .05)), route=Taper(.003)),
     "U-shaped guide": lambda: guide(pi), "Quarter bend": lambda: guide(pi/2),
@@ -155,7 +155,7 @@ COMPONENTS = {
     "Electric sector": lambda: ElectricSector(SectorWindow(.09, .11, .03, pi/2), .001, "cylinder"),
     "Magnetic reference": lambda: MagneticSector(SectorWindow(.09, .11, .03, pi/2)),
     "Straight filament": lambda: StraightFilament(.00005, .003, None), "Coil": HelicalFilament,
-    "Wehnelt gun": lambda: example_gun().design, "Ionization cell": lambda: CrossedCell(.005, .01, .001, .002),
+    "Wehnelt gun": lambda: example_gun().design, "Ionization cell": lambda: CrossedCell.square(.005, .01, .001, .002),
     "Collector": lambda: PlanarCollector(Cylinder(.005, .001)), "MR analyzer": analyzer,
     "Faraday cup": lambda: FaradayCup.cylindrical(.003, .01, wall_m=.001, floor_m=.001),
     "Microchannel plate": lambda: MicrochannelPlate(

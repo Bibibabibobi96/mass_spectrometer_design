@@ -164,7 +164,7 @@ def _reflection():
 
 def _ei(*, gun):
     """C1-I. Either the installed gun and cell electrostatics or extraction from prescribed ion births."""
-    cell = CrossedCell(.003, .006, .0005, .001)
+    cell = CrossedCell.square(.003, .006, .0005, .001)
     plate = PlanarCollector(Cylinder(.002, .0005), grounded=False)
     supplies = ()
     if gun:

@@ -33,16 +33,16 @@ def test_regular_ring_and_cut(n):
     assert rod_limit_m(n, r, gap_m=gap) == pytest.approx(a)
     assert aperture_for_gap_m(n, a, gap) == pytest.approx(r)
     assert transverse_gap_m(n, r, Ellipse(a, a)) == pytest.approx(gap)
-    profile = Equipotential(n, r, .8*np.pi/(2*n), .006, 1e-8)
-    edge = profile.contour.segments[0]
+    profile = Equipotential(.8*np.pi/(2*n), .006, 1e-8)
+    edge = profile.contour(n, r).segments[0]
     u, v = edge.position_m(np.linspace(*edge.parameter_range, 1001)).T
     # The exact u at every v lies between the two displaced curves.
     lo, hi = [(((u+offset+1j*v)/r)**n).real for offset in (-1e-8, 1e-8)]
     assert np.max(lo) <= 1 <= np.min(hi)
     if n == 2:
         np.testing.assert_allclose(u, np.hypot(r, v), rtol=0., atol=1e-8)
-    x, y = profile.front_m(1e-5)
-    assert y**2/(2*(x-r)) == pytest.approx(profile.tip_curvature_radius_m, rel=1e-5)
+    x, y = profile.front_m(n, r, 1e-5)
+    assert y**2/(2*(x-r)) == pytest.approx(r/(n-1), rel=1e-5)
     assert equipotential_width(n, r, v[-1], back_m=.006, tolerance_m=1e-8).half_angle_rad == pytest.approx(profile.half_angle_rad)
 
 
@@ -54,9 +54,9 @@ def test_historical_bare_octupole_and_infeasible_changes():
     with pytest.raises(ValueError):
         rod_limit_m(4, .002, gap_m=.002)
     with pytest.raises(ValueError):
-        Equipotential(2, .002, np.pi/4, .005, 1e-7)
+        Multipole(2, .002, Equipotential(np.pi/4, .005, 1e-7), (Segment("", 0., .01),))
     with pytest.raises(ValueError):
-        Equipotential(3, .002, .24, .002, 1e-7)
+        Multipole(3, .002, Equipotential(.24, .002, 1e-7), (Segment("", 0., .01),))
 
 
 def test_mixed_field_uses_signed_quadrature_and_one_force():
@@ -122,6 +122,22 @@ def test_local_change_breaks_half_turn_without_relabeling():
     with pytest.raises(ValueError, match="intersect"):
         replace(q, changes=(RodChange("rod_1", adjustment=Placement(translation_m=(.003,-.003,0))),))
     assert q.electrodes[1].body.name == shifted.electrodes[1].body.name
+
+
+def test_replacement_sections_follow_the_array_and_retire_only_the_last_unused_size():
+    q = round_rods(2, .002, .0005, 0., .005)
+    cut = Equipotential(.35, .004, 1e-7)
+    changes = tuple(RodChange(b.name, cut) for b in q.bodies)
+    partial = replace(q, changes=changes[:-1])
+    complete = replace(q, changes=changes)
+    assert not partial.inactive_inputs() and complete.inactive_inputs() == {"sizing"}
+    assert partial.bodies[-1] == q.bodies[-1]
+    for guide in (complete, replace(complete, aperture_m=.0021)):
+        path = guide.bodies[0].shape.profile
+        assert all(b.shape.profile is path for b in guide.bodies)
+        assert min(u for u, v in path.segments[0].control_points_m) == pytest.approx(guide.aperture_m)
+    with pytest.raises(ValueError, match="positive branch"):
+        replace(q, order=5, changes=changes)
 
 
 def test_known_modes_noise_and_axial_counterexample():
@@ -196,7 +212,7 @@ def test_finite_profiles_keep_one_identity_in_cad_and_native_projections():
     from msdesign.adapters.simion.geometry import native_gem
 
     segments = (Segment("", -.002, .002),)
-    for guide in (Multipole.equipotential(Equipotential(2, .001, .45, .0022, 1e-7), segments),
+    for guide in (Multipole(2, .001, Equipotential(.45, .0022, 1e-7), segments),
                   Multipole(3, .001, Ellipse(.0005, .0003), segments)):
         geo = ElectrodeSet.local("guide", guide.electrodes)
         solids = placed_solids(geo)
@@ -220,7 +236,7 @@ def test_finite_rod_contact_with_ellipse_and_controlled_front():
     rays = ParticleRelease(ion(100, 1), [1, 2], [1., 1.], [0., 0.],
                            [[0., .00015, 0.], [0., .00015, .005]], [[1000., 0., 0.]]*2)
     segments = (Segment("", -.002, .002),)
-    for profile in (Ellipse(.0005, .0003), Equipotential(2, .001, .45, .0022, 1e-8)):
+    for profile in (Ellipse(.0005, .0003), Equipotential(.45, .0022, 1e-8)):
         e = Multipole(2, .001, profile, segments).electrodes[0]
         if isinstance(e.body.shape, Extrude):
             solid = e.body.shape.convex_prism(deflection_m=1e-7)

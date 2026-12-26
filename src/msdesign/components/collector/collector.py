@@ -1,5 +1,5 @@
 """Planar and recessed collectors. The sensitive face is at local z=0 with normal +z."""
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from ...fields.wiring import Connection, Wiring
 from ...geometry.electrodes import Body, Electrode
@@ -68,7 +68,7 @@ class FaradayCup:
     """Blind cavity. Each (depth, radius) pair defines a station from the mouth in -z."""
     outer_radius_m: float
     length_m: float
-    cavity_m: tuple[tuple[float, float], ...]
+    cavity_m: tuple[tuple[float, float], ...] = field(metadata={"sweep": lambda _, path: path != (0, 0)})
     grounded: bool | None = False
 
     @classmethod

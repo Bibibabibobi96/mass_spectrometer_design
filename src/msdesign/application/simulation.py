@@ -158,8 +158,7 @@ def _reference(design, drives, study, source, planes, *, magnetic_field, gas, ch
     if design is not None:
         design = as_assembly(design)
         for instance, body in design.body_members:
-            part, _ = design.instances[instance]
-            kind = BoundaryKind.WALL if getattr(part, "mechanical", False) else BoundaryKind.ELECTRODE
+            kind = BoundaryKind.WALL if (instance, body.name) in design.mechanical_keys else BoundaryKind.ELECTRODE
             walls.extend(Wall.on_body(instance, body, kind=kind, action="absorb"))
     if isinstance(electric, AxialVoltages):
         left, right = electric.edges_m[[0, -1]]

@@ -1,4 +1,4 @@
-# MSDesign Desktop 0.7.0 for Windows
+# MSDesign Desktop 0.8.0 for Windows
 
 Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
 
@@ -32,7 +32,9 @@ Opening a detached report keeps the current project geometry. Check **Source** a
 
 Double-click a part in **Model** to return to Geometry. **Layers → Source detail** zooms into the existing births. **Context** restores the wider view. **Duplicate…** creates a condition on the same design. For comparison, open result A, select B in **Jobs** and choose **Compare**. **Paired arrivals** checks births, weights, plane and direction. To restore 3D overlays for a single run, choose **Open inputs** and then **Open result**. **Apply candidate…** loads a parameter choice as a new draft. Use the list in Layers to toggle matching-model overlays and choose shared or individual field scales. Particle linking requires the same birth population.
 
-**Processor** contains the two pressure sections. Add a multipole separately if the design needs one. Use the updated instrument examples with this release. Open earlier models with a built-in processor guide in their original release. Splitting the guide requires checking placements, wiring and timing.
+**Processor** contains the two pressure sections. Add a multipole separately if the design needs one. Use the updated instrument examples with this release. Open earlier processor, gun, cell and hyperbolic rod definitions with their original release. Splitting the guide requires checking placements, wiring and timing.
+
+In **Geometry → Processor**, set **Shield half size** to the internal Y and Z half-dimensions in mm. For example, `[4, 3.2]` gives an 8 × 6.4 mm opening inside the housing. **Shield thickness** controls the walls and end plates separately from the blades. Both sections and the three insulating collars follow the same cross-section. The inlet and the low-pressure side slit are the only external openings. Check clearances and alignment after resizing. STEP includes the collars. Electrical projections omit them and do not model dielectric or sealing performance.
 
 In **Geometry → Processor → Changes**, select **Add electrode…** and choose a name. On a blade such as `pull`, a positive **Edge sag** curves the edges away from the axis. Expand **Adjustment** to edit the displacement in processor coordinates. **Remove** restores the standard electrode. Use **Apply** to accept the draft or **Revert** to discard it.
 
@@ -92,7 +94,7 @@ Choose **R08 COMSOL winding and vacuum map**. Set winding radii, Z range, turns,
 
 ## Instrument checks
 
-Use R10 installed voltages first. **Dynamic LP to MR - coarse check** keeps the actual pulse and motion window with automatic mesh 9 for a functional test. It cannot establish aperture accuracy or transmission. The full LP to MR transient example asks for a large three-dimensional mesh and about 1,000 field times. Check memory, disk and mesh resolution independently before attempting it. A wiring check or a few launch points cannot establish whole-instrument transmission. R11 retains the three transparent OA grids in the simulation inputs and exports the metal as 69 separate solids. The OA inlet faces the processor outlet.
+Use R10 installed voltages first. **Dynamic LP to MR - coarse check** keeps the actual pulse and motion window with automatic mesh 9 for a functional test. It cannot establish aperture accuracy or transmission. The full LP to MR transient example asks for a large three-dimensional mesh and about 1,000 field times. Check memory, disk and mesh resolution independently before attempting it. A wiring check or a few launch points cannot establish whole-instrument transmission. R11 retains the three transparent OA grids in the simulation inputs and exports 69 metal parts and three insulating collars. The OA inlet faces the processor outlet.
 
 ## Save and transfer work
 

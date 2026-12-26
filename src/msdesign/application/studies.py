@@ -1,11 +1,13 @@
 """Cartesian scans and bounded local tuning on one immutable baseline."""
 
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, is_dataclass, replace
 from functools import partial
 from itertools import product
 from math import prod
 from typing import Literal, get_args
+from urllib.parse import quote
 
 import numpy as np
 from scipy.spatial.transform import Rotation
@@ -72,12 +74,17 @@ def axes(search):
     return tuple(result)
 
 
-def _scalars(obj, label, path):
+def _axis_key(name):
+    # Dots and brackets delimit path segments, even inside an installed name.
+    return quote(name, safe="").replace(".", "%2E")
+
+
+def _scalars(obj, label, path, names=None):
     """Expose independent scalar parameters. An installation edit addresses one occurrence."""
     if isinstance(obj, Assembly):
         for index, mount in enumerate(obj.mounts):
             branch = (*path, "mounts", index)
-            name = f"{label}.{mount.name}"
+            name = f"{label}.{_axis_key(mount.name)}"
             yield from _scalars(mount.part, name, (*branch, "part"))
             yield from _scalars(mount.placement, name + ".placement", (*branch, "placement"))
     elif isinstance(obj, Placement):
@@ -88,15 +95,23 @@ def _scalars(obj, label, path):
             yield from _components(angles, label+".rotation_rad", (*path, "rotation"))
     elif is_dataclass(obj):
         for k, value, info in inputs(obj):
-            if "axis_names" in info:
-                # A saved axis identifies the physical input, even after a tuple changes order or shape.
-                for i, (name, item) in enumerate(zip(info["axis_names"](value), value, strict=True)):
-                    yield from _scalars(item, f"{label}.{k}.{name}", (*path, k, i))
+            sweep = info.get("sweep", True)
+            if not sweep:
+                continue
+            keys = info["axis_names"](value) if "axis_names" in info else None
+            child = (*path, k)
+            scalars = _scalars(value, f"{label}.{k}", child, keys)
+            if sweep is True:
+                yield from scalars
             else:
-                yield from _scalars(value, f"{label}.{k}", (*path, k))
+                for axis in scalars:
+                    if sweep(obj, axis[2][len(child):]):
+                        yield axis
     elif isinstance(obj, tuple):
-        for i, value in enumerate(obj):
-            yield from _scalars(value, f"{label}[{i}]", (*path, i))
+        suffixes = (f".{_axis_key(key)}" for key in names) if names is not None else (
+            f"[{i}]" for i in range(len(obj)))
+        for i, (suffix, value) in enumerate(zip(suffixes, obj, strict=True)):
+            yield from _scalars(value, label+suffix, (*path, i))
     elif isinstance(obj, (float, np.floating)):
         yield label, float(obj), path
 
@@ -142,68 +157,87 @@ def _axes(design, drives, study):
                 yield f"magnet[{i}].{name}", real64(item[name]), ("magnet", i, name)
 
 
+def _available(design, drives, study):
+    result = {}
+    for name, value, path in _axes(design, drives, study):
+        if name in result:
+            raise ValueError(f"Ambiguous parameter: {name}")
+        result[name] = value, path
+    return result
+
+
 def parameters(design, drives, study):
-    return {name: value for name, value, _ in _axes(design, drives, study)}
+    return {k: v for k, (v, _) in _available(design, drives, study).items()}
 
 
-def _indexed(values, i, value):
-    items = values.copy() if isinstance(values, np.ndarray) else list(values)
-    items[i] = value
-    return items if isinstance(items, np.ndarray) else tuple(items)
+def _edit(obj, edits):
+    """Rebuild each affected object once, validating its final dimensions together."""
+    changes = {}
+    rotations = []
+    for path, value in edits.items():
+        node, parent = changes, obj
+        for k in path[:-1]:
+            part = getattr(parent, k) if isinstance(k, str) else parent[k]
+            if k not in node:
+                if isinstance(parent, Placement) and k == "rotation":
+                    node[k] = Rotation.from_matrix(part).as_euler("xyz")
+                    rotations.append(node)
+                else:
+                    node[k] = part.copy() if isinstance(part, np.ndarray) else {}
+            node, parent = node[k], part
+        node[path[-1]] = value
+    for node in rotations:
+        angles = node["rotation"]
+        matrix = Rotation.from_euler("xyz", angles).as_matrix()
+        if abs(matrix[2, 0]) >= 1. or abs(angles[1]) >= np.pi/2 or max(abs(angles)) > np.pi:
+            raise ValueError("Use parent XYZ angles within ±π and pitch strictly inside ±π/2")
+        node["rotation"] = matrix
+    return updated_inputs(obj, changes)
 
 
-def _edit(obj, path, value):
-    if type(path[-1]) is int:
-        parent = obj
-        for key in path[:-1]:
-            parent = getattr(parent, key) if isinstance(key, str) else parent[key]
-        if path[-2] == "rotation":
-            angles = Rotation.from_matrix(parent).as_euler("xyz")
-            angles[path[-1]] = value
-            value = Rotation.from_euler("xyz", angles).as_matrix()
-            if abs(value[2, 0]) >= 1. or abs(angles[1]) >= np.pi/2 or max(abs(angles)) > np.pi:
-                raise ValueError("Use parent XYZ angles within ±π and pitch strictly inside ±π/2")
+def _apply(design, drives, study, available, point):
+    parts, waves, conditions = {}, defaultdict(dict), {}
+    for name, raw in point:
+        if name not in available:
+            raise ValueError(f"Select an available working parameter: {name}")
+        _, (owner, *keys) = available[name]
+        path, value = tuple(keys), real64(raw)
+        if owner == "design":
+            parts[path] = value
+        elif owner == "supply":
+            waves[path[0]][path[1:]] = value
+        elif owner == "study":
+            conditions[path] = value
+        elif owner == "capture":
+            control = replace(study.replay, capture=study.replay.capture | {path[0]: value})
+            study = replace(study, replay=control)
         else:
-            value = _indexed(parent, path[-1], value)
-        path = path[:-1]
-    for key in reversed(path):
-        value = {key: value}
-    return updated_inputs(obj, value)
+            sources = list(study.magnet)
+            i, key = path[:2]
+            if len(path) == 3:
+                values = list(sources[i][key])
+                values[path[2]] = value
+                value = tuple(values)
+            sources[i] = sources[i] | {key: value}
+            study = replace(study, magnet=tuple(sources))
+    if parts:
+        design = _edit(design, parts)
+    if waves:
+        drives = drives.updated({k: _edit(drives.channels[k], edits) for k, edits in waves.items()})
+    if parts and drives is not None and drives.wiring is not None:
+        drives = as_assembly(design).wiring().bind(drives.channels)
+    return design, drives, _edit(study, conditions) if conditions else study
 
 
 def candidate(design, drives, study, parameter, value):
     """Build an independent proposal without modifying the shared baseline or active document."""
-    matches = [path for name, _, path in _axes(design, drives, study) if name == parameter]
-    if len(matches) != 1:
-        raise ValueError(f"Select one unambiguous working parameter: {parameter}")
-    owner, *path = matches[0]
-    value = real64(value)
-    if owner == "supply":
-        key = path[0]
-        drives = drives.updated({key: _edit(drives.channels[key], path[1:], value)})
-    elif owner == "design":
-        design = _edit(design, path, value)
-        if drives is not None and drives.wiring is not None:
-            drives = as_assembly(design).wiring().bind(drives.channels)
-    elif owner == "study":
-        study = _edit(study, path, value)
-    elif owner == "capture":
-        control = replace(study.replay, capture=study.replay.capture | {path[0]: value})
-        study = replace(study, replay=control)
-    else:
-        sources = list(study.magnet)
-        if len(path) == 3:
-            value = _indexed(sources[path[0]][path[1]], path[2], value)
-        sources[path[0]] = dict(sources[path[0]], **{path[1]: value})
-        study = replace(study, magnet=tuple(sources))
-    return design, drives, study
+    return _apply(design, drives, study, _available(design, drives, study), [(parameter, value)])
 
 
 def proposal(design, drives, study, search, values):
-    """Apply all coordinates to a fresh copy of the same starting point."""
-    for axis, value in zip(axes(search), values, strict=True):
-        design, drives, study = candidate(design, drives, study, axis["parameter"], value)
-    return design, drives, study
+    """Resolve all coordinates from one baseline before constructing the candidate."""
+    point = zip((a["parameter"] for a in axes(search)), values, strict=True)
+    return _apply(design, drives, study, _available(design, drives, study), point)
 
 
 def _bounds(minimum_transmission, constraints):
@@ -321,9 +355,9 @@ def validate_search(design, drives, study, search):
         raise ValueError("Choose a positive budget and a transmission threshold in [0, 1]")
     variables, limits = axes(search), tuple(_bounds(search.minimum_transmission, search.constraints))
     objectives = _objectives(search)
-    available = [name for name, _, _ in _axes(design, drives, study)]
+    available = _available(design, drives, study)
     for variable in variables:
-        if available.count(variable["parameter"]) != 1:
+        if variable["parameter"] not in available:
             raise ValueError(f"Select an available, unique variable in this study. Check {variable['parameter']}")
     if search.mode == "sweep":
         if prod(len(set(a["values"])) for a in variables) > search.limit:
@@ -346,7 +380,7 @@ def validate_search(design, drives, study, search):
         if (len(refs) < 2 or min(m for _, m in refs) <= 0 or
                 any(a >= b or x >= y for (a, x), (b, y) in zip(refs, refs[1:]))):
             raise ValueError("Supply increasing flight time and m/z references for a shared single-path calibration")
-    return variables, limits, objectives, wanted
+    return variables, limits, objectives, wanted, available
 
 
 def _assessment(metrics, objectives, limits, errors=None):
@@ -395,16 +429,17 @@ def reassess(report, *, absolute_errors):
 
 def explore(design, drives, study, search, *, native=None, evaluate=None):
     """Keep one candidate's full result for viewing, together with every measured score and tie."""
-    variables, limits, objectives, wanted = validate_search(design, drives, study, search)
+    variables, limits, objectives, wanted, available = validate_search(design, drives, study, search)
     directions = tuple(row["direction"] for row in objectives)
     if evaluate is None:
         evaluate = partial(run, native=native)
     rows, scores = [], []
     best = None
+    names = tuple(axis["parameter"] for axis in variables)
 
     def measure(point, *, fresh=False):
         nonlocal best
-        candidate_inputs = proposal(design, drives, study, search, point)
+        candidate_inputs = _apply(design, drives, study, available, zip(names, point, strict=True))
         result = evaluate(*candidate_inputs)
         metrics = _metrics(*candidate_inputs, result, wanted, search.tof_references)
         score = _assessment(metrics, objectives, limits)

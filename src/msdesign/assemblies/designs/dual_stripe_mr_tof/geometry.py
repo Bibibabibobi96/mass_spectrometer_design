@@ -28,7 +28,8 @@ class DualStripeAnalyzer:
     center_y_m: float
     outer: StripeProfile
     inner: StripeProfile
-    drift_length_m: float
+    # The nominal turn belongs to the drift theory, not the installed metal.
+    drift_length_m: float = field(metadata={"sweep": False})
 
     def __post_init__(self):
         if (type(self.mirror) is not PlanarGridlessMirror or

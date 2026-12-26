@@ -311,6 +311,13 @@ class Assembly:
         return BodySet(name, self.body_members)
 
     @cached_property
+    def mechanical_keys(self):
+        """Nonconducting hardware, including parts installed alongside electrodes."""
+        return frozenset((key, body.name) for key, (part, _) in self.instances.items()
+                         for body in (part.bodies if getattr(part, "mechanical", False)
+                                      else getattr(part, "mechanical_bodies", ())))
+
+    @cached_property
     def ideal_grids(self):
         return tuple(replace(g, plane=g.plane.placed(pose, instance=key))
                      for key, (part, pose) in self.instances.items()
