@@ -415,4 +415,8 @@ Markdown 正文可以用中文，示例代码及其他自主编写内容用英�
 
 在 `1d7775c2` 的历史验证中，以 Windows、Python 3.11 从源码直接构建 wheel，再解包 sdist 独立重建 wheel。两份 wheel 的成员与内容一致，包括 Java 和 Lua 文件。两个全新环境都从安装目录导入，在未安装 PyArrow 时运行首页，再装读写和测试依赖。独立进程重读得到 ID 17、1417.356896 ns。两路都重读了原尺寸及缩尺 MR 链和两档平板。CadQuery 2.8 环境另验 STEP 重开及堵孔反例。
 
+**同一版本号下的验证范围。** 桌面 0.4.2 对应 `39016a5`，仓外 `d-stage/Verification.md` 的 Python 核验 wheel 对应 `2aea29f`。两者均早于 `ce1908c` 的贯通槽修正。后续源码验证不自动覆盖已打包程序。另一台电脑上的独立部署、离线接收和使用该机许可运行原生任务仍待验。
+
+该 wheel 在本机隔离环境重开了 13 份交付包及独立采集文件。R10 核对装配电压，R12 用参考运动的入射事件重建信号并从波形改阈值。R08 两份原生报告可对照轨迹，但缺 `event_complete` 和 `duration_s`，不能据已有过面行推定覆盖完整。接收 SIMION 报告后离线[重建探测响应](../src/msdesign/application/diagnostics.py)仍待验。接收脚本和样本只在临时目录核对过，长期复核需要保留相应输入或可定位的来源，单凭 wheel 和报告无法重建现场。
+
 用 `python -m build --wheel --sdist` 生成两种包。解压源码包后，使用 `python -m build --wheel 解包目录`。每种 wheel 分别安装到新环境，在仓外只复制同提交的 `tests/` 与 `research/`，安装 pytest、PyArrow 后执行 `python -I -m pytest -q -o pythonpath=. tests`。真实历史输入需单独提供。
