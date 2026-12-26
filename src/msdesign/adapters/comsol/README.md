@@ -7,6 +7,7 @@
 | 要做的事 | 进入 |
 |---|---|
 | 查路径、Java 字节码、版本或编译缓存 | [编译与批处理](batch.py)中的 `compiled_class` |
+| 绕组、永磁环和线性磁极的静磁场 | [轴对称静磁场](#轴对称静磁场) |
 | 调整几何、选择、网格、求场、保存或重开模型 | [建模和解](modeling.md) |
 | 求解已安装实体的驱动、场和运动，逐体核对接触 | [已安装实体的瞬态驱动](#已安装实体的瞬态驱动) |
 | 绑定电极、采样、求解或重开瞬态参考间隙 | [多路电压和瞬态参考间隙](#多路电压和瞬态参考间隙) |
@@ -116,7 +117,23 @@ work, result = solve_electrodes(
 
 **磁力。** 在实体或参考间隙中用 `magnetic_field=` 指定单独的实验系均匀磁场。全局参数 `ms_bx_T`、`ms_by_T`、`ms_bz_T` 乘 1 T 后绑定粒子步的 Magnetic Force，范围与 Electric Force 一致。带磁力时显式选 [Newtonian, first order](https://doc.comsol.com/6.4/doc/com.comsol.help.particle/ParticleTracingModuleUsersGuide.pdf#page=36)，同时积分位置和速度，避免含速度的洛伦兹力破坏显式积分所需的质量矩阵。无磁力仍用 Newtonian。两者都核对严格 DOPRI5 及步长上限。检查方向、漂移、展开相位和全程位置，不能只看末速度模长。此入口不接受非均匀场图。
 
-**模型交付。** 对已核对的模型试次用 [export_model](batch.py) 逐字节复制独立 MPH。另存派生版本用 `derive_model(scope, bin_dir, version, model, design_only=…, optimize=…)`，只允许准备动作。`design_only=True` 明确排除计算数据，不能用于读解。选择保留计算数据也须实际重开核实内容。在 6.4.0.293 的批处理私有首选项中，`speed` 选速度，`size` 映射到原生 `filesize`。不改全局设置，不用批处理中不受支持的 `ModelUtil.setPreference`。重开已存几何或解无需把临时目录一起交付。需重新导入的外部 STEP、数据表或释放文件须另外交接并验证重建，不能仅凭可显示旧解就承诺能重新求解。
+### 轴对称静磁场
+
+[磁场入口](magnetic.py)和 [MagneticRun](MagneticRun.java) 使用 AC/DC 的 [Magnetic Fields](https://doc.comsol.com/6.4/doc/com.comsol.help.acdc/acdc_ug_magnetic_fields.08.031.html) 稳态求解。实验室 Z 轴为对称轴，`bounds_m=((-R,-R,z0),(R,R,z1))` 描述有限空气圆柱。外边界为磁绝缘，空气半径和轴向长度影响解。二维截面上用三次单元求环向磁矢势。每个部件以 `r_m`、`z_m` 两组起止值定义矩形截面，实体可接触，不能重叠。
+
+| 部件 | 界面对应及输入 |
+|---|---|
+| `winding` | `turns` 匝、`current_a` A，在截面内均匀分布外加电流密度 $J_\phi=NI/[(r_1-r_0)(z_1-z_0)]$。正向从 +X 转向 +Y，内径必须非零 |
+| `permanent` | 固体安培定律的剩磁模型，`remanence_t` 沿 Z 带符号，`mu_r` 为常数相对回复磁导率 |
+| `pole` | 固体安培定律的线性相对磁导率 `mu_r`。不含磁饱和、磁滞和涡流 |
+
+`solve_magnetic` 只求场和保存 `magnetic.mph`。打开模型可查参数、域选择、材料关系、绕组和磁通密度图。`read_magnetic` 绑定已存模型，独立重开，按唯一的半径与高度直接读取 `mf.Br`、`mf.Bz`，再还原实验系三分量 T 和原测点顺序。轴上径向分量按对称性为零。测点必须在真空内。[导出磁场图](../../application/magnetics.py)还要求整个矩形采样区避开实体，按 xyz 顺序排列。该图可用于仓内追踪和 SIMION，COMSOL 的粒子磁力入口仍只接均匀场。
+
+**实测范围。** 6.4.0.293 在半径 30 mm、高 60 mm 的空气域内，用第 1 级自动网格求解并独立重开。内外半径 4、6 mm，轴向 $[-1,1]$ mm 的 100 匝 1 A 绕组，在轴向 −6、−3、0、3、4、6 mm 的六点相对无界毕奥–萨伐尔积分差 0.31%–1.48%。同半径、轴向 $[3,5]$ mm 的永磁环，剩磁 0.08 T、相对回复磁导率 1，六点与无界均匀磁化环解最大绝对差约 58 µT。另已重开绕组、永磁环和相对磁导率 100 的磁极组合并导出 9×9×33 网格。误差包含有限边界与离散影响。二次单元在同绕组精确轴点曾偏离约 10%，原生 PPR 在部分近轴点放大误差。实际设计应分别核对空气域、网格及采样间距。
+
+### 模型交付
+
+对已核对的模型试次用 [export_model](batch.py) 逐字节复制独立 MPH。另存派生版本用 `derive_model(scope, bin_dir, version, model, design_only=…, optimize=…)`，只允许准备动作。`design_only=True` 明确排除计算数据，不能用于读解。选择保留计算数据也须实际重开核实内容。在 6.4.0.293 的批处理私有首选项中，`speed` 选速度，`size` 映射到原生 `filesize`。不改全局设置，不用批处理中不受支持的 `ModelUtil.setPreference`。重开已存几何或解无需把临时目录一起交付。需重新导入的外部 STEP、数据表或释放文件须另外交接并验证重建，不能仅凭可显示旧解就承诺能重新求解。
 
 读回平板只产生 `plate.json`，按窗口取固定粒子用 `particles.jsonl` 和一份布局摘要。原生缺席量用 null，原始粒子编号按整数传递，跨窗重复行必须一致。
 

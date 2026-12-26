@@ -75,7 +75,7 @@ def _settings(work, operation, *alternatives):
 
 
 def _loads_model(operation):
-    return operation not in ("geometry-build", "plate-solve", "drive-solve", "compile")
+    return operation not in ("geometry-build", "plate-solve", "drive-solve", "magnetic-solve", "compile")
 
 
 def _observe(work, code, *, operation):
@@ -110,6 +110,8 @@ def _observe(work, code, *, operation):
 # One source of truth for the Java entry, metered action and required result files.
 # The first file is Batch.result. TerminalRun and ParticleRun give different particle reads.
 _RESULTS = {
+    ("MagneticRun", "magnetic-solve"): ("solve", ("magnetic.json", "magnetic.mph")),
+    ("MagneticRun", "magnetic-read"): ("read", ("magnetic.json",)),
     ("ModelRun", "model-copy"): ("prepare", ("copy.mph",)),
     ("ModelRun", "design-copy"): ("prepare", ("design.mph",)),
     ("CoupledRun", "coupled-solve"): ("solve", ("coupled.json", "coupled.mph")),

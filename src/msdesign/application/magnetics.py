@@ -14,7 +14,7 @@ from ..fields.response import GridDomain
 from ..fields.samples import FieldSample, FieldStatus
 from ..geometry.extent import Extent
 from ..geometry.placement import Placement
-from ..physics.quantities import integer
+from ..physics.quantities import array64, integer
 from ..store.codecs.grids import read_grid, write_grid
 
 
@@ -74,25 +74,62 @@ def magnetic_field(sources, *, map_box=None):
         raise ValueError(f"Invalid magnetic source inputs: {error}") from error
 
 
+def _axes(box, shape, max_nodes):
+    shape = tuple(map(integer, shape))
+    if len(shape) != 3 or min(shape) < 2 or prod(shape) > integer(max_nodes):
+        raise ValueError(f"Use at least two nodes per axis and at most {max_nodes:,} total")
+    return tuple(np.linspace(a, b, n) for a, b, n in zip(box.low_m, box.high_m, shape, strict=True))
+
+
+def _save(path, sources, basis, axes, points_m, values_t):
+    problem = json.dumps(sources, sort_keys=True, allow_nan=False, default=lambda x: x.tolist())
+    grid = GridDomain.from_samples("Static magnetic field", axes, points_m,
+                                   magnetic_t=array64(values_t), problem=problem)
+    write_grid(path, grid, frame="lab", basis=basis)
+    return dict(kind="map", path=str(Path(path).resolve()), frame="lab", basis=basis)
+
+
+def _vacuum_box(bounds_m, sources):
+    box = Extent(*bounds_m)
+    lo, hi = np.asarray(box.low_m), np.asarray(box.high_m)
+    near = np.linalg.norm(np.clip(0., lo[:2], hi[:2]))
+    far = np.linalg.norm(np.maximum(-lo[:2], hi[:2]))
+    for part in sources:
+        a, b = part["r_m"]
+        c, d = part["z_m"]
+        if max(a, near) <= min(b, far) and max(c, lo[2]) <= min(d, hi[2]):
+            raise ValueError("Keep the entire magnetic sampling box clear of windings and materials")
+    return box
+
+
+def magnetic_points(bounds_m, shape, *, sources, max_nodes=100_000):
+    """Vacuum sampling volume, laboratory xyz coordinates with z changing fastest."""
+    axes = _axes(_vacuum_box(bounds_m, sources), shape, max_nodes)
+    return np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+
+
+def save_solved_map(path, points_m, values_t, *, sources, basis):
+    """Store a complete ordered vacuum query with its native solution identity."""
+    points = array64(points_m)
+    if points.ndim != 2 or not len(points) or points.shape[1] != 3:
+        raise ValueError("Specify a complete xyz sampling volume")
+    _vacuum_box((points.min(axis=0), points.max(axis=0)), sources)
+    return _save(path, sources, basis, tuple(map(np.unique, points.T)), points, values_t)
+
+
 def save_magnetic_map(path, sources, bounds_m, shape, *, max_nodes=100_000):
     """Sample once in lab xyz. Return a replacement for the entire source list."""
     path = Path(path).resolve()
     if path.exists():
         raise FileExistsError(path)
-    shape = tuple(map(integer, shape))
-    if len(shape) != 3 or min(shape) < 2 or prod(shape) > integer(max_nodes):
-        raise ValueError(f"Use at least two nodes per axis and at most {max_nodes:,} total")
     box = Extent(*bounds_m)
+    axes = _axes(box, shape, max_nodes)
     field = magnetic_field(sources, map_box=box)
     if field is None:
         raise ValueError("Add a magnetic source before sampling")
-    axes = tuple(np.linspace(a, b, n) for a, b, n in zip(box.low_m, box.high_m, shape, strict=True))
-    points = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1)
+    points = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
     basis = "prescribed static sources/1"
     samples = measure(field, points, 0., quantity="magnetic_t", condition=basis)
     if not samples.valid.all():
         raise ValueError("Every node needs a valid magnetic field")
-    grid = GridDomain("Static magnetic field", axes, magnetic_t=samples.values,
-                      problem=json.dumps(sources, sort_keys=True, allow_nan=False, default=lambda x: x.tolist()))
-    write_grid(path, grid, frame="lab", basis=basis)
-    return dict(kind="map", path=str(path), frame="lab", basis=basis)
+    return _save(path, sources, basis, axes, points, samples.values)
