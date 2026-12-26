@@ -50,7 +50,7 @@ class _Rows(C.QAbstractTableModel):
             return _text(value) if role == C.Qt.DisplayRole else str(value)
 
     def headerData(self, section, orientation, role):
-        if role == C.Qt.DisplayRole:
+        if role in (C.Qt.DisplayRole, C.Qt.ToolTipRole):
             return self.names[section] if orientation == C.Qt.Horizontal else str(section+1)
 
 
@@ -201,6 +201,8 @@ class ResultsPanel(W.QWidget):
                 mask = columns[_ID] == int(self.pid.text())
                 columns = {k: np.asarray(v)[mask] for k, v in columns.items()}
             self.model.replace(columns)
+            self.table.horizontalHeader().setSectionResizeMode(
+                W.QHeaderView.Stretch if page == "Overview" else W.QHeaderView.Interactive)
             self.info.setText(f"{self.label}   ·   {note}")
             if axes and self.model.rowCount():
                 numeric = [k for k, v in columns.items() if k != _ID and np.asarray(v).dtype.kind in "fiu"]

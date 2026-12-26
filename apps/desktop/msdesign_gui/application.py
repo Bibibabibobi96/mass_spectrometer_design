@@ -137,6 +137,7 @@ class Window(W.QMainWindow):
         self.station.setMaximumWidth(195)
         self.station.hide()
         self.section = FigureCanvasQTAgg(Figure(layout="constrained"))
+        self.section.setMinimumHeight(150)
         self.axis.currentIndexChanged.connect(self.cut)
         self.offset.valueChanged.connect(self.cut)
         self.station.currentIndexChanged.connect(self.cut)
@@ -147,6 +148,7 @@ class Window(W.QMainWindow):
         self.mount_tabs.addTab(panel([self.axis, self.station, self.offset, self.clip], self.section), "Section")
         self.mount_tabs.currentChanged.connect(self.plot)
         self.wave = FigureCanvasQTAgg(Figure(layout="constrained"))
+        self.wave.setMinimumHeight(150)
         self.wave.mpl_connect("button_press_event", self.seek)
         self.start, self.end = number(0., " us"), number(4., " us")
         for field in (self.start, self.end):
@@ -1287,7 +1289,7 @@ QToolBar, QMenuBar, QStatusBar { background: #0c1925; }
 QMenu::item:selected, QMenuBar::item:selected, QComboBox QAbstractItemView::item:selected {
     background: #174949; color: #6df5dd; }
 QHeaderView::section, QDockWidget::title { background: #1c3041; color: #b6cadd; }
-QTreeWidget, QListWidget, QTableWidget, QLineEdit, QComboBox, QDoubleSpinBox, QPlainTextEdit, QSpinBox {
+QTreeWidget, QListWidget, QTableView, QLineEdit, QComboBox, QDoubleSpinBox, QPlainTextEdit, QSpinBox {
     background: #132230; color: #e0ecf4; alternate-background-color: #1a2c3b;
     selection-background-color: #195151; selection-color: #c6fff5; border-color: #334959; }
 QTabBar::tab, QPushButton { background: #152431; color: #dce8f1; border-color: #354d5e; }
@@ -1331,7 +1333,7 @@ QTabBar::tab { background: #edf2f6; padding: 5px 10px; margin-right: 3px; border
 QTabBar#pages::tab { padding: 7px 15px; font-weight: bold; border: 0; }
 QTabBar#scopes::tab { padding: 4px 9px; border: 0; }
 QTabBar::tab:selected, QPushButton:checked { background: #d4efeb; color: #096f67; border-color: #087c78; }
-QTreeWidget, QListWidget { background: white; alternate-background-color: #f6f9fb; border: 1px solid #d7e1e9;
+QTreeWidget, QListWidget, QTableView { background: white; alternate-background-color: #f6f9fb; border: 1px solid #d7e1e9;
               selection-background-color: #ccece9; selection-color: #0e4b54; }
 QTreeWidget::item { padding: 4px 2px; }
 QHeaderView::section { padding: 5px; border: 0; border-right: 1px solid #e2e8ed; background: #edf2f6; }

@@ -58,6 +58,14 @@ def test_research_desktop(tmp_path, monkeypatch):
     desk.show(report=detached)
     assert desk.results.result["metrics"]["transmission"] == 1. and not desk.layers.actors
     assert jobs.folders(desk.root) == [folder]
+    table = desk.results.table
+    assert table.horizontalHeader().sectionResizeMode(1) == W.QHeaderView.Stretch
+    for dark in (True, False):
+        win.theme(dark)
+        palette = table.palette()
+        text = palette.text().color().lightness()
+        for row in (palette.base(), palette.alternateBase()):
+            assert (text > row.color().lightness()) == dark
     assert win.queue.waitForDone(15000)
     app.processEvents()
     assert win.close()
