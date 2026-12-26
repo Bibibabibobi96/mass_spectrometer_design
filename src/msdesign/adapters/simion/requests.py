@@ -318,7 +318,8 @@ def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, dur
                   mapping, module, magnetic_name, copies, shared, states, layout, internal, dependencies, bounds, origin_m, scale,
                   max_step_s, probes_m, quality, magnetic_field=None, windows=(), _masks=(), _entries=None,
                   voltages_v=None, program=None, drive_record=False, regional=False, regions=(),
-                  interface_step_s=None, max_steps_per_particle=None, hs1=None, combined_panel=None, recording=None):
+                  interface_step_s=None, max_steps_per_particle=None, hs1=None, combined_panel=None, recording=None,
+                  stop_s=None):
     """Translate a bound request into workbench files without interpreting the inputs again."""
     work = _absolute(work)
     seed, carrier = seed_iob, carrier_pa
@@ -369,6 +370,11 @@ def _stage_flight(executable, work, *, inputs, seed_iob, carrier_pa, source, dur
         evidence.update(gas=hs1.bath.channel.target.kind, model=hs1.bath.channel.model,
                         sample_group=hs1.sample_group)
     values = dict(duration_us=duration_s*1e6, max_step_us=max_step_s*1e6, trajectory_quality=quality)
+    if stop_s is not None:
+        del values["duration_us"]
+        values["experiment_stop_us"] = stop_s*1e6
+        cfg["common_stop"] = True
+        evidence["stop_s"] = stop_s
     if interface_step_s is not None:
         values["interface_step_us"] = interface_step_s*1e6
     if _entries is not None:
@@ -775,8 +781,8 @@ def _working_arrays(paths, current, panel, recipe, layout, prior, production):
 def flight_request(inputs: InputFiles, source, *, executable, namespace, regions=(), dependencies=None, magnetic_field=None,
                    executable_identity=None, program_ids=None, drives=None, drive_record=False, _fixed=None,
                    coverage=None, arrays=None, accuracy=None, collision_pas=(), ballistic_geometry=None,
-                   shared_from=None, recording=None, **options):
-    """Freeze mutable wire values once for both the key and the command."""
+                   shared_from=None, recording=None, common_stop=False, **options):
+    """A common duration starts at the earliest birth only when common_stop is selected."""
     _validate_modes(options.get("voltages_v"), options.get("rf"), options.get("regional", False), drives is not None)
     _check_release(source)
     if "planes" in options:
@@ -814,6 +820,13 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
     if bool(regions) != options.get("regional", False):
         raise ValueError("Provide regional callbacks separately")
     options["duration_s"], options["max_step_s"] = flight_interval(options["duration_s"], options["max_step_s"])
+    if boolean(common_stop):
+        stop = real64(float(source.time_s.min())+options["duration_s"])
+        if ballistic_geometry is not None:
+            raise ValueError("Ballistic contact control uses per-particle durations")
+        if not float(source.time_s.max())*1e6 < stop*1e6 < np.inf:
+            raise ValueError("Every SIMION birth must precede the common experiment cutoff")
+        options["stop_s"] = stop
     origin_m, scale = _placement(options.get("origin_m", (0., 0., 0.)), options.get("scale", 1.))
     quality = integer(options.get("quality", 8))
     probes = _probes(options.get("probes_m", ()))
@@ -850,7 +863,7 @@ def flight_request(inputs: InputFiles, source, *, executable, namespace, regions
             raise ValueError("Named drives require adjustable PA0")
         _, groups = mapping
         first = float(source.time_s.min())
-        window = first, float(source.time_s.max())+options["duration_s"]
+        window = first, options.get("stop_s", float(source.time_s.max())+options["duration_s"])
         plan = voltage_settings(drives, groups, display_s=first, window_s=window, record=drive_record,
                                 separate=bool(collision_pas))
         if plan.program and len(options.get("probes_m", ())):

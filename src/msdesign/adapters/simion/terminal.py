@@ -235,7 +235,9 @@ def terminal(evidence, i, pid, endpoint, times, points, tof_us, velocity):
             raise ValueError("Ballistic contact control missing at deadline")
         reason = StopReason.DURATION
         if evidence and not rollback:
-            if splat != 0 or not np.isclose(tof_us*1e-6, evidence.config["duration_s"], atol=0, rtol=2e-12):
+            duration = (evidence.config["stop_s"]*1e6-evidence.births_us[i] if "stop_s" in evidence.config
+                        else evidence.config["duration_s"]*1e6)
+            if splat != 0 or not np.isclose(tof_us, duration, atol=0, rtol=2e-12):
                 raise ValueError("Native cutoff evidence mismatch")
             status = ParticleStatus.ACTIVE
             if instance == 0:

@@ -441,6 +441,33 @@ def _flight_request(**settings):
     return simion.flight_request(Inputs(), executable=sys.executable, namespace="test", **settings)
 
 
+def test_common_experiment_cutoff_preserves_per_particle_births(tmp_path):
+    settings = flight_settings(tmp_path)
+    op = _flight_request(**settings, common_stop=True)
+    assert op.key != _flight_request(**settings).key
+    with pytest.raises(ValueError, match="common experiment cutoff"):
+        _flight_request(**dict(settings, duration_s=1e-6), common_stop=True)
+    op.prepare(tmp_path)
+    assert "adjustable _experiment_stop_us = 10" in (tmp_path/"run.lua").read_text()
+    header = (tmp_path/"config.lua").read_text().splitlines()[1]
+    cfg = json.loads(header.removeprefix("-- msdesign terminal "))
+    cfg.pop("native_births")
+    assert cfg["stop_s"] == pytest.approx(10e-6)
+
+    def read(last):
+        write_raw(tmp_path, [(kind, i, t, x+t*vx, vx)
+                             for i, x, vx, dt in ((1, 1, 1, 8), (2, 0, 0, last))
+                             for kind, t in (("birth", 0), ("step", dt), ("duration", dt))])
+        (tmp_path/"config.lua").write_text(birth_binding(source())+"\n-- msdesign terminal "+json.dumps(cfg))
+        data = dict(shape=[16]*3, pitch_mm=[1]*3, ends=[[1, 8, 1, None], [2, last, 1, None]])
+        (tmp_path/"terminal.json").write_text(json.dumps(data))
+        return simion.read_trajectories(tmp_path, source()).tracks
+
+    assert [t.end.stop_s for t in read(7)] == pytest.approx([10e-6, 10e-6])
+    with pytest.raises(ValueError, match="cutoff evidence"):
+        read(8)
+
+
 def flight_settings(tmp_path):
     pa = tmp_path/"field.pa0"
     (tmp_path/"field.json").write_text(json.dumps({"groups": [["A","g"],["B","g"]], "owners": []}))

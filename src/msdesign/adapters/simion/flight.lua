@@ -241,6 +241,10 @@ function segment.initialize()
     end
   end
 end
+local function deadline(contact)
+  if cfg.common_stop then return _experiment_stop_us end
+  return ion_time_of_birth + (contact or _duration_us)
+end
 function segment.tstep_adjust()
   if not (ion_time_step > 0) then ion_time_step = _max_step_us end
   if hs1 then hs1.segment.tstep_adjust() end
@@ -267,7 +271,7 @@ function segment.tstep_adjust()
     end
   end
   local contact = cfg.contact_us and cfg.contact_us[ion_number]
-  local remaining = (ion_time_of_birth + (contact or _duration_us)) - ion_time_of_flight
+  local remaining = deadline(contact) - ion_time_of_flight
   if stopped[ion_number] then
     ion_time_step = math.min(ion_time_step, _max_step_us)
   elseif remaining > 0 then ion_time_step = math.min(ion_time_step, _max_step_us, remaining) end
@@ -380,7 +384,7 @@ function segment.other_actions()
   previous[ion_number] = ion_time_of_flight
   if drive_edges then
     local edge = drive_edges[index_at(drive_edges,start)+1]
-    local eps = math.max(math.abs(start),_duration_us)*1e-15
+    local eps = math.max(math.abs(start),cfg.common_stop and math.abs(_experiment_stop_us) or _duration_us)*1e-15
     assert(ion_time_of_flight <= start + _max_step_us + eps and
            (not edge or ion_time_of_flight <= edge + eps),
            'SIMION skipped a drive step or edge; check stationary release')
@@ -389,7 +393,7 @@ function segment.other_actions()
   last_splat[ion_number], last_instance[ion_number] = splat, instance
   if hs1 and splat == 0 then hs1.segment.other_actions() end
   record('step', splat, instance)
-  if ion_splat == 0 and (at_contact or ion_time_of_flight >= ion_time_of_birth+(contact or _duration_us)) then
+  if ion_splat == 0 and (at_contact or ion_time_of_flight >= deadline(contact)) then
     stopped[ion_number] = contact and 'controlled' or 'duration'
   end
 end
