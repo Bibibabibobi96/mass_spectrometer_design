@@ -35,6 +35,10 @@ Python 负责组织与读取，Java 负责模型 API。`compiled_class(scope, bi
 
 ## 已安装实体的瞬态驱动
 
+[桌面和脚本共用的原生入口](../../application/native.py) 先用 `run_geometry` 建立同一装配。单独求场时，`solve_static` 使用指定实验时刻的各组电压，只得到该时刻的静电快照。离线读取用 `static_samples`。追踪时，`solve_electrodes` 接收完整波形和实际出生，以最早出生加 `Study.duration_s` 统一截止。`Study.field_step_s` 指定场步长上限，零值时沿用粒子步长上限 `Study.max_step_s`。额外粒子输出时刻 `particle_times_s` 相对最早出生给出。已发布的无碰撞运动可用 `read_native_motion` 离线重选观测面。
+
+首次写入 MPH 或求解临时空间缺少估计依据时，可在 `NativeSettings.exploration_mib` 明确给出每个原生动作的[磁盘探索额度](../../execution/README.md)，单位 MiB。默认值零不提供本次额度，工作站原有策略仍有效。求解次数另行授权。
+
 **复用已求场。** 从原始实体解改变确定性释放行时，用 `trace_saved_field(scope, bin_dir, version, work, original, source)`。这是一次新的粒子求解。需同物种、同一实验纪元、相同释放时刻集合、域内出生和不受粒子反馈影响的已保存场。继承并核对原几何、驱动、网格、场时刻、力表达式与边界。禁止气体碰撞、串接重追踪和把探针表当连续场。
 
 **恢复范围。** 实体电极的 `drive.MOTION_FILES` 对应属性与读回表，独立读取优先选 `readback`。`field` 可能只来自重开。重追踪须核对原求解的 `drive.FIELD_FILES` 与 `saved_field_inputs`，后者只检查已有记录和模型前提。另按实际保存的数据集、选择、变量、外部输入与时空范围核实。部分域解不能推断整机可继续，插值输出帧不能充当全部内部步。轻量设计、网格、含解模型、压缩重存和已提取结果分别判断。可能回退为求解的 `-recover` 必须按执行动作单独授权。

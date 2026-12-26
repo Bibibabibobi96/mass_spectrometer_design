@@ -32,6 +32,7 @@ ALLOWED = {
     "execution": {"invocations", "store"},
     "adapters": (SCIENCE - {"analysis"}) | {"invocations"},
     "compute": SCIENCE | DESIGN | {"invocations", "store"},
+    "application": SCIENCE | DESIGN | {"compute", "adapters", "execution", "model_io", "store"},
 }
 
 
@@ -73,6 +74,10 @@ def _check(source, target, families, where):
     if owner == "msdesign_gui":
         assert external not in {"src", "apps", "research", "tests", "sqlite3"}, where
         if external == "msdesign":
+            if name.startswith("application."):
+                assert name.split(".")[1] in {"conditions", "projects", "jobs", "signals", "studies", "examples",
+                                               "diagnostics", "maintenance", "cases", "magnetics", "emission"}, where
+                return
             assert name.split(".")[0] in DESIGN | {"fields", "geometry", "visualization", "model_io"} or name in {
                 "physics.parameters", "adapters.cadquery.exchange", "adapters.cadquery.queries", "adapters.cadquery.solids",
                 "adapters.cadquery.step", "adapters.desktop.file_stamp", "adapters.comsol.delivery", "adapters.simion.delivery",
@@ -135,9 +140,9 @@ def _check(source, target, families, where):
         assert name in {"physics.quantities", "measurement.spectra", "measurement.acquisition"} or name.startswith("adapters.mzml."), where
     if other == "particles" and group in {"sampling", "distributions"}:
         # Storage, backends, analysis and solvers receive realized births.
-        assert owner in DESIGN | {"particles", "compute"}, where
+        assert owner in DESIGN | {"particles", "compute"} or source == "application.simulation", where
     if other == "measurement" and group in {"electronics", "readout"}:
-        assert owner == "compute" or owner == "measurement" and first == "readout", where
+        assert owner == "compute" or owner == "measurement" and first == "readout" or source == "application.signals", where
     if owner == "measurement" and other == "physics":
         assert group in {"quantities", "time", "species", "streams"}, where
     if owner == "analysis":
@@ -163,7 +168,7 @@ def _check(source, target, families, where):
         assert other in SCIENCE or name == "compute.replay", where
     if other == "fields" and group == "timing":
         # A document can carry a control without deciding when to apply it.
-        assert owner in DESIGN | {"fields", "compute", "model_io"}, where
+        assert owner in DESIGN | {"fields", "compute", "model_io"} or source == "application.simulation", where
     if owner == "model_io" and first != "types":
         assert other in {"model_io", "store"} or name in {"physics.parameters", "physics.quantities"}, where
     if owner == "model_io" and other == "store":
@@ -203,7 +208,7 @@ def _check(source, target, families, where):
     if owner == "execution" and other == "store":
         assert group != "codecs", where
     if other == "tracing":
-        assert group, where  # Use data modules directly, the facade exposes solvers.
+        assert group or source == "application.simulation", where  # Only the calculation entry calls the facade.
 
 
 def test_module_dependencies():
