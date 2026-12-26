@@ -5,6 +5,7 @@ import json
 import numpy as np
 
 from msdesign.analysis.beam.passage import ordered_arrivals
+from msdesign.components.ion_processor import two_pressure_design
 from msdesign.geometry.placement import Placement
 from msdesign.compute.ion_processor import capture_replay
 from msdesign.compute.replay import ReplayPass, ReplayBasis
@@ -51,8 +52,9 @@ def automatic(source, trace, *, basis, instance, placement, candidate_times_s, w
     return result
 
 
-def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
-    start, end = capture_axial_m
+def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=None):
+    ip = two_pressure_design()
+    start, end = (ip.split_m, ip.split_m+ip.low_m) if capture_axial_m is None else capture_axial_m
     if not np.isfinite([start, end]).all() or start >= end:
         raise ValueError("Capture window must be finite and increasing")
     # A boundary counterexample: two admitted particles and one late birth.
@@ -61,15 +63,15 @@ def offline_example(*, window_s=(1e-6, 3e-6), capture_axial_m=(0.13, 0.21)):
                              np.zeros((3, 3)), np.zeros((3, 3)))
     local = np.full((3, 3, 3), np.nan)
     local[:, :2] = [0., 0., 0.]
-    local[0, 0] = [0.17, 0, 0]
-    local[1:3, 1] = [0.17, 0, 0]
+    local[0, 0, 0] = ip.extraction_x_m
+    local[1:3, 1, 0] = ip.extraction_x_m
     world = IP_COMPATIBLE_FRAME.position(local, allow_absent=True)
     # Even the earliest possible trigger has a strictly earlier common sample.
     prefix = [(24, State(0., source.position_m[0], source.velocity_m_s[0])),
               (24, State(1e-6, world[0, 0], np.zeros(3)))]
     times = (1e-6, 2e-6, 3e-6)
 
-    basis = ReplayBasis("fixture-clock-v1", "fixture-positions-v1", "no-field", None)
+    basis = ReplayBasis("fixture-clock-v1", "fixture-positions-v2", "no-field", None)
     ends = tuple(TrackEnd(pid, StopReason.DURATION, complete=True, stop_s=max(t, times[-1]))
                  for pid, t in zip(source.particle_id, source.time_s, strict=True))
 

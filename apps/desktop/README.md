@@ -1,4 +1,4 @@
-# MSDesign Desktop 0.4.3 for Windows
+# MSDesign Desktop 0.5.0 for Windows
 
 Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
 
@@ -31,6 +31,12 @@ Opening a detached report keeps the current project geometry. Check **Source** a
 | Analysis | Inspect probes, phase space, trajectories, end states and spectra. **Arrivals** selects the first directed crossing. **Crossings** includes repeated visits to the observation plane. **Grid crossings** lists ideal grid passages separately when recorded. An active particle at cutoff has no final loss assignment. |
 
 Double-click a part in **Model** to return to Geometry. **Layers → Source detail** zooms into the existing births. **Context** restores the wider view. **Duplicate…** creates a condition on the same design. For comparison, open result A, select B in **Jobs** and choose **Compare**. **Paired arrivals** checks births, weights, plane and direction. To restore 3D overlays for a single run, choose **Open inputs** and then **Open result**. **Apply candidate…** loads a parameter choice as a new draft. Use the list in Layers to toggle matching-model overlays and choose shared or individual field scales. Particle linking requires the same birth population.
+
+**Processor** contains the two pressure sections. Add a multipole separately if the design needs one. Use the updated instrument examples with this release. Open earlier models with a built-in processor guide in their original release. Splitting the guide requires checking placements, wiring and timing.
+
+In **Geometry → Processor → Changes**, select **Add electrode…** and choose a name. On a blade such as `pull`, a positive **Edge sag** curves the edges away from the axis. Expand **Adjustment** to edit the displacement in processor coordinates. **Remove** restores the standard electrode. Use **Apply** to accept the draft or **Revert** to discard it.
+
+For **Orthogonal accelerator**, double-click the **Value** of **Plate size** and **Aperture size**. In mm, enter `[12, 8]` and `[6, 4]` for rectangular full X and Y lengths or `[12]` and `[6]` for circular diameters. Apply both edits together.
 
 For R05 capture, **Results → Capture** shows all tied occupancy peaks by weight and the earliest selected time. The peak becomes known at the end of the window. **Births** marks particles present at that peak. **Preflight** compares aperture arrivals before and after replay.
 

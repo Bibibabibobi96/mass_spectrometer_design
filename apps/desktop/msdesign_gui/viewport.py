@@ -47,12 +47,14 @@ def meshes(assembly, sources, previous=None):
     return {k: result[k] for k in signatures}
 
 
-def grid_surface(grid):
-    plane = grid.plane
+def aperture_surface(plane):
+    """Use the same finite aperture for an installed grid and its observation surface."""
     if plane.radius_m is not None:
-        return pv.Disc(center=plane.center_m, outer=plane.radius_m, normal=plane.normal, c_res=100)
+        disk = pv.Disc(inner=plane.inner_radius_m, outer=plane.radius_m, c_res=96)
+        disk.points = plane.placement.position(disk.points)
+        return disk
     a, b = plane.half_widths_m
-    points = grid.placement.position([[-a, -b, 0.], [a, -b, 0.], [a, b, 0.], [-a, b, 0.]])
+    points = plane.placement.position([[-a, -b, 0.], [a, -b, 0.], [a, b, 0.], [-a, b, 0.]])
     return pv.PolyData(points, [4, 0, 1, 2, 3])
 
 
@@ -176,7 +178,7 @@ class Viewport(W.QWidget):
         for grid in assembly.ideal_grids:
             if grid.plane.key in self.meshes:
                 raise ValueError(f"Duplicated surface identity {grid.plane.key}")
-            self.meshes[grid.plane.key] = grid_surface(grid)
+            self.meshes[grid.plane.key] = aperture_surface(grid.plane)
         for k, mesh in self.meshes.items():
             if k in self.actors:
                 continue

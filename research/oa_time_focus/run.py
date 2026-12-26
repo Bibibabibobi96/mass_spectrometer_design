@@ -34,7 +34,9 @@ def historical():
     g = {key[:-3]: val*1e-3 for key, val in original.items()
          if key.endswith("_mm") and isinstance(val, (float, int))}
     center = (g["axis_x"], g["axis_y"])
-    solids, passages = shielded_plates(g, (value*1e-3 for value in original["ring_z_mm"]))
+    solids, passages = shielded_plates(g, (value*1e-3 for value in original["ring_z_mm"]),
+                                       plate_size_m=(g["electrode_width"],)*2,
+                                       aperture_size_m=(g["bore_width"],)*2)
     repeller = g["repeller_front_z"]
     pulse = case["pulse"]
     start = pulse["time_us"]*1e-6

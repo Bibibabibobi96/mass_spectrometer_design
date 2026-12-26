@@ -9,12 +9,11 @@ from ...physics.quantities import real64
 
 
 def extraction_wiring(instance, *, hp_phase_rad=0.):
-    """E01 through E15. A common oscillator does not imply a common gate or amplitude."""
+    """E03 through E15. A common oscillator does not imply a common gate or amplitude."""
     def row(**gains):
         return Connection(0., {(instance, k): gain for k, gain in gains.items()})
 
     groups = (
-        row(guide_dc=1, guide=1), row(guide_dc=1, guide=-1),
         row(hp=1, hp_rf=1), row(hp=1, hp_rf=-1),
         row(lp=1, lp_primary=1, pull=1), row(lp=1, lp_primary=1, push=1),
         row(lp=1, lp_secondary=-1, pull=1), row(lp=1, lp_secondary=-1, push=1),
@@ -22,22 +21,20 @@ def extraction_wiring(instance, *, hp_phase_rad=0.):
         row(entrance=1), row(end=1, lp=1), row(lp=1, shield=1), row(hp=1),
     )
     locks = tuple(PhaseLock((instance, "lp_primary"), (instance, name), hp_phase_rad if name == "hp_rf" else 0.)
-                  for name in ("guide", "hp_rf", "lp_secondary"))
-    return Wiring({(instance, f"E{i:02}"): r for i, r in enumerate(groups, 1)}, locks)
+                  for name in ("hp_rf", "lp_secondary"))
+    return Wiring({(instance, f"E{i:02}"): r for i, r in enumerate(groups, 3)}, locks)
 
 
 @dataclass(frozen=True, kw_only=True)
 class Extraction:
     """Absolute times and single-pole peak amplitudes. Re-resolve the whole setting after a retune."""
     rf: RFDrive
-    guide_peak_v: float
     delay_cycles: float
     capture_end_s: float
     transfer_end_s: float
     lift_end_s: float
     capture_hp_offset_v: float
     capture_lp_offset_v: float
-    guide_offset_v: float
     hp_aux_capture_relative_v: float
     hp_aux_transfer_relative_v: float
     hp_transfer_offset_v: float
@@ -84,7 +81,6 @@ class Extraction:
             return StaticDrive(0) if pulse is None else PulseDrive(value, pulse, None)
 
         inputs = {
-            "guide": self.rf.with_amplitude_v(self.guide_peak_v),
             "hp_rf": replace(self.rf, phase_rad=self.rf.phase_rad+self.hp_phase_rad),
             "lp_primary": gated(primary, primary_tail),
             "lp_secondary": gated(replace(self.rf, stop_s=secondary_s), secondary_tail),
@@ -93,7 +89,7 @@ class Extraction:
             "lp": Ramp(self.transfer_end_s, self.lift_end_s, self.capture_lp_offset_v, self.lift_v, "cubic"),
             "pull": kick(self.extraction_pull_relative_v), "push": kick(self.extraction_push_relative_v),
             "shield": kick(self.extraction_shield_relative_v),
-            "guide_dc": StaticDrive(self.guide_offset_v), "outer": StaticDrive(self.lp_outer_relative_v),
+            "outer": StaticDrive(self.lp_outer_relative_v),
             "inner": StaticDrive(self.lp_inner_relative_v), "entrance": StaticDrive(self.entrance_lens_v),
             "end": StaticDrive(self.end_lens_relative_v),
         }

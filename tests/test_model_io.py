@@ -14,7 +14,7 @@ from msdesign.components.electrostatic_deflector.sector import ElectricSector
 from msdesign.components.electrostatic_lens.electrodes import Ring, RoundLens
 from msdesign.components.electrostatic_prism.wedge import RightAnglePrism
 from msdesign.components.ion_mirror.planar_gridless import PlanarGridlessMirror, Plate
-from msdesign.components.ion_processor.geometry import two_pressure_design
+from msdesign.components.ion_processor.geometry import ElectrodeChange, two_pressure_design
 from msdesign.components.ionization_cell.crossed import CrossedCell
 from msdesign.components.magnetic_deflector.sector import MagneticSector
 from msdesign.components.multipole import AlongPath, Multipole, Round, Segment, Taper
@@ -159,6 +159,26 @@ def test_independent_inputs_fixed_stack_and_normalized_curve(tmp_path):
     assert replace(y.outline_yz, length_m=.4).resolve().width_m(.2) == pytest.approx(.0425)
 
 
+def test_processor_edits_and_open_oa_have_independent_saved_inputs(tmp_path):
+    from msdesign.components.orthogonal_accelerator import OpenAccelerator
+    from msdesign.model_io.model import document, restore
+
+    processor = replace(two_pressure_design(), changes=(
+        ElectrodeChange("pull", .0001, Placement(translation_m=(0., .00002, 0.))),
+        ElectrodeChange("inner_plus", shape=Cylinder(.0001, .0002))))
+    oa = OpenAccelerator(edges_m=(0., .005, .01), plate_size_m=(.014, .01), aperture_size_m=(.008,))
+    path = tmp_path / "inputs.json"
+    save_model(path, Contents({"ip": processor, "oa": oa}))
+    parts = open_model(path).items
+    assert parts["ip"].electrodes == processor.electrodes
+    assert parts["oa"].ideal_grids == oa.ideal_grids
+    assert parts["oa"].bodies == oa.bodies
+    old = document(processor)
+    old["definitions"]["model"]["version"] = 1
+    with pytest.raises(ValueError, match="rectilinear_processor"):
+        restore(old)
+
+
 def test_mixed_designs_and_pure_geometry(tmp_path):
     window = SectorWindow(.09, .11, .03, pi/2)
     ring = Ring.tube("lens", "private", bore_m=.005, outer_m=.006, start_m=0., stop_m=.02)
@@ -187,7 +207,8 @@ def test_mixed_designs_and_pure_geometry(tmp_path):
     assert geometry.solids("sample") == twin.solids("sample")
     with pytest.raises(ValueError, match="Missing"):
         geometry.wiring()
-    for name in ("m0/oa", "m0/detector", "m2", "m9", "m11"):
+    assert geometry.extract("m0/oa").wiring("oa") == twin.extract("m0/oa").wiring("oa")
+    for name in ("m0/detector", "m2", "m9", "m11"):
         with pytest.raises(ValueError, match="Missing"):
             geometry.extract(name).wiring(name)
 

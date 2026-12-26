@@ -87,8 +87,13 @@ def _scalars(obj, label, path):
             angles = Rotation.from_matrix(obj.rotation).as_euler("xyz")
             yield from _components(angles, label+".rotation_rad", (*path, "rotation"))
     elif is_dataclass(obj):
-        for k, value, _ in inputs(obj):
-            yield from _scalars(value, f"{label}.{k}", (*path, k))
+        for k, value, info in inputs(obj):
+            if "axis_names" in info:
+                # A saved axis identifies the physical input, even after a tuple changes order or shape.
+                for i, (name, item) in enumerate(zip(info["axis_names"](value), value, strict=True)):
+                    yield from _scalars(item, f"{label}.{k}.{name}", (*path, k, i))
+            else:
+                yield from _scalars(value, f"{label}.{k}", (*path, k))
     elif isinstance(obj, tuple):
         for i, value in enumerate(obj):
             yield from _scalars(value, f"{label}[{i}]", (*path, i))

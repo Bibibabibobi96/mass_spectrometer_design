@@ -6,7 +6,7 @@ import pytest
 from msdesign.analysis.beam.passage import ordered_arrivals
 from research.rf_ip_mr.run import IP_COMPATIBLE_FRAME
 from msdesign.components.ion_processor import (
-    Extraction, extraction_wiring, dual_pressure,
+    ElectrodeChange, Extraction, extraction_wiring, dual_pressure,
     two_pressure_design,
 )
 from msdesign.components.ion_processor.capture import functional_checks, occupancy_trigger, outcomes, retained_ids
@@ -33,10 +33,10 @@ def test_ip_independent_physical_slits_clearance_and_connection_groups():
     frames = two_pressure_design().frames
     assert frames["entrance"].rotation[:, 2] == pytest.approx((1., 0., 0.))
     assert frames["extraction"].rotation[:, 2] == pytest.approx((0., 1., 0.))
-    assert frames["extraction"].translation_m == pytest.approx((.17, .0035, 0.))
+    assert frames["extraction"].translation_m == pytest.approx((.14, .0035, 0.))
     d = two_pressure_design()
     parts = {e.body.name: e for e in d.electrodes}
-    assert len(parts) == len(d.electrodes) == 30
+    assert len(parts) == len(d.electrodes) == 22
     assert {("trap", e.group) for e in parts.values()} == set(extraction_wiring("trap").rows)
     for z, metal in ((0., False), (.00045, True)):
         assert bool(parts["pull"].body.contains((d.extraction_x_m, .00225, z))) == metal
@@ -45,9 +45,54 @@ def test_ip_independent_physical_slits_clearance_and_connection_groups():
     changed = {e.body.name: e for e in change.electrodes}
     assert changed["pull"] == parts["pull"]
     assert not changed["low_shield"].body.contains((d.extraction_x_m, .00325, .00045))
-    assert not parts["entrance"].body.contains((.02975, 0., 0.))
+    assert not parts["entrance"].body.contains((-.00025, 0., 0.))
     with pytest.raises(ValueError, match="clearances"):
         replace(d, split_half_gap_m=d.auxiliary_thickness_m/2)
+
+
+def test_ip_electrode_edits_preserve_connections_and_move_only_attached_datums():
+    from msdesign.geometry.solids import Cylinder, bored
+
+    base = two_pressure_design()
+    offset = Placement(translation_m=(0., 0., .0001))
+    lens = bored(Cylinder(.002, base.wall_m), Cylinder(.0009, base.wall_m))
+    edited = replace(base, changes=(ElectrodeChange("entrance", shape=lens, adjustment=offset),
+                                    ElectrodeChange("low_shield", adjustment=offset)))
+    for old, new in zip(base.electrodes, edited.electrodes, strict=True):
+        assert (old.body.name, old.group) == (new.body.name, new.group)
+        if new.body.name == "entrance":
+            assert new.body.shape == lens
+        elif new.body.name != "low_shield":
+            assert old == new
+    for name in ("entrance", "extraction"):
+        assert edited.frames[name].translation_m == pytest.approx(base.frames[name].translation_m+offset.translation_m)
+    assert edited.frames["trap"] == base.frames["trap"]
+    for invalid in ((ElectrodeChange("guide_0"),), (ElectrodeChange("pull"),)*2,
+                    (ElectrodeChange("entrance", .0001),), (ElectrodeChange("pull", -base.aperture_m),)):
+        with pytest.raises(ValueError):
+            replace(base, changes=invalid)
+    with pytest.raises(ValueError):
+        ElectrodeChange("pull", .0001, shape=lens)
+
+
+def test_curved_ip_preserves_projected_thickness_and_through_slit():
+    pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery.solids import build_bodies
+
+    d = replace(two_pressure_design(), changes=(ElectrodeChange("pull", .0001), ElectrodeChange("push", -.0001)))
+    parts = build_bodies({e.body.name: e.body for e in d.electrodes if e.body.name in ("pull", "push")})
+    for name, sign in (("pull", 1), ("push", -1)):
+        plate = parts[name]
+        assert plate.isValid() and len(plate.Solids()) == 1
+        assert plate.Volume() == pytest.approx((79*2 - (8*.8 if name == "pull" else 0))*.5)
+        # At half width the displacement is a quarter of the specified edge sag (CAD in mm).
+        y = sign*2+.025
+        assert not plate.isInside((140., y-sign*.001, .5))
+        assert plate.isInside((140., y+sign*.001, .5))
+        assert plate.isInside((140., y+sign*.499, .5))
+        assert not plate.isInside((140., y+sign*.501, .5))
+    assert not parts["pull"].isInside((140., 2.25, 0.))
+    assert parts["pull"].isInside((145., 2.25, 0.))
 
 
 def test_axial_well_uses_signed_energy_and_detects_secondary_minima():
@@ -80,12 +125,12 @@ def test_ip_quench_uses_the_same_clock_for_scalar_types():
     from msdesign.fields.wiring import Wiring
 
     rf = RFDrive(50, np.float32(1e6), waveform="cosine")
-    point = dict(capture_hp_offset_v=8, hp_aux_capture_relative_v=3, hp_transfer_offset_v=0, capture_lp_offset_v=0, lift_v=10, guide_offset_v=0,
+    point = dict(capture_hp_offset_v=8, hp_aux_capture_relative_v=3, hp_transfer_offset_v=0, capture_lp_offset_v=0, lift_v=10,
                  extraction_pull_relative_v=-300, extraction_push_relative_v=300,
                  hp_aux_transfer_relative_v=0, lp_outer_relative_v=0, lp_inner_relative_v=0,
                  entrance_lens_v=0, end_lens_relative_v=0, extraction_shield_relative_v=0)
     t = np.float32(2e-6)
-    conditions = Extraction(rf=rf, guide_peak_v=20, delay_cycles=1, capture_end_s=0.,
+    conditions = Extraction(rf=rf, delay_cycles=1, capture_end_s=0.,
                             transfer_end_s=1e-6, lift_end_s=2e-6, **point)
     table, pulse = conditions.resolve("trap", quench_s=1e-6)
     assert pulse == 2e-6
@@ -102,10 +147,10 @@ def test_ip_quench_uses_the_same_clock_for_scalar_types():
     for when, on, off in ((1e-6, 50., 0.), (1.25e-6, 1.5625, 1.5625), (2e-6, 60., -290.)):
         assert control.voltages_v(when)["trap", "E05"] == pytest.approx(on)
         assert table.voltages_v(when)["trap", "E05"] == pytest.approx(off)
-    assert table.voltages_v(2e-6)["trap", "E02"] == pytest.approx(-20.)
+    assert not {("trap", "E01"), ("trap", "E02")}.intersection(table.groups)
     assert table.voltages_v(2e-6)["trap", "E04"] == pytest.approx(-50.)
     assert table.voltages_v(2e-6)["trap", "E08"] == pytest.approx(310.)
-    assert len(table.channels) == len(table.groups) == 15
+    assert len(table.channels) == len(table.groups) == 13
     tail = SampledDrive([0, .1e-6, .2e-6], [50, -3, 0], 1e-6, 0, None, "linear", "zero", 1)
     delayed, when = replace(conditions, pulse_delay_s=.1e-6, hp_phase_rad=np.pi).resolve(
         "trap", quench_s=1e-6, primary_tail=tail)
@@ -419,7 +464,7 @@ def test_bath_masks_and_random_restart():
 
     n = Species("N2", 28*ATOMIC_MASS_KG, 0)
     hp, lp = (Gas.ideal(n, p, 300) for p in (1, .2))
-    bath = dual_pressure(high=(hp,), low=(lp,), guide_end_m=.03, hp_end_m=.13, radius_m=.002,
+    bath = dual_pressure(high=(hp,), low=(lp,), hp_start_m=.03, hp_end_m=.13, radius_m=.002,
                          query_min_m=[0, -.01, -.01], query_max_m=[.2, .01, .01])
     a, b, edge, outside = (bath.sample(p, 0) for p in points)
     assert a.gases == (hp,) and b.gases == (lp,) and edge.vacuum and outside.status == "outside"

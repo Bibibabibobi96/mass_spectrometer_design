@@ -1,10 +1,9 @@
 """Coaxial OA and single-reflection TOF software example."""
 
-from ....components.orthogonal_accelerator.acceleration import axial_accelerator
+from ....components.orthogonal_accelerator.acceleration import OpenAccelerator
 from ....components.ion_mirror.gridded import GriddedMirror
 from ....components.collector.collector import PlanarCollector
 from ....geometry.solids import Cylinder
-from ....components.orthogonal_accelerator.geometry import open_plates
 from ....physics.quantities import real64, vector
 from ....geometry.placement import Placement
 from .housing import FlightTube
@@ -12,19 +11,10 @@ from .instrument import Instrument
 
 
 def coaxial_design(*, oa_edges_m=(0., .005, .01, .02), oa_placement=None,
-                   detector_center_m=(.010, 0.), detector_z_m=None, drift_m=.1):
+                   detector_center_m=(.010, 0.), detector_z_m=None, drift_m=.1, **plate_dimensions):
     """Open-plate demonstration with a single mirror stage and an independently mounted detector."""
-    oa_edges_m = tuple(oa_edges_m)
-    if len(oa_edges_m) < 3:
-        raise ValueError("Open-plate example needs at least one intermediate grid")
-    oa_edges_m = vector(oa_edges_m, len(oa_edges_m))
-    repeller_z, first_grid_z, *_, exit_z = oa_edges_m
-    half_width_m = .004
-    plates, passages = open_plates(repeller_z, first_grid_z, aperture_m=2*half_width_m)
-    oa = axial_accelerator(
-        edges_m=oa_edges_m,
-        electrodes=plates, required_bores=passages,
-        half_width_m=half_width_m)
+    oa = OpenAccelerator(edges_m=oa_edges_m, **plate_dimensions)
+    exit_z = oa.edges_m[-1]
     drift = real64(drift_m)
     if drift <= 0:
         raise ValueError("Specify a positive mirror clearance")

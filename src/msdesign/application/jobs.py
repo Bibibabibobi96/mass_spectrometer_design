@@ -16,7 +16,7 @@ from .conditions import Study
 from .projects import inputs
 
 _METHOD = "research/1"
-_SIMION_ELECTRODES = _METHOD + "/simion-electrodes/2"
+_SIMION_ELECTRODES = _METHOD + "/simion-electrodes/3"
 _COMSOL_VOLUME = _METHOD + "/comsol-volume-size/2"
 
 

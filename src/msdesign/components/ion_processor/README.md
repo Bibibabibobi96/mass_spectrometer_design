@@ -1,22 +1,37 @@
 # 双压力区离子处理器（IP）
 
-## 两区矩形结构
+## 两区结构与优化
 
-安装基准 `entrance` 在导入杆起点，前向为局部 +x。`trap` 在 LP 中心，`extraction` 在引出缝对应的屏蔽层外表面，两者前向均为局部 +y。它们只定义安装位置和方向，不证明已穿缝、引出或收集。
+[Rectilinear](geometry.py) 只拥有高压区 HP、低压区 LP 和相应的入口片、端片及屏蔽。多极杆按需用独立的 `Multipole` 装进已有装配，独立接线。外部杆与 IP 是否共用振荡器由该装配决定。旧式内置杆的 IP 设计与引出工况不能直接按新版读取。保留原件，拆分副本时核对世界坐标、间隙、分组、实际电压、相锁和时钟。
 
-标准自由装配调用 `Rectilinear.wiring(instance)`，直接沿用 `extraction_wiring` 的同相基准、极性、独立振幅和门控。研究高压区相移时使用显式 `hp_phase_rad` 的接线，不能把其他相位的工作点套到标准设计。
+局部 +x 为注入方向，HP 从零开始，`split_m = high_m`，LP 中心 `extraction_x_m = high_m + low_m/2`。入口片上游面 `entrance` 在 −`wall_m`，前向 +x。`trap` 取 LP 名义中心，`extraction` 取低压屏蔽外表面缝中心，两者初始前向均为 +y。入口和出口基准跟随所附电极刚体移动，换形不自动寻找新孔。基准本身不能证明粒子已穿缝或引出。气体与观测条件随部件安装，气体区域独立于金属。
 
-[Rectilinear](geometry.py) 的局部 +x 是导入方向，+y 是引出方向。直接取 `two_pressure_design().electrodes` 得到具名导体。导引、HP、LP 的分界由长度推导，`split_m` 是两压力区的分界位置，`extraction_x_m` 是 LP 中点。安装后统一变换几何、气体和观测条件，保持通道键的实例前缀。气体区域独立于金属，轴向压力近似须另行指定。`outer_span_m` 分别给出中心向入口和末端的覆盖，`outer_radii_m` 是中央和两端的内表面距离。主引出缝与屏蔽缝各给全长和全宽，不能联动。每个实例先检查净空与实际形体，再求同一装配的场。
+`two_pressure_design()` 给出 100/80 mm、2 mm 内切半径与 8×0.8 mm 狭缝的参考设计。结构和时序依据[双压力区研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC10767742/)及[历史工况](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cc9dc56f2b899b/src/msplatform/components/ion_processor/config/baseline.json)。入口孔径解释、板厚、屏蔽和间隙均为研究假设。HP 角片采用连续斜面，LP 外片按中心和两端半径折弯。`outer_span_m` 分别给中心向入口和末端的覆盖。主引出缝与屏蔽缝各给全长和全宽。
 
-具名设计用 30/100/80 mm、2 mm 内切半径与 8×0.8 mm 狭缝。结构和时序依据[双压力区研究](https://pmc.ncbi.nlm.nih.gov/articles/PMC10767742/)及[历史工况](https://github.com/Bibibabibobi96/mass_spectrometry/blob/3fe1abfe092779866507f704cfcc9dc56f2b899b/src/msplatform/components/ion_processor/config/baseline.json)。导入杆数、入口孔径解释、板厚、屏蔽和间隙均作为研究假设。HP 角片采用连续斜面，LP 外片连续折弯，辅助片厚度明确给定。该模型与旧阶梯离散及未公开机械图均须区分。
+按 `electrodes` 中的 `body.name` 单独改动，未选电极仍由公共尺寸生成。每个名称至多出现一次，改形、平移、旋转均保留分组和接线。
+
+```python
+from dataclasses import replace
+from msdesign.components.ion_processor import ElectrodeChange, two_pressure_design
+from msdesign.geometry.placement import Placement
+
+base = two_pressure_design()
+pull = ElectrodeChange("pull", edge_sag_m=0.0001,
+                       adjustment=Placement(translation_m=(0., 0.00002, 0.)))
+variant = replace(base, changes=(pull,))
+```
+
+- `high_y_*`、`high_z_*`、`side_*`、`inner_*`、`pull`、`push` 可直接调边缘弓高。片内 x 沿束轴，y 沿片宽，z 朝外。宽度坐标 u、半宽 a、弓高 s 对应两面同时向外移动 s(u/a)²。零为平板，负值向内。保持径向投影厚度与穿透缝投影尺寸，不等于等法向厚度。
+- 任一电极可用 `shape` 提供本体坐标中的完整公共实体，包括曲线截面拉伸、旋转体和布尔切孔。替换时孔缝也由新实体定义，不能再叠加弓高。旋转以原本体坐标原点为支点，旋转轴和平移量均用 IP 坐标表达。
+- 扫描前先选定要改的电极。装配中实例名为 `ip` 时，弓高参数为 `design.ip.changes.pull.edge_sag_m`，平移 y 分量为 `design.ip.changes.pull.adjustment.translation_m[1]`。删除相应调整后，旧扫描轴失效。形状替换或偏移后按实际实体检查间隙、位置和开口，再求装配场。标称尺寸检查不能保证任意变体都无干涉。
 
 ## 工作条件
 
-[extraction_wiring(instance)](electrodes.py) 给出 E01–E15 的连接，四路同频独立载波共用相位基准，HP 相对 LP 的固定差由工况 `hp_phase_rad` 给出，零为同相。十五个输入与十五组电极数目相同，含义各异，不能据此推断电源台数或空间响应数。`Extraction.resolve(instance, quench_s=...)` 给出完整驱动表和实际引出时刻。无淬灭对照的引出时刻为 `None`。以秒给出绝对时刻，以单极峰值构造 RF，历史微秒、峰峰值和向量顺序只在[原数据入口](../../../../research/ip_extraction/run.py)换算。[捕获与引出判据](capture.py)按原始 ID 统计。改变气浴、势阱、门控或抽样前读[时序与捕获](theory.md)。
+[extraction_wiring(instance)](electrodes.py) 给出 E03–E15 的连接，三路同频独立载波共用相位基准，HP 相对 LP 的固定差由工况 `hp_phase_rad` 给出，零为同相。十三个输入与十三组电极数目相同，含义各异，不能据此推断电源台数或空间响应数。`Extraction.resolve(instance, quench_s=...)` 给出完整驱动表和实际引出时刻。无淬灭对照的引出时刻为 `None`。以秒给出绝对时刻，以单极峰值构造 RF，历史微秒、峰峰值和向量顺序只在[原数据入口](../../../../research/ip_extraction/run.py)换算。[捕获与引出判据](capture.py)按原始 ID 统计。改变气浴、势阱、门控或抽样前读[时序与捕获](theory.md)。
 
 ## 双压力气浴
 
-[dual_pressure](gas.py) 接收高、低压区各自的局部气体组分、范围与安装位姿。局部 +x 从导入段指向引出端。点查询在导入终点归高压区，在高压终点归低压区。两段均要求 |y|、|z| 严格小于给定半宽。查询盒内其余位置按该工况取真空，盒外不作推断。沿轨迹按实际进入方向换区。装配给出盒外介质和实例优先级。
+[dual_pressure](gas.py) 接收高、低压区各自的局部气体组分、范围与安装位姿。点查询在 `hp_start_m` 归高压区，在高压终点归低压区。两段均要求 |y|、|z| 严格小于给定半宽。查询盒内其余位置按该工况取真空，盒外不作推断。沿轨迹按实际进入方向换区。装配给出盒外介质和实例优先级。
 
 按下列旧假设，静止 524 u 离子在两区的热碰撞率分别约 2.6103×10⁵ 和 5.2206×10⁴ s⁻¹。只用于校核相对速度和压强换算，不能据此认定捕获或引出。预飞与重放需固定气体、模型和事件随机条件，比较淬灭实际生效前的共同历程。
 
@@ -34,7 +49,7 @@
 
 ## 数值对照的适用范围
 
-仓外 `c1h/Verification.md` 分列两种模型。三段长度指导入、HP、LP。均为规定的一维气体分布，采用假设的各向同性弹性截面 2.27 × 10⁻¹⁸ m²。短模型和原尺寸模型的编号只在各自出生批内对应。
+仓外 `c1h/Verification.md` 分列两种模型。历史三段长度指独立导入段、HP、LP，坐标原点在导入段起点。均为规定的一维气体分布，采用假设的各向同性弹性截面 2.27 × 10⁻¹⁸ m²。短模型和原尺寸模型的编号只在各自出生批内对应。
 
 - **30/100/80 mm 入口。** SIMION 重建 8 个 100 u 试验出生，导入射频保持 500 V。HP、LP 单极峰值从 500 改至 95.42 V，进入 HP 的仍为同 5 个，首次进入后 4 µs 内所有记录都在 HP 的从 1 个增至 5 个。移除气体仍为 1 和 5，但原电压下留下的由 ID 3 换成 ID 1，后者在入区后约 4.15 µs 撞极。524 u、500 V 有 7 个进入并保持 4 µs。支持检查[射频工作点](theory.md#从实际场判断低质量风险)，不能据此选择真实设备的工作电压。
 - **6/10/14 mm 气浴。** 100 u 离子从高压段内出发，气压 1 Pa，追踪至 1 µs。500 V 下 SIMION 的 3 号撞极，COMSOL 加密档仍飞。只比较两档电压下两套软件均飞到截止的 1、2、4、5、6 号，500 V 下平均末动能分别为 78.16 和 40.36 eV，降至 95.42 V 后分别为 4.34 和 4.04 eV。低电压下若改用全部六个，均值变为 3.82 和 3.89 eV。降幅方向相同，不能由五个共同成员推断整束冷却或跨软件定量一致。

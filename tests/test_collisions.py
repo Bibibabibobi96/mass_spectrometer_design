@@ -215,7 +215,7 @@ def test_accumulated_opportunity_in_installed_ip_then_residual_bath_and_wall():
     hp = Gas(N2, .5*depth/(.001*HS.area_m2), 0)
     lp = replace(hp, density_m3=hp.density_m3/2)
     pose = Placement([[0, 0, -1], [0, 1, 0], [1, 0, 0]])
-    ip = dual_pressure(guide_end_m=.001, hp_end_m=.002, radius_m=.002, query_min_m=(0, -.01, -.01),
+    ip = dual_pressure(hp_start_m=.001, hp_end_m=.002, radius_m=.002, query_min_m=(0, -.01, -.01),
                        query_max_m=(.003, .01, .01), placement=pose, high=(hp,), low=(lp,))
     residual = replace(hp, density_m3=hp.density_m3/20)
     bath = replace(BATH, gas=GasField.priority(ip, GasField.uniform((residual,))),

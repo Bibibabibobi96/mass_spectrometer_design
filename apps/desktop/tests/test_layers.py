@@ -120,7 +120,8 @@ def test_installed_capture_gas_refinement_and_magnetic_sources():
         layers = Layers(host, lambda: design)
         bounds = ((.009, -.001, -.001), (.011, .001, .001))
         layers.preview(replace(study, accuracy=dict(refinements=((("ip", "LP"), bounds, 1.e-4),))))
-        assert layers.actors["Gas 1"].bounds[1] == layers.actors["Gas 2"].bounds[0] == .016
+        split, = study.gas.knots_m
+        assert layers.actors["Gas 1"].bounds[1] == layers.actors["Gas 2"].bounds[0] == split == .010
         assert layers.actors["Region 1"].bounds[0] == .009
         expected = pose.position(study.replay.capture["center_m"])
         np.testing.assert_allclose(layers.actors["Capture window · ip"].center, expected)

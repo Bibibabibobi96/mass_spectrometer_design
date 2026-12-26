@@ -94,6 +94,38 @@ def test_editor(tmp_path):
         ready()
         assert win.scene.actors["rear", "rod_1"] is rear
         assert win.doc.design.extract("rear").aperture_m == pytest.approx(.0035)
+        processor = COMPONENTS["Processor"]()
+        win.load(Document(processor), None)
+        ready()
+        tree = win.editor
+        changes, = tree.findItems("Changes", C.Qt.MatchExactly)
+        picker = tree.itemWidget(changes, 1)
+        assert not changes.childCount() and picker.findText("pull") >= 0
+        QTest.keyClick(picker, C.Qt.Key_Down)
+        picker.setCurrentIndex(picker.findText("pull")-1)
+        QTest.keyClick(picker, C.Qt.Key_Down)
+        assert tree.changed() and picker.findText("pull") < 0
+        tree.entries["changes", "pull", "edge_sag_m"][0].setText(1, "0.1")
+        tree.entries["changes", "pull", "adjustment", "translation_m"][0].setText(1, "[0, 0.02, 0]")
+        tree.itemWidget(changes.child(0), 1).click()
+        assert not processor.changes
+        win.apply()
+        ready()
+        edit, = win.doc.design.changes
+        assert edit.name == "pull" and edit.edge_sag_m == .0001
+        assert tuple(edit.adjustment.translation_m) == (0., .00002, 0.)
+        changes, = tree.findItems("Changes", C.Qt.MatchExactly)
+        tree.itemWidget(changes.child(0), 1).click()
+        assert tree.changed() and not tree.candidate().changes
+        win.apply()
+        ready()
+        assert win.doc.design == processor
+        win.stack.undo()
+        ready()
+        assert win.doc.design.changes == (edit,) and not tree.changed()
+        tree.entries["changes", "pull", "edge_sag_m"][0].setText(1, "1.5")
+        win.reset_editor()
+        assert tree.candidate().changes == (edit,) and not tree.changed()
         win.load(Document(COMPONENTS["Microchannel plate"]()), None)
         ready()
         body, = win.scene.solids
@@ -151,6 +183,21 @@ def test_editor(tmp_path):
         assert numbers("-9 5", 2, .001) == (-.009, .005)
         assert numbers("5 9", 2, 1e-6) == (5e-6, 9e-6)
         inputs = Inputs()
+        inputs.set_object(COMPONENTS["Orthogonal accelerator"]())
+        inputs.entries["plate_size_m",][0].setText(1, "[12, 8]")
+        inputs.entries["aperture_size_m",][0].setText(1, "[6, 4]")
+        assert inputs.candidate().planes[0].half_widths_m == (.003, .002)
+        inputs.entries["plate_size_m",][0].setText(1, "[12]")
+        inputs.entries["aperture_size_m",][0].setText(1, "[6]")
+        circular = inputs.candidate()
+        assert circular.planes[0].radius_m == .003
+        win.load(Document(circular), None)
+        ready()
+        for grid in win.doc.assembly.ideal_grids:
+            mesh = win.scene.meshes[grid.plane.key]
+            radii = np.linalg.norm(mesh.points-grid.plane.center_m, axis=1)
+            assert radii.min() == pytest.approx(0., abs=1e-10)
+            assert radii.max() == pytest.approx(.003)
         bare = geometry_only(split().design.extract("stage/front"))
         inputs.set_object(bare)
         inputs.entries[("group",)][0].setText(1, "bias")

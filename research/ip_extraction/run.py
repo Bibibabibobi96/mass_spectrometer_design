@@ -9,8 +9,9 @@ import numpy as np
 
 from msdesign.analysis.statistics import moments
 from msdesign.components.ion_processor import Extraction, dual_pressure
-from msdesign.fields.drive import RFDrive
 from msdesign.components.ion_processor.source import thermal_cloud
+from msdesign.components.multipole import round_rods
+from msdesign.fields.drive import RFDrive
 from msdesign.particles import ParticleRelease
 from msdesign.particles.sampling import sequence, uniforms
 from msdesign.particles.streams import particle_rng
@@ -39,9 +40,14 @@ def historical_extraction(baseline, point):
                                     time_zero_s=epoch, waveform="cosine")
     times = {key + "_s": epoch + real64(schedule[key + "_us"])/1e6
              for key in ("capture_end", "transfer_end", "lift_end")}
-    return Extraction(rf=rf, guide_peak_v=real64(electric["guide_rf_peak_to_peak_v"])/2,
-                      delay_cycles=electric["rf_quench_delay_cycles"], **times,
-                      **{k: v for k, v in point.items() if k != "schema_version"})
+    g, n = baseline["geometry"], baseline["native_geometry"]
+    rods = round_rods(g["guide_order"], g["guide_r0_mm"]/1000, n["guide_rod_radius_mm"]/1000,
+                      0., (g["guide_length_mm"]-n["guide_rod_end_gap_mm"])/1000)
+    guide_rf = rf.with_amplitude_v(real64(electric["guide_rf_peak_to_peak_v"])/2)
+    guide = rods.group_drives("guide", guide_rf, common_v=point["guide_offset_v"])
+    ip = Extraction(rf=rf, delay_cycles=electric["rf_quench_delay_cycles"], **times,
+                    **{k: v for k, v in point.items() if k not in ("schema_version", "guide_offset_v")})
+    return guide, ip
 
 
 def historical_source(source_config):
@@ -112,13 +118,16 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
         primary_s = (baseline["clock"]["epoch_us"] + baseline["schedule"]["extraction_start_us"]) / 1e6
     else:
         primary_s = real64(primary_s)
-    conditions = historical_extraction(baseline, point)
+    guide, conditions = historical_extraction(baseline, point)
     active, pulse = conditions.resolve("ip", quench_s=primary_s)
     control, _ = conditions.resolve("ip", quench_s=None)
 
     def row(table, t):
+        # The archived vector starts with the independent, continuously driven guide.
+        poles = guide.voltages_v(t)
         values = table.voltages_v(t)
-        return [values["ip", f"E{i:02}"] for i in range(1, 16)]
+        return [poles["guide", "even"], poles["guide", "odd"],
+                *(values["ip", f"E{i:02}"] for i in range(3, 16))]
 
     waveforms = dict(initial=row(active, time), primary=row(active, primary_s), pulse=row(active, pulse),
                      no_quench_at_pulse=row(control, pulse),
@@ -139,8 +148,8 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
 
     gas = inputs["gas_environment"]
     geometry = baseline["geometry"]
-    guide_end = geometry["guide_length_mm"] / 1000
-    hp_end = guide_end + geometry["hp_length_mm"] / 1000
+    hp_start = geometry["guide_length_mm"] / 1000
+    hp_end = hp_start + geometry["hp_length_mm"] / 1000
     radius = geometry["r0_mm"] / 1000
     native = baseline["native_geometry"]
     xmin = native["domain_start_x_mm"] / 1000
@@ -148,7 +157,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     z_extent = native["domain_halfwidth_z_mm"] / 1000
     query_min = [xmin, native["domain_min_y_mm"] / 1000, -z_extent]
     query_max = [xmax, native["domain_max_y_mm"] / 1000, z_extent]
-    test_points = [[guide_end - 1e-6, 0, 0], [guide_end, 0, 0], [hp_end, 0, 0],
+    test_points = [[hp_start - 1e-6, 0, 0], [hp_start, 0, 0], [hp_end, 0, 0],
                    [hp_end, 0, radius], [xmax + 1e-6, 0, 0]]
     cross_section = float(inputs["hs1_example_assumption"]["cross_section_m2"])
     pressure = {row["region_id"]: row["pressure_pa"] for row in gas["regions"]}
@@ -159,7 +168,7 @@ def replay(root, catalog, *, source_count=None, rf_frequency_hz=None,
     relative_speed = float(np.linalg.norm(source.velocity_m_s[0]))
     nitrogen = Species("N2", 28*ATOMIC_MASS_KG, 0.)
     bath = {label: Gas.ideal(nitrogen, p, temperature) for label, p in pressure.items()}
-    environment = dual_pressure(high=(bath["hp"],), low=(bath["lp"],), guide_end_m=guide_end,
+    environment = dual_pressure(high=(bath["hp"],), low=(bath["lp"],), hp_start_m=hp_start,
                                 hp_end_m=hp_end, radius_m=radius, query_min_m=query_min, query_max_m=query_max)
     masks = [s.zone.split(".")[-1] if s.zone else "vacuum" if s.vacuum else "unavailable"
              for s in (environment.sample(p, 0) for p in test_points)]

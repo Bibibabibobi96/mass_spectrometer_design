@@ -211,15 +211,19 @@ def require_solid(shape):
         raise TypeError("Expected common solid definition")
 
 
-def external_members(shape):
-    """Explicit source requirements, including nested tools in a Boolean shape."""
-    if isinstance(shape, ExactSolid):
-        yield shape
-    elif isinstance(shape, Moved):
-        yield from external_members(shape.shape)
+def primitives(shape):
+    """Leaf shapes, including placed operands and Boolean tools."""
+    if isinstance(shape, Moved):
+        yield from primitives(shape.shape)
     elif isinstance(shape, Boolean):
         for child in (shape.base, *shape.tools):
-            yield from external_members(child)
+            yield from primitives(child)
+    else:
+        yield shape
+
+
+def external_members(shape):
+    return (s for s in primitives(shape) if isinstance(s, ExactSolid))
 
 
 def half_widths(shape):
@@ -232,10 +236,21 @@ def half_widths(shape):
     raise ValueError(f"No fixed section for {type(shape).__name__}")
 
 
+def _fits_bore(outer, inner):
+    if not (isinstance(outer, (Box, Cylinder, EllipticCylinder))
+            and isinstance(inner, (Box, Cylinder, EllipticCylinder))
+            and outer.length_m == inner.length_m):
+        return False
+    if isinstance(outer, Cylinder) and isinstance(inner, Box):
+        return np.hypot(*half_widths(inner)) < outer.radius_m
+    if type(inner) is type(outer) or isinstance(outer, Box) and isinstance(inner, Cylinder):
+        return all(i < o for i, o in zip(half_widths(inner), half_widths(outer)))
+    return False
+
+
 def bored(outer, inner):
     """Through bore sharing the base centre and axis."""
-    if (type(outer) is not type(inner) or outer.length_m != inner.length_m
-            or any(i >= o for i, o in zip(half_widths(inner), half_widths(outer)))):
+    if not _fits_bore(outer, inner):
         raise ValueError("Bore must be strictly smaller and run full length")
     return Boolean("difference", outer, (inner,))
 
@@ -244,9 +259,7 @@ def bore(shape):
     """Recognize the coaxial through cut, independently of names and grouping."""
     if isinstance(shape, Boolean) and shape.operation == "difference":
         hole = shape.tools[0]
-        if (isinstance(hole, (Box, Cylinder, EllipticCylinder)) and type(hole) is type(shape.base)
-                and hole.length_m == shape.base.length_m
-                and all(i < o for i, o in zip(half_widths(hole), half_widths(shape.base)))):
+        if _fits_bore(shape.base, hole):
             return hole
     return None
 
@@ -314,7 +327,7 @@ def recess_meridian(shape):
 
 def straight_meridian(shape):
     """Closed straight-sided profile in (radius, z)."""
-    if isinstance(bore(shape), Cylinder) and len(shape.tools) == 1:
+    if isinstance(bore(shape), Cylinder) and isinstance(shape.base, Cylinder) and len(shape.tools) == 1:
         a, b, h = shape.tools[0].radius_m, shape.base.radius_m, shape.base.length_m
         return ((a, 0.), (b, 0.), (b, h), (a, h))
     if isinstance(shape, Boolean):
@@ -325,12 +338,12 @@ def straight_meridian(shape):
     return None
 
 
-def profile_distance(profile, r, z):
+def profile_distance(profile, r, z, *, revolved=True):
     # Project onto each finite edge. A radial ray counts a shared vertex only once.
     distance, inside = np.inf, False
     a, b = profile[-1]
     for c, d in profile:
-        if a == c == 0:  # The rotation axis inside a solid is not a physical surface.
+        if revolved and a == c == 0:  # The rotation axis inside a solid is not a physical surface.
             a, b = c, d
             continue
         dr, dz = c-a, d-b
@@ -400,29 +413,29 @@ class KernelRequired(ValueError):
     """The solid has no analytic point membership test."""
 
 
-def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
+def inside(shape, x, y, z, *, tolerance_m=None, error_m=None, sections=None):
     """Strict interior. Projection roundoff is separate from deliberate grid coverage."""
     if isinstance(shape, Moved):
         pose = shape.placement
         if error_m is not None:
             error_m = error_m @ np.abs(pose.rotation) + pose.local_roundoff_m(np.stack((x, y, z), axis=-1))
-        return inside(shape.shape, *local_xyz(pose, x, y, z), tolerance_m=tolerance_m, error_m=error_m)
+        return inside(shape.shape, *local_xyz(pose, x, y, z), tolerance_m=tolerance_m, error_m=error_m, sections=sections)
     if isinstance(shape, Boolean):
         if profile := recess_meridian(shape):
             distance = profile_distance(profile, np.hypot(x, y), z)
             err = 0. if error_m is None else np.sum(error_m, axis=-1)
             return distance < -err if tolerance_m is None else distance <= tolerance_m + err
-        result = inside(shape.base, x, y, z, tolerance_m=tolerance_m, error_m=error_m)
+        result = inside(shape.base, x, y, z, tolerance_m=tolerance_m, error_m=error_m, sections=sections)
         for tool in shape.tools:
             if shape.operation == "difference":
                 # Preserve the bore wall on the grid, but clear both ends of a flush cut.
                 if tolerance_m is not None and (cut := through_cut(shape, tool)):
-                    remove = inside(cut, x, y, z, tolerance_m=-tolerance_m, error_m=error_m)
+                    remove = inside(cut, x, y, z, tolerance_m=-tolerance_m, error_m=error_m, sections=sections)
                 else:
-                    remove = inside(tool, x, y, z, tolerance_m=tolerance_m or 0., error_m=error_m)
+                    remove = inside(tool, x, y, z, tolerance_m=tolerance_m or 0., error_m=error_m, sections=sections)
                 result = result & np.logical_not(remove)
             else:
-                other = inside(tool, x, y, z, tolerance_m=tolerance_m, error_m=error_m)
+                other = inside(tool, x, y, z, tolerance_m=tolerance_m, error_m=error_m, sections=sections)
                 result = result | other if shape.operation == "union" else result & other
         return result
     ex, ey, ez = (0., 0., 0.) if error_m is None else np.moveaxis(error_m, -1, 0)
@@ -450,6 +463,9 @@ def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
         if tolerance_m is None:
             return (dx < -ex) & (dy < -ey) & (z > ez) & (z < shape.length_m-ez)
         return (dx <= tol+ex) & (dy <= tol+ey) & (z >= -tol-ez) & (z <= shape.length_m+tol+ez)
+    elif isinstance(shape, Extrude) and sections is not None:
+        # Only explicit polygonal approximations can stand in for the design profile.
+        radial = profile_distance(sections[shape.profile], x, y, revolved=False)
     elif isinstance(shape, EllipticCylinder):
         radial = (np.hypot(x/shape.x_radius_m, y/shape.y_radius_m)-1)*min(shape.x_radius_m, shape.y_radius_m)
     elif isinstance(shape, (Cylinder, Frustum)):

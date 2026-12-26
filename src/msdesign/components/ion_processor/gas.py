@@ -8,12 +8,12 @@ from ...geometry.shapes import box_faces
 from ...physics.quantities import real64, vector
 
 
-def dual_pressure(*, high, low, guide_end_m, hp_end_m, radius_m, query_min_m, query_max_m,
+def dual_pressure(*, high, low, hp_start_m, hp_end_m, radius_m, query_min_m, query_max_m,
                   placement=Placement(), instance="ip"):
-    """Local x advances from the guide into HP, then LP. The transverse edges are excluded."""
-    guide, split, r = map(real64, (guide_end_m, hp_end_m, radius_m))
+    """Local x advances through HP and then LP. The transverse edges are excluded."""
+    start, split, r = map(real64, (hp_start_m, hp_end_m, radius_m))
     lo, hi = vector(query_min_m, 3), vector(query_max_m, 3)
-    if not (lo[0] <= guide < split < hi[0] and max(lo[1:]) <= -r < r <= min(hi[1:])):
+    if not (lo[0] <= start < split < hi[0] and max(lo[1:]) <= -r < r <= min(hi[1:])):
         raise ValueError("Gas zones outside query extent")
 
     def section(name, interval, gases):
@@ -23,4 +23,4 @@ def dual_pressure(*, high, low, guide_end_m, hp_end_m, radius_m, query_min_m, qu
         return replace(region, open_faces=faces[2:])
 
     outside, = GasField.uniform((), faces=box_faces(tuple(zip(lo, hi)), placement, instance)).regions
-    return GasField((section("lp", (split, hi[0]), low), section("hp", (guide, split), high), outside))
+    return GasField((section("lp", (split, hi[0]), low), section("hp", (start, split), high), outside))

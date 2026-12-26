@@ -15,6 +15,7 @@ from msdesign.geometry.placement import Placement
 from msdesign.visualization import scene, style
 from msdesign.visualization.selection import ParticleRows
 from .editors import button
+from .viewport import aperture_surface
 
 
 _FIELDS = {"electric_v_m": ("Electric", "V/m"), "magnetic_t": ("Magnetic", "T"),
@@ -320,18 +321,10 @@ class _Trial(W.QWidget):
             return
         grids = {g.plane.key for g in assembly.ideal_grids}
         for plane in assembly.layout("Instrument", electrodes=False, planes=True).planes:
-            if plane.key in grids:
+            if plane.key in grids or (plane.radius_m is None and plane.half_widths_m is None):
                 continue
-            if plane.radius_m is not None:
-                mesh = pv.Disc(center=plane.center_m, normal=plane.normal, inner=plane.inner_radius_m,
-                               outer=plane.radius_m, c_res=96)
-            elif plane.half_widths_m is not None:
-                a, b = plane.half_widths_m
-                mesh = pv.Plane(i_size=2*a, j_size=2*b, i_resolution=1, j_resolution=1)
-                mesh.points = plane.placement.position(mesh.points)
-            else:
-                continue
-            self._add("Design plane · "+physical_name(plane.key), mesh, "#2e8987", opacity=style.OPACITY["plane"])
+            self._add("Design plane · "+physical_name(plane.key), aperture_surface(plane), "#2e8987",
+                      opacity=style.OPACITY["plane"])
 
     def _gas(self, gas, box):
         axis = "xyz".index(gas.axis)

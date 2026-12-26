@@ -191,14 +191,15 @@ class Inputs(W.QTreeWidget):
         self.itemDoubleClicked.connect(self.special)
         self.original = None
         self.entries = {}
+        self._electrodes = {}
 
     def set_object(self, obj):
         self.clear()
-        self.original, self.entries = obj, {}
+        self.original, self.entries, self._electrodes = obj, {}, {}
         if obj is None:
             return
 
-        def add(parent, name, value, meta, trail):
+        def add(parent, name, value, meta, trail, owner=obj):
             title = meta.get("label", str(name))
             unit = meta.get("display_unit") or ""
             scale = {"mm": 1000., "deg": degrees(1.), "µs": 1e6}.get(unit, 1.)
@@ -206,10 +207,13 @@ class Inputs(W.QTreeWidget):
                 title = title.rsplit(" ", 1)[0]
             item = W.QTreeWidgetItem(parent, [title, "", ""])
             item.setToolTip(0, str(meta.get("hint", title)))
+            if meta.get("electrode_changes"):
+                self._edit_electrodes(item, owner, trail, value, get_args(meta["annotation"])[0], add)
+                return
             if is_dataclass(value):
                 item.setText(1, type(value).__name__)
                 for k, x, info in parameters(value):
-                    add(item, k, x, info, (*trail, k))
+                    add(item, k, x, info, (*trail, k), value)
                 return
             if isinstance(value, tuple) and any(is_dataclass(x) or (
                     isinstance(x, tuple) and any(is_dataclass(v) for v in x)) for x in value):
@@ -234,11 +238,64 @@ class Inputs(W.QTreeWidget):
             add(self, k, v, meta, (k,))
         self.expandToDepth(0)
 
+    def _edit_electrodes(self, item, owner, trail, original, kind, add):
+        """Address drafts by name so removing one row never renumbers another."""
+        selected = {}
+        self._electrodes[trail] = original, selected
+        picker = W.QComboBox()
+        picker.setPlaceholderText("Add electrode…")
+        self.setItemWidget(item, 1, picker)
+
+        def refresh():
+            picker.clear()
+            picker.addItems([e.body.name for e in owner.electrodes if e.body.name not in selected])
+            picker.setCurrentIndex(-1)
+            self.itemChanged.emit(item, 1)
+
+        def insert(change):
+            key = (*trail, change.name)
+            selected[change.name] = change
+            row = W.QTreeWidgetItem(item, [change.name])
+
+            def remove():
+                del selected[change.name]
+                for path in tuple(self.entries):
+                    if path[:len(key)] == key:
+                        del self.entries[path]
+                item.removeChild(row)
+                refresh()
+
+            self.setItemWidget(row, 1, button("Remove", remove))
+            for k, v, info in parameters(change):
+                if k != "name" and v is not None:
+                    add(row, k, v, info, (*key, k), change)
+            row.setExpanded(True)
+            return row
+
+        def select(name):
+            row = insert(kind(name=name))
+            item.setExpanded(True)
+            refresh()
+            self.scrollToItem(row, W.QAbstractItemView.PositionAtCenter)
+
+        for change in original:
+            insert(change)
+        picker.textActivated.connect(select)
+        refresh()
+
     def changed(self):
-        return any(item.text(1) != s for item, s, _, _ in self.entries.values())
+        return (any(item.text(1) != s for item, s, _, _ in self.entries.values())
+                or any(tuple(rows.values()) != old for old, rows in self._electrodes.values()))
 
     def candidate(self):
         patches = {}
+
+        def branch(trail):
+            node = patches
+            for key in trail[:-1]:
+                node = node.setdefault(key, {})
+            return node
+
         for trail, (item, s, scale, original) in self.entries.items():
             raw = item.text(1)
             if raw == s:
@@ -252,13 +309,15 @@ class Inputs(W.QTreeWidget):
                     value = _scaled(json.loads(raw), 1./scale)
                     if isinstance(original, np.ndarray):
                         value = np.asarray(value, dtype=original.dtype)
-                node = patches
-                for key in trail[:-1]:
-                    node = node.setdefault(key, {})
-                node[trail[-1]] = value
+                branch(trail)[trail[-1]] = value
             except ValueError as exc:
                 raise ValueError(f"{item.text(0)}: use a number, true/false, null or a JSON array") from exc
 
+        for trail, (original, rows) in self._electrodes.items():
+            node = branch(trail)
+            edits = node.get(trail[-1], {})
+            if edits or tuple(rows.values()) != original:
+                node[trail[-1]] = tuple(updated_inputs(x, edits.get(k, {})) for k, x in rows.items())
         return updated_inputs(self.original, patches)
 
     def special(self, item, column):

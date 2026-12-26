@@ -6,7 +6,8 @@ import pytest
 from msdesign.application.cases import CASES
 from msdesign.application.magnetics import save_magnetic_map
 from msdesign.application.simulation import run
-from msdesign.application.studies import Search, candidate, explore, proposal
+from msdesign.application.studies import Search, candidate, explore, parameters, proposal
+from msdesign.components.ion_processor import ElectrodeChange
 
 
 def test_shared_trim_and_installed_reverse_lead():
@@ -67,8 +68,39 @@ def test_processor_transfer_uses_right_hand_gas_at_split():
     assert original[2].gas.pressures_pa == (1., .2)
 
 
+def test_processor_sweep_follows_named_electrode_through_reordering_and_removal():
+    design, drives, study = CASES["R05 Two-pressure processor transfer"]()
+    ip = design.extract("ip")
+    pull, push = ElectrodeChange("pull"), ElectrodeChange("push")
+    sag = "design.ip.changes.pull.edge_sag_m"
+    shift = "design.ip.changes.pull.adjustment.translation_m[1]"
+    axes = Search(parameter=sag, values=(.0001,), extra=(dict(parameter=shift, values=(.00002,)),))
+    for changes in ((pull, push), (push, pull), (pull,)):
+        base = design.with_part("ip", replace(ip, changes=changes))
+        values = parameters(base, drives, study)
+        assert values[sag] == values[shift] == 0.
+        new, _, _ = proposal(base, drives, study, axes, (.0001, .00002))
+        edited = {c.name: c for c in new.extract("ip").changes}
+        assert edited["pull"].edge_sag_m == .0001
+        assert tuple(edited["pull"].adjustment.translation_m) == (0., .00002, 0.)
+        assert base.extract("ip").changes == changes
+        if push in changes:
+            assert edited["push"] == push
+    without_pull = design.with_part("ip", replace(ip, changes=(push,)))
+    with pytest.raises(ValueError, match="pull"):
+        candidate(without_pull, drives, study, sag, .0001)
+
+
 def test_two_stage_reflection_passes_grids_and_hits_detector():
-    result = run(*CASES["R06 Axial OA and two-stage reflection"]())
+    device, drives, study = CASES["R06 Axial OA and two-stage reflection"]()
+    size = "design.accelerator.aperture_size_m."
+    wide, _, _ = candidate(device, drives, study, size+"x", .009)
+    assert wide.accelerator.planes[0].half_widths_m == pytest.approx((.0045, .004))
+    round_oa = replace(device, accelerator=replace(device.accelerator, aperture_size_m=(.008,)))
+    assert parameters(round_oa, drives, study)[size+"diameter"] == .008
+    with pytest.raises(ValueError, match="aperture_size"):
+        candidate(round_oa, drives, study, size+"x", .009)
+    result = run(device, drives, study)
     assert set(result["hit_id"]) == {1, 2, 3}
     assert set(result["hit_direction"]) == {-1}
     assert set(result["end_target"]) == {"detector/plate"}

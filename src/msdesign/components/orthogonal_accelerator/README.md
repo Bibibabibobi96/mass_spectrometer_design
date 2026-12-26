@@ -1,6 +1,19 @@
 # 正交加速器（OA）
 
-要算给定出生的出口时间和速度，从 [OA 实现](acceleration.py) 选择模型。`axial_accelerator(edges_m=...)` 用 N+1 个严格递增的边界定义 N 区，`trace` 接收追踪器和驱动。中间两栅同电势时中段为漂移。实际电极和透明观测面分别定义。[局部极板](geometry.py) 用 `open_plates` 表达开放结构，`shielded_plates` 表达带侧口的屏蔽结构。两者同时给出必须畅通的孔名，随 `required_bores` 交给对应设计。
+设计开放式 OA 用 [OpenAccelerator](acceleration.py)。`plate_size_m` 定义推斥板和首栅框的外形，`aperture_size_m` 定义首栅框通孔、各理想栅和第一区选粒范围。两项可独立选形。两个数是局部 x、y 全边长，一个数是直径，单位均为米。下例从 14 × 10 mm 矩形板、直径 8 mm 圆孔改到直径 14 mm 圆板、8 × 6 mm 矩形孔。
+
+```python
+from dataclasses import replace
+from msdesign.components.orthogonal_accelerator import OpenAccelerator
+
+oa = OpenAccelerator(edges_m=(0., .005, .010, .020),
+                     plate_size_m=(.014, .010), aperture_size_m=(.008,))
+variant = replace(oa, plate_size_m=(.014,), aperture_size_m=(.008, .006))
+```
+
+矩形扫描轴以 `.x`、`.y` 结尾，圆形以 `.diameter` 结尾。换形后须重新选轴。所有长度为正，通孔须完全在板内且有余边。推斥板前表面和首栅框上游面取严格递增的 `edges_m` 前两项，板厚分别为 `repeller_thickness_m`、`ring_thickness_m`。首栅框下游面须早于第三个边界。后续边界仅有理想栅。改独立输入后由同一设计重新派生实体、观测面、通孔要求及栅，安装后的外部净空与网格分辨率需另查。
+
+只算轴向运动或自定义实体用 `axial_accelerator(edges_m=...)`，以 N+1 个边界定义 N 区。矩形观测面用 `half_widths_m=(a, b)` 给两个半宽，圆面用 `radius_m=r` 给半径。未指定时观测面无限，不能用作理想栅。自定义结构的实体、边界、通孔和接线分别给定。历史屏蔽式案例由 [shielded_plates](geometry.py) 按原尺寸构造，保留侧向入口。
 
 轴向边界依次为 `repeller`、从 1 起编号的 `intermediate_grid_i` 和 `exit_grid`。每段静态场为上游电势减下游电势再除以间距。实体和面使用同名组时电势须一致。独立轴向追踪显式传入各边界的驱动，完整实体投影还要覆盖所有实体电势组。
 

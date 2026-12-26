@@ -12,7 +12,8 @@ from .types import model_type, type_name
 
 _FORMAT = "msdesign/1"
 _V2_FIELD = {"assembly": "platform", "alignment": "opposed"}
-_VERSIONS = {"assembly": 2, "alignment": 2, "gun_setup": 2, "primary_study": 2}
+_VERSIONS = {"assembly": 2, "alignment": 2, "gun_setup": 2, "primary_study": 2,
+             "rectilinear_processor": 2, "processor_extraction": 2}
 _DTYPES = {"float64", "int64", "bool"}
 
 
@@ -142,7 +143,7 @@ def restore(record, *, only=None):
         tag = v["type"]
         legacy = v["version"] == 1 and tag in _V2_FIELD
         if not legacy and v["version"] != _VERSIONS.get(tag, 1):
-            raise ValueError("Unknown model type or version")
+            raise ValueError(f"Unknown model type or version for {tag} (v{v['version']})")
         cls = model_type(tag)
         hints = input_types(cls)
         if legacy:

@@ -9,10 +9,11 @@ from operator import index
 import numpy as np
 
 from ...fields.wiring import DriveTable
+from ...geometry.curves import polyline_m
 from ...geometry.electrodes import grid_members, members
 from ...geometry.extent import Extent
 from ...geometry.placement import Placement
-from ...geometry.solids import Extrude, bore, inside, local_xyz
+from ...geometry.solids import Extrude, bore, inside, local_xyz, primitives
 from ...physics.quantities import Channel, immutable, real64, vector
 from .geometry import GemProjection, _ceil_grid, _grid, _native_member, grid_problem, group_numbers, owner_map
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
@@ -132,24 +133,26 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
     if min(pitch_m) <= 0 or max(pitch_m) > padding_m:
         raise ValueError("the PA needs a positive pitch and at least one node of padding")
     bodies = []
-    prisms = {}
+    sections = {}
     for name, electrode in members(geometry):
         try:
             shape = electrode.body.shape
-            if isinstance(shape, Extrude):
-                if deflection_m is None:
-                    raise ValueError("Extruded profiles require explicit deflection_m")
-                # Only the node query uses chords. Retain the source for GEM and problem identity.
-                prisms[name, electrode.body.name] = shape.convex_prism(deflection_m=deflection_m)
-            else:
-                inside(shape, 0., 0., 0.)  # Reject unsupported queries before allocating a PA.
+            for part in primitives(shape):
+                if isinstance(part, Extrude) and part.profile not in sections:
+                    if deflection_m is None:
+                        raise ValueError("Extruded profiles require explicit deflection_m")
+                    points = polyline_m(part.profile, deflection_m=deflection_m)[:-1]
+                    if len(points) < 3 or np.any(np.all(points == np.roll(points, 1, axis=0), axis=1)):
+                        raise ValueError("Degenerate extrusion contour, reduce deflection_m")
+                    sections[part.profile] = points
+            inside(shape, 0., 0., 0., sections=sections)  # Fail before allocating a PA.
             bodies.append((name, electrode, *electrode.body.bounds_m))
         except ValueError as error:
             raise ValueError(f"Cannot discretize {name}/{electrode.body.name} on SIMION grid, {error}") from error
     grids = grid_members(() if ideal_grids is None else ideal_grids)
     if surface not in ("none", "fractional") or grids and surface != "none":
         raise ValueError("Specify none or fractional, ideal grids require none")
-    if deflection_m is not None and (surface != "fractional" and not prisms or real64(deflection_m) <= 0):
+    if deflection_m is not None and (surface != "fractional" and not sections or real64(deflection_m) <= 0):
         raise ValueError("Specify positive deflection for curved GEM or extruded profiles only")
     groups = group_numbers(bodies, grids)
     unsupported = ()
@@ -233,7 +236,7 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
             target = nodes[slices]
             axes = (a*h+o for a, h, o in zip(np.ogrid[slices], pitch_m, origin, strict=True))
             xyz = local_xyz(body.placement, *axes)
-            mask = np.broadcast_to(inside(prisms.get(key, body.shape), *xyz, tolerance_m=tol), target.shape)
+            mask = np.broadcast_to(inside(body.shape, *xyz, tolerance_m=tol, sections=sections), target.shape)
             if np.any((target[mask] != 0) & (target[mask] != label)):
                 raise ValueError(f"{name}/{body.name} shares nodes with another voltage group")
             cells += np.count_nonzero(mask)

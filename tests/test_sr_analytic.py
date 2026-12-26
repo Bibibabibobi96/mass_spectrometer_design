@@ -551,6 +551,27 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
     np.testing.assert_array_equal(formal.observation.time_s, expected.time_s)
 
 
+def test_extraction_selects_and_normalizes_in_the_physical_aperture():
+    from msdesign.tracing.snapshots import Snapshots
+
+    instrument, source = demonstration()
+    oa = instrument.design.accelerator
+    times = (2e-6, 3e-6)
+    positions = np.full((2, 3, 3), [.0035, .0025, .0025])
+    corner = Snapshots(source, times, source.particle_id, positions)
+    assert oa.extraction_trigger(corner, window_s=times) is not None
+    for dimensions, boundary in [((.008,), dict(radius_m=.004)), ((.008, .004), dict(half_widths_m=(.004, .002)))]:
+        variant = replace(oa, aperture_size_m=dimensions)
+        assert variant.planes == axial_accelerator(edges_m=oa.edges_m, **boundary).planes
+        assert variant.extraction_trigger(corner, window_s=times) is None
+
+    # Along the 8 mm side, 2 mm is better centered than 1.5 mm along the 4 mm side.
+    slot = axial_accelerator(edges_m=oa.edges_m, half_widths_m=(.004, .002))
+    rotated = replace(slot, planes=tuple(replace(p, width_axis=(0., 1., 0.)) for p in slot.planes))
+    positions[0, :, :2], positions[1, :, :2] = (0., .002), (.0015, 0.)
+    assert rotated.extraction_trigger(replace(corner, position_m=positions), window_s=times).observed_s == times[0]
+
+
 def test_arbitrary_axial_boundaries_and_dividers_have_one_source_of_voltage():
     for n in (1, 2, 4, 7):
         edges = np.linspace(0, .02, n+1)

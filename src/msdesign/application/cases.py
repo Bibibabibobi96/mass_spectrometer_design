@@ -112,12 +112,12 @@ def _guide(kind):
 
 
 def _transfer(*, capture=False):
-    """C1-H N9 transfer or N14 quench from a prescribed LP cloud in the same short model."""
-    ip = replace(two_pressure_design(), guide_m=.006, high_m=.010, low_m=.014, outer_span_m=(.005, .005))
+    """Transfer or quench in a short standalone IP, with no upstream multipole."""
+    ip = replace(two_pressure_design(), high_m=.010, low_m=.014, outer_span_m=(.005, .005))
     design = Assembly((Mount("ip", ip),))
-    timing = Extraction(rf=RFDrive(500., 3.7e6, waveform="cosine"), guide_peak_v=500., delay_cycles=.5,
+    timing = Extraction(rf=RFDrive(500., 3.7e6, waveform="cosine"), delay_cycles=.5,
                         capture_end_s=0., transfer_end_s=.4e-6, lift_end_s=1.e-6, capture_hp_offset_v=-5.,
-                        capture_lp_offset_v=0., guide_offset_v=0., hp_aux_capture_relative_v=3.,
+                        capture_lp_offset_v=0., hp_aux_capture_relative_v=3.,
                         hp_transfer_offset_v=5., hp_aux_transfer_relative_v=20., lp_outer_relative_v=5.,
                         lp_inner_relative_v=-1., entrance_lens_v=0., end_lens_relative_v=50.,
                         extraction_push_relative_v=900., extraction_pull_relative_v=-900.,
@@ -125,7 +125,7 @@ def _transfer(*, capture=False):
     table, _ = timing.resolve("ip", quench_s=None)
     gas = GasSettings(kind="step", axis="x", knots_m=(ip.split_m,), pressures_pa=(1., .2),
                       velocities_m_s=((0., 0., 0.),)*2, cross_section_m2=2.27e-18, seed=524, sample_group="h")
-    bounds = ((-.001, -.004, -.004), (.032, .006, .004))
+    bounds = ((-.001, -.004, -.004), (ip.split_m+ip.low_m+.002, .006, .004))
     if capture:
         center = (ip.extraction_x_m, 0., 0.)
         rng = np.random.default_rng(540)
@@ -139,7 +139,7 @@ def _transfer(*, capture=False):
         return design, table, _native(source, face, bounds, [center], 1.55e-6, pitch=.0001, step=1.e-9,
                                        gas=gas, action="replay", replay=Replay(capture=control))
     offsets = ((0., 0.), (.00015, .00012), (-.0001, .00025), (.00022, -.00022))
-    positions = [(x, y, z) for x in (.0145, .0145+.003) for y, z in offsets]
+    positions = [(x, y, z) for x in (ip.split_m-.0015, ip.split_m+.0015) for y, z in offsets]
     forward = np.tile((2000., 0., 0.), (4, 1))
     source = _rays(positions, np.vstack((forward, -forward)), mass_u=524.)
     face = Plane("Transfer", (ip.split_m, 0., 0.), (1., 0., 0.), ip.aperture_m)

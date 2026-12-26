@@ -42,7 +42,7 @@ class Body:
             a, b = shape.width_m/2, shape.depth_m/2
             return tuple(box_faces(((-a, a), (-b, b), (0., shape.length_m)), self.placement, self.name))
         hole = bore(shape)
-        if isinstance(hole, Cylinder) and len(shape.tools) == 1:
+        if isinstance(hole, Cylinder) and isinstance(shape.base, Cylinder) and len(shape.tools) == 1:
             shape = shape.base
         if isinstance(shape, (Cylinder, Frustum)):
             bottom = shape.bottom_m if isinstance(shape, Frustum) else shape.radius_m

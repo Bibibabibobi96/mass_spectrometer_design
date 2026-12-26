@@ -7,6 +7,7 @@ import pytest
 
 from msdesign.adapters.comsol.geometry import projection
 from msdesign.adapters.simion.grid import project_grid
+from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_design
 from msdesign.geometry.curves import Arc, BSplineCurve, Helix, Line, Path, Polynomial, bezier_spans, polyline_m
 from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
@@ -15,6 +16,7 @@ from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane, check_connection
 from msdesign.geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, ExactSolid, Extrude, Frustum, Moved, bored,
+    straight_meridian,
 )
 from msdesign.tracing import trace_axial
 from research.oa_time_focus.run import demonstration
@@ -38,7 +40,9 @@ def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
         with pytest.raises(ValueError):
             Cylinder(bad, .01)
     with pytest.raises(ValueError):
-        bored(body.shape.base, Cylinder(.002, .01))
+        bored(body.shape.base, Cylinder(.003, .01))
+    with pytest.raises(ValueError):
+        bored(Cylinder(.005, .01), Box(.006, .008, .01))
     with pytest.raises(ValueError):
         Electrode(body, "")
     with pytest.raises(TypeError):
@@ -50,6 +54,65 @@ def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
     assert pose.position([1, 2, 3]).tolist() == [1, 2, 3]
     with pytest.raises(ValueError):
         pose.rotation.setflags(write=True)
+
+
+@pytest.mark.parametrize("plate", [(.014, .010), (.014,)])
+@pytest.mark.parametrize("aperture", [(.008, .006), (.008,)])
+def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture):
+    oa = coaxial_design(plate_size_m=plate, aperture_size_m=aperture).accelerator
+    assembly = Assembly((Mount("oa", oa),))
+    electrodes, _ = assembly.electrical("accelerator")
+    grids = assembly.ideal_grids
+    projected, _ = projection(electrodes, ideal_grids=grids)
+    area = pi*.004**2 if len(aperture) == 1 else .008*.006
+    outer = pi*.007**2 if len(plate) == 1 else .014*.010
+    assert projected["b1.volume"] == pytest.approx((outer-area)*oa.ring_thickness_m)
+    assert projected["g0.area"] == pytest.approx(area)
+    assert projected["g0.shape"] == ("Circle" if len(aperture) == 1 else "Rectangle")
+    ring = oa.bodies[1]
+    for x, y, inside in ((0., .0035, len(aperture) == 1), (.0035, .0025, len(aperture) == 2)):
+        assert ring.contains((x, y, .00525)) != inside
+        assert all(g.plane.in_aperture((x, y, g.plane.z_m)) == inside for g in grids)
+    if len(plate) != len(aperture):
+        assert straight_meridian(ring.shape) is None
+        with pytest.raises(ValueError, match="Continuous intersection"):
+            _ = ring.faces
+    grid = project_grid(electrodes, ideal_grids=grids, required_bores=assembly.required_bores)
+    assert grid.open_bores["oa", "ring1"] > 0
+
+
+def test_curved_slotted_blade_with_oa_ideal_grids():
+    from msdesign.adapters.simion.delivery import project_inputs
+    from msdesign.components.ion_processor import ElectrodeChange, two_pressure_design
+    from msdesign.components.orthogonal_accelerator import OpenAccelerator
+
+    ip = replace(two_pressure_design(), high_m=.010, low_m=.014, outer_span_m=(.005, .005),
+                 changes=(ElectrodeChange("pull", .0002),))
+    oa = OpenAccelerator(edges_m=(0., .002, .004), plate_size_m=(.008, .006), aperture_size_m=(.004,))
+    pair = Assembly((Mount("ip", ip), Mount("oa", oa, Placement(translation_m=(.032, 0., 0.)))))
+    electrodes, _ = pair.electrical("unit")
+    grids = pair.ideal_grids
+    settings, _ = projection(electrodes, ideal_grids=grids)
+    index = next(i for i, (_, e) in enumerate(electrodes.members) if e.body.name == "pull")
+    assert settings[f"b{index}.shape"] == "Difference" and settings[f"b{index}.0.shape"] == "Extrude"
+    grid = project_inputs(electrodes, ideal_grids=grids, required_bores=pair.required_bores, drives=None,
+                          origin_m=(-.002, -.005, -.005), extent_m=(.040, .010, .011), pitch_m=.0001,
+                          deflection_m=1.e-6, surface="none", max_memory_bytes=None)
+    metal = grid.groups["ip", "E05"]
+    # At z=0.8 mm the pull blade spans y=2.128 to 2.628 mm. Its central slit must remain open.
+    assert list(grid.nodes[190, 70:78, 58]) == [0, 0, metal, metal, metal, metal, metal, 0]
+    assert not grid.nodes[190, 70:78, 50].any()
+    assert grid.nodes[239, 70, 50] == metal
+    assert len(grid.grid_counts) == 2
+
+
+def test_oa_rejects_invalid_dimensions_and_no_clearance():
+    oa = coaxial_design(plate_size_m=(.014,)).accelerator
+    for bad in ((), (.007,)*3, (.014,), (-.008, .006), (.012, .009)):
+        with pytest.raises(ValueError):
+            replace(oa, aperture_size_m=bad)
+    with pytest.raises(ValueError, match="clearance"):
+        replace(oa, ring_thickness_m=.005)
 
 
 def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
@@ -75,7 +138,6 @@ def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():
     with pytest.raises(ValueError, match="(?i)independent observation"):
         Instance("bad", planes=(device.accelerator,))
     layout = Layout("double", [front, other])
-    from msdesign.assemblies.assembly import Assembly, Mount
     section = Assembly((Mount("oa", device.accelerator), Mount("second", device.accelerator, pose)))
     pair = Assembly((Mount("A", section), Mount("B", section, parent))).layout("two channels")
     assert pair.instance("B/second").placement == parent.compose(pose)
