@@ -30,6 +30,7 @@ def test_open_reprocess_and_analyze(tmp_path, monkeypatch):
     waveform = tmp_path/"channel.csv"
     waveform.write_text("time_s,voltage_v\n0,0\n1e-9,.1\n2e-9,0\n3e-9,0\n4e-9,0\n")
     detector.open_file(waveform)
+    assert detector.share.isEnabled()
     detector.reprocess()
     assert spectra.current.values.sum() == 1
     detector.setAttribute(C.Qt.WA_DontShowOnScreen)
@@ -78,6 +79,7 @@ def test_open_reprocess_and_analyze(tmp_path, monkeypatch):
     assert detector.data["metrics"]["independent_count"] == 1
     assert detector.data["metrics"]["dead_losses"] == 1 and spectra.current.values.sum() == 0
     detector.set_settings(dict(mode="adc", sample_s=1.e-9, tick_s=1.e-9, bits=8, lower_v=0., upper_v=.2))
+    assert not detector.share.isEnabled()
     detector.open_file(archived)
     detector.reprocess()
     assert "signal_ticks" not in detector.data and spectra.current.unit == "code"
@@ -126,11 +128,18 @@ def test_build_response_offline_from_retained_crossings(tmp_path):
     write_report(path, result)
     detector, spectra = DetectionPanel(), SpectraPanel()
     detector.recorded.connect(spectra.set_result)
+    detector.set_settings({"mode": "expectation"})
+    for kind in ("relative", "importance"):
+        detector.set_result(dict(result, weight_kind=kind))
+        assert not detector.build.isEnabled() and kind in detector.origin.text()
+        assert "count weights" in detector.origin.text()
     detector.open_file(path)
     assert detector.build.isEnabled() and "position_m" not in detector.flight
     detector.set_settings(s.analysis)
     detector.build.click()
     assert spectra.current.values.sum() == 5 and len(detector.data["incident_id"]) == 8
+    for panel in (detector, spectra):
+        assert detector.data["signal_info"]["source"] in panel.origin.text()
     detector.fields["delay_s"].setText("1")
     ticks = detector.data["signal_ticks"]
     detector.replay.click()

@@ -63,7 +63,12 @@ def test_native_report_and_motion_keys_follow_electrode_method(monkeypatch):
     for study, method in ((simion, "_SIMION_ELECTRODES"), (volume, "_COMSOL_VOLUME")):
         current = preview(study)
         assert preview(study, "renamed")["key"] == current["key"]
-        assert preview(replace(study, analysis={"mode": "counts"}))["motion_key"] == current["motion_key"]
+        with pytest.raises(ValueError, match="physical count"):
+            preview(replace(study, analysis={"mode": "counts"}))
+        packets = replace(study, source=replace(study.source, weight_kind="count"))
+        with pytest.raises(ValueError, match="weighted"):
+            run(design, table, replace(packets, analysis={"mode": "adc"}), native=lambda *a, **kw: pytest.fail())
+        assert preview(replace(packets, analysis={"mode": "expectation"}))["motion_key"] == preview(packets)["motion_key"]
         with monkeypatch.context() as old:
             old.setattr(jobs, method, jobs._METHOD)
             previous = preview(study)

@@ -4,11 +4,16 @@ from importlib.metadata import distributions
 import shutil
 import sys
 import sysconfig
+import tomllib
 from PyInstaller.__main__ import run
 from msdesign_gui import __version__
 
 app = Path(__file__).resolve().parent
 repo = app.parents[1]
+core = tomllib.loads((repo/"pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+if core != __version__:
+    raise SystemExit("Build the desktop and scientific core from the same release")
+sys.path.insert(0, str(repo/"src"))
 output = Path(sys.argv[1]).resolve()
 examples = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
 models = ("RF-IP-MR.msd.json", "Full-Instrument-67.msd.json")
@@ -43,9 +48,11 @@ shutil.copyfile(app/"README.md", folder/"README.md")
 notices = folder/"Notices"
 notices.mkdir()
 shutil.copyfile(Path(sys.base_prefix)/"LICENSE.txt", notices/"Python.txt")
-versions = [f"MSDesign Desktop {__version__}", f"Python {sys.version}"]
+versions = [f"MSDesign Desktop {__version__}", f"MSDesign core {core}", f"Python {sys.version}"]
 for dist in distributions(path=[str(site)]):
     name = dist.metadata["Name"]
+    if name.lower() in ("msdesign", "msdesign-desktop"):
+        continue  # Built from this source tree, not an installed distribution.
     versions.append(f"{name} {dist.version}")
     for path in dist.files or []:
         if (".dist-info/" in str(path) and ("licenses" in path.parts or

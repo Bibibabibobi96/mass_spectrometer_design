@@ -87,6 +87,9 @@ def preview(record, settings):
         raise ValueError("Unknown calculation backend")
     if study.action == "voltages" and study.backend != "reference":
         raise ValueError("Use Reference for installed voltages")
+    if study.action in ("trace", "replay") and study.analysis:
+        from .signals import check_readout
+        check_readout(study)
     if search:
         from .studies import validate_search
         validate_search(design, drives, study, search)
@@ -216,10 +219,16 @@ def start(root, record, settings, *, resume=False, reviewed=None):
         if any(row["exclusive"] for row in capacity(data)):
             raise ValueError("An exclusive space allocation is active. Wait for it to finish before submitting.")
     if resume:
-        if status(folder)["state"] != "stopped" or status(folder)["key"] != info["key"]:
+        stopped = status(folder)
+        if stopped["state"] != "stopped" or stopped["key"] != info["key"]:
             raise ValueError("Only a clean stop between candidates can be continued")
         if read_parameters(folder/"local.json") != settings:
             raise ValueError("Continue with the original local installation and allowances")
+        if "solution_job" in stopped:
+            info["solution_job"] = stopped["solution_job"]
+        elif "solution_key" in info:
+            from .native import NativeSettings
+            NativeSettings(**settings).check_new_submission(info["backend"], info["action"])
         (folder/"stop").unlink()
     else:
         try:
@@ -244,6 +253,10 @@ def stop(folder):
         (Path(folder)/"stop").touch()
 
 
+class _RequestedStop(Exception):
+    """The controller observed a stop at a safe boundary."""
+
+
 def work(folder):
     """A stopped scan resumes by replaying completed positions without invoking their solvers."""
     from ..store.codecs.report import read_report, write_report
@@ -262,6 +275,10 @@ def work(folder):
         info.update(state=state, updated=time(), **values)
         write_parameters(folder/"status.json", info)
 
+    def check_stop():
+        if (folder/"stop").exists():
+            raise _RequestedStop
+
     try:
         update("running")
         record = read_parameters(folder/"input.json")
@@ -271,6 +288,7 @@ def work(folder):
         design, drives, study, search = inputs(record)
         native = None
         if study.backend != "reference":
+            check_stop()
             from .native import native_session, NativeSettings
             owner, solved = folder, None
             if "solution_job" in info:
@@ -282,8 +300,6 @@ def work(folder):
                 if solved.resolve(strict=True).parent != owner/"native"/"results":
                     raise ValueError("Open the registered solution at its original location")
             native = native_session(owner/"native", NativeSettings(**settings), study, solved=solved)
-        if (folder/"stop").exists():
-            raise InterruptedError
         trials = set()
         storage = Space()
 
@@ -303,8 +319,7 @@ def work(folder):
                                  continue_existing=has_index(folder))
 
             def evaluate(model, table, conditions):
-                if (folder/"stop").exists():
-                    raise InterruptedError
+                check_stop()
                 i = info["completed"]
                 params = parameters(model, table, conditions)
                 value = [params[k] for k in names]
@@ -324,6 +339,7 @@ def work(folder):
 
             data = explore(design, drives, study, search, native=native, evaluate=evaluate)
         else:
+            check_stop()
             data = run(design, drives, study, native=native)
         verified = preview(record, settings)
         if verified["key"] != info["key"]:
@@ -337,12 +353,12 @@ def work(folder):
         record_result(folder, "report", [("desktop", None, ("input.json", "result.h5"))],
                       basis=verified.get("method", _METHOD), sources=sources)
         update("completed", completed=info["completed"] if search else 1)
-    except InterruptedError:
-        if not (folder/"stop").exists():
-            update("unconfirmed", message="Unplanned interruption")
-            raise
+    except _RequestedStop:
         (folder/"owner").unlink()
         update("stopped")
+    except InterruptedError:
+        update("unconfirmed", message="Unplanned interruption")
+        raise
     except Exception as exc:
         update("failed", message=str(exc) or type(exc).__name__)
         (folder/"failure.log").write_text(traceback.format_exc(), encoding="utf-8")

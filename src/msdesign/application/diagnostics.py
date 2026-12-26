@@ -13,9 +13,10 @@ from ..particles.release import ParticleRelease
 from ..physics.kinematics import kinetic_energy_j
 from ..physics.quantities import real64, vector
 from ..physics.species import ELEMENTARY_CHARGE_C, Species
+from ..tracing.motion import MotionOrigin
 from ..tracing.observations import Observation
 from ..tracing.terminal import TrackEnd
-from .signals import acquire
+from .signals import CROSSING_FIELDS, acquire
 
 
 def _species(result):
@@ -38,12 +39,23 @@ def _plane(result):
     return ObservationPlane(p["name"], p["center_m"], normal=p["normal"], radius_m=p["radius_m"])
 
 
+def crossing_issue(result):
+    """Explain whether a report supplies the inputs for offline detector response."""
+    if result.get("event_complete") is not True or "duration_s" not in result:
+        return "This report does not establish a complete two-way crossing window"
+    if missing := CROSSING_FIELDS.difference(result):
+        return "Missing crossing evidence: " + ", ".join(sorted(missing))
+    if result["weight_kind"] != "count":
+        return f"Weight kind is {result['weight_kind']}. All detector modes require physical count weights."
+    return ""
+
+
 def from_crossings(result, detector):
     """Repeat the detector stage on the recorded plane. Never treat first arrivals as all incidents."""
     if detector.mode == "off":
         raise ValueError("Select a detector response first")
-    if result.get("event_complete") is not True or "duration_s" not in result:
-        raise ValueError("This report does not establish a complete two-way crossing window")
+    if reason := crossing_issue(result):
+        raise ValueError(reason)
     source, plane = _source(result), _plane(result)
     if source.birth_digest != result["birth_digest"]:
         raise ValueError("The report does not match its birth population")
@@ -51,10 +63,12 @@ def from_crossings(result, detector):
     ends = tuple(TrackEnd(pid, reason, complete=True, stop_s=t if np.isfinite(t) else None, loss=loss or None)
                  for pid, reason, t, loss in zip(source.particle_id, result["end_reason"],
                                                 result["end_time_s"], result["end_loss"], strict=True))
+    trial = result.get("motion_trial") or result.get("signal_info", {}).get("source")
     observation = Observation((plane,), (-1, 1), result["event_id"], result["event_time_s"],
                               result["event_position_m"], result["event_velocity_m_s"],
                               np.zeros(len(result["event_id"]), dtype=np.int64), result["event_direction"],
-                              result["event_crossing"], ends, source=source, method=result["method"])
+                              result["event_crossing"], ends, source=source, method=result["method"],
+                              origin=MotionOrigin(source, trial))
     data = acquire(detector, observation, plane, result["hit_plane"]["direction"], result["duration_s"])
     if result.get("retained_index") is not None:
         data["retained_index"] = result["retained_index"]

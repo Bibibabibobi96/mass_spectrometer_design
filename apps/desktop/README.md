@@ -1,4 +1,4 @@
-# MSDesign Desktop 0.4.2 for Windows
+# MSDesign Desktop 0.4.3 for Windows
 
 Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
 
@@ -11,6 +11,10 @@ Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, 
 5. Compare the voltage in **Detection** with the histogram in **Analysis → Spectra**. Eight crossings yield five timer records. Overlapping pulses can share one threshold crossing. In **Detection → Readout**, set **Threshold (mV)** to 120 and choose **Reprocess full voltage**. While **Readout pending** is visible the chart still shows the previous acquisition. After reprocessing, the new histogram has three records. The saved result stays unchanged. For **Response pending**, use **Build from crossings** with the complete flight record.
 
 **Project** holds revisions, condition management and file exchange. **Tools** opens jobs, storage and local settings on every page. **Help** includes this guide. Ctrl+O and Ctrl+S open and save research projects. Use File for individual models.
+
+For an incoming flight, open the report in **Jobs** or receive the package in **Project**. Select **Detection → Build from crossings** to try a new detector offline. This needs complete two-way crossings, the original population and physical count weights. A unit relative weight still describes a proportion. Use **Linear expectation** for weighted physical counts. Only individual unit counts support timer or ADC output. A voltage-only copy supports a new readout when the full hardware trace is present.
+
+Opening a detached report keeps the current project geometry. Check **Source** above the voltage and spectrum before comparing results. For the matching geometry and inputs, receive the project bundle and open its project.
 
 ## Workspaces
 
@@ -31,6 +35,8 @@ Double-click a part in **Model** to return to Geometry. **Layers → Source deta
 For R05 capture, **Results → Capture** shows all tied occupancy peaks by weight and the earliest selected time. The peak becomes known at the end of the window. **Births** marks particles present at that peak. **Preflight** compares aperture arrivals before and after replay.
 
 ## Try a two-axis sweep
+
+**Window transmission** is the weighted fraction observed by cutoff. **Pending** leaves open whether more particles could arrive. The upper bound includes possible later arrivals. **Not reported** means the record lacks the final outcome evidence. Candidate rankings use reported values without numerical or statistical error bounds.
 
 1. Open **Research examples → R01 Axial plate gap and replay**. Keep `reference` and `trace`. Enable the parameter study. Set **Mode** to `sweep`, **Variable** to `source.energy_ev` and **Values** to `[8,10]`.
 2. In **Additional axes → Edit…**, add a row for `source.mass_u` and enter `80, 100` under **Values**. In **Constraints → Edit…**, add a row for `mean_time_s`, leave **Lower** blank and set **Upper** to `8.5e-7`. Maximize `transmission` with an evaluation limit of at least four.

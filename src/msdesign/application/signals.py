@@ -56,6 +56,21 @@ class Detector:
         if self.mode in ("counts", "adc") and self.efficiency != 1.:
             raise ValueError("Counting requires individual pulses. Use expectation for fractional efficiency.")
 
+    def require_weights(self, kind, weights):
+        if kind != "count":
+            raise ValueError("Detector response requires physical count weights, not relative or importance weights")
+        if self.mode != "expectation" and np.any(np.asarray(weights) != 1.):
+            raise ValueError("Use expectation for weighted counts. Hardware readout requires individual particles.")
+
+
+def check_readout(study):
+    """Check the selected source before paying for motion, including a replay preflight."""
+    detector = Detector(**study.analysis)
+    if detector.mode != "off":
+        source = study.source
+        weights = [row[1] for row in source.rows] if source.shape == "table" else source.weight
+        detector.require_weights(source.weight_kind, weights)
+
 
 def analyze(result, study, *, observation, plane, direction):
     """Use all directed crossings in the recorded flight, including repeated visits."""
@@ -77,8 +92,9 @@ def acquire(d, observation, plane, direction, duration_s):
             raise ValueError("Incomplete flight history for the requested acquisition")
     hits = Incidents(observation=observation, plane=plane, direction=direction, gate_s=(start, end),
                      end_on=(StopReason.CONTACT, StopReason.DOMAIN_EXIT))
-    if hits.outcomes.missing_ids.size or hits.outcomes.pending_ids.size or hits.source.weight_kind != "count":
-        raise ValueError("Readout requires complete observation histories and physical count weights")
+    if hits.outcomes.missing_ids.size or hits.outcomes.pending_ids.size:
+        raise ValueError("Readout requires complete observation histories")
+    d.require_weights(hits.source.weight_kind, hits.source.weight)
     who = hits.plane.instance
     channel = (who, d.channel)
     evidence = "Ideal directed crossing response"
@@ -88,8 +104,6 @@ def acquire(d, observation, plane, direction, duration_s):
     if d.mode == "expectation":
         events = converted.expected_charge(channel, d.charge_c)
     else:
-        if np.any(hits.source.weight != 1.):
-            raise ValueError("Use expectation for weighted packets. A timer requires individual particles.")
         events = Events(channel, np.sort(converted.candidate_s), np.full(len(hits.rows), real64(d.charge_c)),
                         response=(response,))
     clock = SampleClock(start, d.sample_s)
@@ -255,17 +269,21 @@ def spectrum(data, *, bin_ticks=1):
                             polarity=info.get("polarity"))
 
 
+CROSSING_FIELDS = frozenset((
+    "event_complete", "duration_s", "method", "birth_id", "birth_digest", "birth_time_s",
+    "birth_position_m", "birth_velocity_m_s", "mass_kg", "charge_c", "species_name",
+    "state_kind", "weight", "weight_kind", "weight_basis", "cohort", "hit_plane",
+    "event_id", "event_time_s", "event_position_m", "event_velocity_m_s", "event_direction",
+    "event_crossing", "end_time_s", "end_reason", "end_loss"))
+
+
 def open_signal(path, *, crossings=False):
     """Reopen the acquisition without reading trajectory or field arrays."""
     from ..store.codecs.report import read_report
     columns = {"signal_s", "signal_v", "signal_info", "signal_ticks", "signal_codes", "signal_clipped",
                "metrics", "retained_index"}
     if crossings:
-        columns.update(("event_complete", "duration_s", "method", "birth_id", "birth_digest", "birth_time_s",
-                        "birth_position_m", "birth_velocity_m_s", "mass_kg", "charge_c", "species_name",
-                        "state_kind", "weight", "weight_kind", "weight_basis", "cohort", "hit_plane",
-                        "event_id", "event_time_s", "event_position_m", "event_velocity_m_s", "event_direction",
-                        "event_crossing", "end_time_s", "end_reason", "end_loss"))
+        columns.update(CROSSING_FIELDS, ("motion_trial",))
     data = read_report(path, columns)
     if "signal_info" not in data and not (crossings and "event_id" in data):
         raise ValueError("This report contains no detector acquisition")

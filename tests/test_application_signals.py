@@ -64,6 +64,30 @@ def test_direction_repeated_visits_dead_time_and_coverage(tmp_path):
         signals.shared_timer(run, acquire(channel="B", sample_s=3.e-9), timer)
 
 
+def test_rebuild_signal_from_portable_motion(tmp_path):
+    from msdesign.application import diagnostics, simulation
+    from msdesign.application.projects import open_bundle, save_bundle
+    from msdesign.tracing.motion import MotionOrigin
+
+    study = Study(analysis={"mode": "counts"})
+    raw = simulation._reference(None, None, study, simulation.births(study.source),
+                                (simulation.observation_plane(study),), magnetic_field=None, gas=None, channel=None)
+    obs = raw["observation"]
+    raw["observation"] = replace(obs, origin=MotionOrigin(obs.source, "trial-A"))
+    report = simulation.summarize(raw, study)
+    save_bundle(tmp_path/"data.zip", report=report, track_ids=[1])
+    files, _ = open_bundle(tmp_path/"data.zip", tmp_path/"copy")
+    data = signals.open_signal(files["result.h5"], crossings=True)
+    assert "position_m" not in data
+    detector = signals.Detector(mode="counts")
+    rebuilt = diagnostics.from_crossings(data, detector)
+    assert rebuilt["signal_info"]["source"] == report["signal_info"]["source"] == "trial-A"
+    np.testing.assert_array_equal(rebuilt["signal_ticks"], report["signal_ticks"])
+    del data["event_direction"]
+    with pytest.raises(ValueError, match="event_direction"):
+        diagnostics.from_crossings(data, detector)
+
+
 def test_independent_profile_calibration_and_reported_centroids(tmp_path):
     path = tmp_path/"flight.csv"
     path.write_text("flight_time_s,voltage_v\n0,0\n1,0\n2,2\n3,3\n4,2\n5,0\n6,0\n")

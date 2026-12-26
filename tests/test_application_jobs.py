@@ -127,6 +127,52 @@ def test_stop_and_resume_reference_sweep(tmp_path, monkeypatch):
             jobs.start(root, other, {})
         assert jobs.start(root, record, {}) == (folder, False)
 
+    # A concurrent stop cannot turn an interrupted evaluation into a completed checkpoint.
+    single, _ = jobs.start(root, other, {})
+
+    def interrupt(*args, **kwargs):
+        jobs.stop(single)
+        raise InterruptedError
+
+    monkeypatch.setattr(simulation, "run", interrupt)
+    with pytest.raises(InterruptedError):
+        jobs.work(pending.pop())
+    assert jobs.status(single)["state"] == "unconfirmed"
+    with pytest.raises(ValueError, match="clean stop"):
+        jobs.start(root, other, {}, resume=True)
+
+
+def test_queued_probe_resume_keeps_original_magnetic_solution(tmp_path, monkeypatch):
+    from msdesign.application import native
+
+    monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"coordination")
+    monkeypatch.setattr(jobs.background, "launch", lambda folder: None)
+    monkeypatch.setattr(native, "native_files", lambda *args: ())
+    monkeypatch.setattr(native, "native_session", lambda *args, **kwargs: lambda *args: {})
+    root = tmp_path/"workspace"
+    coil = dict(kind="winding", r_m=(.001, .002), z_m=(-.001, .001), current_a=1., turns=10)
+
+    def project(z):
+        study = Study(backend="comsol", action="magnetostatic", magnet=(coil,), points_m=((0., 0., z),))
+        return projects.project(None, {"coil": projects.condition(None, study)}, "coil")
+
+    owner, _ = jobs.start(root, project(0.), dict(solve_limit=1, exploration_mib=1))
+    jobs.work(owner)
+    probes = project(.003)
+    folder, _ = jobs.start(root, probes, {})
+    jobs.stop(folder)
+    jobs.work(folder)
+    assert jobs.status(folder)["state"] == "stopped"
+    assert jobs.start(root, probes, {}, resume=True) == (folder, True)
+    assert jobs.status(folder)["solution_job"] == owner.name
+    jobs.stop(folder)
+    jobs.work(folder)
+    receipt = jobs.status(folder)
+    del receipt["solution_job"]
+    jobs.write_parameters(folder/"status.json", receipt)
+    with pytest.raises(ValueError, match="COMSOL solves"):
+        jobs.start(root, probes, {}, resume=True)
+
 
 def test_report_skips_text_columns_and_reads_inline_status(tmp_path, monkeypatch):
     path = tmp_path/"columns.h5"

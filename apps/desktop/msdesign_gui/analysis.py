@@ -16,6 +16,10 @@ _FIELDS = {"potential_v": ("Potential", "V"), "electric_v_m": ("Electric field",
 _FORCE = "Force on test charge"
 _TIME = "Time (µs)"
 _ID = "Particle ID"
+_METRICS = {"hits": "First directed arrivals", "transmission": "Window transmission (weighted)",
+            "final_transmission_upper": "Final transmission upper bound", "final_transmission": "Final transmission",
+            "incidents": "Directed crossings (all visits)", "recorded_count": "Timer records (selected ticks)",
+            "dead_losses": "Dead-time losses (full trace)"}
 
 
 def _text(value):
@@ -108,7 +112,7 @@ class ResultsPanel(W.QWidget):
         self.toolbar = NavigationToolbar2QT(self.canvas, self, coordinates=False)
         self.x, self.y = choice([]), choice([])
         self.plotted = None
-        self.graph = panel([W.QLabel("X"), self.x, W.QLabel("Y"), self.y, None], self.canvas, self.toolbar)
+        self.graph = panel([W.QLabel("X"), self.x, W.QLabel("Y"), self.y, None, self.toolbar], self.canvas)
         split = W.QSplitter(C.Qt.Vertical)
         split.addWidget(self.graph)
         split.addWidget(self.table)
@@ -224,6 +228,9 @@ class ResultsPanel(W.QWidget):
             self.model.replace(columns)
             self.table.horizontalHeader().setSectionResizeMode(
                 W.QHeaderView.Stretch if page == "Overview" else W.QHeaderView.Interactive)
+            if page == "Candidates":
+                for i, name in enumerate(columns):
+                    self.table.setColumnWidth(i, max(90, self.table.horizontalHeader().sectionSizeHint(i)))
             self.info.setText(f"{self.label}   ·   {note}")
             if axes and self.model.rowCount():
                 numeric = [k for k, v in columns.items() if k != _ID and np.asarray(v).dtype.kind in "fiu"]
@@ -247,11 +254,20 @@ class ResultsPanel(W.QWidget):
             keys = list(r.get("metrics", {}))
             if self.other is not None:
                 keys.extend(k for k in self.other.get("metrics", {}) if k not in keys)
-            cols = {"Metric": [k.replace("_", " ") for k in keys],
-                    f"A · {self.label}": [r.get("metrics", {}).get(k) for k in keys]}
+            if "transmission" in keys and "final_transmission" not in keys:
+                keys.insert(keys.index("transmission")+1, "final_transmission")
+
+            def values(data):
+                metrics = dict(data.get("metrics", {}))
+                if "transmission" in metrics:
+                    metrics.setdefault("final_transmission",
+                                       "Pending" if "final_transmission_upper" in metrics else "Not reported")
+                return [metrics.get(k) for k in keys]
+
+            cols = {"Metric": [_METRICS.get(k, k.replace("_", " ")) for k in keys], f"A · {self.label}": values(r)}
             note = r.get("field_model", "") or r.get("method", "Open a completed report to inspect its records.")
             if self.other is not None:
-                cols[f"B · {self.other_label}"] = [self.other.get("metrics", {}).get(k) for k in keys]
+                cols[f"B · {self.other_label}"] = values(self.other)
                 note = "Independent results. Select paired arrivals or probes to check compatible records."
             return cols, None, note
         if page == "Voltages":
@@ -272,7 +288,7 @@ class ResultsPanel(W.QWidget):
             cols["Pareto" if pareto else "Best"] = [i in best for i in range(len(rows))]
             cols["Retained"] = [i == retained for i in range(len(rows))]
             cols["Reused row"] = [None if row["reused_from"] is None else row["reused_from"]+1 for row in rows]
-            limits = [f"transmission ≥ {_text(r['minimum_transmission'])}"]
+            limits = [f"transmission ≥ {_text(r['minimum_transmission'])}"] if r["minimum_transmission"] else []
             for rule in r["constraints"]:
                 lo, hi = rule.get("lower"), rule.get("upper")
                 limits.append((f"{_text(lo)} ≤ " if lo is not None else "") + rule["metric"]
@@ -281,23 +297,27 @@ class ResultsPanel(W.QWidget):
             keys.extend(k for row in rows for k in row["metrics"])
             for key in dict.fromkeys(keys):
                 cols[key] = np.array([row["metrics"].get(key, np.nan) for row in rows])
-            status = "No eligible result"
+            status = "No eligible row"
             if best:
-                coords = rows[retained]["values"]
-                coordinates = ", ".join(f"{key}={_text(v)}" for key, v in zip(axes, coords, strict=True))
                 status = f"{len(best)} Pareto rows" if pareto else f"Best {_text(r['metrics'][metric])}"
-                status += f"   ·   Retained row {retained+1} ({coordinates})"
+                status += f"   ·   Retained row {retained+1}"
                 if pareto:
                     status += " by objective order"
                 elif len(best) > 1:
                     status += f"   ·   {len(best)} tied rows"
-            label = r["search_reason"].replace("_", " ") + "   ·   " + ", ".join(
+            label = r["search_reason"].replace("_", " ") + " · " + ", ".join(
                 f"{g['direction']} {g['metric']}" for g in goals)
-            key = ("★ Pareto" if pareto else "★ best") + "   × ineligible"
-            if None in cols["Eligible"]:
-                key += "   + unresolved"
+            markers = ["★ Pareto" if pareto else "★ best"] if best else []
+            if False in cols["Eligible"]:
+                markers.append("× ineligible")
+            if pending := cols["Eligible"].count(None):
+                if not best:
+                    status = f"Eligibility unresolved ({pending})"
+                else:
+                    markers.append(f"+ unresolved ({pending})")
+            limits.extend(("transmission = weighted in-window fraction", "No error bounds applied"))
             xy = (metric, goals[1]["metric"]) if pareto else (axes[0], metric)
-            return cols, xy, f"{label}   ·   {status}\n{', '.join(limits)}   ·   {key}"
+            return cols, xy, " · ".join((label, status, *markers, *limits))
         if page == "Probes":
             return self._probes()
         if page in ("Capture", "Preflight"):
@@ -409,8 +429,14 @@ class ResultsPanel(W.QWidget):
         count = self.model.rowCount()
         preview = min(count, 50000)
         rows = np.linspace(0, count-1, preview, dtype=int)
-        title = self.view.currentText() + (f"   ·   {preview:,} of {count:,} rows" if preview < count else "")
+        rows = rows[np.isfinite(np.asarray(columns[x])[rows]) & np.isfinite(np.asarray(columns[y])[rows])]
+        title = self.view.currentText() + (f"   ·   {len(rows):,} of {count:,} rows shown" if len(rows) < count else "")
         style.axes(ax, title=title, xlabel=x, ylabel=y)
+        if not len(rows):
+            ax.set_axis_off()
+            ax.text(.5, .5, "No paired X and Y values to plot. Choose other axes.", ha="center", va="center")
+            self.canvas.draw_idle()
+            return
         ax.grid(color=style.GRID)
         ax.set_axisbelow(True)
         groups = [(rows, "o", style.TRACK)]

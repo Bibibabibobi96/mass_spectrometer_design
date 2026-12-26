@@ -89,7 +89,10 @@ class _RecordPanel(W.QWidget):
             if overlay is not None or profile.flags:
                 ax.legend(fontsize=8)
             row = self.data.get("retained_index", self.data["signal_info"].get("candidate_index")) if self.data else None
-            self.origin.setText(signals.summary(profile) + (f"   ·   Candidate {row+1}" if row is not None else ""))
+            sources = {item.source for item in profile.origins}
+            source = f"Source  {next(iter(sources))}" if len(sources) == 1 else f"{len(sources)} sources"
+            self.origin.setText(f"{source}   ·   {signals.summary(profile)}" +
+                                (f"   ·   Candidate {row+1}" if row is not None else ""))
             self.origin.setToolTip("\n".join((*map(str, profile.origins), *profile.processing)))
         self.canvas.draw_idle()
 
@@ -145,18 +148,17 @@ class DetectionPanel(_RecordPanel):
                 form.addRow(label, field)
             if rows is self._readout:
                 form.addRow(self.extending)
-                form.addRow(note("The timer starts ready. Trigger above reset selects rising edges. "
+                form.addRow(note("The timer starts ready. Threshold above reset selects rising edges. "
                                    "Earlier pulses can block events in the selected window."))
             elif rows is self._adc:
                 form.addRow(note("Use the Readout clock and tick window. A zero aperture takes point samples. "
                                  "Raw codes alone cannot establish clipping."))
             else:
                 form.addRow(note("One independent channel. Every directed crossing of the study plane "
-                                   "contributes a finite double exponential. Use count weights."))
+                                   "contributes a finite double exponential. All modes require count weights."))
             tabs.addTab(page, name)
         self.build = self._action("Build from crossings", self.from_crossings)
         self.replay = self._action("Reprocess full voltage", self.reprocess)
-        self.build.setToolTip("Apply Response and Readout to all recorded crossings. No new flight.")
         self.replay.setToolTip("Apply Readout to the original voltage. Response edits require Build from crossings.")
         actions = W.QWidget()
         row = W.QFormLayout(actions)
@@ -169,10 +171,11 @@ class DetectionPanel(_RecordPanel):
                                 "Reprocess the readout or build the full response from crossings.")
         self.pending.setSizePolicy(W.QSizePolicy.Expanding, W.QSizePolicy.Preferred)
         self.load = self._action("Use saved settings", self.use_settings)
+        self.share = self._action("Shared timer…", self._shared)
+        self.share.setToolTip("Choose Individual pulses + timer and open a complete voltage trace.")
         controls = panel(note("Detector response and readout"), self.mode, tabs,
                          self._action("Open voltage or report…", self._choose),
-                         self.load,
-                         self._action("Shared timer…", self._shared),
+                         self.load, self.share,
                          self._action("Save acquisition copy…", self._save),
                          note("Build uses recorded crossings. Reprocess uses the original voltage and current "
                               "readout settings. Both work offline. Shared timer requires synchronized traces."))
@@ -206,6 +209,7 @@ class DetectionPanel(_RecordPanel):
         info = (self.data or {}).get("signal_info", {})
         mode = self._modes[self.mode.currentIndex()]
         self.replay.setEnabled(info.get("scope") == "hardware" and mode in ("counts", "adc"))
+        self.share.setEnabled(info.get("scope") == "hardware" and mode == "counts")
         try:
             self.pending.setText(self._state(info, mode))
         except (ValueError, KeyError, ArithmeticError):
@@ -254,7 +258,9 @@ class DetectionPanel(_RecordPanel):
 
     def set_result(self, result, *, readout=None):
         self.flight = result if result is not None and "event_id" in result else None
-        self.build.setEnabled(bool(self.flight and self.flight.get("event_complete") and "duration_s" in self.flight))
+        reason = diagnostics.crossing_issue(self.flight or {})
+        self.build.setEnabled(not reason)
+        self.build.setToolTip(reason or "Apply Response and Readout to recorded crossings. No new flight.")
         self._show(result, readout)
 
     def _show(self, result, readout=None):
@@ -265,9 +271,9 @@ class DetectionPanel(_RecordPanel):
             self._refresh()
             message = "Open a tracking report or a full voltage CSV with time_s,voltage_v."
             if self.flight:
-                message = (f"{len(result['event_id']):,} crossings at {result['hit_plane']['name']}. "
+                message = (f"{len(result['event_id']):,} crossings at {result['hit_plane']['name']} (both directions counted). "
                            "Select a response, then choose Build from crossings." if self.build.isEnabled() else
-                           "The report does not establish a complete two-way crossing window.")
+                           self.build.toolTip())
             self._plot(None, message)
             return
         wave = signals.waveform(result)
@@ -282,9 +288,9 @@ class DetectionPanel(_RecordPanel):
                             f"   ·   {self.origin.text()}")
         if "signal_ticks" in result:
             mode = "Shared timer" if "inputs" in info["timer"] else "Independent timer"
-            self.status.setText(f"{mode}   ·   {len(result['signal_ticks']):,} records in [{info['first_tick']}, "
-                                f"{info['stop_tick']})   ·   {result['metrics']['dead_losses']:,} "
-                                "dead-time losses over the full trace")
+            self.status.setText(f"{mode}   ·   Records  {len(result['signal_ticks']):,}   ·   "
+                                f"Tick window [{info['first_tick']}, {info['stop_tick']})   ·   "
+                                f"Full trace dead-time losses  {result['metrics']['dead_losses']:,}")
         elif "signal_codes" in result:
             clip = f"{len(result['signal_clipped']):,} clipped" if "signal_clipped" in result else "Clipping unknown"
             self.status.setText(f"{len(result['signal_codes']):,} ADC codes   ·   {info['timer']['bits']} bits   ·   {clip}")

@@ -199,6 +199,8 @@ def summarize(raw, study, *, grids=()):
     """Flatten the scientific records for the result archive. Never join on row number."""
     result = {k: v for k, v in raw.items() if k not in ("observation", "tracks", "history")}
     obs, tracks = raw["observation"], raw["tracks"]
+    if obs.origin is not None and obs.origin.trial:
+        result["motion_trial"] = obs.origin.trial
     source = obs.source
     hits = _arrivals(obs, study)
     plane = observation_plane(study)
@@ -419,6 +421,9 @@ def run(design, drives, study, *, native=None):
     if study.action not in ("trace", "field", "replay"):
         raise ValueError("Choose a field study, trace or replay")
     source = None if study.action == "field" else births(study.source)
+    if source is not None and study.analysis:
+        from .signals import check_readout
+        check_readout(study)
     if source is not None and (integer(study.samples) < 2 or real64(study.max_step_s) <= 0 or
                                max(source.time_s) >= min(source.time_s) + real64(study.duration_s)):
         raise ValueError("All births must precede cutoff. Specify at least two samples and positive step size")

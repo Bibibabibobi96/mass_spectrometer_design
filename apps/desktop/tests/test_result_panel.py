@@ -28,6 +28,15 @@ def test_review_and_compare_reopened_results(tmp_path):
     result = read_report(path)
     panel = ResultsPanel()
     panel.set_result(result, "Baseline")
+    short = run(design, drives, replace(study, duration_s=5e-7))
+    panel.compare(short, "Short")
+    columns = panel.model.columns
+    window = columns["Metric"].index("Window transmission (weighted)")
+    final = columns["Metric"].index("Final transmission")
+    assert columns["B · Short"][window] == 0. and columns["B · Short"][final] == "Pending"
+    assert columns["A · Baseline"][final] == 1. and "final_transmission" not in short["metrics"]
+    panel.compare({"metrics": {"transmission": 0.}}, "Earlier")
+    assert panel.model.columns["B · Earlier"][final] == "Not reported"
     panel.compare(retained, "Reopened")
     for name in ("Births", "Trajectories", "Arrivals", "Crossings", "End states", "Paired arrivals"):
         panel.view.setCurrentText(name)
@@ -59,8 +68,15 @@ def test_review_and_compare_reopened_results(tmp_path):
     assert panel.model.columns["Eligible"][:3] == [True, False, None]
     assert panel.model.columns["Best"] == [True, False, False, True, True, False, True, False, False]
     assert "mean_time_s ≤ 8.5e-07" in panel.info.text() and "4 tied rows" in panel.info.text()
+    assert "No error bounds applied" in panel.info.text() and "unresolved (3)" in panel.info.text()
     panel.x.setCurrentText("source.mass_u")
     assert panel.model.columns[panel.x.currentText()] == [80., 100., 2000.]*3
+    pending = Search(parameter="source.mass_u", values=(2000.,), metric="final_transmission")
+    panel.set_result(explore(design, drives, study, pending))
+    assert "Eligibility unresolved" in panel.info.text() and "★ best" not in panel.info.text()
+    assert "No paired X and Y" in panel.figure.axes[0].texts[0].get_text()
+    panel.y.setCurrentText("transmission")
+    assert not panel.figure.axes[0].texts
     panel.set_result(run(design, drives, replace(study, action="voltages")))
     assert panel.view.currentText() == "Voltages" and panel.model.rowCount() == study.samples
     np.testing.assert_equal(panel.model.columns["Entrance/Bias (V)"], np.full(study.samples, 10.))

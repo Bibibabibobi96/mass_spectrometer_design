@@ -40,6 +40,7 @@ _NAMES = {"duration_s": "Flight window (s)", "time_s": "Probe time (s)", "bounds
           "extent_m": "Full size XYZ (m)", "rows": "Birth table", "spread_ev": "Half spread (eV)",
           "seed": "Random seed", "kind": "Profile", "electric": "Electric field", "shape": "Distribution",
           "weight_kind": "Weight kind", "parameter": "Variable", "limit": "Evaluation limit",
+          "minimum_transmission": "Minimum window transmission",
           "surface": "PA surfaces", "steps_per_mfp": "Steps per free path", "hs1_program": "HS1 program",
           "exploration_mib": "Unmeasured native action (MiB)", "extra": "Additional axes",
           "tof_references": "TOF references (s, Th)", "objectives": "Other objectives",
@@ -315,6 +316,8 @@ class StudyForms(C.QObject):
                            "an empty channel. Replay the earliest maximum after inspecting the whole window.")
         self.probes = Form(Study, ["points_m"], "Probe points in laboratory coordinates. Units are metres.")
         self.search = Form(Search, help_text="Variable values use the native units shown in the parameter name. "
+                                             "transmission uses weighted first arrivals in the flight window. "
+                                             "final_transmission requires resolved outcomes. "
                                             "Local optimization is bounded and does not establish a global optimum.")
         self.enable = W.QCheckBox("Run as a parameter study")
         self.enable.toggled.connect(self.changed)
