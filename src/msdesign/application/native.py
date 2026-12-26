@@ -65,17 +65,28 @@ def native_files(settings: NativeSettings, study):
     return tuple(paths)
 
 
-def native_session(root, settings: NativeSettings, study):
+def check_magnet(study):
+    from ..adapters.comsol.magnetic import validate_magnetic
+    if study.backend != "comsol":
+        raise ValueError("Use COMSOL for the magnetostatic action")
+    validate_magnetic(study.magnet, study.bounds_m, study.points_m, mesh_level=study.mesh_level)
+
+
+def native_session(root, settings: NativeSettings, study, *, solved=None):
     """Keep a single Run for the selected backend, including replay and scan candidates."""
     native_files(settings, study)
     backend, action = study.backend, study.action
     exploration = integer(settings.exploration_mib) << 20
     if exploration < 0:
         raise ValueError("Specify a nonnegative exploration allocation in MiB")
-    run = Run(root, limits=dict(fly=settings.fly_limit, solve=settings.solve_limit))
+    run = Run(root, limits=None if solved else dict(fly=settings.fly_limit, solve=settings.solve_limit))
 
     def native(design, drives, study, source, planes, *, magnetic_field=None, gas=None, channel=None):
-        if (study.backend != backend or study.action != action or study.electric != "electrodes"
+        if (study.backend, study.action) != (backend, action):
+            raise ValueError("Use the requested backend and action")
+        if action == "magnetostatic":
+            check_magnet(study)
+        elif (study.electric != "electrodes"
                 or (source is None) != (study.action == "field")):
             raise ValueError("Bind an electrode study to its selected native method and birth population")
         if gas is not None or channel is not None:
@@ -86,20 +97,6 @@ def native_session(root, settings: NativeSettings, study):
         if magnetic_field is not None and (source is None or not isinstance(magnetic_field, UniformField)
                 and not (backend == "simion" and isinstance(magnetic_field, GridDomain))):
             raise ValueError("Native motion requires a uniform magnetic field or a supported SIMION map")
-        geometry, wiring = design.electrical("Instrument")
-        if drives.wiring is None:
-            drives = wiring.bind(drives.channels)
-        elif drives.wiring != wiring:
-            raise ValueError("Voltage connections differ from installed wiring")
-        domain = Extent(*study.bounds_m)
-        points = array64(study.points_m)
-        if (points.ndim != 2 or not len(points) or points.shape[1] != 3
-                or np.any(points <= domain.low_m) or np.any(points >= domain.high_m)):
-            raise ValueError("Choose probe points inside the field domain")
-        if source is not None:
-            if (np.any(source.position_m <= domain.low_m) or np.any(source.position_m >= domain.high_m)
-                    or source.time_s.max() >= source.time_s.min()+real64(study.duration_s)):
-                raise ValueError("All releases must lie within the common domain and before the study cutoff")
         tasks = []
 
         def scope(kind, upstream=None):
@@ -116,6 +113,34 @@ def native_session(root, settings: NativeSettings, study):
 
             return replace(submission, send=send)
 
+        if action == "magnetostatic":
+            from ..adapters.comsol.magnetic import solve_magnetic, read_magnetic
+            program = settings.bin_dir, settings.version
+            if solved:
+                work = solved
+                tasks.append(dict(kind="solve", method="comsol", work=str(work), reused=True))
+            else:
+                work = solve_magnetic(scope("solve"), *program, sources=study.magnet,
+                                      bounds_m=study.bounds_m, mesh_level=study.mesh_level)
+            read, values = read_magnetic(scope("read", work.name), *program, work/"magnetic.mph",
+                                         points_m=study.points_m)
+            return dict(points_m=array64(study.points_m), field_time_s=np.array([0.]), magnetic_t=values[None],
+                        work=str(read), tasks=tuple(tasks), field_model="Axisymmetric magnetostatics · vacuum probes")
+
+        geometry, wiring = design.electrical("Instrument")
+        if drives.wiring is None:
+            drives = wiring.bind(drives.channels)
+        elif drives.wiring != wiring:
+            raise ValueError("Voltage connections differ from installed wiring")
+        domain = Extent(*study.bounds_m)
+        points = array64(study.points_m)
+        if (points.ndim != 2 or not len(points) or points.shape[1] != 3
+                or np.any(points <= domain.low_m) or np.any(points >= domain.high_m)):
+            raise ValueError("Choose probe points inside the field domain")
+        if source is not None:
+            if (np.any(source.position_m <= domain.low_m) or np.any(source.position_m >= domain.high_m)
+                    or source.time_s.max() >= source.time_s.min()+real64(study.duration_s)):
+                raise ValueError("All releases must lie within the common domain and before the study cutoff")
         args = scope, settings, study, geometry, design.ideal_grids, drives, source, planes, magnetic_field
         if backend == "simion":
             result = _simion(*args, design.required_bores, domain, gas, channel)

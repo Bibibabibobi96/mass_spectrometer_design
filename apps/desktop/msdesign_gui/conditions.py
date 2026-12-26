@@ -41,6 +41,8 @@ _NAMES = {"duration_s": "Flight window (s)", "time_s": "Probe time (s)", "bounds
           "weight_kind": "Weight kind", "parameter": "Variable", "limit": "Evaluation limit",
           "surface": "PA surfaces", "steps_per_mfp": "Steps per free path", "hs1_program": "HS1 program",
           "exploration_mib": "Unmeasured native action (MiB)", "extra": "Additional axes",
+          "tof_references": "TOF references (s, Th)", "objectives": "Other objectives",
+          "mu_r": "Relative permeability", "r_m": "Inner / outer radius (m)", "z_m": "Z min / max (m)",
           "seed_iob": "Seed workbench", "executable": "SIMION executable", "bin_dir": "COMSOL bin",
           "version": "COMSOL version", "pitch_m": "PA grid pitch (m)", "magnet": "Sources", "recover_field": "Recover field"}
 
@@ -85,6 +87,8 @@ class Form(W.QWidget):
             row = edit
             if kind in (tuple, dict, list):
                 edit.setMaxLength(2147483647)
+                if name in ("extra", "constraints", "objectives", "tof_references"):
+                    edit.setReadOnly(True)
                 row = panel([edit, button("Edit…", lambda _, k=name: self.expand(k))])
             elif name in ("executable", "seed_iob", "bin_dir", "hs1_program", "path", "data_folder"):
                 row = panel([edit, button("Browse…", lambda _, k=name: self.browse(k))])
@@ -95,15 +99,46 @@ class Form(W.QWidget):
         edit = self.controls[key]
         try:
             value = json.loads(edit.text())
-            if isinstance(value, list) and key not in ("extra", "constraints"):
+            if key in ("extra", "constraints", "objectives", "tof_references"):
+                from .search import edit_rows
+                combo = self.controls["parameter"]
+                result = edit_rows(self, key, value, self.controls["mode"].currentText(),
+                                   [combo.itemText(i) for i in range(combo.count())])
+            elif isinstance(value, list):
                 from .sequence import edit_sequence
                 result = edit_sequence(self, key, value)
-                if result is not None:
-                    edit.setText(json.dumps(result, allow_nan=False))
-                return
-            text = json.dumps(value, indent=2)
+            elif key == "electric_map" and not value.keys()-{"path","frame","basis","translation_m","rotation"}:
+                result = self.input_group("Electric field map", dict(path="", frame="lab", basis="",
+                    translation_m=[0.,0.,0.], rotation=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]]) | value)
+            elif key == "accuracy":
+                result = self.input_group("Mesh resolution", dict(overall_m=0., refinements=[]) | value)
+                if result == dict(overall_m=0., refinements=[]):
+                    result = {}
+            elif key == "capture":
+                result = self.input_group("IP capture and extraction", value or dict(
+                    instance="", center_m=[0.,0.,0.], half_widths_m=[0.,0.,0.], times_s=[],
+                    max_gap_s=0., delay_cycles=0., push_v=0., pull_v=0., shield_v=0.))
+                if result is not None and not result["instance"]:
+                    result = {}
+            else:
+                return self.advanced(key, json.dumps(value, indent=2))
+            if result is not None:
+                edit.setText(json.dumps(result, allow_nan=False))
         except ValueError:
-            text = edit.text()
+            self.advanced(key, edit.text())
+
+    def input_group(self, title, data):
+        from .editors import buttons
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle(title)
+        form = Form(data, help_text="Set overall size to zero and remove all refinements to use automatic mesh level."
+                    if "overall_m" in data else "")
+        W.QVBoxLayout(dialog).addWidget(panel(scrolled(form), buttons(dialog, form.read)))
+        dialog.resize(560, 460)
+        return dialog.result_value if dialog.exec() else None
+
+    def advanced(self, key, text):
+        edit = self.controls[key]
         dialog = W.QDialog(self)
         dialog.setWindowTitle(label(key))
         dialog.resize(620, 410)
@@ -112,12 +147,8 @@ class Form(W.QWidget):
         ok = W.QDialogButtonBox(W.QDialogButtonBox.Ok | W.QDialogButtonBox.Cancel)
         ok.rejected.connect(dialog.reject)
         ok.accepted.connect(dialog.accept)
-        help_text = {"rows": "Each row: [ID, weight, time (s), x, y, z (m), vx, vy, vz (m/s)]",
-                     "accuracy": "Overall mesh size (overall_m) and optional refinements in metres.",
-                     "extra": 'Additional axes. Example: [{"parameter":"source.mass_u","values":[80,100]}]. '
-                              'For optimization replace values with lower, upper, start, step and resolution.',
-                     "constraints": 'Inclusive limits. Example: [{"metric":"rms_radius_m","upper":0.001}]',
-                     "points_m": "One [x, y, z] point per row in metres."}
+        help_text = {"accuracy": "Overall mesh size (overall_m) and optional refinements in metres.",
+                     "capture": "Use the IP capture example for a populated extraction schedule, or {} for a DC step."}
         W.QVBoxLayout(dialog).addWidget(panel(note(help_text.get(key, "Edit the complete value in SI units.")), block, ok))
         while dialog.exec():
             try:
@@ -189,7 +220,10 @@ class MagneticSources(W.QWidget):
     changed = C.Signal()
     presets = {"uniform": dict(magnetic_t=[0., 0., .1]), "coil": dict(radius_m=.01, turns=10, current_a=1.),
                "wire": dict(length_m=.01, current_a=1.), "sphere": dict(radius_m=.005, magnetization_a_m=1e5),
-               "map": dict(path="", frame="lab", basis="")}
+               "map": dict(path="", frame="lab", basis=""),
+               "winding": dict(r_m=[.004,.006], z_m=[-.001,.001], turns=100, current_a=1.),
+               "permanent": dict(r_m=[.004,.006], z_m=[.003,.005], remanence_t=.08, mu_r=1.05),
+               "pole": dict(r_m=[.007,.009], z_m=[-.003,.005], mu_r=100.)}
 
     def __init__(self):
         super().__init__()
@@ -201,12 +235,14 @@ class MagneticSources(W.QWidget):
         self.items = []
         self.kind = choice(list(self.presets))
         W.QVBoxLayout(self).addWidget(panel([self.kind, button("Add source", lambda: self.add({"kind":self.kind.currentText()}))],
-                                           note("Static superposition. Edit wire and coil currents in Electrical. "
-                                                "Sources use local +Z with a rigid placement."), self.pages))
+                                           note("Edit currents in Electrical. Winding, permanent and pole use COMSOL "
+                                                "magnetostatic around lab Z. Other sources use static superposition."), self.pages))
 
     def add(self, source):
         kind = source["kind"]
-        params = dict(self.presets[kind], translation_m=[0.,0.,0.], rotation=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]])
+        params = self.presets[kind].copy()
+        if "r_m" not in params:
+            params.update(translation_m=[0.,0.,0.], rotation=[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]])
         if set(source)-params.keys()-{"kind"}:
             raise ValueError("Unknown magnetic source field")
         current = None
@@ -216,7 +252,7 @@ class MagneticSources(W.QWidget):
             self.table.addRow(f"{kind.title()} {len(self.items)+1} (A)", current)
         page = Form(params)
         page.load(params | source)
-        page.implicit = {k:params[k] for k in ("translation_m","rotation") if k not in source}
+        page.implicit = {k:params[k] for k in ("translation_m","rotation") if k in params and k not in source}
         page.changed.connect(self.changed)
         self.pages.setCurrentIndex(self.pages.addTab(scrolled(page), kind.title()))
         self.items.append((kind, page, current))
@@ -256,7 +292,7 @@ class StudyForms(C.QObject):
     def __init__(self, parent):
         super().__init__(parent)
         self.electric = Form(Study, ["electric","electric_v_m","axial_z_m","axial_groups","electric_map"],
-                             "Use electrodes for a native field. Axial is an ideal parallel-plane reference. "
+                             "Use electrodes for a native electric field. Axial is an ideal parallel-plane reference. "
                              "Uniform and mapped fields do not apply electrode voltages.")
         self.magnets = MagneticSources()
         self.gas = Form(GasSettings, ["kind","species","mass_u","temperature_k","pressure_pa","velocity_m_s",
@@ -269,7 +305,10 @@ class StudyForms(C.QObject):
                                  "Supported solid walls absorb. Ideal grid faces allow passage.")
         self.solve = Form(Study, ["backend","action","time_s","duration_s","max_step_s","samples","bounds_m",
                                   "pitch_m","surface","convergence","deflection_m","mesh_level","field_step_s","particle_times_s","sample_atol_m",
-                                  "recover_field","accuracy"])
+                                  "recover_field","accuracy"],
+                          "Reference uses ideal or supplied fields. SIMION and COMSOL need electrodes for motion. "
+                          "COMSOL magnetostatic uses only axisymmetric sources. Set a cylindrical domain "
+                          "from (−R, −R, z min) to (R, R, z max) with probes strictly in vacuum.")
         self.plane = Form(Plane, help_text="First directed crossing of the circular aperture. Vectors use XYZ coordinates.")
         self.replay = Form(Replay, help_text="Switch a DC input after the first directed arrival. For IP use Capture with "
                            "an empty channel. Replay the earliest maximum after inspecting the whole window.")
@@ -287,6 +326,7 @@ class StudyForms(C.QObject):
                 for widget in form.controls.values():
                     if isinstance(widget, W.QComboBox):
                         widget.currentIndexChanged.connect(self.visibility)
+        self.solve.controls["accuracy"].textChanged.connect(self.visibility)
         self.visibility()
 
     def all_forms(self):
@@ -307,10 +347,23 @@ class StudyForms(C.QObject):
         self.gas.show_fields(["pressure_pa","velocity_m_s"],gas=="uniform")
         self.gas.show_fields(["axis","knots_m","pressures_pa","velocities_m_s"],gas in ("step","linear"))
         backend = self.solve.controls["backend"].currentText()
+        action = self.solve.controls["action"].currentText()
+        motion = action in ("trace", "replay")
+        self.sim.setTabVisible(1, motion)
+        self.sim.setTabVisible(2, action != "voltages")
+        self.sim.setTabVisible(3, action == "replay")
+        self.solve.show_fields(["time_s"],action in ("voltages","field"))
+        self.solve.show_fields(["duration_s"],motion or action == "voltages")
+        self.solve.show_fields(["max_step_s"],motion)
+        self.solve.show_fields(["bounds_m"],action != "voltages")
         self.solve.show_fields(["pitch_m","surface","convergence","deflection_m"],backend=="simion")
-        self.solve.show_fields(["mesh_level","field_step_s","recover_field","accuracy","sample_atol_m"],backend=="comsol")
-        self.solve.show_fields(["particle_times_s"],backend!="reference")
-        self.solve.show_fields(["samples"],backend=="reference")
+        electric = backend == "comsol" and action != "magnetostatic"
+        self.solve.show_fields(["mesh_level"],backend=="comsol" and (not electric or
+                               self.solve.controls["accuracy"].text().strip() in ("", "{}")))
+        self.solve.show_fields(["field_step_s","recover_field"],electric and motion)
+        self.solve.show_fields(["accuracy","sample_atol_m"],electric)
+        self.solve.show_fields(["particle_times_s"],motion and backend!="reference")
+        self.solve.show_fields(["samples"],backend=="reference" and action!="field")
         optimize = self.search.controls["mode"].currentText()=="optimize"
         self.search.show_fields(["values"],not optimize)
         self.search.show_fields(["lower","upper","start","step","resolution"],optimize)
@@ -334,6 +387,10 @@ class StudyForms(C.QObject):
 
     def choices(self, design, drives, study):
         self.search.offer("parameter", parameters(design,drives,study))
+        combo = self.search.controls["parameter"]
+        if not self.enable.isChecked() and combo.findText(combo.currentText()) < 0:
+            with C.QSignalBlocker(combo):
+                combo.setCurrentIndex(0)
         if drives:
             from msdesign.geometry.electrodes import physical_name
             self.replay.offer("channel",[physical_name(k) for k in drives.channels])

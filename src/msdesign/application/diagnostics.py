@@ -3,6 +3,7 @@
 import numpy as np
 
 from ..analysis.beam.comparison import compare_members
+from ..analysis.beam.population import event_totals
 from ..analysis.fields.quality import compare_fields, lorentz_force_n
 from ..analysis.optics.phase_space import transverse
 from ..analysis.statistics import moments
@@ -12,6 +13,9 @@ from ..particles.release import ParticleRelease
 from ..physics.kinematics import kinetic_energy_j
 from ..physics.quantities import real64, vector
 from ..physics.species import ELEMENTARY_CHARGE_C, Species
+from ..tracing.observations import Observation
+from ..tracing.terminal import TrackEnd
+from .signals import acquire
 
 
 def _species(result):
@@ -32,6 +36,36 @@ def energy_ev(result, velocity_m_s):
 def _plane(result):
     p = result["hit_plane"]
     return ObservationPlane(p["name"], p["center_m"], normal=p["normal"], radius_m=p["radius_m"])
+
+
+def from_crossings(result, detector):
+    """Repeat the detector stage on the recorded plane. Never treat first arrivals as all incidents."""
+    if detector.mode == "off":
+        raise ValueError("Select a detector response first")
+    if result.get("event_complete") is not True or "duration_s" not in result:
+        raise ValueError("This report does not establish a complete two-way crossing window")
+    source, plane = _source(result), _plane(result)
+    if source.birth_digest != result["birth_digest"]:
+        raise ValueError("The report does not match its birth population")
+    # A passive crossing only needs the terminal coverage, reason and loss. Do not infer contact states.
+    ends = tuple(TrackEnd(pid, reason, complete=True, stop_s=t if np.isfinite(t) else None, loss=loss or None)
+                 for pid, reason, t, loss in zip(source.particle_id, result["end_reason"],
+                                                result["end_time_s"], result["end_loss"], strict=True))
+    observation = Observation((plane,), (-1, 1), result["event_id"], result["event_time_s"],
+                              result["event_position_m"], result["event_velocity_m_s"],
+                              np.zeros(len(result["event_id"]), dtype=np.int64), result["event_direction"],
+                              result["event_crossing"], ends, source=source, method=result["method"])
+    data = acquire(detector, observation, plane, result["hit_plane"]["direction"], result["duration_s"])
+    if result.get("retained_index") is not None:
+        data["retained_index"] = result["retained_index"]
+    return data
+
+
+def capture_fraction(result):
+    """Original weighted population inside the capture region at the selected preflight peak."""
+    source = _source(result)
+    captured = source.rows_for(result["selected_ids"], coverage="subset")
+    return event_totals(source, parent_rows=captured).parent_fraction
 
 
 def arrivals(result):
@@ -94,6 +128,8 @@ def preview(study):
     """Realize one source preview with the same release and plane rules as the run."""
     from .simulation import births, observation_plane
 
+    if study.action in ("field", "magnetostatic", "voltages"):
+        return dict(points_m=study.points_m if study.action != "voltages" else ())
     source = births(study.source)
     plane = observation_plane(study)
     return dict(birth_id=source.particle_id, birth_digest=source.birth_digest,

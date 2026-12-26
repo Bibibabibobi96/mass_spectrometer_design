@@ -77,7 +77,7 @@ class Study:
     axial_groups: tuple = ()
     axial_z_m: tuple = ()
     backend: Literal["reference", "simion", "comsol"] = "reference"
-    action: Literal["field", "trace", "replay", "voltages"] = "trace"
+    action: Literal["field", "trace", "replay", "voltages", "magnetostatic"] = "trace"
     time_s: float = 0.
     points_m: tuple = ((0., 0., 0.),)
     duration_s: float = 1.e-6

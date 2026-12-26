@@ -3,6 +3,7 @@
 from contextlib import closing
 import csv
 from dataclasses import asdict, dataclass, replace
+from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 
@@ -61,9 +62,14 @@ def analyze(result, study, *, observation, plane, direction):
     d = Detector(**study.analysis)
     if d.mode == "off":
         return {}
+    return acquire(d, observation, plane, direction, study.duration_s)
+
+
+def acquire(d, observation, plane, direction, duration_s):
+    """Apply one detector to the complete motion record, including visits before the readout gate."""
     observation.require_recorded_window()
     start = float(min(observation.source.time_s))
-    end = start + real64(study.duration_s)
+    end = start + real64(duration_s)
     for stop in observation.ends:
         if stop.reason in (StopReason.UNKNOWN, StopReason.SOLVER_FAILURE) or (
                 stop.reason not in (StopReason.CONTACT, StopReason.DOMAIN_EXIT)
@@ -99,6 +105,7 @@ def analyze(result, study, *, observation, plane, direction):
     wave = pulses(events, impulse, clock.times(0, n+1))
     source = (observation.origin and observation.origin.trial) or str(uuid4())
     info = dict(source=source, channel=channel, plane=hits.plane.name, direction=int(direction),
+                birth_digest=hits.source.birth_digest,
                 polarity=int(np.sign(hits.source.species.charge_c)), detector=asdict(d), scope=wave.scope)
     data = dict(signal_s=wave.time_s, signal_v=wave.values, signal_info=info,
                 incident_id=hits.particle_id, incident_s=hits.time_s,
@@ -110,6 +117,19 @@ def analyze(result, study, *, observation, plane, direction):
 def reread(data, detector):
     """Reprocess the full voltage history. Restrict the displayed gate after dead time."""
     return _readout((data,), detector)[0]
+
+
+def saved_settings(data):
+    """Recover independent settings from the recorded chain without inventing a second timer input."""
+    info = data["signal_info"]
+    settings = dict(info.get("detector", {}), channel=info["channel"][1])
+    if "timer" in info:
+        settings.update({k: v for k, v in info["timer"].items() if k in Detector.__dataclass_fields__})
+        settings.update(mode="adc" if "signal_codes" in data else "counts",
+                        first_tick=info["first_tick"], stop_tick=info["stop_tick"])
+    elif "detector" not in info:
+        raise ValueError("The voltage has no saved detector settings")
+    return settings
 
 
 def shared_timer(first, second, detector, *, priority=None):
@@ -158,7 +178,7 @@ def _readout(inputs, d, *, priority=None):
     settings = dict(sample_s=d.sample_s, trigger_s=d.trigger_s, tick_s=d.tick_s)
 
     def output(data, **new):
-        result = {k: v for k, v in data.items() if k not in ("signal_ticks", "signal_codes")}
+        result = {k: v for k, v in data.items() if k not in ("signal_ticks", "signal_codes", "signal_clipped")}
         result["metrics"] = {k: v for k, v in data.get("metrics", {}).items()
                              if k not in ("recorded_count", "dead_losses", "independent_count")}
         result["signal_info"] = dict(data["signal_info"], timer=settings, first_tick=lo, stop_tick=hi)
@@ -169,7 +189,8 @@ def _readout(inputs, d, *, priority=None):
             raise ValueError("Select at most 2,000,000 ADC samples per record")
         settings.update(lower_v=d.lower_v, upper_v=d.upper_v, bits=d.bits, aperture_s=d.aperture_s)
         adc = digitize(wave, setting, first=lo, count=hi-lo, max_gap_s=gap)
-        return (output(inputs[0], signal_codes=adc.codes.values),)
+        return (output(inputs[0], signal_codes=adc.codes.values,
+                       signal_clipped=np.flatnonzero(abs(adc.overrange) == 1)),)
     levels = Discriminator(d.threshold_v, d.reset_v, polarity=1 if d.threshold_v > d.reset_v else -1)
     edges = [discriminate(v, levels, max_gap_s=gap, state=None)[0] for v, gap in records]
     timer = Timer(clock, d.dead_s, d.extending)
@@ -193,14 +214,21 @@ def _readout(inputs, d, *, priority=None):
     return tuple(results)
 
 
-def waveform(data):
+def waveform(data, *, triggered=False):
     """Return the analog observation or labelled linear expectation, never simulated truth rows."""
     info = data["signal_info"]
     origin = Origin(info["source"], "voltage", tuple(info["channel"]))
     if info["scope"] == "expectation":
+        if triggered:
+            raise ValueError("Expected voltage has no hardware trigger")
         return SampledSpectrum(Axis("time", "s"), data["signal_s"], data["signal_v"], "V", "sample",
                                (origin,), condition="expected voltage")
     wave = Waveform(origin.channel, data["signal_s"], data["signal_v"], "V", scope=info["scope"])
+    if triggered:
+        if "timer" not in info:
+            raise ValueError("Choose a trigger and reprocess the voltage in Detection first")
+        return formation.sampled(wave, origin, reference="trigger", polarity=info.get("polarity"),
+                                 trigger_s=info["timer"]["trigger_s"])
     return formation.sampled(wave, origin, reference="experiment", polarity=info.get("polarity"))
 
 
@@ -215,7 +243,8 @@ def spectrum(data, *, bin_ticks=1):
         centers = clock.times(info["first_tick"], info["stop_tick"]-info["first_tick"])
         trace = Waveform(origin.channel, centers, data["signal_codes"], "code", info["timer"]["aperture_s"])
         return formation.sampled(trace, origin, reference="trigger", condition=origin.source,
-                                 polarity=info.get("polarity"), trigger_s=clock.epoch_s)
+                                 polarity=info.get("polarity"), trigger_s=clock.epoch_s,
+                                 flags=(("clipped", data.get("signal_clipped", ())),))
     origin = Origin(info["source"], "time codes", tuple(info["channel"]))
     codes = TimeCodes(origin, clock, data["signal_ticks"], info["first_tick"], info["stop_tick"])
     step = integer(bin_ticks)
@@ -226,11 +255,19 @@ def spectrum(data, *, bin_ticks=1):
                             polarity=info.get("polarity"))
 
 
-def open_signal(path):
+def open_signal(path, *, crossings=False):
     """Reopen the acquisition without reading trajectory or field arrays."""
     from ..store.codecs.report import read_report
-    data = read_report(path, {"signal_s", "signal_v", "signal_info", "signal_ticks", "signal_codes", "metrics"})
-    if "signal_info" not in data:
+    columns = {"signal_s", "signal_v", "signal_info", "signal_ticks", "signal_codes", "signal_clipped",
+               "metrics", "retained_index"}
+    if crossings:
+        columns.update(("event_complete", "duration_s", "method", "birth_id", "birth_digest", "birth_time_s",
+                        "birth_position_m", "birth_velocity_m_s", "mass_kg", "charge_c", "species_name",
+                        "state_kind", "weight", "weight_kind", "weight_basis", "cohort", "hit_plane",
+                        "event_id", "event_time_s", "event_position_m", "event_velocity_m_s", "event_direction",
+                        "event_crossing", "end_time_s", "end_reason", "end_loss"))
+    data = read_report(path, columns)
+    if "signal_info" not in data and not (crossings and "event_id" in data):
         raise ValueError("This report contains no detector acquisition")
     return data
 
@@ -238,12 +275,19 @@ def open_signal(path):
 def export_signal(path, data):
     """A portable acquisition copy. Keep the raw voltage available for later replay."""
     from ..store.codecs.report import write_report
-    write_report(path, {key: value for key, value in data.items() if key.startswith("signal_") or key == "metrics"})
+    report = {key: value for key, value in data.items() if key.startswith("signal_")}
+    if data.get("retained_index") is not None:
+        report["signal_info"] = dict(report["signal_info"], candidate_index=data["retained_index"])
+    report["metrics"] = {key: val for key, val in data.get("metrics", {}).items() if key in
+                         ("incidents", "signal_peak_v", "dead_losses", "independent_count", "recorded_count")}
+    write_report(path, report)
 
 
 def export_spectrum(path, profile):
     """Export a supported MS1 acquisition or the displayed numeric columns only."""
     path = Path(path)
+    if profile.unit == "code" and profile.flags:
+        raise ValueError("Save the acquisition in Detection to preserve ADC clipping flags")
     if path.suffix.lower() == ".mzml":
         from ..adapters.mzml.writer import write_spectra
         write_spectra(path, [profile], run="MSDesign")
@@ -258,6 +302,8 @@ def export_spectrum(path, profile):
         name = f"{profile.axis.quantity}_{profile.axis.unit}"
     quantity = {"V": "voltage_v", "A": "current_a", "unknown": "intensity"}.get(
         profile.unit, f"{profile.measure}_{profile.unit}")
+    if profile.condition == "expected voltage" and profile.axis.quantity == "time":
+        quantity = "expected_voltage_v"
     if isinstance(profile, BinnedSpectrum):
         header = (f"left_{name}", f"right_{name}", quantity)
         columns = (x[:-1], x[1:], profile.values)
@@ -280,15 +326,18 @@ def read_file(path, *, scan="", source=None):
             from ..adapters.mzml.reader import read_spectrum, spectra
         except ImportError as exc:
             raise ValueError("mzML reading requires the optional msdesign[spectra] dependencies") from exc
-        if scan:
+        if scan and not scan.startswith("#"):
             return read_spectrum(path, scan, source=source)
+        number = int(scan[1:]) if scan else 1
+        if number < 1:
+            raise ValueError("Use a native spectrum ID or scan position starting at #1")
         with closing(spectra(path, source=source)) as scans:
-            first = next(scans, None)
-            if first is None:
-                raise ValueError("No spectra in this mzML file")
-            return first
+            selected = next(islice(scans, number-1, number), None)
+            if selected is None:
+                raise ValueError(f"No scan at position #{number} in this mzML file")
+            return selected
     with path.open(encoding="utf-8-sig") as stream:
-        header = tuple(k.strip() for k in stream.readline().split(","))
+        header = tuple(k.strip() for k in next(csv.reader(stream), ()))
         if header in (("left_flight_time_s", "right_flight_time_s", "total_count"),
                       ("left_mz_th", "right_mz_th", "total_count")):
             table = np.loadtxt(stream, delimiter=",", ndmin=1, comments=None, dtype="f8,f8,i8",
@@ -300,18 +349,33 @@ def read_file(path, *, scan="", source=None):
             return BinnedSpectrum(MASS if mass else Axis("flight_time", "s"),
                                   np.r_[a[0], b]*(THOMSON if mass else 1.), n,
                                   "count", "total", (Origin(source, "bins"),), condition=source)
-        columns = np.loadtxt(stream, delimiter=",", ndmin=2, comments=None)
+        columns = np.loadtxt(stream, delimiter=",", ndmin=2, comments=None, quotechar='"')
     if columns.shape[1] != 2 or len(header) != 2:
         raise ValueError("Expected a header and two numeric columns")
     x, values = columns.T
     origin = Origin(source, "table")
-    if header in (("mz_th", "intensity"), ("centroid_th", "intensity")):
-        if header[0] == "centroid_th":
-            return CentroidSpectrum(MASS, x*THOMSON, values, "unknown", "unknown", (origin,))
-        return SampledSpectrum(MASS, x*THOMSON, values, "unknown", "sample", (origin,))
-    if header[0] in ("time_s", "flight_time_s") and header[1] in ("voltage_v", "current_a"):
+    if header[0] in ("mz_th", "m/z (Th)", "centroid_th"):
+        centroid = header[0] == "centroid_th"
+        cls = CentroidSpectrum if centroid else SampledSpectrum
+        if header[1].lower() == "intensity":
+            unit, measure = "unknown", "unknown" if centroid else "sample"
+        elif header[1] in ("voltage_v", "current_a") and not centroid:
+            unit, measure = header[1][-1].upper(), "sample"
+        else:
+            measure, _, unit = header[1].partition("_")
+        return cls(MASS, x*THOMSON, values, unit, measure, (origin,))
+    if header[0] in ("time_s", "flight_time_s"):
         axis = Axis(header[0][:-2], "s")
-        return SampledSpectrum(axis, x, values, header[1][-1].upper(), "sample", (origin,), condition=source)
+        if header == ("time_s", "expected_voltage_v"):
+            return SampledSpectrum(axis, x, values, "V", "sample", (origin,), condition="expected voltage")
+        if header[1] in ("voltage_v", "current_a"):
+            return SampledSpectrum(axis, x, values, header[1][-1].upper(), "sample", (origin,), condition=source)
+        if header[1] in ("sample_code", "mean_code"):
+            return SampledSpectrum(axis, x, values, "code", header[1].split("_")[0], (origin,), condition=source)
+    if header[0] == "signal_frequency_Hz":
+        unit = {"voltage_v": "V", "current_a": "A", "amplitude_code": "code"}.get(header[1])
+        if unit:
+            return SampledSpectrum(Axis("signal_frequency", "Hz"), x, values, unit, "amplitude", (origin,))
     raise ValueError("Use time_s or flight_time_s with voltage_v or current_a, or mz_th or centroid_th with intensity")
 
 
@@ -328,6 +392,20 @@ def voltage_data(profile, *, channel):
 def frequency(profile):
     """Coherent amplitude of the recorded time series, without filling missing samples."""
     return processing.frequency_spectrum(profile, window="hann", scaling="amplitude")
+
+
+def relative(profile):
+    """Display one complete record on its own positive base peak, retaining the original measure."""
+    formation.complete(profile)
+    return processing.normalize(profile, denominator=np.max(profile.values, initial=0.), basis="base peak")
+
+
+def voltage_summary(data):
+    gaps = np.diff(data["signal_s"])*1.e9
+    if not len(gaps):
+        return "One voltage sample. Timing requires an uninterrupted trace."
+    return (f"Observed spacing {gaps.min():.6g}–{gaps.max():.6g} ns. "
+            "Choose a timer or ADC. Check the maximum gap and timer period in Readout.")
 
 
 def integrate_current(profile, *, start_s, stop_s, max_gap_s, baseline_a):
@@ -368,6 +446,23 @@ def display_axis(profile):
     if profile.axis.unit == "s":
         return ("Flight time (µs)" if profile.axis.quantity == "flight_time" else "Time (µs)"), 1.e6
     return f"{profile.axis.quantity.replace('_', ' ').capitalize()} ({profile.axis.unit})", 1.
+
+
+def summary(profile):
+    """Expose acquisition identity and scan coordinates without conflating profile points and peaks."""
+    parts = [profile.origins[0].record, f"{len(profile.values):,} rows", type(profile).__name__.replace("Spectrum", "")]
+    if profile.polarity:
+        parts.append("Positive" if profile.polarity == 1 else "Negative")
+    for axis, value in profile.coordinates:
+        if np.ndim(value):
+            continue
+        if axis.quantity == "ms_level":
+            parts.append(f"MS{value:g}")
+        elif axis.quantity == "retention_time":
+            parts.append(f"Retention {value:.7g} s")
+        elif axis.quantity == "selected_mass_per_charge":
+            parts.append(f"Precursor {value/THOMSON:.7g} Th")
+    return "   ·   ".join(parts)
 
 
 def report(profile, *, start=None, stop=None, background=0., max_gap=None):

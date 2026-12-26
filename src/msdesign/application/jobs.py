@@ -56,12 +56,17 @@ def preview(record, settings):
         raise ValueError("Unknown calculation backend")
     if study.action == "voltages" and study.backend != "reference":
         raise ValueError("Use Reference for installed voltages")
-    if search and study.action not in ("trace", "replay"):
-        raise ValueError("A transmission study requires particle motion")
-    if study.electric in ("axial", "coaxial", "electrodes") or study.action == "voltages":
+    if search:
+        from .studies import validate_search
+        validate_search(design, drives, study, search)
+    magnet = study.action == "magnetostatic"
+    if magnet:
+        from .native import check_magnet
+        check_magnet(study)
+    elif study.electric in ("axial", "coaxial", "electrodes") or study.action == "voltages":
         if design is None or drives is None or not hasattr(drives, "voltages_v"):
             raise ValueError("Complete the electrical assignment first")
-    if study.action != "voltages" and (study.electric == "electrodes") != (study.backend != "reference"):
+    if not magnet and study.action != "voltages" and (study.electric == "electrodes") != (study.backend != "reference"):
         raise ValueError("Electrode solutions require SIMION or COMSOL. Select Reference for supplied fields.")
     paths, method = (), {}
     if study.backend != "reference":
@@ -73,14 +78,37 @@ def preview(record, settings):
             method["version"] = installation.version
         elif study.gas.kind != "vacuum":
             method["steps_per_mfp"] = installation.steps_per_mfp
-    plan = dict(method=_METHOD, design=record["design"], settings=record["conditions"][record["active"]],
-                maps=list(_maps(study)), software=[[str(p), Path(p).stat().st_mtime_ns] for p in paths],
-                options=method)
-    key = sha256(json.dumps(plan, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    def key_for(plan):
+        return sha256(json.dumps(plan, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    plan = dict(method=_METHOD, software=[[str(p), p.stat().st_mtime_ns] for p in paths], options=method)
+    extras = {}
+    if magnet:
+        plan.update(action=study.action, sources=study.magnet, bounds=study.bounds_m, mesh=study.mesh_level)
+        extras["solution_key"] = key_for(plan)
+        plan.update(points=study.points_m)
+    else:
+        plan.update(design=record["design"], settings=record["conditions"][record["active"]], maps=list(_maps(study)))
+        if study.action in ("trace", "replay") and not search:
+            settings = plan["settings"]
+            extras["motion_key"] = key_for(dict(plan, settings=dict(settings, study=dict(settings["study"], analysis={}))))
+    key = key_for(plan)
     n = len(study.source.rows) if study.source.shape == "table" else study.source.count
     size = n * study.samples * 64 if study.action in ("trace", "replay") else 0
     return dict(key=key, backend=study.backend, action=study.action, label=record["active"],
-                mode=search.mode if search else "single", sample_bytes=size)
+                mode=search.mode if search else "single", sample_bytes=size, **extras)
+
+
+def related(root, info):
+    """Find a prior field solution or motion report without opening unrelated data files."""
+    for folder in folders(root):
+        prior = status(folder)
+        if info.get("solution_key") and prior.get("solution_key") == info["solution_key"] and "solution_job" not in prior:
+            return folder
+        if (info.get("motion_key") and prior.get("motion_key") == info["motion_key"]
+                and prior["state"] == "completed"):
+            return folder
+    return None
 
 
 def status(folder):
@@ -116,17 +144,33 @@ def detached_report(path):
     return data
 
 
+def review(root, record, settings):
+    info = preview(record, settings)
+    existing = Path(root)/"jobs"/info["key"][:16]
+    prior = existing if existing.exists() else related(root, info)
+    if prior and prior != existing and "solution_key" in info and status(prior)["state"] != "completed":
+        raise ValueError("Inspect the existing magnetostatic submission before requesting more probes")
+    return info, prior
+
+
 @background.submission()
-def start(root, record, settings, *, resume=False):
+def start(root, record, settings, *, resume=False, reviewed=None):
     """Submit a local snapshot. An existing attempt is only observed, never retried."""
     from .maintenance import capacity, ensure_root
-    info = preview(record, settings)
+    info, prior = review(root, record, settings)
+    if reviewed is not None and reviewed != (info, prior):
+        raise ValueError("Inputs or available jobs changed. Review the submission again.")
     relative = Path("jobs")/info["key"][:16]
     if info["backend"] != "reference" and not (Path(root)/relative).exists():
         from .native import NativeSettings
-        NativeSettings(**settings).check_new_submission(info["backend"], info["action"])
+        if "solution_key" in info and prior:
+            info["solution_job"] = prior.name
+        if "solution_job" not in info:
+            NativeSettings(**settings).check_new_submission(info["backend"], info["action"])
     data = ensure_root(Path(root)).path
     folder = data/relative
+    if reviewed and prior == Path(root)/relative and not folder.exists():
+        raise ValueError("The selected job is no longer available")
     if resume or not folder.exists():
         if any(status(other)["state"] in {"queued", "running"} for other in folders(data)):
             raise ValueError("A calculation is still active in this data folder. Open Jobs to check its progress.")
@@ -189,7 +233,16 @@ def work(folder):
         native = None
         if study.backend != "reference":
             from .native import native_session, NativeSettings
-            native = native_session(folder/"native", NativeSettings(**settings), study)
+            owner, solved = folder, None
+            if "solution_job" in info:
+                owner = folder.parent/info["solution_job"]
+                if owner.resolve().parent != folder.parent or preview(snapshot(owner), settings).get("solution_key") != info["solution_key"]:
+                    raise ValueError("Magnetic solution does not match the requested field")
+                tasks = result(owner, only=("tasks",))["tasks"]
+                solved, = (Path(t["work"]) for t in tasks if t["kind"] == "solve")
+                if solved.resolve(strict=True).parent != owner/"native"/"results":
+                    raise ValueError("Open the registered solution at its original location")
+            native = native_session(owner/"native", NativeSettings(**settings), study, solved=solved)
         if (folder/"stop").exists():
             raise InterruptedError
         trials = set()
@@ -239,7 +292,7 @@ def work(folder):
         collect(data)
         sources = ()
         if trials:
-            batch = batch_id(folder/"native")
+            batch = batch_id(owner/"native")
             sources = tuple(Reference(batch, ident) for ident in sorted(trials))
         record_result(folder, "report", [("desktop", None, ("input.json", "result.h5"))],
                       basis=_METHOD, sources=sources)

@@ -26,6 +26,22 @@ def _text(value):
     return str(value)
 
 
+def _retained_row(result):
+    if "retained_index" in result:
+        return result["retained_index"]
+    # Single-objective reports before Pareto support kept the first tied winner.
+    return result["best_indices"][0] if result.get("best_indices") and "objectives" not in result else None
+
+
+def _report_label(result, label):
+    row = _retained_row(result)
+    if row is None:
+        return label
+    coordinates = ", ".join(f"{k}={_text(x)}" for k, x in zip(
+        result.get("search_parameters", ()), result.get("best_values") or ()))
+    return f"{label} · row {row+1}  {coordinates}".strip()
+
+
 class _Rows(C.QAbstractTableModel):
     """Reference recorded columns directly, including the full set behind the plotted preview."""
     def __init__(self, parent):
@@ -113,7 +129,9 @@ class ResultsPanel(W.QWidget):
         self.set_result(None)
 
     def set_result(self, result, label=""):
-        self.result, self.label = result or {}, label or "Current"
+        self.result = result or {}
+        self.label = _report_label(self.result, label or "Current")
+        self.plotted = None
         self.other, self.other_label = None, ""
         with C.QSignalBlocker(self.pid):
             self.pid.clear()
@@ -153,8 +171,11 @@ class ResultsPanel(W.QWidget):
         self.refresh()
 
     def compare(self, other, label=""):
-        self.other, self.other_label = other, label or "Comparison"
-        if self.view.findText("Paired arrivals") < 0 and "hit_id" in self.result and "hit_id" in other:
+        self.other, self.other_label = other, _report_label(other, label or "Comparison")
+        paired = self.view.findText("Paired arrivals")
+        if paired >= 0 and "hit_id" not in other:
+            self.view.removeItem(paired)
+        if paired < 0 and "hit_id" in self.result and "hit_id" in other:
             self.view.addItem("Paired arrivals")
         self.view.setCurrentText("Overview")
         self.refresh()
@@ -226,12 +247,12 @@ class ResultsPanel(W.QWidget):
             keys = list(r.get("metrics", {}))
             if self.other is not None:
                 keys.extend(k for k in self.other.get("metrics", {}) if k not in keys)
-            cols = {"Metric (SI)": [k.replace("_", " ") for k in keys],
+            cols = {"Metric": [k.replace("_", " ") for k in keys],
                     f"A · {self.label}": [r.get("metrics", {}).get(k) for k in keys]}
             note = r.get("field_model", "") or r.get("method", "Open a completed report to inspect its records.")
             if self.other is not None:
                 cols[f"B · {self.other_label}"] = [self.other.get("metrics", {}).get(k) for k in keys]
-                note = f"Independent results. Select paired arrivals or probes to check compatible records."
+                note = "Independent results. Select paired arrivals or probes to check compatible records."
             return cols, None, note
         if page == "Voltages":
             if not len(r["voltage_groups"]):
@@ -242,28 +263,41 @@ class ResultsPanel(W.QWidget):
             return cols, (_TIME, f"{r['voltage_groups'][0]} (V)"), "Applied group voltages at recorded times"
         if page == "Candidates":
             rows, axes, metric = r["candidates"], r["search_parameters"], r["search_metric"]
+            goals = r.get("objectives") or [dict(metric=metric, direction=r["search_direction"])]
+            pareto = len(goals) > 1
+            retained = _retained_row(r)
             best = set(r["best_indices"])
             cols = {key: [row["values"][i] for row in rows] for i, key in enumerate(axes)}
-            cols.update(Eligible=[row["eligible"] for row in rows], Best=[i in best for i in range(len(rows))])
+            cols["Eligible"] = [row["eligible"] for row in rows]
+            cols["Pareto" if pareto else "Best"] = [i in best for i in range(len(rows))]
+            cols["Retained"] = [i == retained for i in range(len(rows))]
             cols["Reused row"] = [None if row["reused_from"] is None else row["reused_from"]+1 for row in rows]
             limits = [f"transmission ≥ {_text(r['minimum_transmission'])}"]
             for rule in r["constraints"]:
                 lo, hi = rule.get("lower"), rule.get("upper")
                 limits.append((f"{_text(lo)} ≤ " if lo is not None else "") + rule["metric"]
                               + (f" ≤ {_text(hi)}" if hi is not None else ""))
-            keys = [metric, *(rule["metric"] for rule in r["constraints"])]
+            keys = [goal["metric"] for goal in goals] + [rule["metric"] for rule in r["constraints"]]
             keys.extend(k for row in rows for k in row["metrics"])
             for key in dict.fromkeys(keys):
                 cols[key] = np.array([row["metrics"].get(key, np.nan) for row in rows])
             status = "No eligible result"
             if best:
-                coordinates = ", ".join(f"{key}={_text(v)}" for key, v in zip(axes, r["best_values"], strict=True))
-                status = f"Best {_text(r['metrics'][metric])}   ·   Retained row {min(best)+1} ({coordinates})"
-                if len(best) > 1:
+                coords = rows[retained]["values"]
+                coordinates = ", ".join(f"{key}={_text(v)}" for key, v in zip(axes, coords, strict=True))
+                status = f"{len(best)} Pareto rows" if pareto else f"Best {_text(r['metrics'][metric])}"
+                status += f"   ·   Retained row {retained+1} ({coordinates})"
+                if pareto:
+                    status += " by objective order"
+                elif len(best) > 1:
                     status += f"   ·   {len(best)} tied rows"
-            label = f"{r['search_reason'].replace('_', ' ')}   ·   {r['search_direction']} {metric}"
-            key = "★ best   × ineligible" + ("   + unresolved" if None in cols["Eligible"] else "")
-            return cols, (axes[0], metric), f"{label}   ·   {status}\n{', '.join(limits)}   ·   {key}"
+            label = r["search_reason"].replace("_", " ") + "   ·   " + ", ".join(
+                f"{g['direction']} {g['metric']}" for g in goals)
+            key = ("★ Pareto" if pareto else "★ best") + "   × ineligible"
+            if None in cols["Eligible"]:
+                key += "   + unresolved"
+            xy = (metric, goals[1]["metric"]) if pareto else (axes[0], metric)
+            return cols, xy, f"{label}   ·   {status}\n{', '.join(limits)}   ·   {key}"
         if page == "Probes":
             return self._probes()
         if page in ("Capture", "Preflight"):
@@ -277,6 +311,7 @@ class ResultsPanel(W.QWidget):
             cols = {_TIME: times*1.e6, "Count": r["occupancy_count"], "Weight": r["occupancy_weight"],
                     "Peak": np.isin(times, r["peak_times_s"]), "Selected": times == r["trigger_s"]}
             note += (f"\n{len(r['peak_times_s'])} weight maxima   ·   {len(r['selected_ids'])} particles at earliest peak"
+                     f"   ·   Weighted fraction {_text(diagnostics.capture_fraction(r))}"
                      f"   ·   Extraction {r['extraction_s']*1.e6:.9g} µs   ·   Replay arrivals {len(r['hit_id'])}")
             return cols, (_TIME, "Weight"), note
         if page == "Paired arrivals":
@@ -380,7 +415,8 @@ class ResultsPanel(W.QWidget):
         ax.set_axisbelow(True)
         groups = [(rows, "o", style.TRACK)]
         if "Eligible" in columns:
-            valid, best = (np.asarray(columns[key], dtype=bool)[rows] for key in ("Eligible", "Best"))
+            valid = np.asarray(columns["Eligible"], dtype=bool)[rows]
+            best = np.asarray(columns.get("Pareto", columns.get("Best")))[rows]
             missing = np.array([columns["Eligible"][i] is None for i in rows])
             groups = [(rows[valid & ~best], "o", style.TRACK), (rows[~valid & ~missing], "x", style.CONFLICT),
                       (rows[missing], "+", style.TEXT), (rows[best], "*", style.SELECTED)]

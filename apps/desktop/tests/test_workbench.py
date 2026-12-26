@@ -11,19 +11,33 @@ def test_research_desktop(tmp_path, monkeypatch):
     app = W.QApplication.instance() or W.QApplication([])
     win = Window(settings=C.QSettings(str(tmp_path/"preferences.ini"), C.QSettings.IniFormat))
     win.show()
+    win.resize(1280, 700)
+    app.processEvents()
+    assert win.width() <= 1280 and win.height() <= 700
     desk = win.desk
     desk.root = tmp_path/"research"
-    monkeypatch.setattr(W.QMessageBox, "question", lambda *args: W.QMessageBox.Yes)
+    monkeypatch.setattr(W.QMessageBox, "question", lambda _, title, *args: W.QMessageBox.Discard
+                        if title == "Unsaved revision" else W.QMessageBox.Yes)
+    desk.example("R08 COMSOL winding and vacuum map")
+    assert desk.forms.fields.currentIndex() == 1
+    desk.nav.setCurrentIndex(1)
+    assert desk.currents.isVisible() and not win.timebar.isVisible()
+    assert win.legend.width() > 0 and win.counts.width() > 0
     desk.example("R01 Axial plate gap and replay")
     source = desk.forms.source.controls["energy_ev"]
     monkeypatch.setattr(W.QInputDialog, "getText", lambda *args: ("Slow", True))
     desk.duplicate()
     source.setText("5")
+    desk.remember()
+    source.setText("7")
+    monkeypatch.setattr(W.QInputDialog, "getItem", lambda *args, **kwargs: ("Slow", True))
+    desk.recall()
+    assert desk.dirty and float(source.text()) == 5.
     project = tmp_path/"demo.msproj.json"
     monkeypatch.setattr(W.QFileDialog, "getSaveFileName", lambda *args: (str(project), ""))
     desk.save()
     desk.open(project)
-    assert float(source.text()) == 5.
+    assert list(desk.revisions) == ["Slow"] and float(source.text()) == 5.
     desk.condition.setCurrentIndex(0)
     desk.change()
     assert float(source.text()) == 10.
@@ -32,6 +46,8 @@ def test_research_desktop(tmp_path, monkeypatch):
         assert desk.page == page
     desk.nav.setCurrentIndex(6)
     desk.preview()
+    desk.layers.focus_source()
+    assert "4 births" in desk.layers.detail.text()
     desk.run()
     folder = desk.selected()
     source.setText("6")

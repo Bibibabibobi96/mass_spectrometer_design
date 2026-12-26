@@ -9,19 +9,23 @@ from .editors import button, buttons, panel
 
 
 _VECTOR = {"center_m": "m", "extent_m": "m", "translation_m": "m", "velocity_m_s": "m/s",
-           "electric_v_m": "V/m", "magnetic_t": "T", "direction": "unit", "normal": "unit"}
-_COLUMN = {"knots_m": "Position (m)", "pressures_pa": "Pressure (Pa)", "axial_z_m": "Z (m)",
+           "half_widths_m": "m", "electric_v_m": "V/m", "magnetic_t": "T", "direction": "unit", "normal": "unit"}
+_COLUMN = {"knots_m": "Position (m)", "pressures_pa": "Pressure (Pa)", "times_s": "Time (s)",
+           "r_m": "Radius (m)", "z_m": "Z (m)", "shape": "XYZ node count", "axial_z_m": "Z (m)",
            "axial_groups": "Installed group", "particle_times_s": "Time (s)", "values": "Parameter value"}
 _XYZ = ["X (m)", "Y (m)", "Z (m)"]
 _VELOCITY = ["Vx (m/s)", "Vy (m/s)", "Vz (m/s)"]
 _TABLE = {"rows": ["Particle ID", "Weight", "Time (s)", *_XYZ, *_VELOCITY],
           "points_m": _XYZ, "bounds_m": _XYZ, "velocities_m_s": _VELOCITY,
-          "rotation": ["Local X", "Local Y", "Local Z"]}
+          "rotation": ["Local X", "Local Y", "Local Z"],
+          "refinements": ["Owner", "Feature", *["Min "+s for s in _XYZ], *["Max "+s for s in _XYZ], "Size (m)"]}
 
 
 def edit_sequence(parent, key, value):
     dialog = W.QDialog(parent)
     dialog.setWindowTitle("Birth table" if key == "rows" else key.split("_")[0].capitalize())
+    if key == "refinements":
+        value = [[*owner, *lo, *hi, size] for owner, (lo, hi), size in value]
     if key in _VECTOR:
         headers = [f"{axis} ({_VECTOR[key]})" for axis in "XYZ"]
         value = [value]
@@ -30,7 +34,8 @@ def edit_sequence(parent, key, value):
         value = [[x] for x in value]
     else:
         headers = _TABLE[key]
-    fixed = {"bounds_m": ["Min", "Max"], "rotation": ["X", "Y", "Z"]}.get(key, [""] if key in _VECTOR else [])
+    fixed = {"bounds_m": ["Min", "Max"], "rotation": ["X", "Y", "Z"], "r_m": ["Inner", "Outer"],
+             "z_m": ["Min", "Max"], "shape": ["X", "Y", "Z"]}.get(key, [""] if key in _VECTOR else [])
     table = W.QTableWidget(len(fixed), len(headers))
     table.setHorizontalHeaderLabels(headers)
     table.horizontalHeader().setSectionResizeMode(W.QHeaderView.Stretch)
@@ -79,9 +84,9 @@ def edit_sequence(parent, key, value):
                 item = table.item(i, j)
                 text = item.text().strip() if item else ""
                 try:
-                    if key == "axial_groups":
+                    if key == "axial_groups" or key == "refinements" and j < 2:
                         if not text:
-                            raise ValueError("Specify an installed group")
+                            raise ValueError("Enter a nonempty name")
                         row.append(item.text())
                     elif key == "rows" and j == 0:
                         row.append(np.int64(text).item())
@@ -89,11 +94,13 @@ def edit_sequence(parent, key, value):
                         number = float(text)
                         if not np.isfinite(number):
                             raise ValueError("Enter a finite value")
-                        row.append(number)
+                        row.append(int(text) if key == "shape" else number)
                 except (ValueError, OverflowError) as exc:
                     table.setCurrentCell(i, j)
                     raise ValueError(f"Row {i+1}, {header}. {exc}") from exc
             rows.append(row)
+        if key == "refinements":
+            return [[r[:2], [r[2:5], r[5:8]], r[8]] for r in rows]
         if key == "bounds_m":
             Extent(*rows)
         if key == "rotation":

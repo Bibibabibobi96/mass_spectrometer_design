@@ -14,7 +14,7 @@ from msdesign.tracing.observations import Observation
 from msdesign.tracing.terminal import StopReason, TrackEnd
 
 
-def test_direction_repeated_visits_dead_time_and_coverage():
+def test_direction_repeated_visits_dead_time_and_coverage(tmp_path):
     plane = ObservationPlane.axial("sensitive", 0., "plate", radius_m=.001)
     ids = (2**55+3, 7)
     source = ParticleRelease(ion(100, 1), ids, [1., 1.], [0., 0.], np.zeros((2, 3)), np.zeros((2, 3)),
@@ -49,6 +49,9 @@ def test_direction_repeated_visits_dead_time_and_coverage():
     np.testing.assert_allclose(predicted["signal_v"], run["signal_v"])
     with pytest.raises(ValueError, match="expected"):
         signals.reread(predicted, signals.Detector(**settings))
+    signals.export_spectrum(tmp_path/"predicted.csv", signals.waveform(predicted))
+    with pytest.raises(ValueError, match="voltage"):
+        signals.voltage_data(signals.read_file(tmp_path/"predicted.csv"), channel="A")
     b = acquire(channel="B")
     timer = signals.Detector(mode="counts", dead_s=0.5e-9)
     with pytest.raises(ValueError, match="arbitration"):
@@ -70,6 +73,8 @@ def test_independent_profile_calibration_and_reported_centroids(tmp_path):
     np.testing.assert_allclose(result.x/signals.THOMSON, [1., 4., 9., 16., 25.])
     assert len(flight.x) == 7 and "Resolving power" in signals.report(result)
     assert "incomplete" in signals.report(result, max_gap=1.)
+    signals.export_spectrum(tmp_path/"mass.csv", result)
+    np.testing.assert_equal(signals.read_file(tmp_path/"mass.csv").values, result.values)
     with pytest.raises(ValueError, match="trigger"):
         signals.calibrate(result, [(1., 1.), (5., 25.)], polarity=1)
     path.write_text("centroid_th,intensity\n100,2\n101,5\n102,3\n")

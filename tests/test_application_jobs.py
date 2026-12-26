@@ -23,7 +23,10 @@ def test_stop_and_resume_reference_sweep(tmp_path, monkeypatch):
     study = Study(source=source, duration_s=3e-6, max_step_s=1e-7, samples=13)
     sweep = Search(parameter="electric_v_m[0]", values=(0., 1., 0.))
     record = projects.project(None, {"Test": projects.condition(None, study, sweep)}, "Test")
-    folder, submitted = jobs.start(root, record, {})
+    review = jobs.review(root, record, {})
+    folder, submitted = jobs.start(root, record, {}, reviewed=review)
+    with pytest.raises(ValueError, match="Review the submission again"):
+        jobs.start(root, record, {}, reviewed=review)
     assert submitted and jobs.start(root, record, {}) == (folder, False)
     other = projects.project(None, {"Single": projects.condition(None, study)}, "Single")
     with pytest.raises(ValueError, match="still active"):

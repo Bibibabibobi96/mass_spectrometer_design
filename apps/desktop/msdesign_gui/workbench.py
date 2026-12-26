@@ -22,6 +22,17 @@ PAGES = ("Geometry", "Electrical", "Fields", "Particles", "Interactions", "Detec
 PROJECT = "MSDesign project (*.msproj.json)"
 
 
+class Workspaces(W.QTabBar):
+    """Mark the three families without adding a second level of navigation."""
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = G.QPainter(self)
+        for i in range(self.count()):
+            tab = self.tabRect(i)
+            painter.fillRect(tab.x()+2, tab.bottom()-2, tab.width()-7, 3,
+                             G.QColor(("#10a696", "#dc9239", "#628bdf")[i//3]))
+
+
 class Workbench(C.QObject):
     def __init__(self, window):
         super().__init__(window)
@@ -39,19 +50,22 @@ class Workbench(C.QObject):
         self.detection, self.spectra = DetectionPanel(), SpectraPanel()
         self.detection.recorded.connect(self.spectra.set_result)
         self.results = ResultsPanel()
-        self.layers = Layers(w.scene)
+        self.layers = Layers(w.scene, lambda: w.doc.design)
         self.layers.picked.connect(self.results.select_particle)
         self.results.picked.connect(self.layers.select_particle)
-        self.layer_dock = self.dock("Layers", self.layers.controls, C.Qt.LeftDockWidgetArea)
+        self.layer_dock = self.dock("Layers", scrolled(self.layers.controls), C.Qt.LeftDockWidgetArea)
+        self.layer_dock.setMinimumWidth(260)
         self.condition = W.QComboBox()
         self.condition.setMinimumWidth(143)
         self.condition.setMaximumWidth(260)
         self.condition.activated.connect(lambda: self.guard(self.change))
-        self.nav = W.QTabBar()
+        self.nav = Workspaces()
         self.nav.setObjectName("pages")
         self.nav.setDrawBase(False)
         for name in PAGES:
-            self.nav.addTab(name)
+            index = self.nav.addTab(name)
+            family = ("Instrument & fields", "Beam & detection", "Research & results")[index//3]
+            self.nav.setTabToolTip(index, family + " / " + name.replace("&&", "&"))
         self.nav.currentChanged.connect(self.switch)
         self.summary = note("")
         self.summary.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
@@ -60,17 +74,18 @@ class Workbench(C.QObject):
         self.tip = note("")
         self.queue = W.QComboBox()
         self.queue.setSizeAdjustPolicy(W.QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.queue.setMinimumContentsLength(34)
+        self.queue.setMinimumContentsLength(18)
         self.queue.currentIndexChanged.connect(self.inspect)
         self.info = note("")
         self.info.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
-        self.monitor = self.dock("Jobs", panel(
+        self.monitor = self.dock("Jobs", scrolled(panel(
             [self.queue, self.action("Refresh", self.history), self.action("Open inputs", self.open_inputs),
              self.action("Folder", lambda: G.QDesktopServices.openUrl(C.QUrl.fromLocalFile(str(self.selected()))))],
             self.info, [self.action("Open result", self.show), self.action("Compare", lambda: self.show(True)),
                         self.action("Apply candidate…", self.apply), self.action("Open report file…", self.open_report),
                         None, self.action("Stop…", self.stop),
-                        self.action("Continue…", self.resume)]), C.Qt.BottomDockWidgetArea)
+                        self.action("Continue…", self.resume)])), C.Qt.BottomDockWidgetArea)
+        self.monitor.setMinimumHeight(155)
         self.timer = C.QTimer(self, interval=1200)
         self.timer.timeout.connect(self.inspect)
         run = self.action("Review run…", self.run)
@@ -81,14 +96,15 @@ class Workbench(C.QObject):
         for item in (self.overview, self.detection, self.analysis):
             w.lower.addWidget(item)
         f.magnets.layout().addWidget(self.action("Export magnetic map…", self.export_magnet))
+        f.probes.layout().addRow(self.action("Generate vacuum grid…", self.probe_grid))
         self.editors = {2:f.fields, 3:panel(self.action("Emission / EI…", self.emission), scrolled(f.source)),
                         4:scrolled(f.interactions), 6:f.sim,
-                        7:panel([f.enable, None, self.action("Add axis…", self.additional_axis)], scrolled(f.search))}
+                        7:panel(f.enable, scrolled(f.search))}
         for item in self.editors.values():
             w.side.addWidget(item)
         self.currents = scrolled(f.magnets.currents)
         w.side.addWidget(self.currents)
-        self.current_button = self.action("Coil / wire currents", lambda: w.side.setCurrentWidget(self.currents))
+        self.current_button = self.action("Coil / wire currents", self.show_currents)
         self.current_button.hide()
         self.cases = dict(cases.CASES)
         if w.bundled:
@@ -100,13 +116,38 @@ class Workbench(C.QObject):
         examples.setMenu(menu)
         self.activity = W.QPushButton("Jobs")
         self.activity.clicked.connect(lambda: self.guard(self.history))
-        controls = [examples, self.action("Open project…", self.open), self.action("Save project…", self.save),
+        from .exchange import exchange
+        project = W.QPushButton("Project")
+        actions = W.QMenu(project)
+        project.setMenu(actions)
+        w.menuBar().addMenu(actions)
+        actions.setTitle("&Project")
+        for label, call in (("Open project…", self.open), ("Save project…", self.save),
+                            ("Exchange files…", lambda: exchange(self)),
+                            ("Save revision…", self.remember), ("Restore revision…", self.recall),
+                            ("Rename condition…", self.rename), ("Remove condition…", self.remove),
+                            ("Quick start", self.help)):
+            actions.addAction(label).triggered.connect(lambda _, op=call: self.guard(op))
+        tools = w.menuBar().addMenu("&Tools")
+        tools.addAction("Research examples").setMenu(menu)
+        tools.addAction("Jobs").triggered.connect(lambda: self.guard(self.history))
+        tools.addAction("Data management…").triggered.connect(lambda: self.guard(lambda: DataManagement(w, self.root).exec()))
+        tools.addAction("Local settings…").triggered.connect(lambda: self.guard(self.configure))
+        help_menu = w.menuBar().addMenu("&Help")
+        help_menu.addAction("Quick start", self.help, G.QKeySequence.HelpContents)
+        if w.bundled:
+            guide = Path(sys.executable).parent/"README.md"
+            help_menu.addAction("User guide").triggered.connect(lambda: self.guide(guide))
+        controls = [project, examples,
                     None, W.QLabel("Condition"), self.condition, self.action("Duplicate…", self.duplicate),
                     self.current_button, None, self.action("Layers", self.layer_dock.show),
                     self.activity, self.action("Data", lambda: DataManagement(w, self.root).exec()),
                     self.action("Settings…", self.configure)]
         center = w.takeCentralWidget()
-        w.setCentralWidget(panel(controls, self.nav, center))
+        header = scrolled(panel(controls))
+        w.setCentralWidget(panel(header, self.nav, center))
+        header.setFixedHeight(56)
+        header.setVerticalScrollBarPolicy(C.Qt.ScrollBarAlwaysOff)
         for view in (f, self.detection, self.spectra):
             view.changed.connect(self.edited)
         self.loading = False
@@ -151,10 +192,12 @@ class Workbench(C.QObject):
         with C.QSignalBlocker(w.views):
             w.views.setTabVisible(0, page != 1)
         self.current_button.setVisible(page == 1 and bool(self.forms.magnets.table.rowCount()))
-        w.side.setVisible(page not in (5, 8))
+        w.inspector.setVisible(page not in (5, 8))
         if page < 2:
             w.views.setCurrentIndex(page)
             w.switch_page(page)
+            if page == 1 and not w.doc.design and not self.current_button.isHidden():
+                self.show_currents()
         else:
             w.timebar.hide()
             if page in self.editors:
@@ -163,6 +206,12 @@ class Workbench(C.QObject):
             w.lower.setCurrentWidget({5:self.detection, 8:self.analysis}.get(page, self.overview))
             if page in (5, 8):
                 w.split.setSizes([245, 510])
+
+    def show_currents(self):
+        self.w.side.setCurrentWidget(self.currents)
+        self.w.timebar.hide()
+        self.w.lower.setCurrentWidget(self.overview)
+        self.guard(self.refresh_choices)
 
     def drives(self):
         doc = self.w.doc
@@ -178,8 +227,31 @@ class Workbench(C.QObject):
         from .emission import open_emission
         open_emission(self)
 
+    def probe_grid(self):
+        from msdesign.application.magnetics import magnetic_points
+        grid = self.forms.probes.input_group("Replace probes with a uniform vacuum grid", dict(
+            bounds_m=[[-.002,-.002,-.007],[.002,.002,.009]], shape=[9,9,33]))
+        if grid:
+            sources = self.forms.magnets.read() if self.forms.solve.controls["action"].currentText()=="magnetostatic" else ()
+            points = magnetic_points(**grid, sources=sources)
+            self.forms.probes.load({"points_m": points.tolist()})
+            self.edited()
+
     def export_magnet(self):
-        from msdesign.application.magnetics import save_magnetic_map
+        from msdesign.application.magnetics import save_magnetic_map, save_solved_map
+        study = self.forms.study(self.detection.settings())
+        if study.action == "magnetostatic":
+            if not self.displayed or not self.displayed.is_dir() or not projects.matches(
+                    self.snapshot(), jobs.snapshot(self.displayed)):
+                raise ValueError("Open the matching completed magnetic job and its inputs first")
+            data = self.results.result
+            path, _ = W.QFileDialog.getSaveFileName(self.w, "Save solved vacuum grid", "", "HDF5 (*.h5)")
+            if path:
+                info = save_solved_map(path, data["points_m"], data["magnetic_t"][0],
+                                       sources=study.magnet, basis="COMSOL magnetostatics/" + self.displayed.name)
+                W.QMessageBox.information(self.w, "Map saved", f"{info['path']}\nFrame: {info['frame']}\n"
+                                          f"Basis: {info['basis']}\nUse as a map instead of the solved sources.")
+            return
         bounds = self.forms.solve.read()["bounds_m"]
         sources = self.forms.magnets.read()
         shape, ok = W.QInputDialog.getText(self.w, "Sample magnetic field",
@@ -198,25 +270,62 @@ class Workbench(C.QObject):
                                               f"Basis: {data['basis']}\nUse instead of the original sources.")
             self.w.submit(lambda: save_magnetic_map(path, sources, bounds, size), done)
 
-    def additional_axis(self):
-        form = self.forms.search
-        inputs = form.read()
-        keys = ("values",) if inputs["mode"] == "sweep" else ("lower","upper","start","step","resolution")
+    def guide(self, guide):
         dialog = W.QDialog(self.w)
-        dialog.setWindowTitle("Add a joint variable")
-        axis = Form(Search, ["parameter", *keys])
-        control = form.controls["parameter"]
-        taken = {inputs["parameter"], *(a["parameter"] for a in inputs["extra"])}
-        available = [control.itemText(i) for i in range(control.count()) if control.itemText(i) not in taken]
-        if not available:
-            raise ValueError("No further independent variables")
-        axis.offer("parameter", available)
-        axis.controls["parameter"].setCurrentIndex(0)
-        from .editors import buttons
-        W.QVBoxLayout(dialog).addWidget(panel(axis, buttons(dialog, axis.read)))
-        if dialog.exec():
-            form.controls["extra"].setText(json.dumps([*inputs["extra"], dialog.result_value]))
-            self.forms.enable.setChecked(True)
+        dialog.setWindowTitle("MSDesign guide")
+        area = W.QTextBrowser()
+        area.setMarkdown(guide.read_text(encoding="utf-8"))
+        W.QVBoxLayout(dialog).addWidget(area)
+        dialog.resize(800, 620)
+        dialog.exec()
+
+    def help(self):
+        W.QMessageBox.information(self.w, "Research workflow",
+            "Start with a Research example or use File to build a model. All research inputs use SI unless labelled.\n\n"
+            "Instrument & fields   •   Select a part in Model. Use Geometry for shape, Electrical for wiring and drives, "
+            "Fields for applied sources and gas.\n\nBeam & detection   •   Enter births, collisions and detector response. "
+            "Skip these for field-only calculations.\n\nResearch & results   •   Check the method and probes in Simulation. "
+            "Enable Sweeps & Optimization only for a study. Review run submits a snapshot. Check Jobs for results.\n\n"
+            "Save project includes all conditions and named revisions. Save model exports the instrument only. "
+            "Use Project → Exchange files for another PC. Set local programs and the data folder in Settings.")
+
+    def remember(self):
+        name, ok = W.QInputDialog.getText(self.w, "Save revision in project", "Revision name")
+        if ok:
+            self.revisions = projects.remember(self.snapshot(), name.strip())["revisions"]
+            self.dirty = True
+            self.w.title()
+
+    def recall(self):
+        if not self.revisions:
+            raise ValueError("No revisions yet. Save a named revision first.")
+        name, ok = W.QInputDialog.getItem(self.w, "Restore revision", "Replace current inputs with",
+                                          list(self.revisions), editable=False)
+        if ok and self.w.confirm():
+            self.reset(projects.recall(self.snapshot(), name), self.path)
+            self.edited()
+
+    def rename(self):
+        name, ok = W.QInputDialog.getText(self.w, "Rename condition", "New name", text=self.active)
+        if ok and name.strip() != self.active:
+            self.snapshot()
+            name = name.strip()
+            if not name or name in self.named:
+                raise ValueError("Choose a unique nonempty name")
+            self.named[name] = self.named.pop(self.active)
+            self.active = name
+            self.condition.setItemText(self.condition.currentIndex(), name)
+            self.edited()
+
+    def remove(self):
+        record = self.snapshot()
+        if len(self.named) < 2:
+            raise ValueError("Keep at least one condition")
+        if W.QMessageBox.question(self.w, "Remove condition", f"Remove {self.active} from this project?",
+                                  W.QMessageBox.Yes | W.QMessageBox.Cancel, W.QMessageBox.Cancel) == W.QMessageBox.Yes:
+            del record["conditions"][self.active]
+            self.reset(dict(record, active=next(iter(record["conditions"]))), self.path)
+            self.edited()
 
     def snapshot(self):
         if not self.w.drafts():
@@ -226,7 +335,7 @@ class Workbench(C.QObject):
                                     Search(**f.search.read()) if f.enable.isChecked() else None)
         self.named[self.active] = inputs
         return dict(projects.project(self.w.doc.design, self.named.copy(), self.active),
-                    spectra=self.spectra.settings())
+                    spectra=self.spectra.settings(), revisions=self.revisions)
 
     def reset(self, record=None, path=None):
         if record is not None:
@@ -240,10 +349,12 @@ class Workbench(C.QObject):
             else:
                 record = {"active":"Base", "conditions":{}}
             self.forms.load(study, search)
+            self.forms.fields.setCurrentIndex(int(bool(study.magnet)))
             self.detection.set_settings(study.analysis)
             self.spectra.set_settings(record.get("spectra", {}))
             self.active = record["active"]
             self.named = record["conditions"].copy()
+            self.revisions = record.get("revisions", {})
             self.path = path
             self.condition.clear()
             self.condition.addItems(list(self.named) or [self.active])
@@ -277,9 +388,9 @@ class Workbench(C.QObject):
         if not ok:
             return
         name = name.strip()
+        self.snapshot()
         if not name or name in self.named:
             raise ValueError("Choose a unique nonempty name")
-        self.snapshot()
         self.named[name] = self.named[self.active]
         self.active = name
         self.condition.addItem(name)
@@ -345,11 +456,21 @@ class Workbench(C.QObject):
         details = [f"{record['active']}    /    {s.backend.upper()}    /    {s.action.title()}",
                    f"Electric: {s.electric}   •   Magnetic sources: {len(s.magnet)}   •   Gas: {s.gas.kind}",
                    f"Supplies: {len(table.channels) if table else 0}   •   Field probes: {len(s.points_m)}"]
+        if s.action == "magnetostatic":
+            details[1:] = [f"Lab Z • {len(s.magnet)} magnetic sources • mesh {s.mesh_level} • {len(s.points_m)} vacuum probes",
+                           "Magnetic sources only. No electrode field, gas, particle motion or detector."]
         if s.action in ("trace","replay"):
             details.extend([f"Births: {population}   •   Window: {s.duration_s:g} s   •   Step limit: {s.max_step_s:g} s",
                             f"Aperture: {s.plane.name}   •   Radius: {s.plane.radius_m:g} m   •   Direction: {s.plane.direction:+}"])
         if search:
-            details.append(f"{search.mode.title()}: {search.parameter}   /   {search.direction} {search.metric}")
+            from msdesign.application.studies import axes
+            variables = axes(search)
+            details.append(f"{search.mode.title()} · {len(variables)} variables · limit {search.limit}")
+            for axis in variables:
+                spec = axis['values'] if search.mode == 'sweep' else (axis['lower'], axis['upper'])
+                details.append(f"{axis['parameter']}   {spec}")
+            details.append("Goals: " + ", ".join([f"{search.direction} {search.metric}"] +
+                           [f"{o['direction']} {o['metric']}" for o in search.objectives]))
         if s.backend != "reference":
             details.append(f"Local cores: {self.defaults['cores']}   •   Fly limit: {self.defaults['fly_limit']}   "
                            f"•   Solve limit: {self.defaults['solve_limit']}   "
@@ -360,12 +481,30 @@ class Workbench(C.QObject):
 
     def run(self):
         rec = self.snapshot()
-        info = jobs.preview(rec, self.defaults)
+        info, prior = jobs.review(self.root, rec, self.defaults)
         text = self.description(rec) + f"\nData: {self.root}\nRequest: {info['key'][:16]}"
+        existing = self.root/"jobs"/info["key"][:16]
+        if prior == existing:
+            text += "\nMatching submission: " + jobs.status(existing)["state"] + ". No new calculation."
+        elif prior:
+            if "solution_key" in info:
+                text += f"\nRead magnetic solution from {prior.name}. No new solve."
+            else:
+                use = W.QMessageBox.question(self.w, "Reuse recorded motion?",
+                    f"Job {prior.name} has the same motion inputs. Open it for Detection → Build from crossings? "
+                    "Choose No only to submit a separate calculation.",
+                    W.QMessageBox.Yes | W.QMessageBox.No | W.QMessageBox.Cancel, W.QMessageBox.Yes)
+                if use == W.QMessageBox.Yes:
+                    self.history(prior)
+                    self.show()
+                    self.nav.setCurrentIndex(5)
+                    return
+                if use != W.QMessageBox.No:
+                    return
         self.summary.setText(text)
         if W.QMessageBox.question(self.w, "Submit or reopen matching result?", text,
                                  W.QMessageBox.Yes | W.QMessageBox.Cancel, W.QMessageBox.Cancel) == W.QMessageBox.Yes:
-            folder, _ = jobs.start(self.root, rec, self.defaults)
+            folder, _ = jobs.start(self.root, rec, self.defaults, reviewed=(info, prior))
             self.history(folder)
 
     def history(self, select=None):
@@ -417,7 +556,9 @@ class Workbench(C.QObject):
     def show(self, compare=False, *, report=None):
         if report:
             folder, rec = report, None
-            data, label = jobs.detached_report(report), f"File / {report.parent.name} / {report.name}"
+            data = jobs.detached_report(report)
+            label = "File / " + " / ".join(str(x) for x in (
+                data.get("source_condition"), data.get("source_job"), report.name) if x)
         else:
             folder = self.selected()
             rec = jobs.snapshot(folder)
@@ -427,6 +568,9 @@ class Workbench(C.QObject):
             self.results.compare(data, label)
             self.spectra.compare(data, label)
             self.detection.compare(data, label)
+            if rec is not None and not data.get("candidates"):
+                self.layers.overlay(data, projects.inputs(rec)[2], label, model=rec["design"])
+                self.layer_dock.show()
         else:
             self.layers.clear()
             self.displayed = folder
@@ -437,10 +581,13 @@ class Workbench(C.QObject):
             if report:
                 self.tip.setText("Detached report. No matching model or permission to execute is assumed.")
             elif projects.matches(self.snapshot(), rec) and not data.get("candidates"):
-                self.layers.set_result(data, projects.inputs(rec)[2], label)
+                self.layers.set_result(data, projects.inputs(rec)[2], label, model=rec["design"])
+            elif data.get("retained_index") is not None:
+                self.tip.setText(f"Detailed result for candidate {data['retained_index']+1} of {len(data['candidates'])}")
             else:
                 self.tip.setText("Showing a saved result. Open matching inputs to view 3D layers.")
         self.nav.setCurrentIndex(8)
+        self.analysis.setCurrentIndex(0)
         self.monitor.hide()
 
     def stop(self):
@@ -457,13 +604,13 @@ class Workbench(C.QObject):
 
     def apply(self):
         folder = self.selected()
-        result = jobs.result(folder, only=("candidates","search_parameters"))
+        result = jobs.result(folder, only=("candidates","search_parameters","retained_index"))
         rows = result.get("candidates", ())
         if not rows:
             raise ValueError("Choose a completed parameter study")
         items = [f"{i+1}    {row['values']}    {row['metrics']}" for i,row in enumerate(rows)]
         axes = ", ".join(result["search_parameters"])
-        item, ok = W.QInputDialog.getItem(self.w, "Load candidate as a new draft", axes, items, editable=False)
+        item, ok = W.QInputDialog.getItem(self.w, "Load candidate as a new draft", axes, items, current=result.get("retained_index") or 0, editable=False)
         if ok and self.w.confirm():
             d,v,s,search = projects.inputs(jobs.snapshot(folder))
             d,v,s = proposal(d,v,s,search,rows[items.index(item)]["values"])

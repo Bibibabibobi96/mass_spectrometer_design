@@ -197,6 +197,15 @@ def _coil():
                              points_m=tuple((0., 0., z) for z in np.linspace(-.006, .006, 25)))
 
 
+def _solenoid():
+    """Axisymmetric magnetostatic lens. Only vacuum samples enter the beam field map."""
+    from .magnetics import magnetic_points
+    sources = (dict(kind="winding", r_m=(.004, .006), z_m=(-.001, .001), turns=100, current_a=1.),)
+    points = magnetic_points(((-.002, -.002, -.007), (.002, .002, .009)), (9, 9, 33), sources=sources)
+    return None, None, Study(action="magnetostatic", backend="comsol", magnet=sources, mesh_level=1,
+                             bounds_m=((-0.03,)*3, (.03,)*3), points_m=tuple(map(tuple, points)))
+
+
 def _collector():
     """Ideal face crossing and electronic readout, before comparison with independent measurements."""
     plate = PlanarCollector(Cylinder(.001, .0005))
@@ -221,6 +230,7 @@ CASES = {
     "R07 Gun and EI cell electrostatics": partial(_ei, gun=True),
     "R07 EI extraction from supplied ions": partial(_ei, gun=False),
     "R08 Uniform magnetic deflection": partial(_sector, "magnet"),
+    "R08 COMSOL winding and vacuum map": _solenoid,
     "R08 Current-loop magnetic lens": _coil,
     "R12 Collector and pulse readout": _collector,
 }
@@ -272,11 +282,14 @@ def _lp_drift(design):
                      (("IP", "extraction"), local, .0002), (("MR", "drift"), path, .0008))))
 
 
-def _installed(path, *, analyzer=False, tilt_rad=0., trace=False):
+def _installed(path, *, analyzer=False, tilt_rad=0., trace=False, coarse=False):
     data = open_model(path).items
     design, drives = data["design"], data["drives"]
     if trace:
-        return design, drives, _lp_drift(design)
+        motion = _lp_drift(design)
+        if coarse:
+            motion = replace(motion, accuracy={}, mesh_level=9)
+        return design, drives, motion
     if not analyzer:
         return design, drives, Study(action="voltages", duration_s=3.e-6, samples=151)
     part = design.extract("MR")
@@ -299,5 +312,6 @@ def external_cases(folder):
     return {"R09 Stripe MR analyzer electrostatics": partial(_installed, rf, analyzer=True),
             "R09 Tilted mirrors with dual stripes": partial(_installed, rf, analyzer=True, tilt_rad=.272893e-3),
             "R10 RF-IP-MR installed voltages": partial(_installed, rf),
+            "R10 Dynamic LP to MR - coarse check": partial(_installed, rf, trace=True, coarse=True),
             "R10 Installed vacuum LP to MR drift": partial(_installed, rf, trace=True),
             "R11 Full-Instrument-67 installed voltages": partial(_installed, Path(folder)/"Full-Instrument-67.msd.json")}

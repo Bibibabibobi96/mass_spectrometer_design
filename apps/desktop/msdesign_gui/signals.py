@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6 import QtCore as C, QtWidgets as W
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 
-from msdesign.application import signals
+from msdesign.application import diagnostics, signals
 from msdesign.visualization import style
 from msdesign.visualization.plots.series import spectrum
 from .conditions import note, scrolled
@@ -56,38 +56,55 @@ class _RecordPanel(W.QWidget):
                 self.status.setText(f"{text} failed. {error}")
         return button(text, invoke)
 
-    def _plot(self, profile, title, *, overlay=None):
+    def _plot(self, profile, title, *, overlay=None, relative=False):
+        displayed = signals.relative(profile) if relative else profile
         self.figure.clear()
         self.toolbar.update()
         self.current = profile
         self.status.clear()
         if profile is None:
             self.origin.setText(title)
+            self.origin.setToolTip("")
         else:
             xlabel, factor = signals.display_axis(profile)
             ax = self.figure.subplots()
             self.axes = ax
             self.plot_title = title
-            style.axes(ax, title=title, xlabel=xlabel, ylabel=f"{profile.measure.capitalize()} ({profile.unit})")
+            ylabel = "Fraction of base peak" if relative else f"{profile.measure.capitalize()} ({profile.unit})"
+            style.axes(ax, title=title, xlabel=xlabel, ylabel=ylabel)
             ax.grid(axis="y", color=style.GRID)
-            spectrum(ax, profile, label="Current", factor=factor)
+
+            def draw(trace, label, color, linestyle):
+                if trace.unit == "code" and len(trace.flags) == 1 and trace.flags[0][0] == "clipped":
+                    ax.plot(trace.x*factor, trace.values, color=color, linestyle=linestyle,
+                            label=f"{label} (× clipped)", marker="x", markevery=trace.flags[0][1].tolist(),
+                            markeredgecolor=style.CONFLICT)
+                else:
+                    spectrum(ax, trace, label=label, factor=factor, color=color, linestyle=linestyle)
+
+            draw(displayed, "Current", style.TRACK, "-")
             if overlay is not None:
                 other, name = overlay
-                spectrum(ax, other, label=name, factor=factor, color=style.CONFLICT, linestyle="--")
+                draw(other, name, style.CONFLICT, "--")
+            if overlay is not None or profile.flags:
                 ax.legend(fontsize=8)
-            self.origin.setText(f"{profile.origins[0].record}   ·   {len(profile.values):,} rows"
-                                f"   ·   {type(profile).__name__.replace('Spectrum', '')}")
+            row = self.data.get("retained_index", self.data["signal_info"].get("candidate_index")) if self.data else None
+            self.origin.setText(signals.summary(profile) + (f"   ·   Candidate {row+1}" if row is not None else ""))
             self.origin.setToolTip("\n".join((*map(str, profile.origins), *profile.processing)))
         self.canvas.draw_idle()
 
-    def _overlay(self, other, label):
+    def _overlay(self, other, label, *, relative=False):
         current = self.current
         if current is None:
             raise ValueError("Open a measurement first")
-        if (current.axis[:2], current.unit, current.measure) != (other.axis[:2], other.unit, other.measure):
-            raise ValueError("Choose a record with the same axes, units and measure")
-        self._plot(current, self.plot_title, overlay=(other, label))
-        self.status.setText("Solid line shows the current record. Visual comparison only. No resampling or pooling.")
+        if current.axis[:2] != other.axis[:2]:
+            raise ValueError("Choose a record with the same horizontal axis and units")
+        if relative:
+            other = signals.relative(other)
+        elif (current.unit, current.measure) != (other.unit, other.measure):
+            raise ValueError("Choose matching signal units and measure, or compare by base peak in Spectra")
+        self._plot(current, self.plot_title, overlay=(other, label), relative=relative)
+        self.status.setText("Visual comparison only. Measurement and export use the original current record.")
 
 
 class DetectionPanel(_RecordPanel):
@@ -137,13 +154,16 @@ class DetectionPanel(_RecordPanel):
                 form.addRow(note("One independent channel. Every directed crossing of the study plane "
                                    "contributes a finite double exponential. Use count weights."))
             tabs.addTab(page, name)
-        controls = panel(note("During tracking"), self.mode, tabs,
+        self.build = self._action("Build from crossings", self.from_crossings)
+        self.load = self._action("Use saved settings", self.use_settings)
+        controls = panel(note("Detector response and readout"), self.mode, tabs,
                          self._action("Open voltage or report…", self._choose),
+                         self.load, self.build,
                          self._action("Reprocess full voltage", self.reprocess),
                          self._action("Shared timer…", self._shared),
                          self._action("Save acquisition copy…", self._save),
-                         note("Reprocess uses an independent readout. Shared timer compares two synchronized "
-                              "inputs. Supply complete time_s,voltage_v traces with known initial readiness."))
+                         note("Build uses recorded crossings. Reprocess uses the original voltage and current "
+                              "readout settings. Both work offline. Shared timer requires synchronized traces."))
         self._layout(controls)
         self.set_settings({})
         self.set_result(None)
@@ -176,6 +196,8 @@ class DetectionPanel(_RecordPanel):
             text = self.fields[key].text().strip()
             if key == "efficiency" and mode != "expectation":
                 continue
+            if key in ("threshold_v", "reset_v", "dead_s") and mode != "counts":
+                continue
             try:
                 values[key] = (int(text) if text else None) if scale is None else scaled(text, scale)
             except ValueError as error:
@@ -187,24 +209,50 @@ class DetectionPanel(_RecordPanel):
         return {} if mode == "off" else asdict(self._settings((*self._response, *self._readout), mode))
 
     def set_result(self, result):
+        self.flight = result if result is not None and "event_id" in result else None
+        self.build.setEnabled(bool(self.flight and self.flight.get("event_complete") and "duration_s" in self.flight))
+        self._show(result)
+
+    def _show(self, result):
+        info = (result or {}).get("signal_info", {})
+        self.load.setEnabled("timer" in info or "detector" in info)
         if result is None or "signal_info" not in result:
             self.data = None
-            self._plot(None, "Enable a response before tracking, or open a pre-discriminator voltage trace.")
+            message = "Open a tracking report or a full voltage CSV with time_s,voltage_v."
+            if self.flight:
+                message = (f"{len(result['event_id']):,} crossings at {result['hit_plane']['name']}. "
+                           "Select a response, then choose Build from crossings." if self.build.isEnabled() else
+                           "The report does not establish a complete two-way crossing window.")
+            self._plot(None, message)
             return
         wave = signals.waveform(result)
-        info = result["signal_info"]
         self.data = result
         title = "Linear expectation" if info["scope"] == "expectation" else "Pre-discriminator voltage"
         self._plot(wave, title)
         self.origin.setText(f"{' / '.join(info['channel'])}   ·   {info.get('plane', 'External voltage')}"
-                            f"   ·   {len(wave.values):,} samples")
+                            f"   ·   {self.origin.text()}")
         if "signal_ticks" in result:
             mode = "Shared timer" if "inputs" in info["timer"] else "Independent timer"
             self.status.setText(f"{mode}   ·   {len(result['signal_ticks']):,} records in [{info['first_tick']}, "
                                 f"{info['stop_tick']})   ·   {result['metrics']['dead_losses']:,} "
                                 "dead-time losses over the full trace")
         elif "signal_codes" in result:
-            self.status.setText(f"{len(result['signal_codes']):,} ADC codes   ·   {info['timer']['bits']} bits")
+            clip = f"{len(result['signal_clipped']):,} clipped" if "signal_clipped" in result else "Clipping unknown"
+            self.status.setText(f"{len(result['signal_codes']):,} ADC codes   ·   {info['timer']['bits']} bits   ·   {clip}")
+        elif info["scope"] == "hardware":
+            self.status.setText(signals.voltage_summary(result))
+
+    def use_settings(self):
+        self.set_settings(signals.saved_settings(self.data))
+        self.changed.emit()
+        self.status.setText("Loaded the independent response and readout settings. The displayed record is unchanged.")
+
+    def from_crossings(self):
+        if self.flight is None:
+            raise ValueError("Open a complete tracking report first")
+        data = diagnostics.from_crossings(self.flight, signals.Detector(**self.settings()))
+        self._show(data)
+        self.recorded.emit(data)
 
     def _choose(self):
         path, _ = W.QFileDialog.getOpenFileName(self, "Open voltage", "", "Voltage or report (*.csv *.h5)")
@@ -227,7 +275,7 @@ class DetectionPanel(_RecordPanel):
 
     def open_file(self, path):
         if Path(path).suffix.lower() == ".h5":
-            self.set_result(signals.open_signal(path))
+            self.set_result(signals.open_signal(path, crossings=True))
             return
         profile = signals.read_file(path)
         self.set_result(signals.voltage_data(profile, channel=self.channel.text().strip()))
@@ -263,7 +311,10 @@ class DetectionPanel(_RecordPanel):
         channels = tuple(tuple(item["signal_info"]["channel"]) for item in (self.data, second))
         results = signals.shared_timer(self.data, second, self._settings(self._readout, "counts"),
                                        priority=(None, channels, channels[::-1])[priority])
-        self.set_result(results[output])
+        if output:
+            self.set_result(results[output])
+        else:
+            self._show(results[output])
         counts = [f"{'/'.join(c)} {r['metrics']['independent_count']} → {r['metrics']['recorded_count']}"
                   for c, r in zip(channels, results, strict=True)]
         self.status.setText(self.status.text() + "\nIndependent → shared   ·   " + "   ·   ".join(counts))
@@ -272,16 +323,20 @@ class DetectionPanel(_RecordPanel):
     def reprocess(self):
         if self.data is None:
             raise ValueError("Open a complete pre-discriminator voltage trace first")
-        mode = "adc" if self.mode.currentIndex() == 3 else "counts"
+        mode = self._modes[self.mode.currentIndex()]
+        if mode not in ("counts", "adc"):
+            raise ValueError("Choose individual pulses with a timer or ADC to reprocess voltage")
         data = signals.reread(self.data, self._settings(self._readout, mode))
-        self.set_result(data)
+        self._show(data)
         self.recorded.emit(data)
 
 
 class SpectraPanel(_RecordPanel):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.scan = _line("First scan")
+        self.scan = _line("First scan, ID or #2")
+        self.reload = self._action("Load scan", self.reload_scan)
+        self.relative = W.QCheckBox("Compare by base peak (view only)")
         self.bins = _line("Ticks per bin")
         self.start = _line("From")
         self.stop = _line("To")
@@ -300,11 +355,13 @@ class SpectraPanel(_RecordPanel):
         inputs = W.QWidget()
         form = W.QFormLayout(inputs)
         form.setContentsMargins(0, 0, 0, 0)
-        form.addRow("mzML ID", self.scan)
+        form.addRow("mzML scan", panel([self.scan, self.reload]))
         form.addRow(self._action("Open file…", self._choose), self._action("Compare…", self._compare))
+        form.addRow(self.relative)
         form.addRow(self._action("Export values or MS1 mzML…", self._export))
         form.addRow("Ticks / bin", self.bins)
         form.addRow(self._action("Restore original / rebin", self.restore))
+        form.addRow(self._action("Voltage relative to trigger", self.triggered))
         form.addRow(self._action("FFT · Hann amplitude", self.frequency))
         form.addRow("Window", self.start)
         form.addRow("", self.stop)
@@ -336,6 +393,8 @@ class SpectraPanel(_RecordPanel):
 
     def set_result(self, result):
         self.original = None
+        self.mzml = None
+        self.reload.setEnabled(False)
         self.data = result if result is not None and "signal_info" in result else None
         self.title = "Flight-time spectrum" if self.data and "signal_ticks" in result else "Voltage trace"
         if self.data and result["signal_info"]["scope"] == "expectation":
@@ -349,11 +408,19 @@ class SpectraPanel(_RecordPanel):
 
     def restore(self):
         if self.data:
-            self.original = signals.spectrum(self.data, bin_ticks=int(self.bins.text()))
+            self.original = self._spectrum(self.data)
         if self.original is None:
             self._plot(None, "Open an mzML scan, a waveform or a spectrum. No instrument model is required.")
         else:
             self._plot(self.original, self.title)
+
+    def _spectrum(self, data):
+        return signals.spectrum(data, bin_ticks=int(self.bins.text()) if "signal_ticks" in data else 1)
+
+    def triggered(self):
+        if self.data is None:
+            raise ValueError("Open a detector acquisition with a known trigger")
+        self._plot(signals.waveform(self.data, triggered=True), "Pre-discriminator voltage")
 
     def _path(self):
         return W.QFileDialog.getOpenFileName(self, "Open measurement", "",
@@ -370,8 +437,14 @@ class SpectraPanel(_RecordPanel):
             return
         self.original = signals.read_file(path, scan=self.scan.text().strip())
         self.data = None
+        self.mzml = path if str(path).lower().endswith((".mzml", ".mzml.gz")) else None
+        self.reload.setEnabled(self.mzml is not None)
         self.title = Path(path).name
         self.restore()
+
+    def reload_scan(self):
+        if self.mzml:
+            self.open_file(self.mzml)
 
     def _require(self):
         if self.current is None:
@@ -383,13 +456,13 @@ class SpectraPanel(_RecordPanel):
         path = self._path()
         if not path:
             return
-        other = (signals.spectrum(signals.open_signal(path), bin_ticks=int(self.bins.text()))
+        other = (self._spectrum(signals.open_signal(path))
                  if Path(path).suffix.lower() == ".h5" else signals.read_file(path, scan=self.scan.text().strip()))
-        self._overlay(other, f"{Path(path).name} · {other.origins[0].record}")
+        self._overlay(other, f"{Path(path).name} · {other.origins[0].record}", relative=self.relative.isChecked())
 
     def compare(self, other, label=""):
         try:
-            self._overlay(signals.spectrum(other, bin_ticks=int(self.bins.text())), label or "Comparison")
+            self._overlay(self._spectrum(other), label or "Comparison", relative=self.relative.isChecked())
         except (ValueError, KeyError) as exc:
             self.status.setText(f"Cannot compare spectra. {exc}")
 

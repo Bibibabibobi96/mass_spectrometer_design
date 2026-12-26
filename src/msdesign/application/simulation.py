@@ -227,6 +227,7 @@ def summarize(raw, study, *, grids=()):
                       grid_direction=obs.direction[rows], grid_crossing=obs.crossing[rows])
         metrics["grid_crossings"] = len(indices)
     result.update(metrics=metrics, method=obs.method, birth_id=source.particle_id, weight=source.weight,
+                  duration_s=study.duration_s, event_complete=obs.unfiltered_two_way and obs.complete,
                   mass_kg=source.species.mass_kg, charge_c=source.species.charge_c, species_name=source.species.kind,
                   cohort=source.cohort, weight_basis=source.weight_basis, birth_digest=source.birth_digest,
                   hit_plane=asdict(study.plane), state_kind=source.state_kind,
@@ -381,6 +382,10 @@ def _controlled(design, flight, drives, study, source):
 
 def run(design, drives, study, *, native=None):
     """Run only the selected study. Native execution requires an explicitly bound submission scope."""
+    if study.action == "magnetostatic":
+        if study.backend != "comsol" or native is None:
+            raise ValueError("Magnetostatics requires a bound COMSOL session")
+        return dict(native(None, None, study, None, ()), metrics={})
     if study.action == "voltages":
         if study.backend != "reference" or design is None or drives is None:
             raise ValueError("Choose the reference method with a connected installation to inspect voltages")

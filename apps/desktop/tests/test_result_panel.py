@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("msdesign_gui")
 pytest.importorskip("PySide6")
-from PySide6 import QtWidgets as W
+from PySide6 import QtCore as C, QtWidgets as W
 
 from msdesign.application.cases import CASES
 from msdesign.application.conditions import axial_example
@@ -16,6 +16,7 @@ from msdesign.application.simulation import run
 from msdesign.application.studies import Search, explore
 from msdesign.store.codecs.report import read_report, write_report
 from msdesign_gui.analysis import ResultsPanel
+from msdesign_gui.search import edit_rows
 
 
 def test_review_and_compare_reopened_results(tmp_path):
@@ -73,4 +74,32 @@ def test_review_and_compare_reopened_results(tmp_path):
     panel.view.setCurrentText("Crossings")
     assert panel.model.rowCount() == 1
     app.processEvents()
+    panel.close()
+
+
+def test_pareto_editor_keeps_the_report_bound_to_the_retained_row():
+    app = W.QApplication.instance() or W.QApplication([])
+    panel = ResultsPanel()
+
+    def add_goal():
+        dialog = app.activeModalWidget()
+        next(b for b in dialog.findChildren(W.QPushButton) if b.text() == "Add row").click()
+        table = dialog.findChild(W.QTableWidget)
+        table.cellWidget(0, 0).setCurrentText("max_abs_voltage_v")
+        table.cellWidget(0, 1).setCurrentText("min")
+        dialog.findChild(W.QDialogButtonBox).button(W.QDialogButtonBox.Ok).click()
+
+    C.QTimer.singleShot(0, add_goal)
+    objectives = edit_rows(panel, "objectives", [], "sweep", ())
+    assert objectives == [{"metric": "max_abs_voltage_v", "direction": "min"}]
+    study = Search(parameter="supply.Entrance/Bias.amplitude_v", values=(10., 12.),
+                   metric="mean_time_s", direction="min", objectives=objectives)
+    panel.set_result(explore(*axial_example(), study), "Scan")
+    assert panel.model.columns["Pareto"] == [True, True]
+    assert panel.model.columns["Retained"] == [False, True]
+    assert panel.x.currentText() == "mean_time_s" and panel.y.currentText() == "max_abs_voltage_v"
+    panel.table.selectRow(0)
+    panel.view.setCurrentText("Probes")
+    assert "Scan · row 2" in panel.info.text()
+    np.testing.assert_allclose(panel.model.columns["Potential (V)"], [10.8, 6., 1.2])
     panel.close()

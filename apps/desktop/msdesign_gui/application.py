@@ -98,7 +98,9 @@ class Window(W.QMainWindow):
         self.clear = button("Clear selection", lambda: self.set_scope(self.scope))
         self.scope_title = W.QLabel()
         self.scope_title.setObjectName("heading")
-        self.scope_title.setSizePolicy(W.QSizePolicy.Preferred, W.QSizePolicy.Fixed)
+        self.scope_title.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Fixed)
+        self.counts.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Fixed)
+        self.counts.setAlignment(C.Qt.AlignRight | C.Qt.AlignVCenter)
         self.scene = Viewport()
         self.scene.picked.connect(lambda k: self.focus({k}))
         self.scene.view.view_isometric()
@@ -108,6 +110,7 @@ class Window(W.QMainWindow):
         self.limit.setMinimum(.000001)
         self.limit.valueChanged.connect(self.paint)
         self.legend = W.QLabel("Rotation with left drag   /   wheel to zoom")
+        self.legend.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Fixed)
         self.opacity = W.QSlider(C.Qt.Horizontal)
         self.opacity.setRange(5, 100)
         self.opacity.setValue(100)
@@ -128,9 +131,9 @@ class Window(W.QMainWindow):
         self.opacity.setToolTip("3D opacity")
         self.swatches = W.QLabel('<span style="color:#e9a43c">■</span> Selected &nbsp; '
                                  '<span style="color:#29bca9">■</span> Related')
-        self.scene_box = panel([self.scope_title, None, self.mode, self.wire, self.frames, self.opacity,
+        self.scene_box = panel([self.scope_title, self.mode, self.wire, self.frames, self.opacity,
                                 self.pan, self.fit_button, button("Top", lambda: self.scene.fit(top=True))],
-                               self.scene, [self.swatches, None, self.legend, self.limit])
+                               self.scene, [self.swatches, self.legend, self.limit])
         self.axis = choice(["X", "Y", "Z", "Guide station"])
         self.offset = number(0., " mm")
         self.station = choice([])
@@ -174,6 +177,8 @@ class Window(W.QMainWindow):
         self.tree.header().setSectionResizeMode(W.QHeaderView.ResizeToContents)
         self.tree.header().setStretchLastSection(False)
         self.tree.itemClicked.connect(self.select_tree)
+        self.tree.itemActivated.connect(self.locate)
+        self.tree.setToolTip("Double-click a body to edit geometry. Choose Electrical for its wiring.")
         self.tree.itemChanged.connect(self.toggle)
         self.search = W.QLineEdit()
         self.search.setPlaceholderText("Find by name")
@@ -185,6 +190,7 @@ class Window(W.QMainWindow):
         self.index.header().setStretchLastSection(False)
         self.index.header().setSectionResizeMode(W.QHeaderView.ResizeToContents)
         self.index.itemClicked.connect(self.select_index)
+        self.index.itemActivated.connect(self.locate_index)
         self.index.hide()
         self.perspective.currentIndexChanged.connect(self.reindex)
         self.model_dock = W.QDockWidget("Model", self)
@@ -233,7 +239,8 @@ class Window(W.QMainWindow):
         self.timebar = panel([W.QLabel("Experiment time"), self.cursor, self.slider])
         self.split = W.QSplitter(C.Qt.Vertical)
         self.split.addWidget(self.scene_box)
-        bottom = panel(self.timebar, self.lower)
+        from .conditions import scrolled
+        bottom = scrolled(panel(self.timebar, self.lower))
         bottom.setMinimumHeight(170)
         bottom.setSizePolicy(W.QSizePolicy.Preferred, W.QSizePolicy.Ignored)
         self.split.addWidget(bottom)
@@ -244,11 +251,13 @@ class Window(W.QMainWindow):
         self.side.setMinimumWidth(338)
         self.columns = W.QSplitter()
         self.columns.addWidget(self.split)
-        self.columns.addWidget(self.side)
+        self.inspector = scrolled(self.side)
+        self.inspector.setMinimumWidth(306)
+        self.columns.addWidget(self.inspector)
         self.columns.setChildrenCollapsible(False)
         self.columns.setStretchFactor(0, 1)
         self.columns.setStretchFactor(1, 0)
-        self.setCentralWidget(panel([self.views, None, self.counts],
+        self.setCentralWidget(panel([self.views, self.counts],
                                     [self.model, W.QLabel("Scope"), self.scopes, None, self.selection, self.clear, self.back],
                                     self.columns))
         self.views.currentChanged.connect(self.switch_page)
@@ -303,7 +312,8 @@ class Window(W.QMainWindow):
 
         file = self.menuBar().addMenu("&File")
         action(file, "New", lambda: self.new(Document(None)), "Ctrl+N", True)
-        action(file, "Open...", self.open_file, "Ctrl+O", True)
+        action(file, "Open model...", self.open_file, "", True)
+        action(file, "Open project...", lambda: self.desk.guard(self.desk.open), "Ctrl+O")
         self.recent = file.addMenu("Recent models")
         self.recent.setEnabled(False)
         examples = file.addMenu("Examples")
@@ -479,6 +489,11 @@ class Window(W.QMainWindow):
         self.index.setVisible(alternate)
         index_tree(self.index, self.perspective.currentText(), self.doc, self.circuit)
         self.filter()
+
+    def locate_index(self, item, column):
+        if item.data(0, C.Qt.UserRole):
+            self.select_index(item, column)
+            self.desk.nav.setCurrentIndex(int(bool(self.inputs)))
 
     def select_index(self, item, _):
         entry = item.data(0, C.Qt.UserRole)
@@ -833,6 +848,12 @@ class Window(W.QMainWindow):
         self.sync_visibility()
         self.scene.fit()
 
+    def locate(self, item, column):
+        if not self.drafts():
+            return
+        self.select_tree(item, column)
+        self.desk.nav.setCurrentIndex(0)
+
     def select_tree(self, item, _):
         if item is self.toggled_item:
             return
@@ -1050,6 +1071,7 @@ class Window(W.QMainWindow):
         self.limit.setVisible(voltage_mode)
         self.legend.setText("Blue −   /   0   /   + Red     Mesh unknown   /   clip ±" if voltage_mode else
                             "Drag to rotate   ·   Shift + drag to pan   ·   Wheel to zoom")
+        self.legend.setToolTip(self.legend.text())
         if self.scene.ready:
             related = self.connections.related if self.views.currentIndex() else ()
             self.scene.style(mode, self.circuit.groups, self.volts, self.limit.value(), self.selected,

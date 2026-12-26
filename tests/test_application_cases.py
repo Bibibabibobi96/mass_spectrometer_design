@@ -6,7 +6,7 @@ import pytest
 from msdesign.application.cases import CASES
 from msdesign.application.magnetics import save_magnetic_map
 from msdesign.application.simulation import run
-from msdesign.application.studies import Search, candidate, proposal
+from msdesign.application.studies import Search, candidate, explore, proposal
 
 
 def test_shared_trim_and_installed_reverse_lead():
@@ -31,6 +31,30 @@ def test_joint_rf_lens_and_mount_proposal():
     assert (v["A", "even"], v["A", "odd"], v["lens", "central"]) == (2., -2., -3.)
     assert adjusted.instances["lens"][1].rotation[0, 2] == pytest.approx(np.sin(.001))
     assert design.instances["lens"][1].rotation[0, 2] == 0.
+
+
+def test_pareto_uses_installed_limits_and_retains_the_matching_trajectory():
+    inputs = CASES["R01 Axial plate gap and replay"]()
+    search = Search(parameter="supply.Entrance/Bias.amplitude_v", values=(10., 12., 14., 16.),
+                    metric="mean_time_s", direction="min", objectives=({"metric": "max_abs_voltage_v", "direction": "min"},),
+                    constraints=({"metric": "overall_size_m", "upper": .02}, {"metric": "max_abs_voltage_v", "upper": 14.}))
+    result = explore(*inputs, search)
+    assert result["best_indices"] == (0, 1, 2) and result["retained_index"] == 2
+    assert result["best_values"] == (14.,) and result["metrics"]["size_z_m"] == pytest.approx(.012)
+    assert result["metrics"] == result["candidates"][2]["metrics"]
+    np.testing.assert_allclose(result["potential_v"][0], [12.6, 7., 1.4])
+    with pytest.raises(ValueError, match="Pareto"):
+        explore(*inputs, replace(search, mode="optimize"))
+
+
+def test_voltage_peak_requires_a_calibrated_isolated_response():
+    design, drives, study = CASES["R12 Collector and pulse readout"]()
+    search = Search(parameter="source.pulse_s", values=(2.e-7, 0.), metric="resolving_power")
+    with pytest.raises(ValueError, match="references"):
+        explore(design, drives, study, search)
+    result = explore(design, drives, study, replace(search, tof_references=((4.e-7, 81.), (8.e-7, 324.))))
+    assert result["candidates"][0]["eligible"] is None and result["best_indices"] == (1,)
+    assert result["metrics"]["resolving_power"] == pytest.approx(37.1386649)
 
 
 def test_processor_transfer_uses_right_hand_gas_at_split():

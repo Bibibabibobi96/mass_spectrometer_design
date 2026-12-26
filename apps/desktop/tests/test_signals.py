@@ -1,12 +1,18 @@
 """Open independent experimental records and replay a complete channel without a solver."""
 
+from dataclasses import replace
+
+import numpy as np
 import pytest
 
 pytest.importorskip("msdesign_gui")
 pytest.importorskip("PySide6")
 from PySide6 import QtWidgets as W
 
-from msdesign.application import signals
+from msdesign.application import diagnostics, signals
+from msdesign.application.cases import CASES
+from msdesign.application.simulation import run
+from msdesign.store.codecs.report import write_report
 from msdesign_gui.signals import DetectionPanel, SpectraPanel
 
 
@@ -53,6 +59,18 @@ def test_open_reprocess_and_analyze(tmp_path, monkeypatch):
     detector.reprocess()
     assert "signal_ticks" not in detector.data and spectra.current.unit == "code"
     assert list(spectra.current.values) == [0., 128., 0., 0., 0.]
+    detector.fields["tick_s"].setText(".25")
+    detector.reprocess()
+    assert "FWHM" in signals.report(spectra.current)
+    detector.fields["upper_v"].setText(".08")
+    detector.reprocess()
+    assert "1 clipped" in detector.status.text()
+    clipped = tmp_path/"clipped.h5"
+    signals.export_signal(clipped, detector.data)
+    spectra.open_file(clipped)
+    assert signals.report(spectra.current) == "clipped"
+    with pytest.raises(ValueError, match="clipping"):
+        signals.export_spectrum(tmp_path/"clipped.csv", spectra.current)
     other = tmp_path/"profile.csv"
     other.write_text("flight_time_s,voltage_v\n1e-6,0\n2e-6,.2\n3e-6,.3\n4e-6,.2\n5e-6,0\n")
     spectra.open_file(other)
@@ -72,6 +90,37 @@ def test_open_reprocess_and_analyze(tmp_path, monkeypatch):
     assert "1e-06 C" in spectra.status.text()
     spectra.frequency()
     assert spectra.current.axis.unit == "Hz"
+    app.processEvents()
+    detector.close()
+    spectra.close()
+
+
+def test_build_response_offline_from_retained_crossings(tmp_path):
+    app = W.QApplication.instance() or W.QApplication([])
+    d, t, s = CASES["R12 Collector and pulse readout"]()
+    result = run(d, t, replace(s, analysis={}))
+    path = tmp_path/"motion.h5"
+    write_report(path, result)
+    detector, spectra = DetectionPanel(), SpectraPanel()
+    detector.recorded.connect(spectra.set_result)
+    detector.open_file(path)
+    assert detector.build.isEnabled() and "position_m" not in detector.flight
+    detector.set_settings(s.analysis)
+    detector.build.click()
+    assert spectra.current.values.sum() == 5 and len(detector.data["incident_id"]) == 8
+    detector.fields["delay_s"].setText("1")
+    ticks = detector.data["signal_ticks"]
+    detector.build.click()
+    np.testing.assert_equal(detector.data["signal_ticks"], ticks+1)
+    spectra.triggered()
+    assert spectra.current.axis.quantity == "flight_time" and spectra.current.unit == "V"
+    detector.set_settings({})
+    detector.use_settings()
+    assert detector.settings()["delay_s"] == 1.e-9
+    with pytest.raises(ValueError, match="complete two-way"):
+        diagnostics.from_crossings(dict(result, event_complete=False), signals.Detector(mode="counts"))
+    with pytest.raises(ValueError, match="birth population"):
+        diagnostics.from_crossings(dict(result, weight=2*result["weight"]), signals.Detector(mode="counts"))
     app.processEvents()
     detector.close()
     spectra.close()

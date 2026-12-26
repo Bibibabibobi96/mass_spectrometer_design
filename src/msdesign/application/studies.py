@@ -11,17 +11,24 @@ from scipy.spatial.transform import Rotation
 
 from ..analysis.search import local_search
 from ..analysis.selection import Assessment, select
+from ..analysis.spectra import peaks
+from ..analysis.spectra.calibration import equivalent_resolution
 from ..assemblies.assembly import Assembly, as_assembly
 from ..compute.iteration import iterate
 from ..compute.scan import scan
+from ..fields.drive import PulseDrive, RFDrive, Ramp, SampledDrive, StaticDrive
 from ..geometry.electrodes import physical_name
 from ..geometry.placement import Placement
 from ..physics.parameters import parameters as inputs, updated_inputs
-from ..physics.quantities import integer, real64
+from ..physics.quantities import integer, real64, uniform_step
+from .diagnostics import capture_fraction
+from .signals import calibrate, waveform
 from .simulation import run
 
 
-Metric = Literal["transmission", "rms_radius_m", "time_span_s", "mean_time_s", "energy_span_ev"]
+Metric = Literal["transmission", "rms_radius_m", "time_span_s", "mean_time_s", "energy_span_ev",
+                 "capture_fraction", "resolving_power", "size_x_m", "size_y_m", "size_z_m",
+                 "overall_size_m", "max_abs_voltage_v"]
 
 
 @dataclass(frozen=True)
@@ -40,6 +47,8 @@ class Search:
     minimum_transmission: float = 0.
     extra: tuple = ()
     constraints: tuple = ()
+    objectives: tuple = ()
+    tof_references: tuple = ()
 
 
 def axes(search):
@@ -203,53 +212,177 @@ def _bounds(search):
         yield condition["metric"], -np.inf if lo is None else real64(lo), np.inf if hi is None else real64(hi)
 
 
+def _objectives(search):
+    items = (dict(metric=search.metric, direction=search.direction), *search.objectives)
+    if len(items) > 1 and search.mode != "sweep":
+        raise ValueError("Choose a sweep for Pareto comparison. Local tuning requires one objective.")
+    for row in items:
+        if (not isinstance(row, dict) or row.keys() != {"metric", "direction"}
+                or row["metric"] not in get_args(Metric) or row["direction"] not in ("min", "max")):
+            raise ValueError("Specify a metric and min or max for each objective")
+    if len(set(row["metric"] for row in items)) != len(items):
+        raise ValueError("Choose a different metric for each objective")
+    return items
+
+
+def _max_voltage(drives, study, result):
+    """Certify the installed absolute group peak. Never use a sampled RF maximum."""
+    if not drives or not drives.groups or study.electric not in ("axial", "coaxial", "electrodes"):
+        return None
+    waves = tuple(drives.channels.values())
+    if study.action == "replay":
+        if study.replay.capture or not all(isinstance(d, StaticDrive) for d in waves):
+            return None
+        key = next(k for k in drives.channels if physical_name(k) == study.replay.channel)
+        after = drives.updated({key: StaticDrive(study.replay.voltage_v)})
+        return max(abs(v) for table in (drives, after) for v in table.voltages_v(0.).values())
+    if all(isinstance(d, (StaticDrive, RFDrive)) for d in waves):
+        rf = {k: d for k, d in drives.channels.items() if isinstance(d, RFDrive)}
+        if not rf:
+            return max(map(abs, drives.voltages_v(0.).values()))
+        if any(d.stop_s is not None or type(d.amplitude_v) is not float or type(d.frequency_hz) is not float
+               or d.period_s > study.duration_s for d in rf.values()):
+            return None
+        # Each group sees at most one complete, constant carrier. Both extrema are attained.
+        peak = 0.
+        for group in drives.groups:
+            output = drives.for_groups((group,))
+            carriers = rf.keys() & output.channels.keys()
+            if len(carriers) > 1:
+                return None
+            for sign in (-1, 1):
+                setting = output.updated({k: StaticDrive(sign*rf[k].amplitude_v) for k in carriers})
+                peak = max(peak, abs(setting.voltages_v(0.)[group]))
+        return peak
+    if not all(isinstance(d, (StaticDrive, PulseDrive, SampledDrive))
+               or isinstance(d, Ramp) and d.shape == "linear" for d in waves):
+        return None
+    start = float(min(result["birth_time_s"]))
+    end = start + study.duration_s
+    knots = [x for x in drives.breaks_s if start < x <= end]
+    t = np.unique(np.r_[start, end, knots, np.nextafter(knots, -np.inf)])
+    return max(float(np.max(abs(series))) for series in drives.series_v(t).values())
+
+
+def _resolution(result, references):
+    """One isolated pre-discriminator voltage peak on an explicitly shared TOF calibration."""
+    info = result.get("signal_info", {})
+    if info.get("scope") != "hardware" or not references:
+        return None
+    uniform_step(result["signal_s"], period=info["detector"]["sample_s"])
+    flight = waveform(result, triggered=True)
+    if np.count_nonzero((flight.x >= references[0][0]) & (flight.x <= references[-1][0])) < 3:
+        return None
+    mass, _ = calibrate(flight, references, polarity=info["polarity"])
+    peak = peaks.measure(mass, background=0., max_gap=np.max(np.diff(mass.x))).half
+    if peak is not None:
+        return equivalent_resolution(value=peak.mode, slope=1., width=peak.fwhm)
+
+
+def _metrics(design, drives, study, result, wanted, references):
+    metrics = dict(result["metrics"])
+    if "selected_ids" in result:
+        metrics["capture_fraction"] = capture_fraction(result)
+    if design is not None and any(k.endswith("size_m") or k.startswith("size_") for k in wanted):
+        assembly = as_assembly(design)
+        try:
+            boxes = [body.bounds_m for _, body in assembly.body_members] + [g.bounds_m for g in assembly.ideal_grids]
+        except ValueError:
+            boxes = []  # A missing bound invalidates the entire installed envelope.
+        if boxes:
+            size = np.ptp(np.asarray(boxes).reshape(-1, 3), axis=0)
+            metrics.update(zip(("size_x_m", "size_y_m", "size_z_m"), map(float, size), strict=True))
+            metrics["overall_size_m"] = float(max(size))
+    if "max_abs_voltage_v" in wanted:
+        metrics["max_abs_voltage_v"] = _max_voltage(drives, study, result)
+    if "resolving_power" in wanted:
+        metrics["resolving_power"] = _resolution(result, references)
+    return {key: value for key, value in metrics.items() if value is not None}
+
+
+def _suggest(variables, direction):
+    return partial(local_search, bounds=tuple((a["lower"], a["upper"]) for a in variables),
+                   start=tuple(a["start"] for a in variables), steps=tuple(a["step"] for a in variables),
+                   resolution=tuple(a["resolution"] for a in variables), direction=direction)
+
+
+def validate_search(design, drives, study, search):
+    """Check a complete parameter study without launching a candidate or opening a field map."""
+    if study.action not in ("trace", "replay"):
+        raise ValueError("Transmission and beam objectives require a tracking study")
+    if not 0 <= real64(search.minimum_transmission) <= 1 or integer(search.limit) < 1:
+        raise ValueError("Choose a positive budget and a transmission threshold in [0, 1]")
+    variables, limits = axes(search), tuple(_bounds(search))
+    objectives = _objectives(search)
+    available = [name for name, _, _ in _axes(design, drives, study)]
+    for variable in variables:
+        if available.count(variable["parameter"]) != 1:
+            raise ValueError(f"Select an available, unique variable in this study. Check {variable['parameter']}")
+    if search.mode == "sweep":
+        if prod(len(set(a["values"])) for a in variables) > search.limit:
+            raise ValueError("Specify sweep points within the evaluation limit")
+    elif search.mode == "optimize":
+        _suggest(variables, search.direction)({})
+    else:
+        raise ValueError("Select a sweep or local optimization")
+    wanted = {row["metric"] for row in objectives} | {key for key, _, _ in limits}
+    if "capture_fraction" in wanted and not (study.action == "replay" and study.replay.capture):
+        raise ValueError("Capture fraction requires a replay with a capture region")
+    if "max_abs_voltage_v" in wanted and (not drives or study.electric not in ("axial", "coaxial", "electrodes")):
+        raise ValueError("Peak group voltage requires an installed drive table used for this field")
+    if design is None and any(k.endswith("size_m") or k.startswith("size_") for k in wanted):
+        raise ValueError("An installed envelope requires a physical design")
+    if "resolving_power" in wanted:
+        if study.analysis.get("mode") not in ("counts", "adc"):
+            raise ValueError("Resolving power requires individual pulses and a trigger in Detection")
+        refs = tuple((real64(t), real64(m)) for t, m in search.tof_references)
+        if (len(refs) < 2 or min(m for _, m in refs) <= 0 or
+                any(a >= b or x >= y for (a, x), (b, y) in zip(refs, refs[1:]))):
+            raise ValueError("Supply increasing flight time and m/z references for a shared single-path calibration")
+    return variables, limits, objectives, wanted
+
+
 def explore(design, drives, study, search, *, native=None, evaluate=None):
     """Keep one candidate's full result for viewing, together with every measured score and tie."""
-    if study.action in ("field", "voltages"):
-        raise ValueError("Transmission and beam objectives require a tracking study")
-    if (search.direction not in ("min", "max") or not 0 <= real64(search.minimum_transmission) <= 1
-            or integer(search.limit) < 1 or search.metric not in get_args(Metric)):
-        raise ValueError("Choose a beam metric, min/max, a positive budget and a transmission threshold in [0, 1]")
+    variables, limits, objectives, wanted = validate_search(design, drives, study, search)
+    directions = tuple(row["direction"] for row in objectives)
     if evaluate is None:
         evaluate = partial(run, native=native)
-    variables, limits = axes(search), tuple(_bounds(search))
     rows, scores = [], []
     best = None
 
     def measure(point, *, fresh=False):
         nonlocal best
-        result = evaluate(*proposal(design, drives, study, search, point))
-        metrics = result["metrics"]
+        candidate_inputs = proposal(design, drives, study, search, point)
+        result = evaluate(*candidate_inputs)
+        metrics = _metrics(*candidate_inputs, result, wanted, search.tof_references)
         checks = tuple(None if name not in metrics else lo <= metrics[name] <= hi for name, lo, hi in limits)
-        score = Assessment("measured", (metrics.get(search.metric),), requirements=checks)
-        if score.eligible and (best is None or select((best[0], score), directions=(search.direction,),
-                                                      mode="single").front == (1,)):
-            best = score, result
+        score = Assessment("measured", tuple(metrics.get(row["metric"]) for row in objectives), requirements=checks)
+        # Keep one full report in memory. The first lexicographic maximum is always on the exact front.
+        if score.eligible and (best is None or select((scores[best[0]], score), directions=directions,
+                                                      mode="priority").front == (1,)):
+            best = len(rows), dict(result, metrics=metrics)
         rows.append(dict(value=point[0], values=point, metrics=metrics, eligible=score.eligible, reused_from=None))
         scores.append(score)
         return score
 
     if search.mode == "sweep":
         values = tuple(axis["values"] for axis in variables)
-        if prod(len(set(v)) for v in values) > search.limit:
-            raise ValueError("Specify sweep points within the evaluation limit")
         for row in scan(product(*values), measure):
             if row.reused_from is not None:
                 rows.append(dict(rows[row.reused_from], reused_from=row.reused_from))
                 scores.append(row.result)
         reason = "sweep_completed"
-    elif search.mode == "optimize":
-        suggest = partial(local_search, bounds=tuple((a["lower"], a["upper"]) for a in variables),
-                          start=tuple(a["start"] for a in variables), steps=tuple(a["step"] for a in variables),
-                          resolution=tuple(a["resolution"] for a in variables), direction=search.direction)
-        reason = iterate(suggest, use="rank", limit=search.limit, measure=measure).reason
     else:
-        raise ValueError("Select a sweep or local optimization")
-    indices = select(scores, directions=(search.direction,), mode="single").front
+        suggest = _suggest(variables, search.direction)
+        reason = iterate(suggest, use="rank", limit=search.limit, measure=measure).reason
+    indices = select(scores, directions=directions, mode="pareto").front
+    retained = best[0] if best else None
     return dict(best[1] if best else {"metrics": {}}, candidates=rows, best_indices=indices,
+                retained_index=retained, objectives=objectives, tof_references=search.tof_references,
                 search_parameter=search.parameter, search_metric=search.metric,
                 search_direction=search.direction, constraints=search.constraints,
                 minimum_transmission=search.minimum_transmission,
                 search_parameters=tuple(a["parameter"] for a in variables),
-                best_values=rows[indices[0]]["values"] if indices else None,
-                best_value=rows[indices[0]]["value"] if indices else None, search_reason=reason)
+                best_values=rows[retained]["values"] if best else None,
+                best_value=rows[retained]["value"] if best else None, search_reason=reason)
