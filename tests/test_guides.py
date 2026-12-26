@@ -13,6 +13,7 @@ from msdesign.components.multipole.matching import (
 )
 from msdesign.components.multipole.stability import mathieu_parameters
 from msdesign.components.multipole.taper import tilted_rod_limit_m
+from msdesign.components.multipole.transport import section_passage
 from msdesign.fields.drive import RFDrive
 from msdesign.fields.multipole import MultipoleField
 from msdesign.geometry.centerline import Centerline
@@ -22,6 +23,8 @@ from msdesign.geometry.placement import Placement
 from msdesign.particles import ParticleRelease
 from msdesign.physics import ion
 from msdesign.tracing.contacts import ballistic_entries
+from msdesign.tracing.motion import MotionOrigin, SampledTrack
+from msdesign.tracing.terminal import TrackEnd
 
 
 def test_inclined_rods_and_actual_end_cuts():
@@ -161,3 +164,24 @@ def test_curved_material_selects_the_first_real_wall():
     assert hit[1] == ("bend", "rod_0") and hit[0] == pytest.approx(.031)
     assert tangent is None
     assert grazing[0] == pytest.approx(.03132-np.sqrt(.00032**2-.000319**2))
+
+
+def test_installed_turn_exit_keeps_its_transport_axes_and_population():
+    route = AlongPath.circular(.006, pi)
+    guide = Multipole(4, .001, Round(.00036), (Segment("", 0., route.line.length_m),), route=route)
+    pose = Placement(((0, 0, 1), (1, 0, 0), (0, 1, 0)), (.003, .002, .001))
+    # The inlet shares the exit's supporting plane. A reverse pass is also outside this selection.
+    p = pose.position([[-.0062, .001, -.0004], [.006, .001, 0.], [-.006, -.001, 0.]])
+    v = pose.vector([[-100., -1000., 0.], [0., -1000., 0.], [0., 1000., 0.]])
+    beam = ParticleRelease(ion(100, 1), [53, 17, 29], [1., 2., 1.], [0.]*3, p, v)
+    origin = MotionOrigin(beam)
+    tracks = [SampledTrack([0., 2e-6], [x, x+2e-6*u], [u, u],
+                           TrackEnd(pid, "duration", complete=True, stop_s=2e-6), origin=origin)
+              for pid, x, u in zip(beam.particle_id, p, v)]
+    options = dict(station_m=guide.stop_m, placement=pose, instance="bend", name="exit")
+    visit = section_passage(guide, beam, tracks, max_bracket_s=2e-6, **options)
+    assert visit.arrivals.particle_id.tolist() == [53] and len(visit.arrivals.ends) == 3
+    assert visit.coordinates[0, :5] == pytest.approx([.0003, .1, .0004, 0., 1e-6])
+    assert visit.margin_m[0] == pytest.approx(.0005)
+    with pytest.raises(ValueError, match="bracket"):
+        section_passage(guide, beam, tracks, max_bracket_s=1e-6, **options)

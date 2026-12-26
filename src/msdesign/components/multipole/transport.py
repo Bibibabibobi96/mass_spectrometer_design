@@ -1,10 +1,33 @@
-"""Phase and projected beam quality on a forward exit of an installed RF guide."""
+"""Directed visits, phase and projected beam quality along an installed RF guide."""
+
+from typing import NamedTuple
 
 import numpy as np
 
+from ...analysis.beam.comparison import section_coordinates
 from ...analysis.optics.phase_space import circular_mean, transverse
+from ...geometry.placement import Placement
 from ...physics.kinematics import speed_m_s
-from ...physics.quantities import array64, real64
+from ...physics.quantities import array64, immutable, real64
+from ...tracing.crossings import observe_tracks
+from ...tracing.observations import Observation
+
+
+class SectionPassage(NamedTuple):
+    """Local x, dx/ds, y, dy/ds, time and energy in the order of the selected arrivals."""
+    arrivals: Observation
+    coordinates: np.ndarray
+    margin_m: np.ndarray
+
+
+def section_passage(guide, source, tracks, *, station_m, max_bracket_s, placement=Placement(),
+                    instance="default", name="section", crossing=1, min_axial_speed_m_s=0.):
+    """A forward visit within the nominal bore. Its margin is independent of metal contact."""
+    frame, plane = guide.section_plane(station_m, name=name, instance=instance, placement=placement)
+    obs = observe_tracks(source, tracks, (plane,), method="linear", max_bracket_s=max_bracket_s)
+    arrivals = obs.select(plane=plane, direction=1, crossing=crossing)
+    rows = section_coordinates(arrivals, frame, min_axial_speed_m_s=min_axial_speed_m_s)
+    return SectionPassage(arrivals, rows, immutable(plane.radius_m-np.hypot(rows[:, 0], rows[:, 2])))
 
 
 def transit_cycles(species, *, length_m, axial_energy_j, frequency_hz):

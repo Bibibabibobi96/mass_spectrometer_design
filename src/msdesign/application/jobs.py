@@ -1,4 +1,5 @@
 """Snapshot editable inputs once. The desktop and Python observe the same controller."""
+from dataclasses import asdict
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -11,13 +12,13 @@ from ..store.index import batch_id, has_index
 from ..store.assets import identity
 from ..store.results import Reference, access, record_result
 from ..store.workpoints import LocalResults
+from .conditions import Study
 from .projects import inputs
 
 _METHOD = "research/1"
 
 
 def local_defaults():
-    from dataclasses import asdict
     from .native import NativeSettings
     return asdict(NativeSettings())
 
@@ -48,6 +49,34 @@ def _maps(study):
             path = Path(item["path"]).resolve(strict=True)
             s = path.stat()
             yield [str(path), s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns]
+
+
+def _reference_inputs(study, values):
+    """Reset dormant controls only for lookup, keeping ordinary default requests stable."""
+    defaults = asdict(Study())
+    if study.action == "voltages":
+        return dict(defaults, action=study.action, time_s=study.time_s,
+                    duration_s=study.duration_s, samples=study.samples)
+    inactive = ["bounds_m", "pitch_m", "deflection_m", "surface", "convergence", "mesh_level",
+                "field_step_s", "sample_atol_m", "particle_times_s", "recover_field", "accuracy"]
+    if study.action == "field":
+        inactive.extend(("source", "plane", "duration_s", "max_step_s", "samples", "analysis"))
+    elif not study.points_m:
+        inactive.append("time_s")
+    if study.action != "replay":
+        inactive.append("replay")
+    if study.electric != "map":
+        inactive.append("electric_map")
+    if study.electric != "uniform":
+        inactive.append("electric_v_m")
+    if study.electric != "axial":
+        inactive.extend(("axial_groups", "axial_z_m"))
+    if study.gas.kind == "vacuum":
+        inactive.append("gas")
+    elif study.action == "field":
+        collision = {k: defaults["gas"][k] for k in ("seed", "sample_group", "cross_section_m2")}
+        values = dict(values, gas=dict(values["gas"], **collision))
+    return dict(values, **{name: defaults[name] for name in inactive})
 
 
 def preview(record, settings):
@@ -88,10 +117,13 @@ def preview(record, settings):
         extras["solution_key"] = key_for(plan)
         plan.update(points=study.points_m)
     else:
-        plan.update(design=record["design"], settings=record["conditions"][record["active"]], maps=list(_maps(study)))
+        condition = record["conditions"][record["active"]]
+        if study.backend == "reference" and not search:
+            condition = dict(condition, study=_reference_inputs(study, condition["study"]))
+        plan.update(design=record["design"], settings=condition, maps=list(_maps(study)))
         if study.action in ("trace", "replay") and not search:
-            settings = plan["settings"]
-            extras["motion_key"] = key_for(dict(plan, settings=dict(settings, study=dict(settings["study"], analysis={}))))
+            motion = dict(condition, study=dict(condition["study"], analysis={}))
+            extras["motion_key"] = key_for(dict(plan, settings=motion))
     key = key_for(plan)
     n = len(study.source.rows) if study.source.shape == "table" else study.source.count
     size = n * study.samples * 64 if study.action in ("trace", "replay") else 0

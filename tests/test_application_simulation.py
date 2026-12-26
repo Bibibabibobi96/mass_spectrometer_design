@@ -6,7 +6,7 @@ import pytest
 
 from msdesign.application.conditions import GasSettings, Source, Study, axial_example
 from msdesign.application.simulation import births, run
-from msdesign.application.studies import Search, candidate, explore, parameters
+from msdesign.application.studies import Search, candidate, explore, parameters, reassess
 
 
 def test_table_identity_weighted_crossing_and_single_mode():
@@ -17,6 +17,10 @@ def test_table_identity_weighted_crossing_and_single_mode():
     result = run(None, None, study)
     assert result["hit_id"].tolist() == [2**53+1]
     assert result["metrics"]["transmission"] == .75
+    assert result["metrics"]["final_transmission_upper"] == 1.
+    assert "final_transmission" not in result["metrics"]
+    wider = run(None, None, replace(study, plane=replace(study.plane, radius_m=.002)))
+    assert wider["metrics"]["final_transmission"] == 1.
     assert result["hit_time_s"][0] == pytest.approx(.5e-6)
     assert result["end_reason"].tolist() == ["duration", "duration"]
     assert "birth_id" not in run(None, None, replace(study, action="field"))
@@ -52,6 +56,12 @@ def test_immutable_candidates_reuse_ties_and_budget():
     assert result["best_indices"] == (1, 2)
     assert result["candidates"][3]["reused_from"] == 0
     assert not result["candidates"][0]["eligible"]
+    assert reassess(result, absolute_errors={}).pending == (0, 1, 2, 3)
+    checks = reassess(result, absolute_errors={(5.,): {"transmission": 0.},
+                                             (10.,): {"transmission": .15},
+                                             (15.,): {"transmission": .01}})
+    assert checks.front == (2,) and checks.pending == (1,) and checks.rejected == (0, 3)
+    assert result["best_indices"] == (1, 2)
     spread = Search(parameter="source.spread_ev", values=(1., 2., 1.), metric="energy_span_ev", direction="min",
                     extra=({"parameter": key, "values": (8., 12.)},),
                     constraints=({"metric": "mean_time_s", "lower": .75e-6, "upper": .8e-6},))
@@ -67,3 +77,23 @@ def test_immutable_candidates_reuse_ties_and_budget():
     np.testing.assert_array_equal(result["birth_position_m"], births(condition.source).position_m)
     with pytest.raises(ValueError, match="different parameters"):
         explore(model, table, condition, replace(local, parameter=key))
+
+
+def test_review_keeps_indistinguishable_candidates_and_missing_bounds():
+    model, drives, study = axial_example()
+    s = Search(values=(12., 14., 16.), metric="mean_time_s", direction="min")
+    report = explore(model, drives, study, s)
+    assert report["best_indices"] == (2,)
+    with pytest.raises(ValueError, match="objectives"):
+        reassess(dict(report, objectives=()), absolute_errors={})
+    bounds = {(energy,): {"mean_time_s": 1.e-7} for energy in (14., 16.)}
+    checked = reassess(report, absolute_errors=bounds)
+    assert checked.front == (1, 2) and checked.pending == (0,)
+    with pytest.raises(ValueError, match="unknown candidate"):
+        reassess(report, absolute_errors={(8.,): {"mean_time_s": 0.}})
+    for invalid in (None, {"mean_time_s": -1.}, {"mean_time_ms": 1.}):
+        with pytest.raises(ValueError, match="nonnegative"):
+            reassess(report, absolute_errors={(14.,): invalid})
+    complete = explore(model, drives, study, Search(values=(5., 14.), metric="final_transmission"))
+    assert complete["candidates"][0]["eligible"] is None
+    assert complete["best_indices"] == (1,)

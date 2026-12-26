@@ -4,7 +4,7 @@ from dataclasses import asdict, replace
 
 import numpy as np
 
-from ..analysis.beam.passage import transmission
+from ..analysis.beam.passage import arrival_outcomes
 from ..analysis.beam.population import occupancy
 from ..analysis.statistics import moments
 from ..assemblies.assembly import as_assembly
@@ -202,8 +202,15 @@ def summarize(raw, study, *, grids=()):
     source = obs.source
     hits = _arrivals(obs, study)
     plane = observation_plane(study)
+    totals = arrival_outcomes(hits).totals()
+    if not totals.population.weight:
+        raise ValueError("Transmission undefined for empty or zero-weight population")
+    observed, possible = totals.bounds
     metrics = dict(launched=len(source.particle_id), hits=len(hits.particle_id),
-                   transmission=transmission(source, hits))
+                   transmission=observed, final_transmission_upper=possible)
+    # A deadline closes the recorded window, not necessarily the physical flight.
+    if not (totals.pending.weight or totals.missing.weight):
+        metrics["final_transmission"] = observed
     weights = source.weight[hits.parent_rows]
     if np.any(weights > 0):
         xy = plane.placement.local_position(hits.position_m)[:, :2]

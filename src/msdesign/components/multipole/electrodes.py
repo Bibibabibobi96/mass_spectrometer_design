@@ -261,18 +261,24 @@ class Multipole:
                 stations["span", str(i), layout] = (a+b)/2
         return {key: Section(*self.section(z)) for key, z in stations.items()}
 
+    def section_plane(self, station_m, *, name, instance="default", placement=Placement()):
+        """Keep the transported transverse axes when observing a circular aperture."""
+        pose, radius = self.section(station_m)
+        frame = placement.compose(pose)
+        return frame, ObservationPlane(name, frame.translation_m, instance,
+                                       normal=frame.rotation[:, 2], radius_m=radius)
+
     @cached_property
     def _ends(self):
-        return (("entrance", *self.section(self.start_m)), ("exit", *self.section(self.stop_m)))
+        return (self.section_plane(self.start_m, name="entrance"), self.section_plane(self.stop_m, name="exit"))
 
     @property
     def planes(self):
-        return tuple(ObservationPlane(name, pose.translation_m, normal=pose.rotation[:, 2], radius_m=r)
-                     for name, pose, r in self._ends)
+        return tuple(plane for _, plane in self._ends)
 
     @property
     def frames(self):
-        return {name: pose for name, pose, _ in self._ends}
+        return {plane.name: pose for pose, plane in self._ends}
 
     def with_aperture(self, radius_m, *, keep):
         r = real64(radius_m)

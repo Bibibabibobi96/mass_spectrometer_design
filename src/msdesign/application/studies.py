@@ -1,5 +1,6 @@
 """Cartesian scans and bounded local tuning on one immutable baseline."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, is_dataclass, replace
 from functools import partial
 from itertools import product
@@ -10,7 +11,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from ..analysis.search import local_search
-from ..analysis.selection import Assessment, select
+from ..analysis.selection import Assessment, meets_limit, select
 from ..analysis.spectra import peaks
 from ..analysis.spectra.calibration import equivalent_resolution
 from ..assemblies.assembly import Assembly, as_assembly
@@ -26,7 +27,7 @@ from .signals import calibrate, waveform
 from .simulation import run
 
 
-Metric = Literal["transmission", "rms_radius_m", "time_span_s", "mean_time_s", "energy_span_ev",
+Metric = Literal["transmission", "final_transmission", "rms_radius_m", "time_span_s", "mean_time_s", "energy_span_ev",
                  "capture_fraction", "resolving_power", "size_x_m", "size_y_m", "size_z_m",
                  "overall_size_m", "max_abs_voltage_v"]
 
@@ -200,9 +201,10 @@ def proposal(design, drives, study, search, values):
     return design, drives, study
 
 
-def _bounds(search):
-    yield "transmission", real64(search.minimum_transmission), 1.
-    for condition in search.constraints:
+def _bounds(minimum_transmission, constraints):
+    if minimum_transmission > 0:
+        yield "transmission", real64(minimum_transmission), np.inf
+    for condition in constraints:
         if (not isinstance(condition, dict) or condition.get("metric") not in get_args(Metric)
                 or not condition.keys() <= {"metric", "lower", "upper"}):
             raise ValueError("Identify a beam metric and an inclusive lower or upper limit")
@@ -312,7 +314,7 @@ def validate_search(design, drives, study, search):
         raise ValueError("Transmission and beam objectives require a tracking study")
     if not 0 <= real64(search.minimum_transmission) <= 1 or integer(search.limit) < 1:
         raise ValueError("Choose a positive budget and a transmission threshold in [0, 1]")
-    variables, limits = axes(search), tuple(_bounds(search))
+    variables, limits = axes(search), tuple(_bounds(search.minimum_transmission, search.constraints))
     objectives = _objectives(search)
     available = [name for name, _, _ in _axes(design, drives, study)]
     for variable in variables:
@@ -342,6 +344,50 @@ def validate_search(design, drives, study, search):
     return variables, limits, objectives, wanted
 
 
+def _assessment(metrics, objectives, limits, errors=None):
+    """Screen observed values or compare with explicit, externally established bounds."""
+    names = tuple(row["metric"] for row in objectives)
+    values = tuple(metrics.get(k) for k in names)
+    if errors is None:
+        checks = tuple(None if k not in metrics else lo <= metrics[k] <= hi for k, lo, hi in limits)
+        return Assessment("measured", values, requirements=checks)
+    checks = []
+    for k, lo, hi in limits:
+        for direction, bound in (("min", lo), ("max", hi)):
+            if np.isfinite(bound):
+                checks.append(None if k not in metrics or k not in errors else
+                              meets_limit(metrics[k], direction=direction, limit=bound, error=errors[k]))
+    if False in checks:
+        return Assessment("measured", values, requirements=checks)
+    if not all(k in errors for k in names):
+        return Assessment("unverified", reason="Missing objective error bound")
+    bounds = tuple(errors[k] for k in names)
+    return Assessment("measured", values, requirements=checks, errors=bounds)
+
+
+def reassess(report, *, absolute_errors):
+    """Review recorded candidates offline. Key bounds by parameter tuple, then by metric.
+
+    Missing bounds leave a decision open. Duplicate points share the same evidence.
+    A front among verified candidates does not rule out pending candidates.
+    """
+    if not report.get("objectives") or not {"candidates", "minimum_transmission", "constraints"} <= report.keys():
+        raise ValueError("Review requires recorded candidates, objectives and constraints")
+    rows, objectives = report["candidates"], report["objectives"]
+    limits = tuple(_bounds(report["minimum_transmission"], report["constraints"]))
+    points = [tuple(row["values"]) for row in rows]
+    if not isinstance(absolute_errors, Mapping) or absolute_errors.keys() - set(points):
+        raise ValueError("Error bounds reference an unknown candidate")
+    used = {o["metric"] for o in objectives} | {k for k, _, _ in limits}
+    for bounds in absolute_errors.values():
+        if (not isinstance(bounds, Mapping) or bounds.keys() - used
+                or any(real64(value) < 0 for value in bounds.values())):
+            raise ValueError("Supply nonnegative bounds for the stated objectives and constraints")
+    scores = [_assessment(row["metrics"], objectives, limits, absolute_errors.get(point, {}))
+              for row, point in zip(rows, points, strict=True)]
+    return select(scores, directions=tuple(o["direction"] for o in objectives), mode="pareto")
+
+
 def explore(design, drives, study, search, *, native=None, evaluate=None):
     """Keep one candidate's full result for viewing, together with every measured score and tie."""
     variables, limits, objectives, wanted = validate_search(design, drives, study, search)
@@ -356,8 +402,7 @@ def explore(design, drives, study, search, *, native=None, evaluate=None):
         candidate_inputs = proposal(design, drives, study, search, point)
         result = evaluate(*candidate_inputs)
         metrics = _metrics(*candidate_inputs, result, wanted, search.tof_references)
-        checks = tuple(None if name not in metrics else lo <= metrics[name] <= hi for name, lo, hi in limits)
-        score = Assessment("measured", tuple(metrics.get(row["metric"]) for row in objectives), requirements=checks)
+        score = _assessment(metrics, objectives, limits)
         # Keep one full report in memory. The first lexicographic maximum is always on the exact front.
         if score.eligible and (best is None or select((scores[best[0]], score), directions=directions,
                                                       mode="priority").front == (1,)):

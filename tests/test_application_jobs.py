@@ -1,16 +1,80 @@
 """Reference controller and selective report reads on a fresh workspace."""
 
+from dataclasses import replace
 import json
 
 import h5py
 import numpy as np
 import pytest
 
-from msdesign.application import jobs, projects, simulation
-from msdesign.application.conditions import Source, Study
+from msdesign.application import diagnostics, jobs, projects, simulation
+from msdesign.application.conditions import Source, Study, axial_example
+from msdesign.application.examples import plates
+from msdesign.application.signals import Detector
 from msdesign.application.studies import Search
 from msdesign.execution import ownership
+from msdesign.fields.drive import StaticDrive
 from msdesign.store.codecs.report import read_report, write_report
+
+
+def test_voltage_job_keeps_the_first_snapshot_and_actual_wiring(tmp_path, monkeypatch):
+    monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"coordination")
+    monkeypatch.setattr(jobs.background, "launch", jobs.work)
+    design, drives, flight = plates()
+    root = tmp_path/"workspace"
+
+    def project(study, table=drives):
+        return projects.project(design, {"Bias": projects.condition(table, study)}, "Bias")
+
+    check = Study(action="voltages")
+    original = project(replace(flight, backend="reference", action="voltages", duration_s=check.duration_s,
+                               samples=check.samples, magnet=({"kind": "map", "path": str(tmp_path/"unused.h5")},)))
+    folder, submitted = jobs.start(root, original, {})
+    assert submitted and jobs.start(root, project(check), {}) == (folder, False)
+    assert projects.matches(jobs.snapshot(folder), original)
+    direct = simulation.run(design, drives, check)
+    np.testing.assert_array_equal(jobs.result(folder)["voltages_v"], direct["voltages_v"])
+    adjusted = drives.updated({("stage/rear", "trim"): StaticDrive(11.)})
+    assert jobs.review(root, project(check, adjusted), {})[1] is None
+    for changes in (dict(time_s=1e-9), dict(duration_s=2e-6), dict(samples=5)):
+        assert jobs.review(root, project(replace(check, **changes)), {})[1] is None
+
+
+def test_field_motion_and_readout_keep_their_own_inputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(ownership, "_directory", lambda: tmp_path/"coordination")
+    monkeypatch.setattr(jobs.background, "launch", jobs.work)
+    design, drives, study = axial_example()
+    root = tmp_path/"workspace"
+
+    def project(**changes):
+        return projects.project(design, {"Plate": projects.condition(drives, replace(study, **changes))}, "Plate")
+
+    def info(**changes):
+        return jobs.preview(project(**changes), {})
+
+    field = info(action="field")
+    assert info(action="field", source=Source(seed=5), analysis={"mode": "counts"}, samples=3) == field
+    assert info(action="field", points_m=((0., 0., .003),)) != field
+    assert info(action="field", time_s=1e-9) != field
+    gas = replace(study.gas, kind="uniform")
+    changed = replace(gas, seed=15, sample_group="second", cross_section_m2=2.e-18)
+    bath = info(action="field", gas=gas)
+    assert info(action="field", source=Source(shape="table"), gas=changed) == bath
+    assert info(action="field", gas=replace(gas, pressure_pa=2.)) != bath
+    assert info(gas=changed)["motion_key"] != info(gas=gas)["motion_key"]
+    assert info(points_m=(), time_s=1e-9) == info(points_m=())
+    folder, _ = jobs.start(root, project(), {})
+    trial = jobs.status(folder)
+    assert info(replay=Study().replay, electric_map={"path": "unused.h5"})["key"] == trial["key"]
+    assert info(action="replay")["key"] != trial["key"]
+    for changes in (dict(points_m=((0., 0., .003),)), dict(time_s=1e-9), dict(samples=21), dict(source=Source(seed=5))):
+        assert jobs.review(root, project(**changes), {})[1] is None
+    readout, prior = jobs.review(root, project(analysis={"mode": "counts"}), {})
+    assert readout["key"] != trial["key"] and prior == folder
+    assert readout["motion_key"] == trial["motion_key"]
+    saved = jobs.result(prior)
+    replayed = diagnostics.from_crossings(saved, Detector(mode="counts"))
+    np.testing.assert_array_equal(replayed["incident_id"], saved["event_id"])
 
 
 def test_stop_and_resume_reference_sweep(tmp_path, monkeypatch):
