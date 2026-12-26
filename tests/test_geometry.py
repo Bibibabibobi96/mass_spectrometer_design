@@ -303,6 +303,35 @@ def test_required_passages_depend_on_geometry_and_request_not_the_name():
         index = np.rint((np.subtract(point, grid.origin_m))/grid.pitch_m).astype(int)
         assert grid.nodes[tuple(index)] == expected
 
+    # An offset through-slot has two open ends but its interior side walls are metal.
+    from msdesign.adapters.simion.geometry import native_gem
+    from msdesign.geometry.solids import through_cut
+
+    def cut(x, h):
+        tool = Moved(Box(.001, .002, h), Placement(translation_m=(x, 0., 0.)))
+        body = replace(wall, shape=replace(wall.shape, tools=(tool,)))
+        geom = ElectrodeSet.local("device", [Electrode(body, "g")])
+        gem = native_gem(geom, pitch_m=.0005, origin_m=(-.006,-.006,-.002),
+                         extent_m=(.012,.012,.006), surface="fractional", ideal_grids=())
+        return body, project_grid(geom), gem.gem
+    body, nodes, text = cut(.001, .002)
+    assert "notin_inside {" in text and not body.contains((.001, .001, .001))
+    for z in (0., .001, .002):
+        for y, label in ((0., 0), (.001, 1)):
+            index = np.rint((np.array([.001,y,z])-nodes.origin_m)/nodes.pitch_m).astype(int)
+            assert nodes.nodes[tuple(index)] == label
+    assert "notin_inside_or_on" in cut(.0035, .002)[2]  # Flush side port.
+    assert "notin_inside_or_on" in cut(.001, .001)[2]  # Blind recess.
+    # Two touching cutters must not leave a sheet of metal on their shared face.
+    pair = tuple(Moved(Box(.001, .002, .002), Placement(translation_m=(x, 0., 0.))) for x in (-.0005,.0005))
+    split = replace(wall.shape, tools=pair)
+    assert all(through_cut(split, tool) is None for tool in pair)
+    # The short leg of an L may be flush at x=0 even though the stock extends past it.
+    stock = Extrude(Path.polygon((-.004,-.004),(.003,-.004),(.003,-.002),(0.,-.002),(0.,.004),(-.004,.004)), .002)
+    assert through_cut(Boolean("difference", stock, (pair[0],)), pair[0]) is None
+    inset = Moved(Box(.001, .001, .002), Placement(translation_m=(-.0005, -.003, 0.)))
+    assert through_cut(Boolean("difference", stock, (inset,)), inset) is not None
+
 
 def test_composed_shapes_and_exact_step_source(tmp_path):
     pytest.importorskip("cadquery")
@@ -356,6 +385,7 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
     cone = parts["fixture","0"]
     assert measure_solid(cone).straight_generators
     assert contains(cone, (0,0,.003)) and not contains(cone, (0,0,0))
+    assert contains(cone, [(0,0,0), (0,0,.003), (.1,0,.003)]).tolist() == [False, True, False]
     disk, = section(cone, (0,0,.003), (0,0,1))
     assert disk.Area() == pytest.approx(pi*2.5**2)
     assert face_at(cone, (0,0,0)).Area() == pytest.approx(pi*3**2)

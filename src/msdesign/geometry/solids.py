@@ -1,5 +1,5 @@
 """Local SI solids. Base centres lie at z=0. Only explicit placements change frames."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, get_args
 
 import numpy as np
@@ -251,6 +251,45 @@ def bore(shape):
     return None
 
 
+def through_cut(shape, tool):
+    """Extend a proven axial opening for closed-grid occupancy, keeping its side walls."""
+    if shape.operation != "difference":
+        return None
+    cutter, pose = (tool.shape, tool.placement) if isinstance(tool, Moved) else (tool, Placement())
+    if tool is not bore(shape):
+        base = shape.base
+        stock = base.shape if isinstance(base, Moved) else base
+        if len(shape.tools) != 1 or not isinstance(cutter, Box) or not isinstance(stock, (Box, Extrude)):
+            return None
+        # Test in the cutter frame. A side flush with an outer face may itself be
+        # an opening. Do not put a metal cap there or extend a blind recess.
+        frame = Placement(pose.rotation.T, -pose.rotation.T @ pose.translation_m)
+        if isinstance(base, Moved):
+            frame = frame.compose(base.placement)
+        low, high = bounds_m(stock, frame)
+        eps = 16*np.spacing(np.max(np.abs([low, high])))
+        half = np.array(half_widths(cutter))
+        if (low[2] < -eps or high[2] > cutter.length_m + eps
+                or np.any(abs(low[:2]+half) <= eps) or np.any(abs(high[:2]-half) <= eps)):
+            return None
+        if isinstance(stock, Extrude):
+            # A concave profile may have a flush side port inside its envelope.
+            sweep = frame.rotation[:2, 2]*stock.length_m
+            for edge in stock.profile.segments:
+                if isinstance(edge, Arc):
+                    continue
+                for span in bezier_spans(edge):
+                    xy = np.asarray(span) @ frame.rotation[:2, :2].T + frame.translation_m[:2]
+                    lo = xy.min(axis=0) + np.minimum(sweep, 0.)
+                    hi = xy.max(axis=0) + np.maximum(sweep, 0.)
+                    if np.any(lo > half+eps) or np.any(hi < -half-eps):
+                        continue
+                    if np.any((hi-lo <= eps) & (abs(abs(lo)-half) <= eps)):
+                        return None
+    h = cutter.length_m
+    return Moved(replace(cutter, length_m=3*h), pose.compose(Placement(translation_m=(0., 0., -h))))
+
+
 def recess_meridian(shape):
     """Boundary of a concentric blind cut from the +z end, including steps and tapers."""
     if not (isinstance(shape, Boolean) and shape.operation == "difference"
@@ -357,6 +396,10 @@ def local_xyz(pose, x, y, z):
     return tuple(sum(c*q for c, q in zip(axis, values) if c) for axis in pose.rotation.T)
 
 
+class KernelRequired(ValueError):
+    """The solid has no analytic point membership test."""
+
+
 def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
     """Strict interior. Projection roundoff is separate from deliberate grid coverage."""
     if isinstance(shape, Moved):
@@ -373,8 +416,8 @@ def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
         for tool in shape.tools:
             if shape.operation == "difference":
                 # Preserve the bore wall on the grid, but clear both ends of a flush cut.
-                if tool is bore(shape):
-                    remove = inside(tool, x, y, tool.length_m/2, tolerance_m=-(tolerance_m or 0.), error_m=error_m)
+                if tolerance_m is not None and (cut := through_cut(shape, tool)):
+                    remove = inside(cut, x, y, z, tolerance_m=-tolerance_m, error_m=error_m)
                 else:
                     remove = inside(tool, x, y, z, tolerance_m=tolerance_m or 0., error_m=error_m)
                 result = result & np.logical_not(remove)
@@ -399,7 +442,7 @@ def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
             major, level, a = shape.ring
             offset = np.hypot(np.hypot(x, y)-major, z-level)-a
         else:
-            raise ValueError("Queries on Revolve require exact kernel")
+            raise KernelRequired("Queries on Revolve require exact kernel")
         err = ex+ey+ez
         return offset < -err if tolerance_m is None else offset <= tol+err
     if isinstance(shape, Box):
@@ -414,7 +457,7 @@ def inside(shape, x, y, z, *, tolerance_m=None, error_m=None):
                   shape.bottom_m + (shape.top_m-shape.bottom_m)*z/shape.length_m)
         radial = np.hypot(x, y)-radius
     else:
-        raise ValueError(f"Queries on {type(shape).__name__} require exact kernel")
+        raise KernelRequired(f"Queries on {type(shape).__name__} require exact kernel")
     err = ex + ey
     if isinstance(shape, Frustum):
         err = err + abs(shape.top_m-shape.bottom_m)/shape.length_m*ez

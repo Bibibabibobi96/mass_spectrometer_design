@@ -49,18 +49,23 @@ class DualStripeAnalyzer:
         return DualStripeAnalyzer(self.mirror.scaled(f), f*self.entrance_z_m, f*self.center_y_m,
                                   self.outer.scaled(f), self.inner.scaled(f), f*self.drift_length_m)
 
+    def mirror_mounts(self, negative: PlanarGridlessMirror | None = None):
+        """The surveyed mirror solids are independent of the stripe end cuts."""
+        def pose(mirror):
+            return Placement(translation_m=(0., self.center_y_m, self.entrance_z_m - mirror.positions[0][0]))
+
+        negative = self.mirror if negative is None else negative
+        return (Mount("positive", self.mirror, pose(self.mirror)),
+                Mount("negative", negative, _OPPOSITE.compose(pose(negative))))
+
     def build_assembly(self, *, outer: StripeCorrector, inner: StripeCorrector, share_mirror_supplies: bool | None,
                  negative: PlanarGridlessMirror | None = None):
         """Require physical stripe designs in the positive-z frame, never infer metal from widths."""
         if (share_mirror_supplies is not None and type(share_mirror_supplies) is not bool
                 or any(type(p) is not StripeCorrector for p in (outer, inner))):
             raise TypeError("Specify both fabricated stripes and the mirror supply arrangement")
-        def pose(mirror):
-            return Placement(translation_m=(0., self.center_y_m, self.entrance_z_m - mirror.positions[0][0]))
-
-        negative = self.mirror if negative is None else negative
-        mounts = [Mount("positive", self.mirror, pose(self.mirror)),
-                  Mount("negative", negative, _OPPOSITE.compose(pose(negative)))]
+        mounts = list(self.mirror_mounts(negative))
+        negative = mounts[1].part
         shared = []
         if share_mirror_supplies:
             if {k for _, k in negative.wiring("negative").inputs} != {k for _, k in self.mirror.wiring("positive").inputs}:

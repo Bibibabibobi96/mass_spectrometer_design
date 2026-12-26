@@ -13,6 +13,7 @@ from ...geometry.extent import Extent
 from ...geometry.electrodes import (
     definition_signature, grid_members, members, physical_name, potential_groups, require_axial_half_turn,
 )
+from ...geometry.solids import KernelRequired
 from ...invocations.operation import InputFiles
 from ...particles.release import ParticleRelease
 from ...physics.quantities import array64, boolean, immutable, integer, real64
@@ -308,7 +309,11 @@ def _mesh_inputs(domain, accuracy):
     base, local = accuracy.volume_limits(domain)
     # One expression prevents a later overlapping Size selection from relaxing a finer one.
     finest = min([base, *(h for box, h in local)])
-    cell = finest/2
+    # SizeExpression samples the entire domain. Bound that auxiliary grid, not
+    # the requested tetrahedron size. Pad by one actual cell on every face so
+    # all corners interpolating a point inside a target see its finer value.
+    span = np.subtract(domain.high_m, domain.low_m)
+    cell = max(finest/2, float(np.mean(span))/128)
     regions, terms = [], []
     for box, h in local:
         regions.append(",".join(map(str, (*box.low_m, *box.high_m))))
@@ -330,6 +335,20 @@ def _probe_list(probes_m, lo, hi):
     return ";".join(",".join(map(str, row)) for row in probes.tolist())
 
 
+def _check_births(geometry, source, rows=slice(None)):
+    """Reject only proven interiors. A bounding box can enclose a hole."""
+    positions = source.position_m[rows]
+    for instance, electrode in members(geometry):
+        body = electrode.body
+        try:
+            inside = body.contains(positions)
+        except KernelRequired:
+            continue
+        if np.any(inside):
+            pid = source.particle_id[rows][np.argmax(inside)]
+            raise ValueError(f"Particle {pid} born inside {physical_name((instance, body.name))}")
+
+
 def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, max_step_s, *,
             accuracy=None, ideal_grids=(),
             shape=None, elastic: ElasticBath | None = None, collision_argument=None,
@@ -342,6 +361,7 @@ def _inputs(geometry, drives, source, bounds_m, mesh_level, probes_m, times_s, m
     lo, hi = _domain(settings, geometry, grids, nodes, definition, bounds_m, mesh_level, accuracy, probes_m, shape)
     if not np.all((lo < source.position_m) & (source.position_m < hi)):
         raise ValueError("Births must lie inside domain")
+    _check_births(geometry, source)
     # Passive probes must not change the stored field that drives other particles.
     frames = array64(particle_times_s)
     grid = np.fromstring(settings["times"], sep=" ")
@@ -546,8 +566,8 @@ MOTION_FILES = ("input.properties", "drive.json")
 FIELD_FILES = (*MOTION_FILES, "drive.mph")
 
 
-def saved_field_inputs(work, original, source):
-    """Check the recorded release and field prerequisites without submitting a solve."""
+def saved_field_inputs(work, original, source, *, geometry=None, ideal_grids=()):
+    """Check the stored field and verify new birth positions against its installed solids."""
     work = Path(work)
     cfg = _bound(work, original)
     epoch, order, offsets = _release_order(source)
@@ -558,6 +578,13 @@ def saved_field_inputs(work, original, source):
             or table["release_times"] != cfg["release_times"]
             or not np.all((lo < source.position_m) & (source.position_m < hi))):
         raise ValueError("Reuse requires the original species, release clock and collision-free domain")
+    if not np.array_equal(source.position_m, original.position_m):
+        known = set(map(tuple, original.position_m))
+        added = [i for i, p in enumerate(source.position_m) if tuple(p) not in known]
+        if added:
+            if geometry is None or definition_signature((geometry, grid_members(ideal_grids))) != cfg["definition"]:
+                raise ValueError("New birth positions require the original electrode geometry and ideal grids")
+            _check_births(geometry, source, added)
     previous = json.loads((work/"drive.json").read_text(encoding="ascii"))
     _read_arrays(previous, cfg, len(cfg["probes"].split(";")))
     if not (work/"drive.mph").is_file() or (work/"drive.mph.lock").exists():
@@ -568,10 +595,10 @@ def saved_field_inputs(work, original, source):
     return cfg, baseline
 
 
-def trace_saved_field(scope, bin_dir, version, work, original, source, *, trial=None):
+def trace_saved_field(scope, bin_dir, version, work, original, source, *, geometry=None, ideal_grids=(), trial=None):
     """Replace only deterministic release rows on an unchanged stored field and experiment clock."""
     work = Path(work)
-    cfg, baseline = saved_field_inputs(work, original, source)
+    cfg, baseline = saved_field_inputs(work, original, source, geometry=geometry, ideal_grids=ideal_grids)
 
     def check(w):
         data = json.loads((w/"drive.json").read_text(encoding="ascii"))

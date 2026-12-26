@@ -9,6 +9,7 @@ from msdesign.adapters import simion
 from msdesign.adapters.simion import trajectories
 from msdesign.adapters.simion.regional import response_settings_v
 from msdesign.analysis.beam.passage import terminal_counts
+from msdesign.assemblies.assembly import Assembly
 from msdesign.assemblies.models import isochronous_drift as drift, mirror_period, return_detection
 from msdesign.assemblies.models.prism_injection import measure_prism_handoff, prism_response_weights
 from msdesign.assemblies.models.return_phase import stripe_passage
@@ -169,9 +170,10 @@ def _native(stage, inputs, parent, run, recent, result):
         entry = measure_prism_handoff(track, stage=stage, **handoff)
         return dict(result, target_angle_rad=parent.result["injection_angle_rad"], **asdict(entry))
 
-    entry, path = stripe_passage(track, target_k=target_k, handoff=handoff)
-    phase = path.stripe_phase()
     design = geometry.from_physical_model(load(base/"asset-0211/physical_model.json")).scaled(s)
+    mirrors = Assembly(design.mirror_mounts()).layout("mr").electrode_geometry
+    entry, path = stripe_passage(track, target_k=target_k, handoff=handoff, geometry=mirrors)
+    phase = path.stripe_phase()
     if recent is not None:
         recent.clear()
         recent[flight.work.name] = flight.tracks

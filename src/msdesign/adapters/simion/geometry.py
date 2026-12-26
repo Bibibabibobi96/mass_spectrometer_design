@@ -1,7 +1,7 @@
 """Native SIMION 8.2 CSG in mm. PA coordinates have one explicit experiment origin."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import json
 from itertools import chain, product
 from math import atan2, ceil, degrees, hypot, prod, ulp
@@ -16,7 +16,7 @@ from ...geometry.extent import Extent
 from ...geometry.placement import Placement
 from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Extrude,
-    Frustum, Moved, Revolve, Sweep, bore, bounds_m, half_widths, recess_meridian,
+    Frustum, Moved, Revolve, Sweep, bounds_m, half_widths, recess_meridian, through_cut,
 )
 from ...physics.quantities import Channel, array64, boolean, channel_key, integer, real64, vector
 from ..desktop import file_stamp
@@ -170,11 +170,8 @@ def _terms(shape, pose, tol, negative=False):
             return _terms(Revolve(Profile.polygon(*profile)), pose, tol, negative)
         parts = [_terms(shape.base, pose, tol, negative)]
         for tool in shape.tools:
-            if tool is bore(shape):
-                # Extend the cutter beyond both ends so notin_inside leaves no end caps.
-                h = tool.length_m
-                shifted = pose.compose(Placement(translation_m=(0., 0., -h)))
-                atom, = _atoms(replace(tool, length_m=3*h), shifted, tol)
+            if cut := through_cut(shape, tool):
+                atom, = _atoms(cut.shape, pose.compose(cut.placement), tol)
                 parts.append([[("within" if negative else "notin_inside", atom)]])
             else:
                 parts.append(_terms(tool, pose, tol, negative != (shape.operation == "difference")))

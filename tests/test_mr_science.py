@@ -376,8 +376,8 @@ def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
     vz = -math.pi * np.sin(math.pi * t)
     y = 4 - (t - 1.7) ** 2
     vy = 2 * (1.7 - t)
-    pos = np.column_stack((np.zeros_like(t), y, z))
-    v = np.column_stack((np.zeros_like(t), vy, vz))
+    pos = np.column_stack((.1*t, y, z))
+    v = np.column_stack((np.full_like(t, .1), vy, vz))
     gate = dict(target_k=1.5, after_time_s=t[0], mirror_regions_m=((-1.1, -.9), (.9, 1.1)))
     original = SampledTrack(t, pos, v, TrackEnd(1, StopReason.DURATION, complete=True))
     path = return_phase.fast_pass(original, **gate, first_side=1)
@@ -386,6 +386,17 @@ def test_stripe_phase_reconstructs_signed_half_cycle_from_track():
     assert result.central_direction_z == 1
     assert result.adjacent_slow_velocity_signs == (1, -1)
     assert path.branch == (1, 3, ((2, -1),)) and len(path.centers) == 3
+    # The ray clears the slot going into the negative mirror and enters metal coming out.
+    from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet
+    from msdesign.geometry.placement import Placement
+
+    plate = Plate(1., 6., .05, (.2, 5.)).solid()
+    body = Body("front", plate, Placement(translation_m=(0., 2., -.95)))
+    mirrors = ElectrodeSet.local("negative", [Electrode(body, "ground")])
+    early = return_phase.fast_pass(original, **dict(gate, target_k=.5), first_side=1, geometry=mirrors)
+    assert early.turns == path.turns[:2]
+    with pytest.raises(ValueError, match="recorded inside.*negative.*front"):
+        return_phase.fast_pass(original, **gate, first_side=1, geometry=mirrors)
     with pytest.raises(ValueError, match="outside"):
         return_phase.fast_pass(original, **gate, first_side=-1)
     outside = dict(gate, mirror_regions_m=((-1.1, -.9), (.1, .2)))

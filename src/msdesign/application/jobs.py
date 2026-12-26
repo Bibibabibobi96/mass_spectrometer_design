@@ -16,6 +16,8 @@ from .conditions import Study
 from .projects import inputs
 
 _METHOD = "research/1"
+_SIMION_ELECTRODES = _METHOD + "/simion-electrodes/2"
+_COMSOL_VOLUME = _METHOD + "/comsol-volume-size/2"
 
 
 def local_defaults():
@@ -97,21 +99,26 @@ def preview(record, settings):
             raise ValueError("Complete the electrical assignment first")
     if not magnet and study.action != "voltages" and (study.electric == "electrodes") != (study.backend != "reference"):
         raise ValueError("Electrode solutions require SIMION or COMSOL. Select Reference for supplied fields.")
-    paths, method = (), {}
+    paths, options, extras = (), {}, {}
     if study.backend != "reference":
         from .native import NativeSettings, native_files
         installation = NativeSettings(**settings)
         paths = native_files(installation, study)
-        method["cores"] = installation.cores
+        options["cores"] = installation.cores
+        # A report hit bypasses native input generation, including GEM and mesh settings.
         if study.backend == "comsol":
-            method["version"] = installation.version
-        elif study.gas.kind != "vacuum":
-            method["steps_per_mfp"] = installation.steps_per_mfp
+            options["version"] = installation.version
+            if not magnet and study.accuracy:
+                extras["method"] = _COMSOL_VOLUME
+        else:
+            extras["method"] = _SIMION_ELECTRODES
+            if study.gas.kind != "vacuum":
+                options["steps_per_mfp"] = installation.steps_per_mfp
     def key_for(plan):
         return sha256(json.dumps(plan, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
-    plan = dict(method=_METHOD, software=[[str(p), p.stat().st_mtime_ns] for p in paths], options=method)
-    extras = {}
+    plan = dict(method=extras.get("method", _METHOD), software=[[str(p), p.stat().st_mtime_ns] for p in paths],
+                options=options)
     if magnet:
         plan.update(action=study.action, sources=study.magnet, bounds=study.bounds_m, mesh=study.mesh_level)
         extras["solution_key"] = key_for(plan)
@@ -318,7 +325,8 @@ def work(folder):
             data = explore(design, drives, study, search, native=native, evaluate=evaluate)
         else:
             data = run(design, drives, study, native=native)
-        if preview(record, settings)["key"] != info["key"]:
+        verified = preview(record, settings)
+        if verified["key"] != info["key"]:
             raise ValueError("Local dependencies changed during this calculation")
         save(folder/"result.h5", data)
         collect(data)
@@ -327,7 +335,7 @@ def work(folder):
             batch = batch_id(owner/"native")
             sources = tuple(Reference(batch, ident) for ident in sorted(trials))
         record_result(folder, "report", [("desktop", None, ("input.json", "result.h5"))],
-                      basis=_METHOD, sources=sources)
+                      basis=verified.get("method", _METHOD), sources=sources)
         update("completed", completed=info["completed"] if search else 1)
     except InterruptedError:
         if not (folder/"stop").exists():

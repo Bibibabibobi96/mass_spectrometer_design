@@ -48,6 +48,29 @@ def test_installed_examples_round_trip_without_native_authority(tmp_path):
             assert v["A", "even"] == -v["A", "odd"] != 0 and v["lens", "central"] == -2.
 
 
+def test_native_report_and_motion_keys_follow_electrode_method(monkeypatch):
+    from msdesign.application import jobs, native
+
+    monkeypatch.setattr(native, "native_files", lambda *args: ())
+    design, table, simion = plates()
+    mesh = replace(simion, backend="comsol")
+    volume = replace(mesh, accuracy={"overall_m": .0001})
+
+    def preview(study, label="base"):
+        return jobs.preview(project(design, {label: condition(table, study)}, label), {})
+
+    fixed = preview(mesh)
+    for study, method in ((simion, "_SIMION_ELECTRODES"), (volume, "_COMSOL_VOLUME")):
+        current = preview(study)
+        assert preview(study, "renamed")["key"] == current["key"]
+        assert preview(replace(study, analysis={"mode": "counts"}))["motion_key"] == current["motion_key"]
+        with monkeypatch.context() as old:
+            old.setattr(jobs, method, jobs._METHOD)
+            previous = preview(study)
+            assert previous["key"] != current["key"] and previous["motion_key"] != current["motion_key"]
+            assert preview(mesh) == fixed
+
+
 def test_emission_and_first_event_products_keep_full_parent_weights():
     from msdesign.application.cases import CASES
     from msdesign.application.emission import contributions, electron_study, ion_study

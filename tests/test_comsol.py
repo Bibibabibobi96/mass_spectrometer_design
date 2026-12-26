@@ -55,12 +55,16 @@ def test_compile_reuse_and_read_only_staging(tmp_path):
     assert (preferences / "comsol.prefs").read_text() == "security.external.filepermission=full\n"
     assert plan.model is None
     assert (plan.cwd / "input.mph").read_bytes() == b"original"
-    from msdesign.adapters.comsol.batch import _batch
+    from msdesign.adapters.comsol.batch import _model_request
     driver = tmp_path/"DriveRun.class"
     driver.write_bytes(particles.read_bytes())
-    drive = _batch(bin_dir, driver, tmp_path/"drive", settings={"operation": "electrode-read"},
-                   input_model=solved, inputs=Inputs())
-    assert "-nosave" in drive.argv and "-outputfile" not in drive.argv
+    for action in ("field-read", "electrode-read"):
+        read = _model_request(Inputs(), bin_dir, driver, "6.4.0-test", settings={"operation": action},
+                              input_model=solved, space_bytes=None)
+        argv = read.prepare(tmp_path/action)
+        assert "-nosave" in argv and "-outputfile" not in argv
+        roles = [role for role, _, _ in read.collect(tmp_path/action).outputs]
+        assert roles == ["readback", "field"] + (["motion"] if action == "electrode-read" else [])
     assert "-nosave" in plan.argv and "-outputfile" not in plan.argv
     (plan.cwd / "input.mph").write_bytes(b"modified")
     assert solved.read_bytes() == b"original"
@@ -844,7 +848,7 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     from msdesign.geometry.electrodes import Body, Electrode, ElectrodeSet, IdealGrid
     from msdesign.geometry.placement import Placement
     from msdesign.geometry.shapes import ObservationPlane
-    from msdesign.geometry.solids import Box
+    from msdesign.geometry.solids import Box, bored
     from msdesign.particles import ParticleRelease
     from msdesign.physics import ion
 
@@ -890,10 +894,20 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     with pytest.raises(ValueError, match="(?i)Choose"):
         _inputs(geo, drives, src, **args, accuracy=target)
     sized = _inputs(geo, drives, src, **dict(args, mesh_level=None), accuracy=target)
-    assert sized["mesh_expr"].startswith("min(") and sized["mesh_cell"] == .01
+    assert sized["mesh_expr"].startswith("min(") and sized["mesh_cell"] == 2/128
     assert sized["mesh_min_cap"] == .02
     assert sized["mesh_regions"].count(";") == 1 and "mesh" not in sized
     assert "0.02[m]" in sized["mesh_expr"] and "0.04[m]" in sized["mesh_expr"]
+    # An elongated chamber must cover every interpolation corner even for a tiny slit.
+    narrow = FieldAccuracy(Resolution.isotropic(.1), (
+        Refinement(("stage/pair","slit"), Extent((0.,)*3, (.001,)*3), Resolution.isotropic(.0001)),))
+    long = _inputs(geo, drives, src, **dict(args, bounds_m=[[-2,-1,-1],[2,1,1]], mesh_level=None),
+                   accuracy=narrow)
+    cell = long["mesh_cell"]
+    assert np.prod(np.ceil(np.array([4,2,2])/cell)) <= 129**3
+    assert long["mesh_min_cap"] == .0001 and "0.0001[m]" in long["mesh_expr"]
+    for axis in "xyz":
+        assert f"({-cell}[m]<={axis}&&{axis}<={.001+cell}[m])" in long["mesh_expr"]
     from msdesign.fields.electric import UniformField
     from msdesign.fields.samples import FieldSample, FieldStatus
     magnet = UniformField(FieldSample(FieldStatus.VALID, magnetic_t=(-.12,0,.03)))
@@ -950,6 +964,24 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     table.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="Missing or locked"):
         drive.saved_field_inputs(tmp_path, src, src)
+    plate = Body("plate", bored(Box(.8, .8, .4), Box(.5, .5, .4)))
+    installed = ElectrodeSet.local("stage/pair", [Electrode(plate, "u")])
+    clear = replace(src, position_m=[[0., 0., 0.], [.25, 0., .2]])
+    blocked = replace(src, position_m=[[0., 0., .2], [.3, 0., .2]])
+    with pytest.raises(ValueError, match="17 born inside stage/pair/plate"):
+        _inputs(installed, two, blocked, **args, ideal_grids=grids)
+    original = _inputs(installed, two, src, **args, ideal_grids=grids)
+    settings.write_text("operation=electrode-solve\n"+"".join(f"{k}={v}\n" for k,v in original.items()))
+    (tmp_path/"drive.mph").touch()
+    faster = replace(src, velocity_m_s=2*src.velocity_m_s)
+    assert drive.saved_field_inputs(tmp_path, src, faster)[0]["birth_digest"] == faster.birth_digest
+    with pytest.raises(ValueError, match="original electrode"):
+        drive.saved_field_inputs(tmp_path, src, clear, geometry=installed)
+    with pytest.raises(ValueError, match="17 born inside"):
+        drive.trace_saved_field(None, None, None, tmp_path, src, blocked, geometry=installed, ideal_grids=grids)
+    saved, _ = drive.saved_field_inputs(tmp_path, src, clear, geometry=installed, ideal_grids=grids)
+    assert saved["birth_digest"] == clear.birth_digest
+    settings.write_text("operation=electrode-solve\n"+"".join(f"{k}={v}\n" for k,v in cfg.items()))
     data["field_time_s"][-1] = float(np.nextafter(times[-1], 0.))
     table.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="clock"):

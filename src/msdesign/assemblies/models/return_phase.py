@@ -4,12 +4,13 @@ from dataclasses import dataclass
 import numpy as np
 
 from ...physics.quantities import array64, integer, real64
+from ...tracing.contacts import first_interior_sample, interior_samples
 from ...tracing.crossings import linear_transitions, sampled_crossings
 from ...tracing.terminal import State
 from .prism_injection import measure_prism_handoff
 
 
-TRACK_PHASE_METHOD = "same-flight-bounded-turns-directed-sections-v3"
+TRACK_PHASE_METHOD = "same-flight-bounded-turns-directed-sections-metal-interior-v4"
 
 
 def _half_cycles(target_k):
@@ -147,7 +148,17 @@ class FastPass:
         return self.turns[i], self.turns[j]
 
 
-def fast_pass(track, *, after_time_s, target_k, first_side, mirror_regions_m, max_bracket_s=None):
+def _check_material(track, end_s, geometry, contains):
+    if geometry is None and contains is None:
+        return
+    first = first_interior_sample(interior_samples(track, geometry, contains=contains))
+    if first is not None and track.time_s[first[0]] <= end_s:
+        raise ValueError(f"Particle {track.particle_id} recorded inside {sorted(first[1])} "
+                         f"at {track.time_s[first[0]]} s before completing the return")
+
+
+def fast_pass(track, *, after_time_s, target_k, first_side, mirror_regions_m, max_bracket_s=None,
+              geometry=None, contains=None):
     """From the first axial reversal after an identified entry. No skipping to a better pass."""
     _, pos, vel = track.continuous_columns()
     count, gate = _half_cycles(target_k), real64(after_time_s)
@@ -168,6 +179,7 @@ def fast_pass(track, *, after_time_s, target_k, first_side, mirror_regions_m, ma
             break
     if len(turns) != count+1:
         raise ValueError("track ends before the complete Stripe fast phase")
+    _check_material(track, turns[-1].time_s, geometry, contains)
 
     def between(values):
         return tuple((d, s) for d, s in transitions(values) if turns[0].time_s < s.time_s < turns[-1].time_s)
@@ -179,17 +191,17 @@ def fast_pass(track, *, after_time_s, target_k, first_side, mirror_regions_m, ma
     return FastPass(track.end.particle_id, gate, tuple(turns), tuple(s for _, s in centers), between(vel[:, 1]))
 
 
-def stripe_passage(track, *, target_k, handoff, max_bracket_s=None):
+def stripe_passage(track, *, target_k, handoff, max_bracket_s=None, geometry=None, contains=None):
     """Start the return phase at the measured P2 crossing on this same track."""
     entry = measure_prism_handoff(track, stage="second_prism", max_bracket_s=max_bracket_s, **handoff)
     regions = handoff["negative_mirror_bounds_z_m"], handoff["positive_mirror_bounds_z_m"]
     path = fast_pass(track, after_time_s=entry.time_s, target_k=target_k, first_side=1,
-                     mirror_regions_m=regions, max_bracket_s=max_bracket_s)
+                     mirror_regions_m=regions, max_bracket_s=max_bracket_s, geometry=geometry, contains=contains)
     return entry, path
 
 
 def passes_from_track(track, *, entrance, direction, targets_k, first_side, mirror_regions_m,
-                      max_bracket_s=None):
+                      max_bracket_s=None, geometry=None, contains=None):
     """Every directed crossing of the dedicated entrance must launch exactly one declared pass."""
     targets = tuple(targets_k)
     if not targets or integer(direction) not in (-1, 1):
@@ -204,4 +216,5 @@ def passes_from_track(track, *, entrance, direction, targets_k, first_side, mirr
             raise ValueError("Re-entry before completion of the previous phase")
         paths.append(fast_pass(track, after_time_s=entry, target_k=k, first_side=first_side,
                                mirror_regions_m=mirror_regions_m, max_bracket_s=max_bracket_s))
+    _check_material(track, paths[-1].turns[-1].time_s, geometry, contains)
     return tuple(paths)

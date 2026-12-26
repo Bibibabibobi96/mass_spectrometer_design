@@ -256,7 +256,7 @@ def _model_request(inputs, bin_dir, bytecode, version, *, settings, input_model,
             outputs.append(("readback", None, (settings_file, *tables)))
         if source == "DriveRun":
             outputs.append(("field", None, (settings_file, *names)))
-            if not operation.startswith("static-"):
+            if operation.startswith(("drive-", "electrode-")):
                 outputs.append(("motion", None, (settings_file, *names)))
         copies = (bytecode.name, "input.mph") if stamp and "input_path" not in settings else (bytecode.name,)
         products = (settings_file, "process.log", "batch.log", *names)

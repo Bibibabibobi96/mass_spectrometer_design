@@ -1,7 +1,7 @@
 """Spatial checks on existing placed CAD shapes. API lengths in metres."""
 import numpy as np
 
-from ...geometry.placement import unit_vector
+from ...geometry.placement import unit_vector, xyz
 from ...geometry.solids import SolidMeasure
 from ...physics.quantities import real64, vector
 
@@ -40,11 +40,26 @@ def contains(shape, point_m, *, tolerance_m=1e-9):
     """Match the strict interior convention of Body.contains, excluding faces."""
     from OCP.BRepClass3d import BRepClass3d_SolidClassifier
     from OCP.gp import gp_Pnt
-    from OCP.TopAbs import TopAbs_IN
+    from OCP.TopAbs import TopAbs_IN, TopAbs_UNKNOWN
 
     classifier = BRepClass3d_SolidClassifier(shape.wrapped)
-    classifier.Perform(gp_Pnt(*_mm(point_m)), _tolerance(tolerance_m))
-    return classifier.State() == TopAbs_IN
+    tol = _tolerance(tolerance_m)
+
+    def test(point):
+        classifier.Perform(gp_Pnt(*(point*1000.)), tol)
+        state = classifier.State()
+        if state == TopAbs_UNKNOWN:
+            raise ValueError("CAD point membership unresolved")
+        return state == TopAbs_IN
+
+    points = xyz(point_m)
+    if points.ndim == 1:
+        return test(points)
+    lo, hi = bounds_m(shape)
+    candidates = np.all((lo <= points) & (points <= hi), axis=-1)
+    result = np.zeros(candidates.shape, dtype=bool)
+    result[candidates] = np.fromiter(map(test, points[candidates]), dtype=bool)
+    return result
 
 
 def section(shape, point_m, normal):
