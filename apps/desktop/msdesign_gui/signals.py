@@ -1,0 +1,435 @@
+"""Independent voltage and spectrum workspaces. Only explicit actions process records."""
+
+from dataclasses import asdict
+from decimal import Decimal
+from pathlib import Path
+
+from PySide6 import QtCore as C, QtWidgets as W
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+
+from msdesign.application import signals
+from msdesign.visualization import style
+from msdesign.visualization.plots.series import spectrum
+from .conditions import note, scrolled
+from .editors import button, choice, panel, scaled
+
+
+def _line(text=""):
+    edit = W.QLineEdit()
+    edit.setPlaceholderText(text)
+    edit.setClearButtonEnabled(True)
+    return edit
+
+
+class _RecordPanel(W.QWidget):
+    changed = C.Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.figure = style.figure()
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas.setMinimumSize(170, 120)
+        self.canvas.setSizePolicy(W.QSizePolicy.Ignored, W.QSizePolicy.Expanding)
+        self.toolbar = NavigationToolbar2QT(self.canvas, self, coordinates=False)
+        self.status, self.origin = note(""), note("")
+        self.status.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
+        self.origin.setTextInteractionFlags(C.Qt.TextSelectableByMouse)
+        self.data = None
+        self.current = None
+
+    def _layout(self, controls):
+        outer = W.QVBoxLayout(self)
+        outer.setContentsMargins(4, 4, 4, 4)
+        split = W.QSplitter()
+        split.addWidget(scrolled(controls))
+        split.addWidget(panel(self.origin, self.canvas, self.toolbar, self.status))
+        split.setChildrenCollapsible(False)
+        split.setStretchFactor(1, 1)
+        split.setSizes([290, 500])
+        outer.addWidget(split)
+
+    def _action(self, text, callback):
+        def invoke():
+            try:
+                callback()
+            except Exception as error:
+                self.status.setText(f"{text} failed. {error}")
+        return button(text, invoke)
+
+    def _plot(self, profile, title, *, overlay=None):
+        self.figure.clear()
+        self.toolbar.update()
+        self.current = profile
+        self.status.clear()
+        if profile is None:
+            self.origin.setText(title)
+        else:
+            xlabel, factor = signals.display_axis(profile)
+            ax = self.figure.subplots()
+            self.axes = ax
+            self.plot_title = title
+            style.axes(ax, title=title, xlabel=xlabel, ylabel=f"{profile.measure.capitalize()} ({profile.unit})")
+            ax.grid(axis="y", color=style.GRID)
+            spectrum(ax, profile, label="Current", factor=factor)
+            if overlay is not None:
+                other, name = overlay
+                spectrum(ax, other, label=name, factor=factor, color=style.CONFLICT, linestyle="--")
+                ax.legend(fontsize=8)
+            self.origin.setText(f"{profile.origins[0].record}   ·   {len(profile.values):,} rows"
+                                f"   ·   {type(profile).__name__.replace('Spectrum', '')}")
+            self.origin.setToolTip("\n".join((*map(str, profile.origins), *profile.processing)))
+        self.canvas.draw_idle()
+
+    def _overlay(self, other, label):
+        current = self.current
+        if current is None:
+            raise ValueError("Open a measurement first")
+        if (current.axis[:2], current.unit, current.measure) != (other.axis[:2], other.unit, other.measure):
+            raise ValueError("Choose a record with the same axes, units and measure")
+        self._plot(current, self.plot_title, overlay=(other, label))
+        self.status.setText("Solid line shows the current record. Visual comparison only. No resampling or pooling.")
+
+
+class DetectionPanel(_RecordPanel):
+    recorded = C.Signal(object)
+    _modes = ("off", "counts", "expectation", "adc")
+    _response = (
+        ("delay_s", "Delay (ns)", 1.e-9), ("charge_c", "Charge per pulse (fC)", 1.e-15),
+        ("efficiency", "Mean efficiency (0–1)", 1.), ("gain_v_c", "Peak gain (V/pC)", 1.e12),
+        ("rise_s", "Rise constant (ns)", 1.e-9), ("decay_s", "Decay constant (ns)", 1.e-9),
+        ("support_s", "Pulse duration (ns)", 1.e-9))
+    _readout = (
+        ("sample_s", "Sample step / max gap (ns)", 1.e-9), ("threshold_v", "Threshold (mV)", 1.e-3),
+        ("reset_v", "Reset (mV)", 1.e-3), ("dead_s", "Dead time (ns)", 1.e-9),
+        ("tick_s", "Timer period (ns)", 1.e-9), ("trigger_s", "Trigger (µs)", 1.e-6),
+        ("first_tick", "First tick", None), ("stop_tick", "Stop tick (excluded)", None))
+    _adc = (("lower_v", "Lower bound (V)", 1.), ("upper_v", "Upper bound (V)", 1.),
+            ("bits", "ADC bits", None), ("aperture_s", "Aperture (ns)", 1.e-9))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.mode = choice(["Off", "Individual pulses + timer", "Linear expectation", "Individual pulses + ADC"])
+        self.channel = _line("Channel name")
+        self.extending = W.QCheckBox("Extend dead time on busy edges")
+        self.fields = {}
+        self.mode.currentIndexChanged.connect(self._mode)
+        self.channel.textEdited.connect(self.changed)
+        self.extending.toggled.connect(self.changed)
+        tabs = W.QTabWidget()
+        for name, rows in (("Response", self._response), ("Readout", self._readout), ("ADC", self._adc)):
+            page = W.QWidget()
+            form = W.QFormLayout(page)
+            form.setRowWrapPolicy(W.QFormLayout.WrapLongRows)
+            if rows is self._response:
+                form.addRow("Output", self.channel)
+            for key, label, scale in rows:
+                field = self.fields[key] = _line("Auto" if scale is None else "")
+                field.textEdited.connect(self.changed)
+                form.addRow(label, field)
+            if rows is self._readout:
+                form.addRow(self.extending)
+                form.addRow(note("The timer starts ready. Trigger above reset selects rising edges. "
+                                   "Earlier pulses can block events in the selected window."))
+            elif rows is self._adc:
+                form.addRow(note("Use the Readout clock and tick window. A zero aperture takes point samples. "
+                                 "Raw codes alone cannot establish clipping."))
+            else:
+                form.addRow(note("One independent channel. Every directed crossing of the study plane "
+                                   "contributes a finite double exponential. Use count weights."))
+            tabs.addTab(page, name)
+        controls = panel(note("During tracking"), self.mode, tabs,
+                         self._action("Open voltage or report…", self._choose),
+                         self._action("Reprocess full voltage", self.reprocess),
+                         self._action("Shared timer…", self._shared),
+                         self._action("Save acquisition copy…", self._save),
+                         note("Reprocess uses an independent readout. Shared timer compares two synchronized "
+                              "inputs. Supply complete time_s,voltage_v traces with known initial readiness."))
+        self._layout(controls)
+        self.set_settings({})
+        self.set_result(None)
+
+    def _mode(self):
+        self.fields["efficiency"].setEnabled(self.mode.currentIndex() == 2)
+        adc = self.mode.currentIndex() == 3
+        for key in ("threshold_v", "reset_v", "dead_s"):
+            self.fields[key].setEnabled(not adc)
+        self.extending.setEnabled(not adc)
+        self.changed.emit()
+
+    def set_settings(self, mapping):
+        values = asdict(signals.Detector(**mapping))
+        with C.QSignalBlocker(self):
+            self.mode.setCurrentIndex(self._modes.index(values["mode"]))
+            self.channel.setText(values["channel"])
+            self.extending.setChecked(values["extending"])
+            for key, _, scale in (*self._response, *self._readout, *self._adc):
+                x = values[key]
+                self.fields[key].setText(("" if x is None else str(x)) if scale is None
+                                         else format(Decimal(str(x))/Decimal(str(scale)), "f"))
+            self._mode()
+
+    def _settings(self, rows, mode):
+        values = dict(mode=mode, channel=self.channel.text().strip(), extending=self.extending.isChecked())
+        if mode == "adc":
+            rows = (*rows, *self._adc)
+        for key, label, scale in rows:
+            text = self.fields[key].text().strip()
+            if key == "efficiency" and mode != "expectation":
+                continue
+            try:
+                values[key] = (int(text) if text else None) if scale is None else scaled(text, scale)
+            except ValueError as error:
+                raise ValueError(f"Check {label}") from error
+        return signals.Detector(**values)
+
+    def settings(self):
+        mode = self._modes[self.mode.currentIndex()]
+        return {} if mode == "off" else asdict(self._settings((*self._response, *self._readout), mode))
+
+    def set_result(self, result):
+        if result is None or "signal_info" not in result:
+            self.data = None
+            self._plot(None, "Enable a response before tracking, or open a pre-discriminator voltage trace.")
+            return
+        wave = signals.waveform(result)
+        info = result["signal_info"]
+        self.data = result
+        title = "Linear expectation" if info["scope"] == "expectation" else "Pre-discriminator voltage"
+        self._plot(wave, title)
+        self.origin.setText(f"{' / '.join(info['channel'])}   ·   {info.get('plane', 'External voltage')}"
+                            f"   ·   {len(wave.values):,} samples")
+        if "signal_ticks" in result:
+            mode = "Shared timer" if "inputs" in info["timer"] else "Independent timer"
+            self.status.setText(f"{mode}   ·   {len(result['signal_ticks']):,} records in [{info['first_tick']}, "
+                                f"{info['stop_tick']})   ·   {result['metrics']['dead_losses']:,} "
+                                "dead-time losses over the full trace")
+        elif "signal_codes" in result:
+            self.status.setText(f"{len(result['signal_codes']):,} ADC codes   ·   {info['timer']['bits']} bits")
+
+    def _choose(self):
+        path, _ = W.QFileDialog.getOpenFileName(self, "Open voltage", "", "Voltage or report (*.csv *.h5)")
+        if path:
+            self.open_file(path)
+
+    def _save(self):
+        if self.data is None:
+            raise ValueError("Open a voltage record first")
+        path = W.QFileDialog.getSaveFileName(self, "New acquisition copy", "", "Measurement (*.h5)")[0]
+        if path:
+            signals.export_signal(path, self.data)
+            self.status.setText(f"Saved {path}")
+
+    def compare(self, other, label=""):
+        try:
+            self._overlay(signals.waveform(other), label or "Comparison")
+        except (ValueError, KeyError) as exc:
+            self.status.setText(f"Cannot compare voltage. {exc}")
+
+    def open_file(self, path):
+        if Path(path).suffix.lower() == ".h5":
+            self.set_result(signals.open_signal(path))
+            return
+        profile = signals.read_file(path)
+        self.set_result(signals.voltage_data(profile, channel=self.channel.text().strip()))
+        self.origin.setText(f"{Path(path).name}   ·   {len(profile.values):,} samples")
+
+    def _shared(self):
+        if self.data is None:
+            raise ValueError("Open the first full voltage trace before adding the second")
+        path = W.QFileDialog.getOpenFileName(self, "Second timer input", "", "Voltage or report (*.csv *.h5)")[0]
+        if not path:
+            return
+        second = (signals.open_signal(path) if Path(path).suffix.lower() == ".h5" else
+                  signals.voltage_data(signals.read_file(path), channel=Path(path).stem))
+        names = ["/".join(item["signal_info"]["channel"]) for item in (self.data, second)]
+        dialog = W.QDialog(self)
+        dialog.setWindowTitle("Two inputs on one timer")
+        form = W.QFormLayout(dialog)
+        form.addRow(note("Use two synchronized traces for the same full experiment. Both discriminators use "
+                         "the current Readout settings. The timer starts ready."))
+        form.addRow(note(f"A   {names[0]}\nB   {names[1]}"))
+        priority = choice(["Reject ambiguous ties", "A first", "B first"])
+        output = choice(names)
+        form.addRow("Physical priority", priority)
+        form.addRow("Send to Spectra", output)
+        buttons = W.QDialogButtonBox(W.QDialogButtonBox.Ok | W.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec():
+            self.shared(second, priority.currentIndex(), output.currentIndex())
+
+    def shared(self, second, priority=0, output=0):
+        channels = tuple(tuple(item["signal_info"]["channel"]) for item in (self.data, second))
+        results = signals.shared_timer(self.data, second, self._settings(self._readout, "counts"),
+                                       priority=(None, channels, channels[::-1])[priority])
+        self.set_result(results[output])
+        counts = [f"{'/'.join(c)} {r['metrics']['independent_count']} → {r['metrics']['recorded_count']}"
+                  for c, r in zip(channels, results, strict=True)]
+        self.status.setText(self.status.text() + "\nIndependent → shared   ·   " + "   ·   ".join(counts))
+        self.recorded.emit(self.data)
+
+    def reprocess(self):
+        if self.data is None:
+            raise ValueError("Open a complete pre-discriminator voltage trace first")
+        mode = "adc" if self.mode.currentIndex() == 3 else "counts"
+        data = signals.reread(self.data, self._settings(self._readout, mode))
+        self.set_result(data)
+        self.recorded.emit(data)
+
+
+class SpectraPanel(_RecordPanel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.scan = _line("First scan")
+        self.bins = _line("Ticks per bin")
+        self.start = _line("From")
+        self.stop = _line("To")
+        self.background = _line("Constant")
+        self.gap = _line("Largest in window")
+        self.refs = W.QPlainTextEdit()
+        self.refs.setPlaceholderText("One apex per line\nFlight time (µs), m/z (Th)")
+        self.refs.setMaximumHeight(92)
+        self.polarity = choice(["Positive ions", "Negative ions"])
+        self.fields = dict(scan=self.scan, bins=self.bins, start=self.start, stop=self.stop,
+                           background=self.background, gap=self.gap)
+        for field in self.fields.values():
+            field.textEdited.connect(self.changed)
+        self.refs.textChanged.connect(self.changed)
+        self.polarity.currentIndexChanged.connect(self.changed)
+        inputs = W.QWidget()
+        form = W.QFormLayout(inputs)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.addRow("mzML ID", self.scan)
+        form.addRow(self._action("Open file…", self._choose), self._action("Compare…", self._compare))
+        form.addRow(self._action("Export values or MS1 mzML…", self._export))
+        form.addRow("Ticks / bin", self.bins)
+        form.addRow(self._action("Restore original / rebin", self.restore))
+        form.addRow(self._action("FFT · Hann amplitude", self.frequency))
+        form.addRow("Window", self.start)
+        form.addRow("", self.stop)
+        form.addRow("Max gap", self.gap)
+        form.addRow("Background", self.background)
+        form.addRow(self._action("Measure in axis units", self.measure))
+        form.addRow(self._action("Integrate current over window", self.integrate))
+        form.addRow(note("Single-path TOF calibration"))
+        form.addRow(self.polarity)
+        form.addRow(self.refs)
+        form.addRow(self._action("Fit and apply within references", self.calibrate))
+        controls = panel(inputs, note("CSV headers\ntime_s or flight_time_s with voltage_v or current_a\n"
+                                        "mz_th or centroid_th with intensity"))
+        self._layout(controls)
+        self.set_settings({})
+        self.set_result(None)
+
+    def settings(self):
+        return dict({k: v.text() for k, v in self.fields.items()},
+                    references=self.refs.toPlainText(), polarity=self.polarity.currentIndex())
+
+    def set_settings(self, mapping):
+        values = dict(bins="1", background="0") | mapping
+        with C.QSignalBlocker(self):
+            for key, field in self.fields.items():
+                field.setText(str(values.get(key, "")))
+            self.refs.setPlainText(values.get("references", ""))
+            self.polarity.setCurrentIndex(values.get("polarity", 0))
+
+    def set_result(self, result):
+        self.original = None
+        self.data = result if result is not None and "signal_info" in result else None
+        self.title = "Flight-time spectrum" if self.data and "signal_ticks" in result else "Voltage trace"
+        if self.data and result["signal_info"]["scope"] == "expectation":
+            self.title = "Expected voltage"
+        if self.data and "signal_codes" in result:
+            self.title = "Digitized voltage"
+        try:
+            self.restore()
+        except (ValueError, KeyError) as error:
+            self._plot(None, str(error))
+
+    def restore(self):
+        if self.data:
+            self.original = signals.spectrum(self.data, bin_ticks=int(self.bins.text()))
+        if self.original is None:
+            self._plot(None, "Open an mzML scan, a waveform or a spectrum. No instrument model is required.")
+        else:
+            self._plot(self.original, self.title)
+
+    def _path(self):
+        return W.QFileDialog.getOpenFileName(self, "Open measurement", "",
+                                              "Measurements (*.mzML *.mzML.gz *.csv *.h5)")[0]
+
+    def _choose(self):
+        path = self._path()
+        if path:
+            self.open_file(path)
+
+    def open_file(self, path):
+        if Path(path).suffix.lower() == ".h5":
+            self.set_result(signals.open_signal(path))
+            return
+        self.original = signals.read_file(path, scan=self.scan.text().strip())
+        self.data = None
+        self.title = Path(path).name
+        self.restore()
+
+    def _require(self):
+        if self.current is None:
+            raise ValueError("Open a measurement first")
+        return self.current
+
+    def _compare(self):
+        self._require()
+        path = self._path()
+        if not path:
+            return
+        other = (signals.spectrum(signals.open_signal(path), bin_ticks=int(self.bins.text()))
+                 if Path(path).suffix.lower() == ".h5" else signals.read_file(path, scan=self.scan.text().strip()))
+        self._overlay(other, f"{Path(path).name} · {other.origins[0].record}")
+
+    def compare(self, other, label=""):
+        try:
+            self._overlay(signals.spectrum(other, bin_ticks=int(self.bins.text())), label or "Comparison")
+        except (ValueError, KeyError) as exc:
+            self.status.setText(f"Cannot compare spectra. {exc}")
+
+    def _export(self):
+        current = self._require()
+        path = W.QFileDialog.getSaveFileName(self, "New export", "", "Values only (*.csv);;MS1 (*.mzML)")[0]
+        if path:
+            signals.export_spectrum(path, current)
+            self.status.setText(f"Saved {path}")
+
+    def measure(self):
+        window = dict(start=self.start, stop=self.stop, max_gap=self.gap)
+        options = {k: float(v.text()) if v.text().strip() else None for k, v in window.items()}
+        self.status.setText(signals.report(self._require(), background=float(self.background.text()), **options))
+        for line in list(self.axes.lines):
+            if line.get_gid() == "measurement":
+                line.remove()
+        for edge in (options["start"], options["stop"]):
+            if edge is not None:
+                self.axes.axvline(edge, color=style.SELECTED, linestyle=":", gid="measurement")
+        self.canvas.draw_idle()
+
+    def frequency(self):
+        result = signals.frequency(self._require())
+        self._plot(result, "Hann amplitude spectrum")
+
+    def integrate(self):
+        if not all(edit.text().strip() for edit in (self.start, self.stop, self.gap)):
+            raise ValueError("Set window start, stop and maximum gap in µs")
+        net = signals.integrate_current(self._require(), start_s=scaled(self.start.text(), 1.e-6),
+                                        stop_s=scaled(self.stop.text(), 1.e-6), max_gap_s=scaled(self.gap.text(), 1.e-6),
+                                        baseline_a=float(self.background.text()))
+        self.status.setText(f"Net charge {net.values[0]:.8g} C   ·   Mean current {net.mean_current().values[0]:.8g} A")
+
+    def calibrate(self):
+        references = []
+        for row in self.refs.toPlainText().splitlines():
+            if row.strip():
+                time, mz = row.replace(",", " ").split()
+                references.append((scaled(time, 1.e-6), float(mz)))
+        result, residuals = signals.calibrate(self._require(), references, polarity=(1, -1)[self.polarity.currentIndex()])
+        self._plot(result, "Calibrated range")
+        self.status.setText("Fit residuals (ppm)   " + ", ".join(f"{v:.4g}" for v in residuals))

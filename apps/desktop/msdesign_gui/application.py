@@ -15,12 +15,12 @@ from msdesign.adapters.cadquery.queries import bounds_m
 from msdesign.adapters.cadquery.solids import source_members
 from msdesign.adapters.cadquery.step import geometry_relations
 from msdesign.assemblies.assembly import Alignment, Assembly, datums
-from msdesign.model_io import inspect_model
 from msdesign.components.multipole import Multipole
 from msdesign.geometry.electrodes import physical_name
 
 from . import __version__
 from .document import Document
+from .workbench import Workbench
 from .editors import Inputs, button, choice, form, numbers, panel, scaled
 from .connections import Connections
 from .traces import Lane, samples, table, voltage
@@ -79,7 +79,7 @@ class Window(W.QMainWindow):
         self.views = W.QTabBar()
         self.views.setObjectName("pages")
         self.views.setDrawBase(False)
-        for label in ("Mount", "Wiring", "Waveforms"):
+        for label in ("Installation", "Wiring", "Waveforms"):
             self.views.addTab(label)
         self.counts = W.QLabel()
         self.counts.setObjectName("muted")
@@ -254,6 +254,7 @@ class Window(W.QMainWindow):
         self.state.setObjectName("state")
         self.statusBar().addPermanentWidget(self.state)
         self.actions()
+        self.desk = Workbench(self)
         self.dark.setChecked(True)
         self.reset_layout()
         if settings is not None:
@@ -266,10 +267,11 @@ class Window(W.QMainWindow):
             self.recent_files()
         if path:
             self.load(Document(None), None)
-            C.QTimer.singleShot(0, lambda: self.open_file(path))
+            C.QTimer.singleShot(0, lambda: self.desk.guard(lambda: self.desk.open(path))
+                                if path.name.endswith(".msproj.json") else self.open_file(path))
         elif self.bundled:
             self.load(Document(None), None)
-            C.QTimer.singleShot(0, lambda: self.example_file(next(reversed(self.bundled))))
+            self.desk.example("R01 Axial plate gap and replay")
         else:
             self.new(EXAMPLES["Tandem quadrupoles"](), "Tandem quadrupoles")
 
@@ -278,11 +280,6 @@ class Window(W.QMainWindow):
         self.columns.setSizes([1060, 397])
         self.split.setSizes([375, 370])
 
-    def example_file(self, path):
-        self.title()
-        if self.confirm():
-            self.load(Document.selected(inspect_model(path), "design", "drives"), path)
-
     def actions(self):
         bar = self.addToolBar("Design")
         bar.setObjectName("Design")
@@ -290,17 +287,7 @@ class Window(W.QMainWindow):
         mark = W.QLabel("  MSDesign    ")
         mark.setObjectName("brand")
         bar.addWidget(mark)
-        self.bundled = {}
-        if getattr(sys, "frozen", False):
-            folder = Path(sys.executable).parent / "Examples"
-            for label, filename in (("RF + IP + MR", "RF-IP-MR.msd.json"),
-                                    ("Full instrument", "Full-Instrument-67.msd.json")):
-                path = folder / filename
-                if path.is_file():
-                    b = button(label, lambda _, p=path: self.example_file(p))
-                    b.setCheckable(True)
-                    self.bundled[path] = b
-                    bar.addWidget(b)
+        self.bundled = getattr(sys, "frozen", False) and (Path(sys.executable).parent / "Examples").is_dir()
         bar.addSeparator()
 
         def action(menu, title, call, key="", tool=False):
@@ -320,7 +307,8 @@ class Window(W.QMainWindow):
         examples = file.addMenu("Examples")
         for title, factory in EXAMPLES.items():
             action(examples, title, lambda f=factory, n=title: self.new(f(), n))
-        action(file, "Save as...", self.save, "Ctrl+S", True)
+        action(file, "Save model as...", self.save, "", True)
+        action(file, "Save project...", lambda: self.desk.guard(self.desk.save), "Ctrl+S")
         action(file, "Save design without drives...", lambda: self.save("design"))
         action(file, "Save geometry only...", lambda: self.save("geometry"))
         action(file, "Save selected design...", self.extract)
@@ -522,10 +510,9 @@ class Window(W.QMainWindow):
                     or "No design dimensions available")
 
     def title(self):
-        label = self.file.name if self.file else self.example or "Untitled"
-        for path, b in self.bundled.items():
-            b.setChecked(path == self.file)
-        self.setWindowTitle(f"{label}{'' if self.stack.isClean() else ' *'}   |   MSDesign Desktop   v{__version__}")
+        label = self.desk.path.name if self.desk.path else self.file.name if self.file else self.example or "Untitled"
+        clean = self.stack.isClean() and not self.desk.dirty
+        self.setWindowTitle(f"{label}{'' if clean else ' *'}   |   MSDesign Desktop   v{__version__}")
 
     def submit(self, work, done):
         job = Job(work, done)
@@ -541,7 +528,7 @@ class Window(W.QMainWindow):
 
     def status(self):
         self.state.setText("  Processing...  " if self.jobs else f"  {len(self.scene.solids)} solids    /    "
-                           f"{len(self.circuit.keys)} supplies    /    Offline  ")
+                           f"{len(self.circuit.keys)} supplies  ")
         message = self.error or self.issue
         self.statusBar().showMessage(message)
         self.statusBar().setToolTip(message)
@@ -560,9 +547,13 @@ class Window(W.QMainWindow):
         with C.QSignalBlocker(self.clip):
             self.clip.setChecked(False)
         self.show_document(doc, fit=True)
+        if not self.desk.loading:
+            self.desk.reset()
         self.title()
 
     def show_document(self, doc, *, fit=False):
+        if not self.desk.loading:
+            self.desk.invalidate()
         changed = doc.design is not self.doc.design or fit
         self.doc = doc
         self.error = ""
@@ -767,11 +758,20 @@ class Window(W.QMainWindow):
             with C.QSignalBlocker(self.views):
                 self.views.setCurrentIndex(self.lower.currentIndex())
             return
+        with C.QSignalBlocker(self.desk.nav):
+            self.desk.page = int(page != 0)
+            self.desk.nav.setCurrentIndex(self.desk.page)
+            self.views.setVisible(bool(page))
+            self.desk.current_button.setVisible(bool(page and self.desk.forms.magnets.table.rowCount()))
         self.lower.setCurrentIndex(page)
         self.side.setCurrentIndex(int(page != 0))
         self.refresh()
 
     def refresh(self):
+        if self.desk.nav.currentIndex() >= 2:
+            self.show_selection()
+            self.tick()
+            return
         page = self.views.currentIndex()
         self.timebar.setVisible(page != 0)
         self.show_selection()
@@ -1216,7 +1216,7 @@ class Window(W.QMainWindow):
                         or "No differences in selected inputs")
 
     def confirm(self):
-        return self.drafts() and (self.stack.isClean() or W.QMessageBox.question(
+        return self.drafts() and ((self.stack.isClean() and not self.desk.dirty) or W.QMessageBox.question(
             self, "Unsaved revision", "Discard unsaved changes?",
             W.QMessageBox.Discard | W.QMessageBox.Cancel) == W.QMessageBox.Discard)
 
@@ -1362,6 +1362,6 @@ def main():
         W.QMessageBox.warning(app.activeWindow(), "Check design", str(error) or kind.__name__)
 
     sys.excepthook = show_error
-    window = Window(Path(sys.argv[1]) if len(sys.argv) > 1 else None, settings=C.QSettings("MSDesign", "DesktopWorkspaces"))
+    window = Window(Path(sys.argv[1]) if len(sys.argv) > 1 else None, settings=C.QSettings("MSDesign", "ResearchDesktop"))
     window.show()
     return app.exec()

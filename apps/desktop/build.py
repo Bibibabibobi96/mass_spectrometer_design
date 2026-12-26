@@ -10,15 +10,19 @@ from msdesign_gui import __version__
 app = Path(__file__).resolve().parent
 repo = app.parents[1]
 output = Path(sys.argv[1]).resolve()
+examples = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
+models = ("RF-IP-MR.msd.json", "Full-Instrument-67.msd.json")
+if examples and not all((examples / name).is_file() for name in models):
+    raise SystemExit("Select the directory containing both instrument examples")
 if output.is_relative_to(repo) or (output/"MSDesign").exists():
     raise SystemExit("Choose a fresh output directory outside the repository")
 site = Path(sysconfig.get_path("platlib"))
 work = output/"work"
 work.mkdir(parents=True, exist_ok=True)
 assets = []
-for name in ("comsol/GeometryRun.java", "simion/voltage_helpers.lua"):
-    dest = "msdesign/adapters/"+name
-    assets += ["--add-data", f"{repo/'src'/dest}:{Path(dest).parent}"]
+for name in ("comsol/*.java", "simion/*.lua"):
+    for source in (repo/"src/msdesign/adapters").glob(name):
+        assets += ["--add-data", f"{source}:{source.parent.relative_to(repo/'src')}"]
 for name in ("cadquery_ocp.libs", "vtk.libs"):
     if (site/name).is_dir():
         assets += ["--add-binary", f"{site/name}:{name}"]
@@ -28,9 +32,13 @@ run(["--windowed", "--onedir", "--name", "MSDesign", "--noupx", "--log-level", "
      "--collect-submodules", "vtkmodules", "--copy-metadata", "cadquery",
      "--hidden-import", "OCP.OCP", "--exclude-module", "pytest", "--exclude-module", "tkinter",
      "--exclude-module", "IPython", "--exclude-module", "numba", "--exclude-module", "trame",
-     "--exclude-module", "msdesign.execution", "--exclude-module", "msdesign.adapters.comsol.batch",
-     "--exclude-module", "msdesign.adapters.simion.requests", *assets, str(app/"msdesign_gui/__main__.py")])
+     "--collect-submodules", "msdesign.application", "--collect-data", "psims",
+     "--copy-metadata", "pyteomics", "--copy-metadata", "psims", *assets, str(app/"msdesign_gui/__main__.py")])
 folder = output/"MSDesign"
+if examples:
+    (folder/"Examples").mkdir()
+    for name in models:
+        shutil.copyfile(examples/name, folder/"Examples"/name)
 shutil.copyfile(app/"README.md", folder/"README.md")
 notices = folder/"Notices"
 notices.mkdir()

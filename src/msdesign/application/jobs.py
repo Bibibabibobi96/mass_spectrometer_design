@@ -104,6 +104,18 @@ def result(folder, only=None):
     return _read(folder, "result.h5", lambda path: read_report(path, only))
 
 
+def detached_report(path):
+    """Load portable data for inspection only. Never infer a project from a nearby file."""
+    from ..store.codecs.report import read_report
+    path = Path(path).resolve(strict=True)
+    if (path.parent/"status.json").exists():
+        raise ValueError("Use Jobs to open a managed result")
+    data = read_report(path)
+    if "metrics" not in data:
+        raise ValueError("Expected a study report")
+    return data
+
+
 @background.submission()
 def start(root, record, settings, *, resume=False):
     """Submit a local snapshot. An existing attempt is only observed, never retried."""

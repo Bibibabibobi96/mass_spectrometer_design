@@ -1,51 +1,71 @@
-# MSDesign Desktop
+# MSDesign Desktop 0.3.0 for Windows
 
-Windows 便携版请完整解压到有写入权限的普通目录，双击 `MSDesign.exe`。保留同级 `_internal`。无需仓库、单独的 Python、SIMION 或 COMSOL。首次加载 CAD 和三维库需要一些时间。版本见窗口标题，构建环境与随包许可文本见 `Notices`。首版只做几何、电学与离线交付。
+Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
 
-## 从一个工作点开始
+## First run · Collector and pulse readout
 
-双案例便携包启动时打开 **Full instrument**，也可在工具栏切换 **RF + IP + MR**。两个按钮读取随包 `Examples` 目录里的可编辑工程。未附带这两个工程时从双四极杆开始。用 **File → New** 建空白装配，或在 **File → Examples** 切换三电极、OA 有栅反射、分段 U 型八极杆、双条带分析器和相向双电子枪。示例用于检查设计流程，尺寸、安装位置和电源值未经整机性能定标。
+1. Open **Settings…**. The default data folder is **MSDesign Data** under Windows Documents. Use an empty local folder or an existing MSDesign data root. Choose a private location with enough free space, outside the application and synced folders.
+2. Select **Research examples → R12 Collector and pulse readout**. In **Simulation → Method**, keep `reference` and `trace`. Check the aperture direction. **Preview inputs** shows the source, aperture and probes without starting a solver.
+3. **Save project…** writes a `.msproj.json` file. Select **Review run…** in Simulation. Check the condition, backend and location before confirming. A matching job reopens if one exists.
+4. In **Jobs**, wait for **Completed** and select **Open result**. In **Analysis → Results**, inspect **Trajectories** and **Crossings**. Pick a row to locate that particle in **Layers**.
+5. Compare the voltage in **Detection** with the histogram in **Analysis → Spectra**. Eight crossings yield five timer records. Overlapping pulses can share one threshold crossing. In **Detection → Readout**, set **Threshold (mV)** to 120 and choose **Reprocess full voltage**. The new histogram has three records. The saved result stays unchanged.
 
-**Mount、Wiring、Waveforms** 共用一个三维窗口和选择范围。点 **Assembly** 查看全部，点部件名只看该部件，在右侧下拉列表或 **Model** 树选择更深层的安装或单个电极。点选三维实体也能定位电极。**Clear selection** 回到当前范围的全部电极，**Back to assembly** 返回整机。拖动分隔条可调整三维图、下方图表和右侧编辑区大小。
+## Workspaces
 
-- **Mount** 下方的 **Installed positions** 显示整机坐标，选行后用右侧按钮改安装或双击数值改几何。**Move / rotate** 可填写绝对位姿或相对增量。增量沿父系轴平移，绕经过部件原点且与父系轴平行的固定轴依次旋转。跟随安装用 **Align** 调整基准和间隙。
-- **Wiring** 的 **Trace** 按电位组排列，左侧列出输入、带符号增益与偏置，右侧列出实体和理想栅面。上下滚动可查全范围。点输入或组查看贡献及受影响成员，点成员看局部。**Overview** 按部件汇总，**Matrix** 以组为行、输入为列显示增益。右侧 **Table** 列出当前范围的电极、组、电源与接线。跨部件共用的输入保留实际路径。
-- **Waveforms** 默认分行列出当前范围全部相关输入和电位组，同组电极共用一条曲线。各行纵轴按标注的正负量程独立缩放，共用实验时钟。点曲线移动时间，点输入名后双击右侧数值并按 **Apply**。成组改相锁输入或替换波形类型用 **Edit supplies**。**Overlay** 使用同一电压轴，**Difference** 查看两个组的压差。缺少输入或采样区间不足时不补零。
-
-**Model** 展开模型树，可按装配、几何或电学查看。**View** 控制配色、图层和局部 +Z 视角。**Remember camera** 保存当前视点和缩放，**Restore camera** 复用到当前视图。相机、布局、主题和最近文件仅保存在本机用户设置中。**Reset layout** 恢复停靠布局。**Save white-background view** 将三维、截面或叠加波形另存为 PNG。
-
-1. 通过 **Insert** 加部件、自由形体、已存设计或 STEP 成员。安装名在当前层唯一。预设尺寸和位置需要按研究问题修改。自由形体可用 **Edit → Boolean tool** 切孔、并合或取交，工具位姿相对基体。每个交付实体须为单一有效实体。
-2. 选中树节点或三维实体，双击 **Value** 编辑。双击可换算的 **Unit** 单元格切换显示单位。数组用方括号，缺值用 `null`。双击数值序列的字段名可分项编辑。B 样条的 **Control points** 字段名打开曲线和控制点表。改完用 **Apply** 提交整次变更，**Revert** 放弃草稿。几何预览通过 CAD 构造后写入撤销栈，重叠和接触需另查。 所选部件的派生值在草稿下方预览，完整尺寸和安装基准用 **Inspect** 查看。直杆可从圆、椭圆或双曲线截面示例开始。自由件 **Polynomial profile** 的系数按 SI 常数项起升幂排列，改定义域时保持端点与闭合轮廓相连。
-3. **Assembly → Move** 设置父系 XYZ 平移与固定轴 XYZ 旋转。**Align** 使用先安装的同级对象基准、自身基准、同向或相向、间距、横移和滚转。再用 Align 调偏移，**Freeze** 才解除跟随。**Rename** 按安装路径同步更新基准和接线。**Linked copy** 共用设计，**Independent copy** 建独立副本。复制到根层并明确放置。**Detach** 原位分离现有分支的设计，保留原来的安装、分支内部联动和供电。默认只改一处，勾选 **Edit all linked uses** 前查看受影响路径。具名设计内部通过所属设计修改。双条带分析器选 **Edit → Edit one mirror** 可断开单侧镜片联动。 **Edit → Circular bend and banks** 设置弯曲段、前后直段与分段间隙。正间隙将各段直流分开，共用 RF。改变分段前先释放受影响的电源值。
-4. 自由件用 **Edit → Free part connections** 设置机械用途、未接线、直连、固定电压或多输入固定增益。例 `[["bias",1],["trim",-1]]`。电源共用、相锁与整体浮动参考由自由装配的 **Edit wiring** 设置。改拓扑前先解除受影响的电源值。具名部件的分压、反接由设计输入决定。重复安装和供电共用可独立选择。
-5. **Edit supplies** 中选通道和模板，调整幅值、相位、时刻等。相锁的多路在同一窗口修改，最后一起确定。**Append segment** 按绝对时刻接续新段，**Add term to last** 在最后一段叠加输入。**Load samples** 读取两列空白分隔的时间（s）与电压（V）。指定插值与区间外规则。**Waveforms** 可看电源、组、两组压差。在树中用 Ctrl 选两个电势组的实体，按公共组顺序相减。点击曲线移动时间光标。图线是有限采样预览，表格从正式驱动函数在光标时刻取值。
-6. **Potential** 显示给定电势。蓝负红正，零点浅灰，未定电势组为灰色带网格且数值列显示横线。色标以零为中心，超过设定范围的颜色饱和。它不表示空间场。**Supply** 按输入组合着色，极性和增益看接线。三维视图左键旋转、滚轮缩放，中键或 **Shift + 左键** 拖动平移。触控板可点亮 **Pan** 后用左键拖动，再点一次退出。**Fit** 恢复当前范围全景。平移视图、隐藏、隔离、透明度和切面都不改变实际安装。
-7. **Section** 切显示网格。选择导向器和沿程距离可查看实际局部截面，**Clip 3D** 用同一平面剖切视图。**Inspect → Points and datum planes** 量已装基准、实体局部点、轴夹角与平行面距离。**Measure selection** 与 **Check design** 直接查 CAD 尺寸、最小正间隙、接触和穿透。碰撞检查不代替装配公差分析。理想栅用半透明面，磁扇区参考只提供基准，不生成未设计的磁极或线圈。
-
-## 保存和交付
-
-**Open** 支持 `.msd.json` 和 `.msd.zip`。组合文件选择设计和可选的驱动，按完整通道身份核对。电子枪工作点只取设计和已有偏置。**Save as** 总是生成新修订，可选仅设计、仅几何或提取一件。未选择的附件、气体、求解条件、历史和结果留在原件。**Compare inputs** 列出选定设计及驱动的变化路径、标量的 SI 值和设计共享变化。关闭前保存需要保留的修改。
-
-外部 STEP 保留来源名、版本及成员，桌面创建的引用以内容摘要为版本。**Inspect → External STEP dependencies** 列出依赖。请另带原 STEP 文件，用 **Insert → Reconnect STEP source** 选择相同内容和相同来源名。模型不会自动加载外部路径。若只需加工几何，可直接交付以下 STEP。
-
-| Export | 内容和限制 |
+| Workspace | Main controls |
 |---|---|
-| STEP | assembly 为具名总装。package 增加对应表。parts 再带原位分件。可选所有实体或电极。仅当明确选择 **Selection only** 时按实体筛选，隐藏、透明和剖切不改变交付。理想栅、参考系和显示网格均不进入 STEP。 |
-| SIMION | 单 PA 的 GEM、编号与组、Fast Adjust 表，动态工况另带 Lua。确认原点、范围、各轴格距、表面与时间窗。理想栅纳入默认范围，节点检查有单独可见的内存预算。理想栅须能落在单层节点。仅覆盖已支持的形体。 |
-| SIMION + STL | 明确接受离散精度后把原位 STL 与 GEM 放在一起，整目录移动。不能用 STL 代替透明栅。 |
-| COMSOL | STEP 与对应表，按选择提供参数、变量、插值数据、理想栅说明和独立分件。有直接投影时可选几何 Java，使用单独的 java 工作目录，和导入 STEP 二选一。 |
+| Geometry | Select a part in **Model** or the 3D view. Edit dimensions, align members and check clearances. **Detach** separates a linked instance. Clipping changes visibility only. |
+| Electrical | Follow **Wiring** through signed gains to potential groups. Edit supplies in **Waveforms**. Set coil and wire currents here. |
+| Fields | Choose a reference field, a map or `electrodes` for a native solution. Add static magnetic sources and prescribed gas profiles. Uniform and mapped electric fields use supplied values independently of electrode voltages. |
+| Particles | Choose a box, disk or table. Enter rows as `[ID, weight, time_s, x_m, y_m, z_m, vx_m_s, vy_m_s, vz_m_s]`. Preserve integer IDs. |
+| Interactions | Set elastic collision parameters. Vacuum disables gas collisions. Ideal grids allow passage in both directions. Solid frames can stop particles. Wire losses are excluded. |
+| Detection | Select a single-channel response. Timer and ADC modes require individual unit counts. For weighted counts choose **Linear expectation**. Replay needs a complete independent voltage trace and a known ready timer. |
+| Simulation | Use `field` for probes, `trace` for motion or `voltages` for installed potential groups. Retrospective `replay` uses a preflight to schedule a DC step or an R05 quench and extraction before retracing the same births. |
+| Sweeps & Optimization | Enable **Run as a parameter study** with a tracking method. Choose a variable, optional additional axes, objective, minimum transmission and evaluation limit. Constraints accept inclusive lower and upper limits. |
+| Analysis | Inspect probes, phase space, trajectories, end states and spectra. **Arrivals** selects the first directed crossing. **Crossings** includes repeated visits to the observation plane. **Grid crossings** lists ideal grid passages separately when recorded. An active particle at cutoff has no final loss assignment. |
 
-目录交付时输入全新的目录名。输出目录内的说明列明还需在目标软件完成的操作。离线检查涵盖设计输入和文件对应，STEP 会重新读回。未启动厂商程序，未生成 PA、IOB、MPH 或求解结果。原生 UI、加载、场、运动及科学有效性需另行验证。
+**Duplicate…** creates a condition on the same design. For comparison, open result A, select B in **Jobs** and choose **Compare**. **Paired arrivals** checks births, weights, plane and direction. To restore 3D overlays for a single run, choose **Open inputs** and then **Open result**. **Apply candidate…** loads a parameter choice as a new draft.
 
-## 源码使用与构建
+For R05 capture, **Results → Capture** shows all tied occupancy peaks by weight and the earliest selected time. The peak becomes known at the end of the window. **Births** marks particles present at that peak. **Preflight** compares aperture arrivals before and after replay.
 
-在仓库根和独立的 Windows Python 3.11 环境使用。常规科学脚本无需安装桌面包。
+## Try a two-axis sweep
 
-```powershell
-python -m pip install . "./apps/desktop[build,test]"
-python -m msdesign_gui
-python -m pytest apps/desktop/tests tests/test_architecture.py
-python apps/desktop/build.py D:/exports/new-build
-```
+1. Open **Research examples → R01 Axial plate gap and replay**. Keep `reference` and `trace`. Enable the parameter study. Set **Mode** to `sweep`, **Variable** to `source.energy_ev` and **Values** to `[8,10]`.
+2. In **Additional axes**, enter `[{"parameter":"source.mass_u","values":[80,100]}]`. Set **Constraints** to `[{"metric":"mean_time_s","upper":8.5e-7}]`. Maximize `transmission` with an evaluation limit of at least four.
+3. Use **Review run…**, open the completed result and select **Analysis → Results → Candidates**. Of four combinations, 8 eV at 100 u exceeds the time limit. The other three tie at full transmission. The report retains the first best trajectory set. Change **X** to compare by mass and **Y** to inspect mean time.
 
-构建目标必须在仓外。只分发构建输出中的 MSDesign 整个目录。打包前核对所用第三方组件与分发要求。界面只调用公开设计和离线适配器。组件尺寸、联动、相锁与电势规则由科学库维护。新增入口应复用安装身份、通用编辑器和图层。禁止界面导入作业调度、拼接命令或写原生运行记录。
+For local tuning choose `optimize`. Set lower and upper bounds, start, step and resolution for each axis. In each **Additional axes** entry replace `values` with `lower`, `upper`, `start`, `step` and `resolution`. The search checks neighboring points and reduces the step when improvement stalls. A missing objective or failed constraint can stop tuning with **insufficient feedback**. The best measured result may be local.
+
+## Open experimental data
+
+**Analysis → Spectra → Open file…** works without an instrument model. For `.mzML` or `.mzML.gz`, enter the native spectrum ID or leave it blank for the first scan. **Compare…** overlays compatible records. Centroid lists lack the underlying peak widths.
+
+| Two-column CSV | Header |
+|---|---|
+| Waveform | `time_s,voltage_v` or `time_s,current_a` |
+| Trigger-relative profile | `flight_time_s,voltage_v` or `flight_time_s,current_a` |
+| Mass profile or peak list | `mz_th,intensity` or `centroid_th,intensity` |
+
+Set the window and maximum gap in plot units. For TOF calibration enter at least two reference pairs, one per line, in µs and Th. The fit covers the reference interval. Export numeric CSV columns or supported MS1 mzML scans. Keep originals for metadata. **Detection → Save acquisition copy…** preserves the voltage and available readout in a separate `.h5` file.
+
+For two synchronized inputs on one timer, open the first complete voltage trace in **Detection**, set **Readout** and choose **Shared timer…** to load the second. Use distinct channels from the same experiment with matching start and end times. The second CSV uses its filename stem as the channel name. Select physical priority only when known. The panel compares independent and shared counts for both inputs and sends the chosen channel to **Spectra**. **Reprocess full voltage** returns to independent timing.
+
+## Choose a backend
+
+**R01 Axial plate gap and replay**, **R06**, **R08** and **R12** use local reference models. The axial examples neglect fringe fields. Several sector, lens, RF guide, gas transfer and EI examples need native software. With the supplied models, R09 targets analyzer electrostatics. R10 and R11 inspect installed voltages in RF–IP–MR and Full-Instrument-67. Examples illustrate specific mechanisms. Whole-instrument performance needs separate validation.
+
+Run native jobs only with an authorized batch, compatible licensed software and adequate resources. In **Settings…** configure the SIMION executable and seed workbench for flights. Gas flights also require HS1. For COMSOL, enter the installed version and folder containing `comsolcompile.exe` and `comsolbatch.exe`. Check cores and allowances for the entire submission, including replay and candidates. Zero disables the corresponding Fly or Solve action. Preparation and reads may still invoke vendor software.
+
+For a new COMSOL model, explicitly set **Settings… → Unmeasured native action (MiB)** (`exploration_mib`) within the approved disk budget. It applies per action. Zero prevents a new COMSOL submission. A replay needs both a preflight and a controlled run. The first evaluation must fit the allowances. A sweep can require many more actions.
+
+Run one study at a time per data folder. During an exclusive disk allocation, wait for the active action to finish before submitting another study. Editing and viewing previous results remain available. A named condition with the same inputs reopens the previous submission, including a failure. Review the evidence and authorization before deliberately choosing a fresh data root for a new attempt.
+
+Use R10 installed voltages first. The full LP to MR transient example asks for a large three-dimensional mesh and about 1,000 field times. Check memory, disk and mesh resolution independently before attempting it. A wiring check or a few launch points cannot establish whole-instrument transmission. R11 retains the three transparent OA grids in the simulation inputs and exports the metal as 67 separate solids.
+
+## Save and transfer work
+
+Use **Jobs → Open report file…** for a received or restored `result.h5`. This opens the data for analysis without binding it to the current design, enabling 3D overlays, or granting permission to run. Use **Open result** for a managed job. Verify the archive separately before relying on a restored report.
+
+- **Save project…** retains the design, conditions and analysis settings. Use a new filename for each revision. **Open project…** restores these inputs. Measurements and job reports stay separate. **File → Open…** and **Save model as…** handle `.msd.json` and `.msd.zip` models. **File → Export** prepares offline STEP, SIMION or COMSOL inputs. STEP omits ideal grid faces.
+- **Jobs → Folder** shows the job directory. It contains submitted inputs in `input.json`, local settings in `local.json` and, after completion, the report in `result.h5`. **Stop…** requests a stop between candidates. **Continue…** resumes a clean stop with the original local settings. Inspect failed or unconfirmed jobs before any new submission.
+- On another PC, open the project, reconnect external STEP files and field maps, then check local settings and permissions. Transfer only approved data. **Data** can archive, verify or restore registered products. Review files and space in **Preview** before **Confirm operation…**. Quarantine is reversible and frees no space. Leave managed files in place.
