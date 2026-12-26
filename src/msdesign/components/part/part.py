@@ -10,6 +10,7 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class Part:
+    planes = ()
     bodies: tuple[Body, ...]
     mechanical: bool = False
     group: str | AxialPotential | None = None

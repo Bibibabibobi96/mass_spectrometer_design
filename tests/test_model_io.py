@@ -176,6 +176,7 @@ def test_mixed_designs_and_pure_geometry(tmp_path):
     save_model(path, device)
     twin = open_model(path)
     assert not list(differences(device, twin))
+    assert twin.layout("instrument", electrodes=False, planes=True).instance("m8").planes == ()
     assert twin.extract("m9").section(.01)[0] == guide.section(.01)[0]
     assert twin.extract("m10").section(.05)[1] == pytest.approx(.002)
     assert twin.extract("m1/emitter").turns == 5
@@ -212,6 +213,7 @@ def test_nested_datums_boundaries_and_partial_delivery(tmp_path):
     assert tuple(snapshot.items) == ("design",)
     assembly = as_assembly(snapshot.items["design"])
     assert len(assembly.solids("sample").members) == 3
+    assert assembly.layout("sample", electrodes=False, planes=True).planes == ()
     bodies, wiring = assembly.electrical("sample")
     assert len(bodies.members) == 2
     table = wiring.bind({("rear","bias"): StaticDrive(12.), ("front","dc"): StaticDrive(3.)})
