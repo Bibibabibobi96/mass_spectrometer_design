@@ -100,6 +100,10 @@ def test_two_stage_reflection_passes_grids_and_hits_detector():
     assert parameters(round_oa, drives, study)[size+"diameter"] == .008
     with pytest.raises(ValueError, match="aperture_size"):
         candidate(round_oa, drives, study, size+"x", .009)
+    variant, wired, _ = candidate(device, drives, study, "design.accelerator.shield_gap_m", .0015)
+    assert variant.accelerator.bodies[-1].shape.width_m == pytest.approx(.017)
+    for t in (0., 3.e-6):
+        assert wired.voltages_v(t)["oa", "grounded_shield"] == 0.
     result = run(device, drives, study)
     assert set(result["hit_id"]) == {1, 2, 3}
     assert set(result["hit_direction"]) == {-1}

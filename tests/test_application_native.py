@@ -13,13 +13,11 @@ from msdesign.application.native import NativeSettings, native_session
 from msdesign.application.projects import condition, inputs, project
 from msdesign.application.simulation import births, run
 from msdesign.assemblies.assembly import Assembly, Mount
-from msdesign.components.orthogonal_accelerator.acceleration import axial_accelerator
+from msdesign.components.orthogonal_accelerator import ShieldedAccelerator
 from msdesign.execution import Run
 from msdesign.execution.resources import Resources
 from msdesign.fields.drive import PulseDrive, StaticDrive
-from msdesign.geometry.electrodes import Body, Electrode
-from msdesign.geometry.placement import Placement
-from msdesign.geometry.solids import Box
+
 
 
 def test_installed_examples_round_trip_without_native_authority(tmp_path):
@@ -116,9 +114,8 @@ def test_emission_and_first_event_products_keep_full_parent_weights():
 def test_grid_study_projects_every_surface_and_uses_the_lab_clock(tmp_path, monkeypatch):
     from msdesign.adapters.comsol import geometry
 
-    plate = Body("plate", Box(.003, .003, .0005), Placement(translation_m=(0., 0., -.002)))
-    oa = axial_accelerator(edges_m=(-.0015, -.0005, .0005, .0015), half_width_m=.001,
-                           electrodes=(Electrode(plate, "repeller"),))
+    oa = ShieldedAccelerator(edges_m=(-.0015, -.0005, .0005, .0015), plate_size_m=(.003, .003),
+                             aperture_size_m=(.002, .002), port_height_m=.0005)
     design = Assembly((Mount("source", oa),))
     table = design.wiring().bind(dict.fromkeys(design.wiring().inputs, StaticDrive(0.)) |
                                  {("source", "exit_grid"): PulseDrive(7., 3.e-6, 4.e-6)})
@@ -134,11 +131,11 @@ def test_grid_study_projects_every_surface_and_uses_the_lab_clock(tmp_path, monk
         if op.kind == "prepare":
             groups = json.loads((work/"field.json").read_text())["groups"]
             assert groups == [["source", name] for name in oa.groups]
-            for i in range(5):
+            for i in range(len(groups)+1):
                 (work/f"field.pa{i}").write_bytes(b"fixture")
         else:
             assert op.kind == "read" and options["upstream"] == "prepare"
-            assert "[4]=7" in (work/"points.lua").read_text()
+            assert "[5]=7" in (work/"points.lua").read_text()
             samples = {"xyz_m_V_Exyz_V_m": [[.005, .005, .005, 1., 2., 3., 4.]]}
             (work/"field_samples.json").write_text(json.dumps(samples))
         return work
@@ -163,9 +160,11 @@ def test_grid_study_projects_every_surface_and_uses_the_lab_clock(tmp_path, monk
         else:
             cfg = dict(row.split("=", 1) for row in (work/"input.properties").read_text().splitlines())
             assert cfg["grids"] == "3"
+            if op.kind == "prepare":
+                assert float(cfg["b2.volume"]) > 0 and cfg["b2.edge_check"] == "on"
             if op.kind == "solve":
-                assert [cfg[f"grid{i}"] for i in range(3)] == ["group1", "group2", "group3"]
-                assert cfg["label.group3"] == "source/exit_grid"
+                assert [cfg[f"grid{i}"] for i in range(3)] == ["group1", "group3", "group4"]
+                assert cfg["label.group4"] == "source/exit_grid"
                 raise InterruptedError("Stop before solve")
             (work/"geometry.mph").write_bytes(b"fixture")
         return work

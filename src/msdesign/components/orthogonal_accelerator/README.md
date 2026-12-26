@@ -1,25 +1,32 @@
 # 正交加速器（OA）
 
-设计开放式 OA 用 [OpenAccelerator](acceleration.py)。`plate_size_m` 定义推斥板和首栅框的外形，`aperture_size_m` 定义首栅框通孔、各理想栅和第一区选粒范围。两项可独立选形。两个数是局部 x、y 全边长，一个数是直径，单位均为米。下例从 14 × 10 mm 矩形板、直径 8 mm 圆孔改到直径 14 mm 圆板、8 × 6 mm 矩形孔。
+实体 OA 必须有屏蔽罩。用 [ShieldedAccelerator](acceleration.py) 定义。`plate_size_m` 定义推斥板和首栅框的外形，`aperture_size_m` 定义首栅框通孔、各理想栅和第一区选粒范围。两项可独立选形。两个数是局部 x、y 全边长，一个数是直径，单位均为米。下例从 14 × 10 mm 矩形板、直径 8 mm 圆孔改到直径 14 mm 圆板、8 × 6 mm 矩形孔。
 
 ```python
 from dataclasses import replace
-from msdesign.components.orthogonal_accelerator import OpenAccelerator
+from msdesign.components.orthogonal_accelerator import ShieldedAccelerator
 
-oa = OpenAccelerator(edges_m=(0., .005, .010, .020),
-                     plate_size_m=(.014, .010), aperture_size_m=(.008,))
+oa = ShieldedAccelerator(edges_m=(0., .005, .010, .020),
+                         plate_size_m=(.014, .010), aperture_size_m=(.008,),
+                         shield_gap_m=.0015, shield_thickness_m=.00075)
 variant = replace(oa, plate_size_m=(.014,), aperture_size_m=(.008, .006))
 ```
 
-矩形扫描轴以 `.x`、`.y` 结尾，圆形以 `.diameter` 结尾。换形后须重新选轴。所有长度为正，通孔须完全在板内且有余边。推斥板前表面和首栅框上游面取严格递增的 `edges_m` 前两项，板厚分别为 `repeller_thickness_m`、`ring_thickness_m`。首栅框下游面须早于第三个边界。后续边界仅有理想栅。改独立输入后由同一设计重新派生实体、观测面、通孔要求及栅，安装后的外部净空与网格分辨率需另查。
+屏蔽罩跟随栅框**外轮廓**，与孔形无关。圆框配圆筒，矩形框配矩形筒，方形是两边相等的矩形。
 
-只算轴向运动或自定义实体用 `axial_accelerator(edges_m=...)`，以 N+1 个边界定义 N 区。矩形观测面用 `half_widths_m=(a, b)` 给两个半宽，圆面用 `radius_m=r` 给半径。未指定时观测面无限，不能用作理想栅。自定义结构的实体、边界、通孔和接线分别给定。历史屏蔽式案例由 [shielded_plates](geometry.py) 按原尺寸构造，保留侧向入口。
+- `shield_gap_m` 是每侧净间隙，也用于推斥板背面。内径或两条内边长各比栅框外尺寸大两倍间隙。外尺寸再加两倍 `shield_thickness_m`，后盖与侧壁等厚。间隙、厚度必须为正。上例换形后内径 17 mm、外径 18.5 mm。
+- 入口位于局部 −X 侧，沿 +X 入射，中心对准第一区中点。`port_width_m`、`port_height_m` 为沿 Y、Z 的全宽和全高，须分别小于罩内净宽和第一间距。圆筒切口贯通整个近侧壁，保留对侧壁。装配时用安装姿态对准上游出口，另查外部通道和周边净空。
+- 开口端默认齐平出口栅，`shield_setback_m` 为向上游退回的距离，不能为负或退到末个实体环上。侧壁与后盖同接本地 0 V，随装配平台浮动，不增加独立输入。
+- `edges_m` 严格递增。推斥板前表面位于第一边界。默认在第二边界放同电势首栅框，其下游面须早于第三边界。指定非空 `ring_centers_m` 时，改用独立接线的环列，中心坐标沿局部 Z 递增，环须在首栅之后、罩口之前，彼此和各理想栅保持净空。历史二十环实例见[原工况](../../../../research/oa_time_focus/run.py)。
+- 板厚分别由 `repeller_thickness_m`、`ring_thickness_m` 决定。通孔必须完全在板内且有余边。矩形扫描轴以 `.x`、`.y` 结尾，圆形以 `.diameter` 结尾，换形后须重新选轴。旧无罩文档须在原版打开，重新设计带罩模型后再核对接线与净空，旧场解不可直接沿用。
+
+只算理想轴向运动用 `axial_accelerator(edges_m=...)`，以 N+1 个边界定义 N 区。此参考没有金属实体，不能用作实体装配的 OA。矩形观测面用 `half_widths_m=(a, b)` 给两个半宽，圆面用 `radius_m=r` 给半径。未指定时观测面无限，不能用作理想栅。
 
 轴向边界依次为 `repeller`、从 1 起编号的 `intermediate_grid_i` 和 `exit_grid`。每段静态场为上游电势减下游电势再除以间距。实体和面使用同名组时电势须一致。独立轴向追踪显式传入各边界的驱动，完整实体投影还要覆盖所有实体电势组。
 
 先固定实验时钟，保留粒子实际出生位置。出口选 `exit_grid` 正向有效事件。[static_exit](focusing.py) 以有序边界电势、出生位置、轴向初速、实验出生时刻、变量和阶数求理想出口响应。`extraction_envelope` 核对相关束团的能量极值和通过条件。[反求](inverse.py) 提供固定增能求推斥极、二区电压全解及任意区固定电势的尺寸设计。实测或模拟样本用 [sample_focus](../../analysis/optics/focus.py) 同时报零位置斜率和时间标准差最小的距离。要判断负值含义、局部聚焦或上游相关性，读[位置与速度聚焦](theory.md)。只调电压时先用解析对照判断加速方向。
 
-`Accelerator.pulse(on_v, off_v, ...)` 指定所有开启电压、脉冲子集的关断电压和同一窗口。重复时给周期和次数。多脉冲到达若没有事件对应依据，不能按最近脉冲或统一按第一脉冲计算飞行时间。
+`oa.pulse(on_v, off_v, ...)` 按 `oa.inputs` 指定所有独立输入的开启电压、脉冲子集的关断电压和同一窗口。重复时给周期和次数。多脉冲到达若没有事件对应依据，不能按最近脉冲或统一按第一脉冲计算飞行时间。
 
 `extraction_trigger` 只看闭时间窗内预飞快照，按安装位姿换回局部系。第一区轴向开区间、横向含孔径边缘。先取符合条件人数最多，再比较这批粒子的归一化三维均方根展宽、质心到区中心距离，依次取小，仍并列取早。横向按孔径半宽或半径、轴向按区长一半归一化。各级都按人数等权，区外粒子和探测器结果不参与。没有合格粒子返回空，缺测拒绝。
 

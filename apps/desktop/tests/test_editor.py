@@ -189,7 +189,11 @@ def test_editor(tmp_path):
         assert inputs.candidate().planes[0].half_widths_m == (.003, .002)
         inputs.entries["plate_size_m",][0].setText(1, "[12]")
         inputs.entries["aperture_size_m",][0].setText(1, "[6]")
+        inputs.entries["shield_gap_m",][0].setText(1, "1.5")
+        inputs.entries["shield_thickness_m",][0].setText(1, "0.75")
         circular = inputs.candidate()
+        assert circular.bodies[-1].shape.radius_m == pytest.approx(.00825)
+        assert circular.bodies[-2].shape.tools[0].radius_m == pytest.approx(.0075)
         assert circular.planes[0].radius_m == .003
         win.load(Document(circular), None)
         ready()

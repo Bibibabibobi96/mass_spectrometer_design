@@ -1,4 +1,4 @@
-# MSDesign Desktop 0.5.0 for Windows
+# MSDesign Desktop 0.6.0 for Windows
 
 Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
 
@@ -38,6 +38,8 @@ In **Geometry → Processor → Changes**, select **Add electrode…** and choos
 
 For **Orthogonal accelerator**, double-click the **Value** of **Plate size** and **Aperture size**. In mm, enter `[12, 8]` and `[6, 4]` for rectangular full X and Y lengths or `[12]` and `[6]` for circular diameters. Apply both edits together.
 
+The shield wall and rear cap always follow the outer plate shape. **Shield gap** is the one-sided clearance, including behind the repeller. **Shield thickness** sets both metal thicknesses. **Shield setback** moves the open rim back from the exit. **Port width** and **Port height** control the negative X inlet centered in the first gap. Check inlet alignment and clearance to nearby parts after editing. The shield uses local 0 V. Open older unshielded models in their original release and rebuild the OA before using new geometry.
+
 For R05 capture, **Results → Capture** shows all tied occupancy peaks by weight and the earliest selected time. The peak becomes known at the end of the window. **Births** marks particles present at that peak. **Preflight** compares aperture arrivals before and after replay.
 
 ## Try a two-axis sweep
@@ -70,7 +72,7 @@ For two synchronized inputs on one timer, open the first complete voltage trace 
 
 ## Choose a backend
 
-**R01 Axial plate gap and replay**, **R06**, the uniform and current-loop **R08** examples and **R12** use local reference models. The axial examples neglect fringe fields. Several sector, lens, RF guide, gas transfer and EI examples need native software. With the supplied models, R09 targets analyzer electrostatics. R10 and R11 inspect installed voltages in RF–IP–MR and Full-Instrument-67. Examples illustrate specific mechanisms. Whole-instrument performance needs separate validation.
+**R01 Axial plate gap and replay**, **R06**, the uniform and current-loop **R08** examples and **R12** use local reference models. The axial examples neglect fringe fields. Several sector, lens, RF guide, gas transfer and EI examples need native software. With the supplied models, R09 targets analyzer electrostatics. R10 and R11 inspect installed voltages in RF–IP–MR and Full-Instrument. Examples illustrate specific mechanisms. Whole-instrument performance needs separate validation.
 
 Run native jobs only with an authorized batch, compatible licensed software and adequate resources. In **Settings…** configure the SIMION executable and seed workbench for flights. Gas flights also require HS1. For COMSOL, enter the installed version and folder containing `comsolcompile.exe` and `comsolbatch.exe`. Check cores and allowances for the entire submission, including replay and candidates. Zero disables the corresponding Fly or Solve action. Preparation and reads may still invoke vendor software.
 
@@ -86,7 +88,7 @@ Choose **R08 COMSOL winding and vacuum map**. Set winding radii, Z range, turns,
 
 ## Instrument checks
 
-Use R10 installed voltages first. **Dynamic LP to MR - coarse check** keeps the actual pulse and motion window with automatic mesh 9 for a functional test. It cannot establish aperture accuracy or transmission. The full LP to MR transient example asks for a large three-dimensional mesh and about 1,000 field times. Check memory, disk and mesh resolution independently before attempting it. A wiring check or a few launch points cannot establish whole-instrument transmission. R11 retains the three transparent OA grids in the simulation inputs and exports the metal as 67 separate solids.
+Use R10 installed voltages first. **Dynamic LP to MR - coarse check** keeps the actual pulse and motion window with automatic mesh 9 for a functional test. It cannot establish aperture accuracy or transmission. The full LP to MR transient example asks for a large three-dimensional mesh and about 1,000 field times. Check memory, disk and mesh resolution independently before attempting it. A wiring check or a few launch points cannot establish whole-instrument transmission. R11 retains the three transparent OA grids in the simulation inputs and exports the metal as 69 separate solids. The OA inlet faces the processor outlet.
 
 ## Save and transfer work
 

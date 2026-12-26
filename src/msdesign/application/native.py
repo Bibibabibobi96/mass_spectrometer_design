@@ -12,7 +12,7 @@ from ..fields.drive import StaticDrive
 from ..fields.electric import UniformField
 from ..fields.response import GridDomain
 from ..geometry.extent import Extent
-from ..geometry.solids import Sweep
+from ..geometry.solids import Sweep, bore
 from ..physics.quantities import array64, integer, real64
 from ..store.assets import asset
 from ..tracing.crossings import observe_tracks
@@ -216,11 +216,15 @@ def _comsol(scope, settings, study, geometry, grids, drives, source, planes, mag
     program = settings.bin_dir, settings.version
     sampled = {(k, e.body.name): study.sample_atol_m for k, e in geometry.members if isinstance(e.body.shape, Sweep)}
     measurements = None
-    if sampled:
-        if real64(study.sample_atol_m) <= 0:
-            raise ValueError("Specify the sample bounds tolerance for swept conductors")
+    if sampled and real64(study.sample_atol_m) <= 0:
+        raise ValueError("Specify the sample bounds tolerance for swept conductors")
+    # Compound openings need an independent volume. A simple bore formula misses the side cut.
+    compound = tuple((k, e) for k, e in geometry.members
+                     if bore(e.body.shape) is not None and len(e.body.shape.tools) > 1)
+    if sampled or compound:
         from ..adapters.cadquery import measure_solid, placed_solids
-        measurements = {k: measure_solid(o) for k, o in placed_solids(geometry).items()}
+        target = geometry if sampled else replace(geometry, members=compound)
+        measurements = {k: measure_solid(o) for k, o in placed_solids(target).items()}
     prepared, _ = run_geometry(scope("prepare"), *program, geometry=geometry, ideal_grids=grids,
                                measurements=measurements, sample_atol_m=sampled)
     args = scope("solve", prepared.name), *program, prepared, geometry

@@ -41,8 +41,8 @@ TYPES = {
     "components.multipole.profiles": {"round_rod": "Round", "elliptic_rod": "Ellipse",
         "equipotential": "Equipotential"},
     "components.multipole.taper": {"taper": "Taper"},
-    "components.orthogonal_accelerator.acceleration": {"accelerator": "Accelerator",
-        "open_accelerator": "OpenAccelerator"},
+    "components.orthogonal_accelerator.acceleration": {
+        "axial_accelerator": "AxialAccelerator", "shielded_accelerator": "ShieldedAccelerator"},
     "components.part.part": {"part": "Part"},
     "components.stripe_corrector.corrector": {"stripe_corrector": "StripeCorrector"},
     "components.stripe_corrector.profile": {"stripe_profile": "StripeProfile",

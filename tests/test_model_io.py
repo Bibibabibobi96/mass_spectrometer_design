@@ -160,13 +160,13 @@ def test_independent_inputs_fixed_stack_and_normalized_curve(tmp_path):
 
 
 def test_processor_edits_and_open_oa_have_independent_saved_inputs(tmp_path):
-    from msdesign.components.orthogonal_accelerator import OpenAccelerator
+    from msdesign.components.orthogonal_accelerator import ShieldedAccelerator
     from msdesign.model_io.model import document, restore
 
     processor = replace(two_pressure_design(), changes=(
         ElectrodeChange("pull", .0001, Placement(translation_m=(0., .00002, 0.))),
         ElectrodeChange("inner_plus", shape=Cylinder(.0001, .0002))))
-    oa = OpenAccelerator(edges_m=(0., .005, .01), plate_size_m=(.014, .01), aperture_size_m=(.008,))
+    oa = ShieldedAccelerator(edges_m=(0., .005, .01), plate_size_m=(.014, .01), aperture_size_m=(.008,))
     path = tmp_path / "inputs.json"
     save_model(path, Contents({"ip": processor, "oa": oa}))
     parts = open_model(path).items
@@ -220,7 +220,7 @@ def test_nested_datums_boundaries_and_partial_delivery(tmp_path):
     assert pair.frame("two/oa", "repeller").translation_m[2] == pytest.approx(.32)
     assert len(pair.ideal_grids) == 2*len(instrument.ideal_grids)
     assert len(pair.required_bores) == 2*len(instrument.required_bores)
-    assert len(pair.electrical("pair")[0].members) == 20
+    assert len(pair.electrical("pair")[0].members) == 2*len(instrument.layout.electrode_geometry.members)
     bracket = Part((Body("fixture", Cylinder(.001, .01)),), mechanical=True)
     rear = Part((Body("left", Cylinder(.001, .001)),), group="bias")
     front = replace(rear, group="front", gains=(("dc", 1.), ("aux", -1.)))

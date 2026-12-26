@@ -5,6 +5,7 @@ from msdesign.assemblies.assembly import Assembly, Mount, Alignment
 from msdesign.assemblies.designs.coaxial_oa_tof.coaxial import coaxial_design, coaxial_example
 from msdesign.assemblies.designs.dual_stripe_mr_tof.geometry import AnalyzerDesign, DualStripeAnalyzer, StripeCut
 from msdesign.assemblies.designs.wehnelt_gun.design import example_gun
+from msdesign.components.orthogonal_accelerator import ShieldedAccelerator
 from msdesign.components.collector.collector import PlanarCollector, FaradayCup
 from msdesign.components.microchannel_plate.plate import MicrochannelPlate
 from msdesign.components.electrostatic_deflector.plates import ParallelPlates
@@ -147,7 +148,7 @@ COMPONENTS = {
     "Tapered octupole": lambda: Multipole(
         4, .004, Round(.001), (Segment("in", 0., .02), Segment("out", .022, .05)), route=Taper(.003)),
     "U-shaped guide": lambda: guide(pi), "Quarter bend": lambda: guide(pi/2),
-    "Lens": lens, "Orthogonal accelerator": lambda: coaxial_design().accelerator,
+    "Lens": lens, "Orthogonal accelerator": lambda: ShieldedAccelerator(edges_m=(0., .005, .01, .02)),
     "Gridded mirror": lambda: coaxial_design().mirror, "Planar mirror": lambda: analyzer().optics.mirror,
     "Stripe": lambda: analyzer().assembly.extract("outer"), "Prism": lambda: RightAnglePrism(.01, .002, .003),
     "Processor": two_pressure_design, "Plates": lambda: ParallelPlates(.005, .01, .02, .001),

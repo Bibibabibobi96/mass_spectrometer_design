@@ -59,7 +59,8 @@ def test_geometry_snapshots_nested_dimensions_and_rejects_bad_profiles():
 @pytest.mark.parametrize("plate", [(.014, .010), (.014,)])
 @pytest.mark.parametrize("aperture", [(.008, .006), (.008,)])
 def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture):
-    oa = coaxial_design(plate_size_m=plate, aperture_size_m=aperture).accelerator
+    oa = coaxial_design(plate_size_m=plate, aperture_size_m=aperture, port_width_m=.010,
+                        shield_gap_m=.0015, shield_thickness_m=.001).accelerator
     assembly = Assembly((Mount("oa", oa),))
     electrodes, _ = assembly.electrical("accelerator")
     grids = assembly.ideal_grids
@@ -69,7 +70,15 @@ def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture):
     assert projected["b1.volume"] == pytest.approx((outer-area)*oa.ring_thickness_m)
     assert projected["g0.area"] == pytest.approx(area)
     assert projected["g0.shape"] == ("Circle" if len(aperture) == 1 else "Rectangle")
-    ring = oa.bodies[1]
+    ring, wall, cap = oa.bodies[1:]
+    for index, axis in enumerate(("rx", "ry")):
+        half = plate[index % len(plate)]/2
+        assert projected[f"b2.1.{axis}"] == pytest.approx(half+.0015)
+        assert projected[f"b2.0.{axis}"] == projected[f"b3.{axis}"] == pytest.approx(half+.0025)
+    assert type(wall.shape.base) is type(wall.shape.tools[0]) is type(cap.shape) is type(ring.shape.base)
+    assert cap.bounds_m[1][2] == pytest.approx(-.0025)
+    assert wall.bounds_m[1][2] == pytest.approx(.018)
+    assert ("oa", "grounded_shield") not in assembly.wiring().inputs
     for x, y, inside in ((0., .0035, len(aperture) == 1), (.0035, .0025, len(aperture) == 2)):
         assert ring.contains((x, y, .00525)) != inside
         assert all(g.plane.in_aperture((x, y, g.plane.z_m)) == inside for g in grids)
@@ -79,16 +88,23 @@ def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture):
             _ = ring.faces
     grid = project_grid(electrodes, ideal_grids=grids, required_bores=assembly.required_bores)
     assert grid.open_bores["oa", "ring1"] > 0
+    # Off center, a wall-thick tangent cut would leave a lip in the cylindrical port.
+    x, y, z = np.rint((np.array([0., .0045, .0025])-grid.origin_m)/grid.pitch_m).astype(int)
+    assert not grid.nodes[:x, y, z].any()
+    ground = grid.groups["oa", "grounded_shield"]
+    assert ground in grid.nodes[x:, y, z] and ground in grid.nodes[:x, y, z+2]
+    assert not wall.contains((-.008, .0045, .0025))
+    assert wall.contains((.008 if len(plate) == 1 else .009, .0045, .0025))
 
 
 def test_curved_slotted_blade_with_oa_ideal_grids():
     from msdesign.adapters.simion.delivery import project_inputs
     from msdesign.components.ion_processor import ElectrodeChange, two_pressure_design
-    from msdesign.components.orthogonal_accelerator import OpenAccelerator
+    from msdesign.components.orthogonal_accelerator import ShieldedAccelerator
 
     ip = replace(two_pressure_design(), high_m=.010, low_m=.014, outer_span_m=(.005, .005),
                  changes=(ElectrodeChange("pull", .0002),))
-    oa = OpenAccelerator(edges_m=(0., .002, .004), plate_size_m=(.008, .006), aperture_size_m=(.004,))
+    oa = ShieldedAccelerator(edges_m=(0., .002, .004), plate_size_m=(.008, .006), aperture_size_m=(.004,))
     pair = Assembly((Mount("ip", ip), Mount("oa", oa, Placement(translation_m=(.032, 0., 0.)))))
     electrodes, _ = pair.electrical("unit")
     grids = pair.ideal_grids
@@ -96,13 +112,13 @@ def test_curved_slotted_blade_with_oa_ideal_grids():
     index = next(i for i, (_, e) in enumerate(electrodes.members) if e.body.name == "pull")
     assert settings[f"b{index}.shape"] == "Difference" and settings[f"b{index}.0.shape"] == "Extrude"
     grid = project_inputs(electrodes, ideal_grids=grids, required_bores=pair.required_bores, drives=None,
-                          origin_m=(-.002, -.005, -.005), extent_m=(.040, .010, .011), pitch_m=.0001,
+                          origin_m=(-.002, -.006, -.005), extent_m=(.042, .012, .011), pitch_m=.0001,
                           deflection_m=1.e-6, surface="none", max_memory_bytes=None)
     metal = grid.groups["ip", "E05"]
     # At z=0.8 mm the pull blade spans y=2.128 to 2.628 mm. Its central slit must remain open.
-    assert list(grid.nodes[190, 70:78, 58]) == [0, 0, metal, metal, metal, metal, metal, 0]
-    assert not grid.nodes[190, 70:78, 50].any()
-    assert grid.nodes[239, 70, 50] == metal
+    assert list(grid.nodes[190, 80:88, 58]) == [0, 0, metal, metal, metal, metal, metal, 0]
+    assert not grid.nodes[190, 80:88, 50].any()
+    assert grid.nodes[239, 80, 50] == metal
     assert len(grid.grid_counts) == 2
 
 
@@ -113,6 +129,10 @@ def test_oa_rejects_invalid_dimensions_and_no_clearance():
             replace(oa, aperture_size_m=bad)
     with pytest.raises(ValueError, match="clearance"):
         replace(oa, ring_thickness_m=.005)
+    for edits in (dict(shield_gap_m=0.), dict(shield_thickness_m=-.001), dict(shield_setback_m=.019),
+                  dict(port_width_m=.016), dict(port_height_m=.005), dict(ring_centers_m=(.007, .0072))):
+        with pytest.raises(ValueError):
+            replace(oa, **edits)
 
 
 def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():

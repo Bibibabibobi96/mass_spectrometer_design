@@ -1,6 +1,6 @@
 """Coaxial OA and single-reflection TOF software example."""
 
-from ....components.orthogonal_accelerator.acceleration import OpenAccelerator
+from ....components.orthogonal_accelerator.acceleration import ShieldedAccelerator
 from ....components.ion_mirror.gridded import GriddedMirror
 from ....components.collector.collector import PlanarCollector
 from ....geometry.solids import Cylinder
@@ -11,9 +11,10 @@ from .instrument import Instrument
 
 
 def coaxial_design(*, oa_edges_m=(0., .005, .01, .02), oa_placement=None,
-                   detector_center_m=(.010, 0.), detector_z_m=None, drift_m=.1, **plate_dimensions):
-    """Open-plate demonstration with a single mirror stage and an independently mounted detector."""
-    oa = OpenAccelerator(edges_m=oa_edges_m, **plate_dimensions)
+                   detector_center_m=(.010, 0.), detector_z_m=None, drift_m=.1,
+                   shield_setback_m=.002, **plate_dimensions):
+    """Shielded demonstration with a single mirror stage and an independently mounted detector."""
+    oa = ShieldedAccelerator(edges_m=oa_edges_m, shield_setback_m=shield_setback_m, **plate_dimensions)
     exit_z = oa.edges_m[-1]
     drift = real64(drift_m)
     if drift <= 0:

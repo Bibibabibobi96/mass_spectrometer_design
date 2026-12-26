@@ -14,7 +14,7 @@ from msdesign.application.cases import CASES
 from msdesign.application.conditions import Source, Study
 from msdesign.application.simulation import run
 from msdesign.assemblies.assembly import Assembly, Mount
-from msdesign.components.orthogonal_accelerator.acceleration import Accelerator
+from msdesign.components.orthogonal_accelerator.acceleration import AxialAccelerator
 from msdesign.geometry.placement import Placement
 from msdesign.geometry.shapes import ObservationPlane
 from msdesign.model_io.model import document
@@ -40,7 +40,7 @@ def test_preview_overlay_pick_and_clear():
         view.camera_position = [(0, -.01, .0015), (0, 0, .0015), (0, 0, 1)]
         view.camera.parallel_scale = .0025
         original = set(view.actors)
-        oa = Accelerator((), (ObservationPlane.axial("repeller", 0., radius_m=.001),
+        oa = AxialAccelerator((ObservationPlane.axial("repeller", 0., radius_m=.001),
                               ObservationPlane.axial("exit_grid", .001, radius_m=.001)))
         pose = Placement(np.diag([-1, 1, -1]), (0., 0., .00225))
         design = Assembly((Mount("OA", oa, pose),))

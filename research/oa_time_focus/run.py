@@ -9,13 +9,12 @@ from msdesign.analysis.statistics import moments
 from msdesign.analysis.uncertainty import error_budget
 from msdesign.assemblies.designs.coaxial_oa_tof import Instrument, coaxial_example
 from msdesign.compute.coaxial_oa_tof import arrival_slope, pulse_intervals
-from msdesign.components.orthogonal_accelerator import axial_accelerator
+from msdesign.components.orthogonal_accelerator import ShieldedAccelerator
 from msdesign.components.ion_mirror.gridded import GriddedMirror
 from msdesign.components.collector.collector import PlanarCollector
 from msdesign.geometry.solids import Cylinder
 from msdesign.assemblies.designs.coaxial_oa_tof.housing import FlightTube
 from msdesign.geometry.placement import Placement
-from msdesign.components.orthogonal_accelerator.geometry import shielded_plates
 from msdesign.particles import ParticleRelease
 from msdesign.particles.distributions import uniform
 from msdesign.particles.sampling import uniforms
@@ -33,20 +32,21 @@ def historical():
     original = case["oa_geometry"]
     g = {key[:-3]: val*1e-3 for key, val in original.items()
          if key.endswith("_mm") and isinstance(val, (float, int))}
-    center = (g["axis_x"], g["axis_y"])
-    solids, passages = shielded_plates(g, (value*1e-3 for value in original["ring_z_mm"]),
-                                       plate_size_m=(g["electrode_width"],)*2,
-                                       aperture_size_m=(g["bore_width"],)*2)
-    repeller = g["repeller_front_z"]
+    oa = ShieldedAccelerator(
+        edges_m=(g["repeller_front_z"], g["grid1_z"], g["intermediate2_z"], g["grid2_z"]),
+        center_m=(g["axis_x"], g["axis_y"]), ring_centers_m=tuple(z*1e-3 for z in original["ring_z_mm"]),
+        plate_size_m=(g["electrode_width"],)*2, aperture_size_m=(g["bore_width"],)*2,
+        ring_thickness_m=g["ring_thickness"], repeller_thickness_m=g["repeller_thickness"],
+        shield_gap_m=(g["shield_inner_width"]-g["electrode_width"])/2, shield_thickness_m=g["shield_wall"],
+        port_width_m=g["numerical_port_width"], port_height_m=g["numerical_port_height"])
     pulse = case["pulse"]
     start = pulse["time_us"]*1e-6
     pulse_stop_s = start + pulse["width_us"]*1e-6
     groups = case["oa_groups"]
     voltage = {name: entry.get("on_voltage_v", entry.get("voltage_v"))
                for name, entry in groups.items()}
-    oa = axial_accelerator(edges_m=(repeller, g["grid1_z"], g["intermediate2_z"], g["grid2_z"]),
-                    electrodes=solids, required_bores=passages,
-                    center_m=center, half_width_m=g["bore_width"]/2)
+    if voltage.pop("grounded_shield") != 0.:
+        raise ValueError("The OA shield requires the local reference potential")
 
     tof_design = case["tof"]
     t = {name: value*1e-3 for name, value in tof_design["geometry_mm"].items()}

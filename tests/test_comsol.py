@@ -303,22 +303,37 @@ def test_fixed_release_audit(tmp_path, defect):
 def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch):
     from msdesign.adapters.comsol.geometry import geometry_batch, projection, verify_geometry
     from msdesign.assemblies.designs.coaxial_oa_tof import coaxial_design
+    from msdesign.geometry.placement import Placement
+    from msdesign.geometry.solids import Box, SolidMeasure, bored
 
     device = coaxial_design()
     instrument = device.layout
-    projected = projection(instrument.electrode_geometry, ideal_grids=device.ideal_grids)
+    front = instrument.instances[0]
+    plate, ring, shield, cap = front.electrodes
+    # A rectangular port removes exactly one wall thickness, irrespective of cutter overrun.
+    outer = shield.body.shape.base
+    inner, port = shield.body.shape.tools
+    section = outer.width_m*outer.depth_m - inner.width_m*inner.depth_m
+    removed = (outer.width_m-inner.width_m)/2 * port.shape.depth_m * port.shape.length_m
+    measure = SolidMeasure(shield.body.bounds_m, section*outer.length_m-removed, straight_generators=True)
+    measurements = {(front.name, shield.body.name): measure}
+    projected = projection(instrument.electrode_geometry, ideal_grids=device.ideal_grids, measurements=measurements)
     parameters, bounds = projected
-    assert parameters["bodies"] == 10
+    count = parameters["bodies"]
+    assert count == 12
     assert bounds == pytest.approx((-.032, .032, -.032, .032, -.005, .232))
     assert parameters["b1.shape"] == "Difference"
     assert parameters["b1.0.shape"] == "Block" and parameters["b1.1.rx"] == .004
-    from msdesign.geometry.placement import Placement
-    front = instrument.instances[0]
+    assert parameters["b2.count"] == 3 and parameters["b2.2.shape"] == "Block"
+    assert parameters["b2.group"] == parameters["b3.group"] != parameters["b1.group"]
+    center, half = parameters["b2.2.x"], parameters["b2.2.rx"]
+    assert center-half <= -parameters["b2.0.rx"] and -parameters["b2.1.rx"] <= center+half < parameters["b2.1.rx"]
     other = replace(front, name="second", placement=Placement(translation_m=(.05, 0., .1)))
     pair, _ = projection(replace(instrument, instances=(front, other)).electrode_geometry)
-    assert pair["b0.group"] != pair["b2.group"]
-    assert pair["b2.label"].startswith("second/") and pair["b2.group_label"].startswith("second/")
-    assert pair["b2.x"] == .05 and pair["b2.z"] == pytest.approx(.099)
+    second = f"b{len(front.electrodes)}."
+    assert pair["b0.group"] != pair[second+"group"]
+    assert pair[second+"label"].startswith("second/") and pair[second+"group_label"].startswith("second/")
+    assert pair[second+"x"] == .05 and pair[second+"z"] == pytest.approx(.099)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "comsolcompile.exe").write_bytes(b"fixture")
@@ -337,16 +352,16 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     assert "operation=geometry-read" in (reopen.cwd / "input.properties").read_text()
     assert "g0.edge_check=on" in (reopen.cwd / "input.properties").read_text()
     features = {}
-    for i in range(10):
+    for i in range(count):
         group = parameters[f"b{i}.group"]
-        members = [j+1 for j in range(10) if parameters[f"b{j}.group"] == group]
+        members = [j+1 for j in range(count) if parameters[f"b{j}.group"] == group]
         volume = parameters[f"b{i}.volume"] if i != 1 else 4e-8
         features[f"body{i}"] = dict(name=parameters[f"b{i}.name"], group=group, domain=i+1,
                                     volume_m3=volume, group_domains=members, boundaries=[i+1])
     assert parameters["grids"] == 4 and parameters["g0.group"] == parameters["b1.group"]
-    for i in range(4):
+    for i in range(parameters["grids"]):
         features[f"grid{i}"] = dict(name=parameters[f"g{i}.name"], group=parameters[f"g{i}.group"],
-                                    boundaries=[i+11])
+                                    boundaries=[count+i+1])
     for tag, feature in features.items():
         prefix = tag[0]+tag[4:]+"."
         feature["kernel_bounds_m"] = list(map(float, parameters[prefix+"bounds"].split()))
@@ -356,14 +371,14 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
                            dimensions_m=[parameters[prefix+k] for k in ("rx", "ry", "h")])
         if tag.startswith("grid"):
             feature["area_m2"] = parameters[prefix+"area"]
-    report = dict(length_unit="m", domains=10, kernel_bounds_m=bounds, features=features,
+    report = dict(length_unit="m", domains=count, kernel_bounds_m=bounds, features=features,
                   definition=parameters["definition"])
     assert reopen.result.name == "geometry.json"
     reopen.result.write_text(json.dumps(report))
     verified = verify_geometry(reopen.result, projected)
-    assert verified["domains"] == 10 and verified["bounds_checked"] and not verified["unchecked_volumes"]
+    assert verified["domains"] == count and verified["bounds_checked"] and not verified["unchecked_volumes"]
     assert verified["bounds_m"] == bounds == verified["kernel_bounds_m"]
-    assert len(verified["edge_bounds_m"]) == 14
+    assert len(verified["edge_bounds_m"]) == len(features)
     from msdesign.adapters.comsol.terminal import WallBinding
     instance, electrode = instrument.electrode_geometry.members[0]
     wall = WallBinding.electrode(verified, instance, electrode, tag="hit", action="Freeze")
@@ -391,10 +406,10 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
 
     scope = Run(tmp_path).scope("prepare", compile_first=True)
     _, checked = study.run_geometry(scope, bin_dir, "6.4", geometry=instrument.electrode_geometry,
-                                    ideal_grids=device.ideal_grids, space_bytes=1024)
+                                    ideal_grids=device.ideal_grids, measurements=measurements, space_bytes=1024)
     assert checked == verified
     assert verified["domain_ids"][parameters["b1.name"]] == 2
-    assert verified["boundaries"]["grid/"+parameters["g0.name"]] == (11,)
+    assert verified["boundaries"]["grid/"+parameters["g0.name"]] == (count+1,)
     # A loose grid box can hide inside the assembly. Its own edge limits still have to match.
     grid = features["grid0"]
     before = grid["kernel_bounds_m"][3]
@@ -410,16 +425,15 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="(?i)bounds"):
         shifted = replace(device.ideal_grids[0].plane, center_m=(1e-5,0,.005))
         grids = (replace(device.ideal_grids[0], plane=shifted), *device.ideal_grids[1:])
-        verify_geometry(reopen.result, projection(instrument.electrode_geometry, ideal_grids=grids))
-    part = instrument.instances[0]
-    from msdesign.geometry.solids import Box, bored
-    plate, ring = part.electrodes
+        verify_geometry(reopen.result, projection(instrument.electrode_geometry, ideal_grids=grids,
+                                                  measurements=measurements))
     base = ring.body.shape.base
     altered = bored(base, Box(.004, .004, base.length_m))
-    changed = replace(part, electrodes=(plate, replace(ring, body=replace(ring.body, shape=altered))))
+    changed = replace(front, electrodes=(plate, replace(ring, body=replace(ring.body, shape=altered)), shield, cap))
     replacement = replace(instrument, instances=(changed, *instrument.instances[1:]))
     with pytest.raises(ValueError, match="volume"):
-        verify_geometry(reopen.result, projection(replacement.electrode_geometry))
+        verify_geometry(reopen.result, projection(replacement.electrode_geometry, ideal_grids=device.ideal_grids,
+                                                  measurements=measurements))
     features["grid0"]["area_m2"] *= 2
     reopen.result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="(?i)area"):
@@ -429,12 +443,12 @@ def test_comsol_geometry_projection_matches_demonstration(tmp_path, monkeypatch)
     reopen.result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="boundary"):
         verify_geometry(reopen.result, projected)
-    features["grid0"]["boundaries"] = [11]
+    features["grid0"]["boundaries"] = [count+1]
     features["body1"]["group_domains"] = [1]
     reopen.result.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="potential-group"):
         verify_geometry(reopen.result, projected)
-    reopen.result.write_text(json.dumps(report | dict(domains=9)))
+    reopen.result.write_text(json.dumps(report | dict(domains=count-1)))
     with pytest.raises(ValueError, match="domain count"):
         verify_geometry(reopen.result, projected)
 

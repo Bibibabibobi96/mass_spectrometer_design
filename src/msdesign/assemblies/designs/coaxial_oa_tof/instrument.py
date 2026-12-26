@@ -5,7 +5,7 @@ from functools import cached_property
 
 import numpy as np
 
-from ....components.orthogonal_accelerator.acceleration import Accelerator, OpenAccelerator
+from ....components.orthogonal_accelerator.acceleration import ShieldedAccelerator
 from ....components.ion_mirror.gridded import GriddedMirror
 from ....fields.drive import PulseDrive, breaks_s
 from ....components.collector.collector import PlanarCollector
@@ -21,7 +21,7 @@ from .housing import FlightTube
 
 @dataclass(frozen=True)
 class Instrument:
-    accelerator: Accelerator | OpenAccelerator
+    accelerator: ShieldedAccelerator
     mirror: GriddedMirror
     detector: PlanarCollector
     tube: FlightTube
@@ -32,7 +32,7 @@ class Instrument:
     oa_placement: Placement = field(default_factory=Placement)
 
     def __post_init__(self):
-        if not (type(self.accelerator) in (Accelerator, OpenAccelerator) and type(self.mirror) is GriddedMirror
+        if not (type(self.accelerator) is ShieldedAccelerator and type(self.mirror) is GriddedMirror
                 and type(self.detector) is PlanarCollector and type(self.tube) is FlightTube):
             raise TypeError("The coaxial design requires an OA, gridded mirror, collector and flight tube")
 

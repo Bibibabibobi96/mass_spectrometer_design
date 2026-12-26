@@ -314,4 +314,4 @@ def external_cases(folder):
             "R10 RF-IP-MR installed voltages": partial(_installed, rf),
             "R10 Dynamic LP to MR - coarse check": partial(_installed, rf, trace=True, coarse=True),
             "R10 Installed vacuum LP to MR drift": partial(_installed, rf, trace=True),
-            "R11 Full-Instrument-67 installed voltages": partial(_installed, Path(folder)/"Full-Instrument-67.msd.json")}
+            "R11 Full-Instrument installed voltages": partial(_installed, Path(folder)/"Full-Instrument.msd.json")}

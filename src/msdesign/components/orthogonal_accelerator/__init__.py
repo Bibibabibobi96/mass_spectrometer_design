@@ -1,3 +1,3 @@
-from .acceleration import Accelerator, OpenAccelerator, axial_accelerator
+from .acceleration import AxialAccelerator, ShieldedAccelerator, axial_accelerator
 
-__all__ = ["Accelerator", "OpenAccelerator", "axial_accelerator"]
+__all__ = ["AxialAccelerator", "ShieldedAccelerator", "axial_accelerator"]

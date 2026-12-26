@@ -521,7 +521,7 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
     keys = [(pid, 1.5e-6) for pid in births]
 
     def trace(source, *, controls):
-        off = dict.fromkeys(oa.groups, 0.)
+        off = dict.fromkeys(oa.inputs, 0.)
         drives = dict.fromkeys(off, StaticDrive(0))
         if controls:
             t = controls[0].actions[0].effective_s
@@ -584,7 +584,7 @@ def test_arbitrary_axial_boundaries_and_dividers_have_one_source_of_voltage():
         with pytest.raises(ValueError, match="finite aperture"):
             _ = oa.ideal_grids
         assert len(axial_accelerator(edges_m=edges, half_width_m=.004).ideal_grids) == n
-        with pytest.raises(ValueError, match="every group"):
+        with pytest.raises(ValueError, match="every independent input"):
             oa.pulse({}, {"repeller": 0.}, start_s=0., stop_s=1e-4)
     mirror = GriddedMirror(stages_m=(.05,)*3, ring_counts=(2, 3, 1),
                         bore_radius_m=.01, ring_radius_m=.02, ring_thickness_m=.001)

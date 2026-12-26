@@ -16,7 +16,7 @@ if core != __version__:
 sys.path.insert(0, str(repo/"src"))
 output = Path(sys.argv[1]).resolve()
 examples = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
-models = ("RF-IP-MR.msd.json", "Full-Instrument-67.msd.json")
+models = ("RF-IP-MR.msd.json", "Full-Instrument.msd.json")
 if examples and not all((examples / name).is_file() for name in models):
     raise SystemExit("Select the directory containing both instrument examples")
 if output.is_relative_to(repo) or (output/"MSDesign").exists():
