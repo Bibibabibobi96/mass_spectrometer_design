@@ -1,4 +1,4 @@
-# MSDesign Desktop 0.4.1 for Windows
+# MSDesign Desktop 0.4.2 for Windows
 
 Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
 

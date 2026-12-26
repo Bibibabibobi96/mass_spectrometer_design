@@ -23,6 +23,11 @@ def test_research_desktop(tmp_path, monkeypatch):
     desk.nav.setCurrentIndex(1)
     assert desk.currents.isVisible() and not win.timebar.isVisible()
     assert win.legend.width() > 0 and win.counts.width() > 0
+    desk.example("R05 Two-pressure capture and quench")
+    desk.nav.setCurrentIndex(6)
+    app.processEvents()
+    sim = desk.forms.sim
+    assert sim.isTabVisible(3) and sim.tabBar().width() == sim.width()
     desk.example("R01 Axial plate gap and replay")
     source = desk.forms.source.controls["energy_ev"]
     monkeypatch.setattr(W.QInputDialog, "getText", lambda *args: ("Slow", True))

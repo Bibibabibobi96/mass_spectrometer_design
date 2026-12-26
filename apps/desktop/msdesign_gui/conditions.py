@@ -28,6 +28,7 @@ def scrolled(widget):
 
 def tabs(*pages):
     view = W.QTabWidget()
+    view.setDocumentMode(True)
     for title, page in pages:
         view.addTab(page, title)
     return view

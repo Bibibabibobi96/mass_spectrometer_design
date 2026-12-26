@@ -392,6 +392,19 @@ def test_composed_shapes_and_exact_step_source(tmp_path):
         geometry_batch(None, None, tmp_path, imported)
 
 
+def test_enclosing_boxes_preserve_late_contacts_and_closest_pair():
+    cq = pytest.importorskip("cadquery")
+    from msdesign.adapters.cadquery import geometry_relations
+
+    solids = {(i, "part"): cq.Solid.makeBox(1, 1, 1, (x, 0, 0))
+              for i, x in enumerate((0, 5, 30, 2, 2.5, 3.5))}
+    _, b, _, d, e, f = solids
+    overlaps, contacts, gap = geometry_relations(solids)
+    assert overlaps == {(d, e): pytest.approx(.5e-9, abs=1e-16)}
+    assert contacts == [(e, f)]
+    assert gap == (pytest.approx(.0005), (b, f))
+
+
 def test_step_edge_extrema_resolve_padding_without_trusting_rendering(tmp_path):
     cq = pytest.importorskip("cadquery")
     from msdesign.adapters.cadquery import measure_solid

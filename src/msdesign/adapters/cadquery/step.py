@@ -18,14 +18,24 @@ def placed_solids(geometry, *, sources=None):
 
 def geometry_relations(solids, *, distance_m=1e-8, volume_m3=1e-15, cross_instance_only=True):
     """Measure penetrating volume, zero-gap contact and minimum positive gap."""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
     distance_m, volume_m3 = real64(distance_m), real64(volume_m3)
     if min(distance_m, volume_m3) < 0:
         raise ValueError("Contact and intersection tolerances must be nonnegative")
     penetrations, contacts, minimum = {}, [], None
-    entries = list(solids.items())
-    for i, (left_name, left) in enumerate(entries):
-        for right_name, right in entries[i+1:]:
+    entries = []
+    for name, solid in solids.items():
+        box = Bnd_Box()
+        BRepBndLib.Add_s(solid.wrapped, box, False)
+        entries.append((name, solid, box))
+    for i, (left_name, left, a) in enumerate(entries):
+        for right_name, right, b in entries[i+1:]:
             if cross_instance_only and left_name[0] == right_name[0]:
+                continue
+            # Unmeshed enclosing boxes bound the gap from below. Never infer contact from them.
+            if minimum and a.Distance(b)*1e-3 > minimum[0]:
                 continue
             pair = (left_name, right_name)
             gap = left.distance(right)*1e-3
