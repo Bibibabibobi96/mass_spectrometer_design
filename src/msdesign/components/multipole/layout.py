@@ -1,10 +1,11 @@
 """One local z axis. Site i is the ith positive rotation from the first pole."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import cos, hypot, pi
 
 from ...geometry.electrodes import Body
 from ...geometry.placement import Placement
+from ...geometry.stack import StackFace, stack_positions
 from ...physics.quantities import integer, paired_direction, real64
 from .design import _sine, gap_m
 from .profiles import Ellipse, Equipotential, Round, extruded
@@ -37,6 +38,30 @@ class Segment:
 
     def label(self, local):
         return f"{self.name}_{local}" if self.name else local
+
+
+@dataclass(frozen=True)
+class SegmentStack:
+    """Full straight banks dimensioned by lengths and gaps relative to one named face."""
+    lengths_m: tuple[tuple[str, float], ...] = field(metadata={
+        "axis_names": lambda rows: ((name, ("name", "length_m")) for name, _ in rows)})
+    gaps_m: tuple[float | None, ...] = field(metadata={
+        "axis_keys": lambda stack: (f"{a[0]}/{b[0]}" for a, b in zip(stack.lengths_m, stack.lengths_m[1:]))})
+    anchor: str
+    face: StackFace = "front"
+    length_m: float | None = None
+
+    def __post_init__(self):
+        object.__setattr__(self, "lengths_m", tuple((k, real64(v)) for k, v in self.lengths_m))
+        object.__setattr__(self, "gaps_m", tuple(None if x is None else real64(x) for x in self.gaps_m))
+        if self.length_m is not None:
+            object.__setattr__(self, "length_m", real64(self.length_m))
+
+    def banks(self):
+        names, lengths = zip(*self.lengths_m)
+        starts, _ = stack_positions(lengths, self.gaps_m, anchor=names.index(self.anchor),
+                                    face=self.face, length_m=self.length_m)
+        return tuple(Segment(name, z, z+length) for (name, length), z in zip(self.lengths_m, starts))
 
 
 def transverse_gap_m(order, aperture_m, profile):

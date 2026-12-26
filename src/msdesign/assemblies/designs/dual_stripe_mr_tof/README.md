@@ -6,7 +6,9 @@
 
 ## 修改并交付分析器
 
-`AnalyzerDesign` 保留双镜和两组理论轮廓、工程选择及供电关系。未给 `negative` 时负侧跟随正侧。单侧改片用 `edit_plate` 显式解除两侧共同设计，保留对侧原定义。镜组接线是否共用单独确定，不能随几何解除对称而擅改。`StripeCut.thickness_m` 是包含开口的总厚度。开口由共同尺寸和 `AffineLength` 联动或直接指定，单侧剩余厚度为总厚度与开口之差的一半。外、内两组分别按[条带实体规则](../../../components/stripe_corrector/README.md#实体)设置平切延长和桥宽。用 `AnalyzerDesign.widths_m(y)` 查两组实际通道，可越过名义折返点。
+`AnalyzerDesign` 保留双镜和两组理论轮廓、工程选择及供电关系。未给 `negative` 时负侧跟随正侧。单侧改片用 `edit_plate` 显式解除两侧共同设计，保留对侧原定义。镜组接线是否共用单独确定，不能随几何解除对称而擅改。`StripeCut` 选 `thickness_m` 固定含开口的总厚度，单侧剩余厚度为总厚度与开口之差的一半。也可改给 `plate_thickness_m` 固定单侧厚度，总厚随开口改变。两者只填一项。开口由共同尺寸和 `AffineLength` 联动或直接指定。外、内两组分别按[条带实体规则](../../../components/stripe_corrector/README.md#实体)设置平切延长和桥宽。用 `AnalyzerDesign.widths_m(y)` 查两组实际通道，可越过名义折返点。
+
+`DualStripeAnalyzer` 两条轮廓各自接受实际尺寸或 `NormalizedProfile`。设计时按完整参数曲线核对内外条带次序及中面、名义镜入口两侧净空，延长后再核对实际轮廓。起终点合格不能保证中段或延长段没有相交。单片偏移、倾斜后，还要按安装后的实体检查干涉。
 
 下面以保留基准驱动和历史的私有记录为输入。正侧第三片按稳定键 `b` 选取，首片是屏蔽片。若上游几何有其他联动，先决定是否解除，再改独立输入。
 

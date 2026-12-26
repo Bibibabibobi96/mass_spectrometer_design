@@ -9,6 +9,24 @@ from msdesign.application.simulation import births, run
 from msdesign.application.studies import Search, candidate, explore, parameters, reassess
 
 
+def test_dimensions_and_probe_studies_are_independent_of_particle_tracking():
+    design, drives, study = axial_example()
+    field = replace(study, action="field")
+    voltage = Search(parameter="supply.Entrance/Bias.amplitude_v", values=(10., 12.), metric="peak_field_v_m")
+    assert explore(design, drives, field, voltage)["metrics"]["mean_field_v_m"] == pytest.approx(1200.)
+    with pytest.raises(ValueError, match="Unavailable"):
+        explore(design, drives, field, replace(voltage, minimum_transmission=.5))
+    pytest.importorskip("cadquery")
+    geometry = replace(study, action="geometry", electric="electrodes")
+    depth = Search(parameter="design.Collector.placement.translation_m[2]",
+                   values=(.01, .012), metric="min_clearance_m")
+    report = explore(design, None, geometry, depth)
+    assert report["best_value"] == .012 and "birth_id" not in report
+    assert report["search_quantities"][depth.parameter]["display_unit"] == "mm"
+    with pytest.raises(ValueError, match="Intersecting"):
+        explore(design, None, geometry, replace(depth, values=(-.0005,)))
+
+
 def test_table_identity_weighted_crossing_and_single_mode():
     rows = ((2**53+1, 3., 0., 0., 0., 0., 0., 0., 4000.),
             (7, 1., 0., .0011, 0., 0., 0., 0., 4000.))

@@ -25,33 +25,36 @@ class AperturedTube:
 
     length_m: float = 0.1
     bore_radius_m: float = 0.005
-    thickness_m: float = 0.001
-    aperture_radius_m: float = 0.002
+    entrance_thickness_m: float = 0.001
+    exit_thickness_m: float = 0.001
+    entrance_radius_m: float = 0.002
+    exit_radius_m: float = 0.002
 
     def __post_init__(self):
         for f in fields(self):
             object.__setattr__(self, f.name, real64(getattr(self, f.name)))
-        if not (0 < self.aperture_radius_m < self.bore_radius_m and 0 < self.thickness_m < self.length_m):
+        if (min(self.entrance_thickness_m, self.exit_thickness_m, self.length_m) <= 0
+                or not all(0 < r < self.bore_radius_m for r in (self.entrance_radius_m, self.exit_radius_m))):
             raise ValueError("Invalid bore, aperture or plate dimensions")
 
     @property
     def electrodes(self):
-        plate = bored(Cylinder(self.bore_radius_m, self.thickness_m),
-                      Cylinder(self.aperture_radius_m, self.thickness_m))
-        return tuple(Electrode(Body(name, plate, Placement(translation_m=(0., 0., z))), name)
-                     for name, z in (("cathode", -self.thickness_m), ("anode", self.length_m)))
+        def plate(name, z, thickness, radius):
+            shape = bored(Cylinder(self.bore_radius_m, thickness), Cylinder(radius, thickness))
+            return Electrode(Body(name, shape, Placement(translation_m=(0., 0., z))), name)
+        return (plate("cathode", -self.entrance_thickness_m, self.entrance_thickness_m, self.entrance_radius_m),
+                plate("anode", self.length_m, self.exit_thickness_m, self.exit_radius_m))
 
     @property
     def frames(self):
         return {"entrance": Placement(), "exit": Placement(translation_m=(0., 0., self.length_m)),
-                "entrance_face": Placement(translation_m=(0., 0., -self.thickness_m)),
-                "exit_face": Placement(translation_m=(0., 0., self.length_m+self.thickness_m))}
+                "entrance_face": Placement(translation_m=(0., 0., -self.entrance_thickness_m)),
+                "exit_face": Placement(translation_m=(0., 0., self.length_m+self.exit_thickness_m))}
 
     @property
     def planes(self):
-        frames = self.frames
-        return tuple(ObservationPlane.axial(k, frames[k].translation_m[2], radius_m=self.aperture_radius_m)
-                     for k in ("entrance", "exit"))
+        return (ObservationPlane.axial("entrance", 0., radius_m=self.entrance_radius_m),
+                ObservationPlane.axial("exit", self.length_m, radius_m=self.exit_radius_m))
 
     def wiring(self, instance):
         return Wiring.direct(instance, ("cathode", "anode"))

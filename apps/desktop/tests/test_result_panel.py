@@ -10,12 +10,13 @@ pytest.importorskip("PySide6")
 from PySide6 import QtCore as C, QtWidgets as W
 
 from msdesign.application.cases import CASES
-from msdesign.application.conditions import axial_example
+from msdesign.application.conditions import Study, axial_example
 from msdesign.application.diagnostics import paired
 from msdesign.application.simulation import run
 from msdesign.application.studies import Search, explore
 from msdesign.store.codecs.report import read_report, write_report
 from msdesign_gui.analysis import ResultsPanel
+from msdesign_gui.examples import COMPONENTS
 from msdesign_gui.search import edit_rows
 
 
@@ -89,6 +90,12 @@ def test_review_and_compare_reopened_results(tmp_path):
     assert list(panel.model.columns["Direction"][grid]) == [1, -1]
     panel.view.setCurrentText("Crossings")
     assert panel.model.rowCount() == 1
+    search = Search(parameter="design.half_gap_m", values=(.0045, .005), metric="size_x_m")
+    report = explore(COMPONENTS["Ionization cell"](), None, Study(action="geometry"), search)
+    write_report(tmp_path/"cell.h5", report)
+    panel.set_result(read_report(tmp_path/"cell.h5"))
+    assert panel.model.columns["design.half_gap_m · Cell gap X (mm)"] == [9., 10.]
+    assert panel.view.findText("Trajectories") < 0 and "transmission" not in panel.info.text()
     app.processEvents()
     panel.close()
 

@@ -1,6 +1,6 @@
 """Stock, a common equipotential, or one body with a prescribed axial potential."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ...fields.wiring import Connection, Wiring
 from ...geometry.electrodes import AxialPotential, Body, Electrode
@@ -10,11 +10,14 @@ from ...physics.quantities import real64
 
 @dataclass(frozen=True)
 class Part:
+    """Address stock by body name and gain by supply. A direct supply alias has fixed gain."""
     planes = ()
-    bodies: tuple[Body, ...]
+    bodies: tuple[Body, ...] = field(metadata={"axis_names": lambda rows: (b.name for b in rows)})
     mechanical: bool = False
     group: str | AxialPotential | None = None
-    gains: tuple[tuple[str, float], ...] | None = None
+    gains: tuple[tuple[str, float], ...] | None = field(default=None, metadata={
+        "axis_names": lambda rows: ((key, ("input", "gain")) for key, _ in rows or ()), "unit": "1",
+        "sweep": lambda part, path: part.gains[path[0]][0] != part.group})
     offset_v: float = 0.
 
     def inactive_inputs(self):

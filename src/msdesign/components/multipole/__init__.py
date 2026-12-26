@@ -1,8 +1,8 @@
 from .electrodes import Multipole, RodChange, round_rods
-from .layout import Segment
-from .profiles import Ellipse, Equipotential, Round
-from .path import AlongPath
+from .layout import Segment, SegmentStack
+from .profiles import Contour, Ellipse, Equipotential, Round
+from .path import AlongPath, CircularBend
 from .taper import Taper
 
 __all__ = ["Multipole", "RodChange", "round_rods", "Segment", "Ellipse", "Equipotential",
-           "Round", "AlongPath", "Taper"]
+           "Round", "Contour", "AlongPath", "CircularBend", "SegmentStack", "Taper"]

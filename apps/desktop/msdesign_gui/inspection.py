@@ -5,6 +5,8 @@ from PySide6 import QtCore as C, QtWidgets as W
 import numpy as np
 
 from msdesign.components.ion_mirror.planar_gridless import PlanarGridlessMirror
+from msdesign.components.magnetic_deflector.sector import MagneticSector
+from msdesign.components.electrostatic_deflector.sector import ElectricSector
 from msdesign.components.multipole import Multipole
 from msdesign.components.stripe_corrector.corrector import StripeCorrector
 from msdesign.geometry.electrodes import physical_name
@@ -31,6 +33,23 @@ def input_changes(current, other):
             yield f"{label}    {left} -> {right}" if left != right else f"{label}    contents changed"
 
 
+def installation_changes(before, after):
+    """Compare resolved leaves so a moved follower is visible before Apply."""
+    left, right = before.instances, after.instances
+    for key, (part, pose) in right.items():
+        if key not in left:
+            yield "Added " + key
+            continue
+        original, old_pose = left[key]
+        changed = next(differences(original, part), None) is not None
+        if changed or pose != old_pose:
+            yield ("Edited and moved " if changed and pose != old_pose else
+                   "Edited " if changed else "Moved ") + key
+    for key in left:
+        if key not in right:
+            yield "Removed " + key
+
+
 def installed_rows(assembly, path):
     """Derived values belong to the resolved design. Always read them back from the installed parts."""
     for key, (part, pose) in assembly.instances.items():
@@ -46,7 +65,9 @@ def installed_rows(assembly, path):
                     yield key, name + " slot", aperture
         if isinstance(part, Multipole):
             yield key, "Min / max station", (part.start_m, part.stop_m)
-            yield key, "End apertures", (part.section(part.start_m)[1], part.section(part.stop_m)[1])
+            radii = (part.section(part.start_m)[1], part.section(part.stop_m)[1])
+            if None not in radii:
+                yield key, "Nominal end radii", radii
         for name, frame in datums(part).items():
             yield key, name + " XYZ", pose.position(frame.translation_m)
 
@@ -92,7 +113,7 @@ def index_tree(tree, mode, doc, circuit):
         for path, (part, _) in a.instances.items():
             for frame in datums(part):
                 add("Reference frames", physical_name((path, frame)), members[path], path=path)
-            if isinstance(part, (Multipole, StripeCorrector)) or hasattr(part, "path"):
+            if isinstance(part, (Multipole, StripeCorrector, MagneticSector, ElectricSector)) or hasattr(part, "path"):
                 add("Design curves", path, members[path], path=path)
     tree.expandToDepth(0)
 

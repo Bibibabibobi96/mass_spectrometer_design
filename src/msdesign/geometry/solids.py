@@ -264,14 +264,60 @@ def bore(shape):
     return None
 
 
+def side_passage(shape):
+    """Centre line of an axis-aligned side cut through just one sleeve wall."""
+    hole = bore(shape)
+    if not (isinstance(hole, (Box, Cylinder)) and isinstance(shape.base, (Box, Cylinder))
+            and len(shape.tools) == 2):
+        return None
+    tool = shape.tools[1]
+    if not (isinstance(tool, Moved) and isinstance(tool.shape, (Box, Cylinder))
+            and np.count_nonzero(tool.placement.rotation) == 3):
+        return None
+    lo, hi = bounds_m(tool, Placement())
+    if not 0 < lo[2] < hi[2] < hole.length_m:
+        return None
+    center = (lo+hi)/2
+
+    def wall(s, axis, side):
+        if isinstance(s, Cylinder):
+            return np.sqrt(s.radius_m**2-side**2)
+        return half_widths(s)[axis]
+
+    for i, j in ((0, 1), (1, 0)):
+        if isinstance(tool.shape, Cylinder) and not tool.placement.rotation[i, 2]:
+            continue
+        edge = max(abs(lo[j]), abs(hi[j]))
+        if edge >= half_widths(hole)[j]:
+            continue
+        for sign, start, stop in ((1, lo[i], hi[i]), (-1, -hi[i], -lo[i])):
+            if abs(start) < wall(hole, i, edge) and stop > half_widths(shape.base)[i]:
+                ends = np.tile(center, (2, 1))
+                ends[:, i] = sign*wall(hole, i, center[j]), sign*wall(shape.base, i, center[j])
+                return ends
+    return None
+
+
 def through_cut(shape, tool):
     """Extend a proven axial opening for closed-grid occupancy, keeping its side walls."""
     if shape.operation != "difference":
         return None
     cutter, pose = (tool.shape, tool.placement) if isinstance(tool, Moved) else (tool, Placement())
     if tool is not bore(shape):
+        if tool is shape.tools[-1] and side_passage(shape) is not None:
+            return tool  # Already extends on both sides of the wall.
         base = shape.base
         stock = base.shape if isinstance(base, Moved) else base
+        if (len(shape.tools) == 1 and isinstance(base, Cylinder) and isinstance(cutter, (Cylinder, Box))
+                and np.array_equal(pose.rotation, np.eye(3)) and pose.translation_m[2] == 0.
+                and cutter.length_m == base.length_m):
+            xy = abs(pose.translation_m[:2])
+            reach = (np.linalg.norm(xy)+cutter.radius_m if isinstance(cutter, Cylinder)
+                     else np.linalg.norm(xy+half_widths(cutter)))
+            if reach >= base.radius_m:
+                return None
+            return Moved(replace(cutter, length_m=3*base.length_m),
+                         pose.compose(Placement(translation_m=(0., 0., -base.length_m))))
         if len(shape.tools) != 1 or not isinstance(cutter, Box) or not isinstance(stock, (Box, Extrude)):
             return None
         # Test in the cutter frame. A side flush with an outer face may itself be
@@ -484,7 +530,9 @@ def inside(shape, x, y, z, *, tolerance_m=None, error_m=None, sections=None):
         return result
     tol = 0. if tolerance_m is None else tolerance_m
     if isinstance(shape, Revolve):
-        profile = straight_meridian(shape)
+        profile = sections.get(shape.profile) if sections is not None else None
+        if profile is None:
+            profile = straight_meridian(shape)
         if profile is not None:
             offset = profile_distance(profile, np.hypot(x, y), z)
         elif shape.ring is not None:

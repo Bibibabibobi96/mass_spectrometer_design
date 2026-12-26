@@ -11,16 +11,17 @@ TYPES = {
         "coaxial_operating_point": "OperatingPoint"},
     "assemblies.designs.dual_stripe_mr_tof.geometry": {"dual_stripe_analyzer": "DualStripeAnalyzer",
         "dual_stripe_mr_tof": "AnalyzerDesign", "stripe_cut": "StripeCut"},
+    "assemblies.designs.shielded_multipole.design": {"shielded_multipole": "ShieldedMultipole"},
     "assemblies.designs.wehnelt_gun.design": {"gun_bias": "GunBias", "gun_domain": "GunDomain",
         "gun_setup": "GunSetup", "transverse_gun": "TransverseGun"},
     "assemblies.measurements": {"measurement_location": "Location", "reference_leg": "Leg"},
-    "components.collector.collector": {"faraday_cup": "FaradayCup", "planar_collector": "PlanarCollector"},
+    "components.collector.collector": {"cylindrical_cup": "CylindricalCup", "faraday_cup": "FaradayCup", "planar_collector": "PlanarCollector"},
     "components.electron_emitter.emission": {"emission": "Emission"},
     "components.electron_emitter.geometry": {"helical_filament": "HelicalFilament",
         "straight_filament": "StraightFilament", "planar_cathode": "PlanarCathode"},
-    "components.electrostatic_deflector.plates": {"parallel_plates": "ParallelPlates"},
-    "components.electrostatic_deflector.sector": {"electric_sector": "ElectricSector"},
-    "components.electrostatic_lens.electrodes": {"ring": "Ring", "round_lens": "RoundLens"},
+    "components.electrostatic_deflector.plates": {"plate_change": "PlateChange", "parallel_plates": "ParallelPlates"},
+    "components.electrostatic_deflector.sector": {"sector_change": "SectorChange", "centered_window": "CenteredWindow", "electric_sector": "ElectricSector"},
+    "components.electrostatic_lens.electrodes": {"ring": "Ring", "lens_tube": "Tube", "round_lens": "RoundLens"},
     "components.electrostatic_prism.wedge": {"right_angle_prism": "RightAnglePrism"},
     "components.gun_optics.geometry": {"anode": "Anode", "wehnelt_optics": "WehneltOptics"},
     "components.ion_mirror.gridded.mirror": {"gridded_mirror": "GriddedMirror"},
@@ -36,9 +37,9 @@ TYPES = {
     "components.magnetic_deflector.sector": {"magnetic_sector": "MagneticSector"},
     "components.microchannel_plate.plate": {"microchannel_plate": "MicrochannelPlate", "pores": "Channels"},
     "components.multipole.electrodes": {"rod_change": "RodChange", "multipole": "Multipole"},
-    "components.multipole.layout": {"rod_segment": "Segment"},
-    "components.multipole.path": {"along_path": "AlongPath"},
-    "components.multipole.profiles": {"round_rod": "Round", "elliptic_rod": "Ellipse",
+    "components.multipole.layout": {"segment_stack": "SegmentStack", "rod_segment": "Segment"},
+    "components.multipole.path": {"circular_bend": "CircularBend", "along_path": "AlongPath"},
+    "components.multipole.profiles": {"rod_contour": "Contour", "round_rod": "Round", "elliptic_rod": "Ellipse",
         "equipotential": "Equipotential"},
     "components.multipole.taper": {"taper": "Taper"},
     "components.orthogonal_accelerator.acceleration": {
@@ -99,6 +100,7 @@ def model_type(tag):
         case "assemblies.designs.coaxial_oa_tof.housing": from ..assemblies.designs.coaxial_oa_tof import housing as source
         case "assemblies.designs.coaxial_oa_tof.instrument": from ..assemblies.designs.coaxial_oa_tof import instrument as source
         case "assemblies.designs.dual_stripe_mr_tof.geometry": from ..assemblies.designs.dual_stripe_mr_tof import geometry as source
+        case "assemblies.designs.shielded_multipole.design": from ..assemblies.designs.shielded_multipole import design as source
         case "assemblies.designs.wehnelt_gun.design": from ..assemblies.designs.wehnelt_gun import design as source
         case "assemblies.measurements": from ..assemblies import measurements as source
         case "components.collector.collector": from ..components.collector import collector as source

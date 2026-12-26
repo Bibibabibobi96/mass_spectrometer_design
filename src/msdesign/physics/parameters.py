@@ -66,7 +66,11 @@ def updated_inputs(model, changes):
         values[k] = updated_inputs(getattr(model, k), patch) if isinstance(patch, dict) else patch
         check_input(k, values[k], hints[k])
     updated = replace(model, **values)
-    if inactive := values.keys() & _inactive(updated):
+    # A structure change may clear a dimension that belonged only to the old shape.
+    inactive = values.keys() & _inactive(updated)
+    if inactive:
+        inactive -= {k for k in inactive if values[k] is None and k not in _inactive(model)}
+    if inactive:
         raise ValueError(f"Inactive inputs for this design: {', '.join(sorted(inactive))}")
     return updated
 
@@ -85,6 +89,8 @@ def parameters(model):
                     "annotation": input_types(type(model))[f.name], **f.metadata}
             if callable(info["unit"]):
                 info["unit"] = info["unit"](model)
+            if "axis_keys" in info:
+                info["axis_names"] = lambda _, keys=info.pop("axis_keys"), owner=model: keys(owner)
             if get_origin(info["annotation"]) is Literal:
                 info["choices"] = get_args(info["annotation"])
             # Fixed dimensions can be edited independently. A variable tuple may

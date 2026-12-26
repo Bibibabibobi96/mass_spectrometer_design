@@ -79,8 +79,12 @@ def births(source):
     if not np.any(weights > 0):
         raise ValueError("A study needs a positive total birth weight")
     basis = source.weight_basis or ("specified per birth" if source.weight_kind == "count" else None)
-    return ParticleRelease(species, ids, weights, times, positions, velocities, cohort=source.cohort or None,
-                           state_kind=source.state_kind, weight_kind=source.weight_kind, weight_basis=basis)
+    release = ParticleRelease(species, ids, weights, times, positions, velocities, cohort=source.cohort or None,
+                              state_kind=source.state_kind, weight_kind=source.weight_kind, weight_basis=basis)
+    for key in ("launch_digest", "product_digest"):
+        if key in source.origin and release.birth_digest != source.origin[key]:
+            raise ValueError("The birth table differs from its recorded population")
+    return release
 
 
 def _bath(settings, source):
@@ -192,7 +196,10 @@ def observation_plane(study):
     p = study.plane
     if p.direction not in (-1, 1):
         raise ValueError("Choose the positive or negative normal crossing")
-    return ObservationPlane(p.name, p.center_m, normal=p.normal, radius_m=p.radius_m)
+    if p.follows_aperture:
+        raise ValueError("Resolve the bound aperture before tracing")
+    return ObservationPlane(p.name, p.center_m, normal=p.normal, radius_m=p.radius_m,
+                            inner_radius_m=p.inner_radius_m, half_widths_m=p.half_widths_m, width_axis=p.width_axis)
 
 
 def _arrivals(observation, study):
@@ -394,13 +401,51 @@ def _controlled(design, flight, drives, study, source):
     return second
 
 
+def dimensions(design, *, clearance):
+    """The envelope is conservative. Only solid comparisons determine interference."""
+    installed = as_assembly(design)
+    bounds = installed.envelope_m
+    if bounds is None:
+        raise ValueError("Install physical geometry before evaluating dimensions")
+    size = bounds[1]-bounds[0]
+    metrics = dict(zip(("size_x_m", "size_y_m", "size_z_m"), map(float, size), strict=True))
+    metrics["overall_size_m"] = float(max(size))
+    if clearance and len(installed.body_members) > 1:
+        from ..adapters.cadquery.step import geometry_relations, placed_solids
+        solids = placed_solids(installed.solids("Instrument"))
+        overlaps, contacts, minimum = geometry_relations(solids, cross_instance_only=False)
+        if overlaps:
+            raise ValueError(f"Intersecting solids: {next(iter(overlaps))}")
+        if contacts or minimum:
+            metrics["min_clearance_m"] = 0. if contacts else float(minimum[0])
+    return metrics
+
+
+def _field_report(result):
+    metrics = {}
+    for name, suffix in (("electric_v_m", "field_v_m"), ("magnetic_t", "magnetic_t")):
+        if name not in result:
+            continue
+        values = np.linalg.norm(result[name], axis=-1)
+        if values.size and np.isfinite(values).all() and np.all(result.get(name+"_status", "valid") == "valid"):
+            metrics["mean_"+suffix] = float(np.mean(values))
+            metrics["peak_"+suffix] = float(np.max(values))
+    if "potential_v" in result and np.isfinite(result["potential_v"]).all() and "peak_field_v_m" in metrics:
+        metrics["potential_span_v"] = float(np.ptp(result["potential_v"]))
+    return dict(result, metrics=metrics)
+
+
 def run(design, drives, study, *, native=None):
     """Run only the selected study. Native execution requires an explicitly bound submission scope."""
     study = study.resolved(design)
+    if study.action == "geometry":
+        if study.backend != "reference" or design is None:
+            raise ValueError("Choose Reference and a physical design for geometry studies")
+        return dict(metrics=dimensions(design, clearance=True))
     if study.action == "magnetostatic":
         if study.backend != "comsol" or native is None:
             raise ValueError("Magnetostatics requires a bound COMSOL session")
-        return dict(native(None, None, study, None, ()), metrics={})
+        return _field_report(native(None, None, study, None, ()))
     if study.action == "voltages":
         if study.backend != "reference" or design is None or drives is None:
             raise ValueError("Choose the reference method with a connected installation to inspect voltages")
@@ -444,7 +489,7 @@ def run(design, drives, study, *, native=None):
         return method(assembly, table, study, source, planes, magnetic_field=magnetic, gas=gas, channel=channel)
 
     if source is None:
-        return dict(flight(drives), metrics={})
+        return _field_report(flight(drives))
     if study.action == "replay":
         if drives is None or study.electric not in ("electrodes", "axial", "coaxial"):
             raise ValueError("Replay requires a driven field")

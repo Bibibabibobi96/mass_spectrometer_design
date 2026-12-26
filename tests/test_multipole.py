@@ -140,6 +140,64 @@ def test_local_change_breaks_half_turn_without_relabeling():
     assert q.electrodes[1].body.name == shifted.electrodes[1].body.name
 
 
+def test_contour_datum_follows_physical_metal_and_disabled_scans():
+    from msdesign.application.conditions import Study
+    from msdesign.application.studies import candidate, parameters
+    from msdesign.components.multipole import Contour
+    from msdesign.geometry.curves import Arc, Line, Path
+
+    path = Path.polygon((.001, -.0002), (.0013, -.0002), (.0013, .0002), (.001, .0002))
+    guide = Multipole(2, .0018, path, (Segment("", 0., .01),))
+    assert guide.planes[0].radius_m == pytest.approx(.001)
+    assert not any("sizing" in k or "aperture_m" in k for k in parameters(guide, None, Study()))
+    for mode, outer in (("translate", .0021), ("scale", .00234)):
+        linked = replace(guide, sizing=Contour(path, mode, .001))
+        assert linked.bodies[0].bounds_m[1][0] == pytest.approx(outer)
+        moved = candidate(linked, None, Study(), "design.aperture_m", .002)[0]
+        assert moved.planes[0].radius_m == pytest.approx(.002)
+        assert moved.bodies[0].bounds_m[0][0] == pytest.approx(.002)
+    arc = Arc((.002, 0.), .0004, 0., np.pi)
+    free = Path((arc, Line(arc.position_m(1.), arc.position_m(0.))))
+    assert replace(guide, sizing=free).planes[0].radius_m is None
+
+
+def test_shielded_stack_keeps_independent_caps_and_single_ground():
+    from msdesign.application.conditions import Study
+    from msdesign.application.studies import candidate
+    from msdesign.assemblies.designs.shielded_multipole.design import ShieldedMultipole
+    from msdesign.components.multipole import SegmentStack
+
+    banks = SegmentStack((("a", .01), ("b", .02)), (.001,), "b")
+    guide = Multipole(4, .002, Round(.0006), banks)
+    design = ShieldedMultipole(guide, .009, .0005, .001, .002, (.003, .0004), (.004, .0007))
+    wire = design.assembly.wiring()
+    assert wire.rows["shield", "ground"].gains == {}
+    assert design.radial_gap_m == pytest.approx(.0013)
+    spaced = candidate(guide, None, Study(), "design.segments.gaps_m.a%2Fb", .002)[0]
+    assert spaced.banks[0].stop_m == pytest.approx(-.002)
+    longer = candidate(design, None, Study(), "design.guide.segments.lengths_m.a.length_m", .012)[0]
+    assert longer.guide.banks[1].start_m == guide.banks[1].start_m == 0.
+    shell, a, b = longer.assembly.extract("shield").bodies
+    assert a.bounds_m[0][2] == pytest.approx(-.0144)
+    assert b == design.assembly.extract("shield").bodies[-1]
+    assert shell.shape.base.length_m == pytest.approx(.036)
+    with pytest.raises(ValueError, match="touches"):
+        replace(design, inner_diameter_m=.006)
+
+
+def test_part_dimensions_and_trims_follow_body_and_input_names():
+    from msdesign.application.conditions import Study
+    from msdesign.application.studies import candidate, parameters
+    from msdesign.components.part.part import Part
+
+    bodies = round_rods(2, .002, .0006, 0., .01).bodies
+    for stock in (bodies, bodies[::-1]):
+        part = Part(stock, group="bias", gains=(("bias", 1.), ("trim", -1.)))
+        assert "design.gains.bias.gain" not in parameters(part, None, Study())
+        moved = candidate(part, None, Study(), "design.bodies.rod_0.shape.radius_m", .0007)[0]
+        assert [b.name for a, b in zip(stock, moved.bodies) if a != b] == ["rod_0"]
+
+
 def test_replacement_sections_follow_the_array_and_retire_only_the_last_unused_size():
     q = round_rods(2, .002, .0005, 0., .005)
     cut = Equipotential(.35, .004, 1e-7)

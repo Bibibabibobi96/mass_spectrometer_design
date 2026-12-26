@@ -11,7 +11,7 @@ from msdesign.application.studies import Search, proposal
 from .analysis import ResultsPanel
 from .conditions import Form, StudyForms, note, scrolled, tabs
 from .document import Document
-from .editors import button, panel
+from .editors import axis_display, button, panel, scaled
 from .layers import Layers
 from .maintenance import DataManagement
 from .signals import DetectionPanel, SpectraPanel
@@ -459,36 +459,53 @@ class Workbench(C.QObject):
 
     def description(self, record):
         design, table, s, search = projects.inputs(record)
+        emitter = s.bindings.get("emission")
         s = s.resolved(design)
         population = len(s.source.rows) if s.source.shape == "table" else s.source.count
         details = [f"{record['active']}    /    {s.backend.upper()}    /    {s.action.title()}",
                    f"Electric: {s.electric}   •   Magnetic sources: {len(s.magnet)}   •   Gas: {s.gas.kind}",
                    f"Supplies: {len(table.channels) if table else 0}   •   Field probes: {len(s.points_m)}"]
+        if s.action == "geometry":
+            details[1:] = ["Installed dimensions and clearances only. No field or particle calculation."]
         if s.action == "magnetostatic":
             details[1:] = [f"Lab Z • {len(s.magnet)} magnetic sources • mesh {s.mesh_level} • {len(s.points_m)} vacuum probes",
                            "Magnetic sources only. No electrode field, gas, particle motion or detector."]
         if s.action in ("trace","replay"):
+            face = s.plane
+            size = (f"Full size {2*face.half_widths_m[0]:g} × {2*face.half_widths_m[1]:g} m, width along {face.width_axis}"
+                    if face.half_widths_m else f"Radii {face.inner_radius_m:g} to {face.radius_m:g} m")
             details.extend([f"Births: {population}   •   Window: {s.duration_s:g} s   •   Step limit: {s.max_step_s:g} s",
-                            f"Aperture: {s.plane.name}   •   Radius: {s.plane.radius_m:g} m   •   Direction: {s.plane.direction:+}"])
+                            f"Aperture: {face.name}   •   {size}   •   Direction: {face.direction:+}"])
             details.append(f"Lab center (m): {tuple(map(float, s.plane.center_m))}   Normal: {tuple(map(float, s.plane.normal))}")
-        if s.gas.kind in ("linear", "step") and s.action not in ("voltages", "magnetostatic"):
+            if emitter:
+                details.append(f"Births follow {emitter} at each candidate geometry.")
+            elif s.source.origin:
+                details.append("Recorded births stay fixed in laboratory coordinates.")
+        if s.gas.kind in ("linear", "step") and s.action not in ("voltages", "magnetostatic", "geometry"):
             axis = s.gas.axis if isinstance(s.gas.axis, str) else tuple(map(float, s.gas.axis))
             details.append(f"Gas axis: {axis}   Lab knots (m): {tuple(map(float, s.gas.knots_m))}")
         if search:
-            from msdesign.application.studies import axes
+            from msdesign.application.studies import axes, units
             variables = axes(search)
+            quantities = units(design, table, s)
             details.append(f"{search.mode.title()} · {len(variables)} variables · limit {search.limit}")
+            if s.action in ("trace", "replay"):
+                details.append("Aperture changes allowed. Compare window sizes." if search.vary_aperture else
+                               "Candidate windows must match the baseline aperture size.")
             for axis in variables:
                 spec = axis['values'] if search.mode == 'sweep' else (axis['lower'], axis['upper'])
-                details.append(f"{axis['parameter']}   {spec}")
+                key, factor = axis_display(axis['parameter'], quantities)
+                details.append(f"{key}   {tuple(scaled(x, factor) for x in spec)}")
             details.append("Goals: " + ", ".join([f"{search.direction} {search.metric}"] +
                            [f"{o['direction']} {o['metric']}" for o in search.objectives]))
         if s.backend != "reference":
             details.append(f"Local cores: {self.defaults['cores']}   •   Fly limit: {self.defaults['fly_limit']}   "
                            f"•   Solve limit: {self.defaults['solve_limit']}   "
                            f"•   Exploration per action: {self.defaults['exploration_mib']} MiB")
-        elif s.electric in ("uniform", "map") and s.action != "voltages":
+        elif s.electric in ("uniform", "map") and s.action not in ("voltages", "geometry"):
             details.append("Prescribed field. Electrode voltages do not generate this field. Supported walls absorb.")
+        if s.action in ("trace", "replay", "field") and any(m["kind"] == "uniform" for m in s.magnet):
+            details.append("Uniform B extends beyond sector windows. Finite pole edges and their losses are omitted.")
         return "\n".join(details)
 
     def run(self):
@@ -616,12 +633,16 @@ class Workbench(C.QObject):
 
     def apply(self):
         folder = self.selected()
-        result = jobs.result(folder, only=("candidates","search_parameters","retained_index"))
+        result = jobs.result(folder, only=("candidates","search_parameters","search_quantities","retained_index"))
         rows = result.get("candidates", ())
         if not rows:
             raise ValueError("Choose a completed parameter study")
-        items = [f"{i+1}    {row['values']}    {row['metrics']}" for i,row in enumerate(rows)]
-        axes = ", ".join(result["search_parameters"])
+        labels = [axis_display(key, result.get("search_quantities", {})) for key in result["search_parameters"]]
+        items = []
+        for i, row in enumerate(rows):
+            values = tuple(scaled(x, factor) for x, (_, factor) in zip(row["values"], labels, strict=True))
+            items.append(f"{i+1}    {values}    {row['metrics']}")
+        axes = ", ".join(key for key, _ in labels)
         item, ok = W.QInputDialog.getItem(self.w, "Load candidate as a new draft", axes, items, current=result.get("retained_index") or 0, editable=False)
         if ok and self.w.confirm():
             d,v,s,search = projects.inputs(jobs.snapshot(folder))

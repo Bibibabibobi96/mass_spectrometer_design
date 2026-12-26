@@ -34,9 +34,11 @@ def energy_ev(result, velocity_m_s):
     return kinetic_energy_j(_species(result), velocity_m_s)/ELEMENTARY_CHARGE_C
 
 
-def _plane(result):
+def recorded_plane(result):
     p = result["hit_plane"]
-    return ObservationPlane(p["name"], p["center_m"], normal=p["normal"], radius_m=p["radius_m"])
+    return ObservationPlane(p["name"], p["center_m"], normal=p["normal"], radius_m=p["radius_m"],
+                            inner_radius_m=p.get("inner_radius_m", 0.), half_widths_m=p.get("half_widths_m"),
+                            width_axis=p.get("width_axis"))
 
 
 def crossing_issue(result):
@@ -56,7 +58,7 @@ def from_crossings(result, detector):
         raise ValueError("Select a detector response first")
     if reason := crossing_issue(result):
         raise ValueError(reason)
-    source, plane = _source(result), _plane(result)
+    source, plane = _source(result), recorded_plane(result)
     if source.birth_digest != result["birth_digest"]:
         raise ValueError("The report does not match its birth population")
     # A passive crossing only needs the terminal coverage, reason and loss. Do not infer contact states.
@@ -84,7 +86,7 @@ def capture_fraction(result):
 
 def arrivals(result):
     """First directed passage. Keep the installed transverse basis on reversed crossings."""
-    pose = _plane(result).placement
+    pose = recorded_plane(result).placement
     rows = _source(result).rows_for(result["hit_id"], coverage="subset")
     w = result["weight"][rows]
     if not np.any(w > 0):
@@ -98,7 +100,7 @@ def paired(left, right):
     """A shared integer alone is insufficient to pair two simulated particles."""
     source = _source(left)
     source.matching_rows(_source(right))
-    if (_plane(left) != _plane(right)
+    if (recorded_plane(left) != recorded_plane(right)
             or left["hit_plane"]["direction"] != right["hit_plane"]["direction"]):
         raise ValueError("Different observation surfaces or crossing directions")
     members = compare_members(source, left_ids=left["hit_id"], right_ids=right["hit_id"])
@@ -143,6 +145,8 @@ def preview(study, *, design=None):
     from .simulation import births, observation_plane
 
     study = study.resolved(design)
+    if study.action == "geometry":
+        return dict(points_m=())
     if study.action in ("field", "magnetostatic", "voltages"):
         return dict(points_m=study.points_m if study.action != "voltages" else ())
     source = births(study.source)
@@ -151,4 +155,6 @@ def preview(study, *, design=None):
                 birth_time_s=source.time_s, birth_position_m=source.position_m,
                 birth_velocity_m_s=source.velocity_m_s, points_m=study.points_m,
                 hit_plane=dict(name=plane.name, center_m=plane.center_m, normal=plane.normal,
-                               radius_m=plane.radius_m, direction=study.plane.direction))
+                               radius_m=plane.radius_m, inner_radius_m=plane.inner_radius_m,
+                               half_widths_m=plane.half_widths_m, width_axis=plane.width_axis,
+                               direction=study.plane.direction))

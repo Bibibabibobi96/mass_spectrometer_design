@@ -1,5 +1,7 @@
 # Wehnelt 电子枪
 
+圆柱阴极和直丝的径向包络用两端轴心离杯轴的最大距离加自身半径。同轴时这就是实际外半径，倾斜时取保守上界。螺旋按包含线径的外包络复核。保守检查未通过时不能直接认定材料相交。
+
 [wehnelt_gun](design.py) 将一个独立电子发射器放进杯极的保守内包络，给定刚体位姿。平移旋转只安装一次，局部发射经 `gun.births("emitter", sample.launch(offset_m))` 进入实验系。安装前以相同的 `clearance_m` 检查杯内余量，另查实际出生与偏移敏感性。复杂相交判定使用实际连续形体。组合不自动开启发射。
 
 `example_gun()` 提供横置参考工况，`point.design.assembly` 保留实际安装，`point.drives` 按这份安装接线给出三路电势，未指定偏压时为 `None`。子装配带外层名字时传入完整实例路径。使用 `transverse` 保持螺旋中点沿 +y，轴向安装按局部 +z 和轴向起点另给位姿。杯极与阳极固定结构见[枪极设计](../../../components/gun_optics/geometry.py)。外部共用阳极选 `anode=None`，真实板只由另一件提供。

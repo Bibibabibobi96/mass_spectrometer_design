@@ -159,6 +159,30 @@ def _text(value, scale):
     return json.dumps(_scaled(value, scale), allow_nan=False)
 
 
+def display_scale(info):
+    """Use the same dimensions in the design tree and in parameter studies."""
+    unit = info.get("display_unit") or info.get("unit") or ""
+    return unit, info.get("display_factor", 1.) * {"mm": 1000., "deg": degrees(1.), "µs": 1e6}.get(unit, 1.)
+
+
+def quantity_label(info, default):
+    title = info.get("label", default)
+    unit = "m" if info.get("unit") == "1" else info.get("unit")
+    return title.rsplit(" ", 1)[0] if unit and title.lower().endswith(" "+unit.lower()) else title
+
+
+def axis_display(key, quantities):
+    """Use recorded units for detached results. Absent metadata leaves the stored values intact."""
+    info = quantities.get(key, {})
+    unit, factor = display_scale(info)
+    if unit == "1":
+        return key + " (dimensionless)", factor
+    if factor == 1.:
+        return key, factor
+    title = " · " + quantity_label(info, "") if info.get("label") else ""
+    return f"{key}{title} ({unit})", factor
+
+
 class ValueDelegate(W.QStyledItemDelegate):
     def displayText(self, value, locale):
         if isinstance(value, str) and "." in value:
@@ -202,12 +226,14 @@ class Inputs(W.QTreeWidget):
 
         advanced = []
 
-        def fields(parent, owner, trail):
+        def fields(parent, owner, trail, normalized=False):
             group = None
             rows = sorted(parameters(owner), key=lambda row: (bool(row[2].get("electrode_changes")),
                                                                bool(row[2].get("advanced"))))
             for k, value, info in rows:
                 target = parent
+                if normalized and info.get("unit") == "m":
+                    info = info | dict(unit="1", display_unit="1")
                 if info.get("advanced"):
                     if group is None:
                         group = W.QTreeWidgetItem(parent, ["Advanced"])
@@ -218,34 +244,35 @@ class Inputs(W.QTreeWidget):
                         label = info["label"]+" "+axis.upper()
                         add(target, i, x, info | {"label": label}, (*trail, k, i), owner)
                 else:
-                    add(target, k, value, info, (*trail, k), owner)
+                    add(target, k, value, info, (*trail, k), owner, normalized=normalized)
 
-        def add(parent, name, value, meta, trail, owner=obj):
-            title = meta.get("label", str(name))
-            unit = meta.get("display_unit") or ""
+        def add(parent, name, value, meta, trail, owner=obj, *, normalized=False):
+            title = quantity_label(meta, str(name))
+            unit, scale = display_scale(meta)
             factor = meta.get("display_factor", 1.)
-            scale = factor * {"mm": 1000., "deg": degrees(1.), "µs": 1e6}.get(unit, 1.)
-            if unit and title.lower().endswith(" "+str(meta.get("unit")).lower()):
-                title = title.rsplit(" ", 1)[0]
             item = W.QTreeWidgetItem(parent, [title, "", ""])
             hint = str(meta.get("hint", title))
             if factor == 2.:
-                hint += "\nFull dimension. The model and sweep axes use the half dimension in metres."
+                hint += "\nFull dimension. The model stores half the dimension in metres."
+            if unit == "1":
+                hint += "\nDimensionless. Physical scales are applied when resolving the profile."
             item.setToolTip(0, hint)
             if meta.get("electrode_changes"):
+                item.setText(0, "Local changes")
                 self._edit_electrodes(item, owner, trail, value, get_args(meta["annotation"])[0], add)
                 return
             if is_dataclass(value):
                 item.setText(1, type(value).__name__)
-                fields(item, value, trail)
+                fields(item, value, trail, normalized or meta.get("unit") == "1")
                 if isinstance(value, Placement):
                     self.setItemWidget(item, 1, button("Move / rotate…", lambda: self._pose(trail)))
                 return
             if isinstance(value, tuple) and any(is_dataclass(x) or (
                     isinstance(x, tuple) and any(is_dataclass(v) for v in x)) for x in value):
                 for i, x in enumerate(value):
-                    label = x[0] if isinstance(x, tuple) and x and isinstance(x[0], str) else str(i+1)
-                    add(item, label, x, meta | {"label": label}, (*trail, i))
+                    label = x[0] if isinstance(x, tuple) and x and isinstance(x[0], str) else (
+                        getattr(x, "name", "") or str(i+1))
+                    add(item, label, x, meta | {"label": label}, (*trail, i), normalized=normalized)
                 return
             s = _text(value, scale)
             item.setText(1, s)
@@ -309,7 +336,9 @@ class Inputs(W.QTreeWidget):
 
             self.setItemWidget(row, 1, button("Remove", remove))
             for k, v, info in parameters(change):
-                if k != "name" and v is not None:
+                if k == "profile" and getattr(owner, "route", None) is None:
+                    self._rod_profile(row, owner, selected, change, key, info, add)
+                elif k != "name" and (v is not None or info["annotation"] == (float | None)):
                     add(row, k, v, info, (*key, k), change)
             row.setExpanded(True)
             return row
@@ -324,6 +353,38 @@ class Inputs(W.QTreeWidget):
             insert(change)
         picker.textActivated.connect(select)
         refresh()
+
+    def _rod_profile(self, row, owner, selected, change, key, info, add):
+        """A local replacement is a separate input. Inheriting removes its dimensions."""
+        from msdesign.components.multipole import Round, Ellipse, Equipotential
+        r = owner.aperture_m
+        profiles = {"Inherit": None, "Round": Round(r/3), "Ellipse": Ellipse(r/3, r/4),
+                    "Equipotential": Equipotential(np.pi/(4*owner.order), 2*r, 1.e-7)}
+        for profile in (owner.profile, change.profile):
+            if profile is not None:
+                profiles[type(profile).__name__] = profile
+        item = W.QTreeWidgetItem(row, ["Profile"])
+        combo = choice(list(profiles))
+        combo.setToolTip("Inherit follows the array. A local profile starts from the shown dimensions.")
+        self.setItemWidget(item, 1, combo)
+        combo.setCurrentText(type(change.profile).__name__ if change.profile is not None else "Inherit")
+        path = (*key, "profile")
+
+        def choose(name):
+            for entry in tuple(self.entries):
+                if entry[:len(path)] == path:
+                    del self.entries[entry]
+            item.takeChildren()
+            profile = profiles[name]
+            selected[change.name] = replace(change, profile=profile)
+            if profile is not None:
+                add(item, "profile", profile, info, path)
+                item.child(0).setExpanded(True)
+            item.setExpanded(True)
+            self.itemChanged.emit(item, 1)
+
+        combo.textActivated.connect(choose)
+        choose(combo.currentText())
 
     def changed(self):
         return (any(item.text(1) != s for item, s, _, _ in self.entries.values())
@@ -404,7 +465,7 @@ class Inputs(W.QTreeWidget):
                     for k in trail[:-1]:
                         spline = getattr(spline, k) if isinstance(k, str) else spline[k]
                     if isinstance(spline, BSplineCurve) and len(spline.control_points_m[0]) == 2:
-                        dialog = ControlPoints(self, spline)
+                        dialog = ControlPoints(self, spline, row.text(2), scale)
                         if dialog.exec():
                             row.setText(1, _text(dialog.result_value.control_points_m, scale))
                 except Exception as exc:
@@ -424,7 +485,7 @@ class Inputs(W.QTreeWidget):
 
 
 class ControlPoints(W.QDialog):
-    def __init__(self, parent, curve):
+    def __init__(self, parent, curve, unit="mm", scale=1000.):
         super().__init__(parent)
         self.setWindowTitle("Spline controls  /  drag a handle or edit the table")
         self.resize(800, 425)
@@ -433,11 +494,13 @@ class ControlPoints(W.QDialog):
         self.canvas = FigureCanvasQTAgg(Figure(layout="constrained"))
         self.axis = self.canvas.figure.subplots()
         self.table = W.QTableWidget(len(curve.control_points_m), 2)
-        self.table.setHorizontalHeaderLabels(["U (mm)", "V (mm)"])
+        self.scale = scale
+        self.labels = [f"{axis} ({unit})" for axis in "UV"]
+        self.table.setHorizontalHeaderLabels(self.labels)
         self.table.setMaximumWidth(260)
         for i, pair in enumerate(curve.control_points_m):
             for j, x in enumerate(pair):
-                self.table.setItem(i, j, W.QTableWidgetItem(str(scaled(x, 1000))))
+                self.table.setItem(i, j, W.QTableWidgetItem(str(scaled(x, scale))))
         self.table.cellChanged.connect(self.plot)
         layout.addWidget(self.canvas, 0, 0)
         layout.addWidget(self.table, 0, 1)
@@ -449,7 +512,7 @@ class ControlPoints(W.QDialog):
 
     def value(self):
         return replace(self.curve, control_points_m=tuple(
-            tuple(scaled(self.table.item(i, j).text(), .001) for j in range(2))
+            tuple(scaled(self.table.item(i, j).text(), 1./self.scale) for j in range(2))
             for i in range(self.table.rowCount())))
 
     def plot(self):
@@ -458,9 +521,9 @@ class ControlPoints(W.QDialog):
         except ValueError:
             return
         self.axis.clear()
-        self.axis.plot(*(curve.position_m(np.linspace(*curve.parameter_range, 300))*1000).T, color="#157c80")
-        self.handles, = self.axis.plot(*(np.asarray(curve.control_points_m)*1000).T, "o--", color="#ce7339")
-        self.axis.set(xlabel="U (mm)", ylabel="V (mm)")
+        self.axis.plot(*(curve.position_m(np.linspace(*curve.parameter_range, 300))*self.scale).T, color="#157c80")
+        self.handles, = self.axis.plot(*(np.asarray(curve.control_points_m)*self.scale).T, "o--", color="#ce7339")
+        self.axis.set(xlabel=self.labels[0], ylabel=self.labels[1])
         self.canvas.draw_idle()
 
     def press(self, event):

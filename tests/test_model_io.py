@@ -379,12 +379,12 @@ def test_selection_pins_and_version_errors(tmp_path, monkeypatch):
     assert checked == ["model.msd.json"] * 3
     data = read_parameters(file)
     node = data["definitions"]["model"]
-    node["version"] = 2
+    node["version"] += 1
     write_parameters(file, data)
-    assert inspect_model(file).definitions["model"] == ("planar_collector", 2)
+    assert inspect_model(file).definitions["model"] == ("planar_collector", 3)
     with pytest.raises(ValueError, match="version"):
         open_model(file)
-    node["version"] = 1
+    node["version"] -= 1
     node["data"]["plate"] = {"ref": "model"}
     write_parameters(file, data)
     with pytest.raises(ValueError, match="circular"):

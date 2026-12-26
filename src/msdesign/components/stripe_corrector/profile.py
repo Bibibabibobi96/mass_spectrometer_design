@@ -1,10 +1,12 @@
 """One interval in local (y,z). No installed copies or automatic path multiplicity."""
 from dataclasses import dataclass, field
+from functools import cached_property
 
 import numpy as np
 from scipy.optimize import brentq
 
 from ...geometry.curves import BSplineCurve, Line, Path, bezier_spans, bisect_bezier
+from ...geometry.placement import scale_factor
 from ...physics.kinematics import barrier_factors
 from ...physics.quantities import real64
 
@@ -51,6 +53,11 @@ def _edge_axis(edge, path):
     return path[0] != "control_points_m" or path[2] != 0 or 0 < path[1] < len(edge.control_points_m)-1
 
 
+def _flat(edge, z):
+    points = tuple((edge.control_points_m[i][0], z) for i in (0, -1))
+    return BSplineCurve(degree=1, knots=(0., 0., 1., 1.), control_points_m=points)
+
+
 @dataclass(frozen=True)
 class StripeProfile:
     geometric_inputs_only = True
@@ -76,11 +83,18 @@ class StripeProfile:
 
     @classmethod
     def flat_top(cls, lower, upper_z_m):
-        points = tuple((lower.control_points_m[i][0], upper_z_m) for i in (0, -1))
-        return cls(lower, BSplineCurve(degree=1, knots=(0., 0., 1., 1.), control_points_m=points))
+        return cls(lower, _flat(lower, upper_z_m))
 
     def scaled(self, factor):
         return StripeProfile(self.lower.scaled(factor), self.upper.scaled(factor))
+
+    def require_separation(self, outer, *, low_m, high_m):
+        """Prove the order on the common span and the clearances along both complete strips."""
+        # End cuts may differ. Each strip must clear both limits even beyond the other end.
+        for strip in (self, outer):
+            _check_width(_flat(strip.lower, low_m), strip.lower)
+            _check_width(strip.upper, _flat(strip.upper, high_m))
+        _check_width(self.upper, outer.lower)
 
     def interval_m(self, y_m):
         low, high = _stripe_z_m(self.lower, y_m), _stripe_z_m(self.upper, y_m)
@@ -131,7 +145,18 @@ class NormalizedProfile:
         real64(self.start_m)
         real64(self.base_m)
 
+    def scaled(self, factor):
+        f = scale_factor(factor)
+        return NormalizedProfile(self.shape, f*self.length_m, f*self.height_m, f*self.start_m, f*self.base_m)
+
+    def interval_m(self, y_m):
+        return self.resolve().interval_m(y_m)
+
     def resolve(self):
+        return self._resolved
+
+    @cached_property
+    def _resolved(self):
         def edge(curve):
             return BSplineCurve(degree=curve.degree, knots=curve.knots,
                                 control_points_m=tuple((self.start_m + self.length_m*y,

@@ -418,10 +418,15 @@ def test_scan_conditions_and_empty_drive_iterator(monkeypatch, tmp_path):
         dc.run_case(None, None, executable=None, planes=(dc.PLANES[0],)*2)
     with pytest.raises(ValueError):
         dc.run_case(None, None, executable=None, max_step_s=True)
-    from msdesign.components.multipole import Taper
+    from msdesign.components.multipole import SegmentStack, Taper
     with pytest.raises(ValueError, match="constant-aperture"):
         rf.run_case(run, seed, executable=tmp_path/"offline.exe", drives=rf.DRIVES,
                     geometry=replace(rf.RODS, route=Taper(.003)))
+    single = replace(rf.RODS, segments=SegmentStack((("", .008),), (), ""))
+    with pytest.raises(ValueError, match="outside domain"):
+        rf.run_case(None, None, executable=None, geometry=single, center_m=.004, compare_reference=True)
+    result, = rf.run_case(run, seed, executable=tmp_path/"offline.exe", geometry=single, drives=rf.DRIVES[:1])["results"]
+    assert result["transmission"] == .25
     a, b, again = rf.run_case(run, seed, executable=tmp_path/"offline.exe", drives=drives)["results"]
     assert a is not again and a["observation"] is again["observation"]
     assert again["reused_from"] == 0 and again["wall_s"] == 0.

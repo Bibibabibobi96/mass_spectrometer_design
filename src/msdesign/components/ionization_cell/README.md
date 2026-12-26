@@ -1,5 +1,7 @@
 # 开孔长管电子电离室
 
+`length_m` 是两端片内面间距。入口和出口分别用 `entrance_thickness_m`、`exit_thickness_m` 向外加厚，孔半径 `entrance_radius_m`、`exit_radius_m` 各自小于管内半径。管内直接释放受管内径及监测位置约束，允许比入口孔宽。从上游注入则需追踪是否穿过实际入口。
+
 [AperturedTube](geometry.py) 只给出两片开孔电极和孔道。`example_tube()` 给出独立原电子算例。管末前的 `monitor` 仅为诊断面，不能据过面认定电子被收集。[VolumeSource.release](ionization.py) 按 ID 从 `tube_release` 过程抽取出生位置。先核对孔轴、电子出生范围、入射能量与方向。`first_event_probability` 用直线路径和恒截面，不能描述偏转后实际路程或能量依赖截面。
 
 `electrodes` 只有阴极和阳极。管内气体给出粒子碰撞的介质条件。释放体积限定初始电子的抽样位置，示例在阴极下游 0.5 至 1.5 mm、半径 1 mm 的圆柱内。该范围仍可有气体，抽样无需把空间从气体里切走。改变气体密度或出生范围不改变两极几何。
@@ -28,7 +30,9 @@
 
 `CrossedCell.square(half_gap_m, length_m, thickness_m, ion_radius_m)` 给出方形排斥板和等直径引出极，初始两极等厚。相等关系只在创建时使用。改排斥板的 Y、Z 全长用 `repeller_size_m`，改引出极外半径用 `extractor_radius_m`，孔半径用 `ion_radius_m`。两极分别向外加厚，内侧仍在 ±`half_gap_m`，离子出口面跟随引出极外面。
 
-电子通道宽度 `width_m` 沿 Y，长度 `length_m` 沿 Z，装配入口和出口在 ±半长处。电子出口观察面覆盖通道矩形。工作站的圆形探针取其内切圆，统计时不能计作整面。默认气体覆盖通道，`gas_field(gas, size_m=(x, y, z))` 可单独指定更小的居中气区全长。加宽电极不会移动电子枪安装基准、观察面或气区。
+引出孔可用圆孔半径，或设 `ion_radius_m=None` 并给矩形全宽 `ion_size_m=(Y, Z)`。孔心偏移 `ion_offset_m=(Y, Z)` 带动引出基准和出口观测面，不移动极板。孔缘与引出极外缘之间必须留有材料。
+
+电子通道宽度 `width_m` 沿 Y，长度 `length_m` 沿 Z，装配入口和出口在 ±半长处。电子出口观测面保留完整通道矩形。默认气体覆盖通道，`gas_field(gas, size_m=(x, y, z))` 可单独指定更小的居中气区全长。加宽电极不会移动电子枪安装基准、观测面或气区。
 
 `PrimaryLoss` 只表达指定冷靶主电子能损，用于给定事件的独立重建。运动中产生的事件直接使用公共碰撞历史、实际产物及直接亲缘，禁止再按给定能损生成一遍。未知终态与未释放保留在原始分母中，未完成时只描述已知事件。
 

@@ -16,7 +16,8 @@ from ...geometry.extent import Extent
 from ...geometry.placement import Placement
 from ...geometry.solids import (
     Boolean, Box, ConvexPolyhedron, Cylinder, EllipticCylinder, Extrude,
-    Frustum, Moved, Revolve, Sweep, bounds_m, half_widths, recess_meridian, through_cut,
+    Frustum, Moved, Revolve, Sweep, bore, bounds_m, half_widths, inside, local_xyz, primitives,
+    recess_meridian, side_passage, through_cut,
 )
 from ...physics.quantities import Channel, array64, boolean, channel_key, integer, real64, vector
 from ..desktop import file_stamp
@@ -106,6 +107,16 @@ def _bands(points):
     raise ValueError("Long contour needs another discretization method")
 
 
+def _profile_points(profile, tol):
+    if all(isinstance(seg, Line) for seg in profile.segments):
+        return np.array([seg.start_m for seg in profile.segments]+[profile.segments[0].start_m])
+    if tol is None:
+        raise ValueError("Curves require explicit discretization approval and deflection_m")
+    points = polyline_m(profile, deflection_m=tol)
+    points[-1] = points[0]
+    return points
+
+
 def _atoms(shape, pose, tol):
     if isinstance(shape, Cylinder):
         ends = pose.position([[0, 0, 0], [0, 0, shape.length_m]])
@@ -128,14 +139,7 @@ def _atoms(shape, pose, tol):
             terms.append(f"half_space({point},{a},{b},{c})")
         text = " ".join(terms)
     elif isinstance(shape, (Extrude, Revolve)):
-        profile = shape.profile
-        if all(isinstance(seg, Line) for seg in profile.segments):
-            points = np.array([seg.start_m for seg in profile.segments]+[profile.segments[0].start_m])
-        else:
-            if tol is None:
-                raise ValueError("Curves require explicit discretization approval and deflection_m")
-            points = polyline_m(profile, deflection_m=tol)
-            points[-1] = points[0]
+        points = _profile_points(shape.profile, tol)
         if isinstance(shape, Revolve):
             if np.min(points[:, 0]) < 0:
                 raise ValueError("Revolved profile crosses axis")
@@ -238,8 +242,63 @@ def owner_map(bodies, groups, origin, grids=(), *, pa_bounds=None, occupied=None
     return "; msdesign owners " + json.dumps(rows, allow_nan=False, separators=(",", ":")) + "\n"
 
 
+def _passage(shape, sections):
+    """A coaxial bore or a single through-slot across the stock on its own axis."""
+    if hole := bore(shape):
+        return np.array([[0., 0., 0.], [0., 0., hole.length_m]])
+    if not isinstance(shape, Boolean) or len(shape.tools) != 1:
+        return None
+    cut = through_cut(shape, shape.tools[0])
+    if cut is None:
+        return None
+    pose = cut.placement
+    r = pose.rotation.T
+    low, high = bounds_m(shape.base, Placement(r, -r @ pose.translation_m))
+    half = np.array(half_widths(cut.shape))
+    if np.any(low[:2] >= -half) or np.any(high[:2] <= half):
+        return None
+    ends = pose.position([[0., 0., low[2]], [0., 0., high[2]]])
+    # A cutter inside a concave envelope can miss the actual stock entirely.
+    return ends if inside(shape.base, *ends.mean(axis=0), sections=sections) else None
+
+
+def check_passages(key, body, origin, pitch, shape, sections):
+    """Sample just the cut axes, on the actual lattice, including any side port."""
+    primary = None
+    for index, ends in enumerate((_passage(body.shape, sections), side_passage(body.shape))):
+        if ends is None:
+            continue
+        axis = (body.placement.position(ends)-origin)/pitch
+        ijk = np.rint(axis).astype(int)
+        if np.any(ijk < 0) or np.any(ijk >= shape):
+            continue
+        count = 1 + np.max(np.abs(ijk[1]-ijk[0]))
+        line = np.rint(np.linspace(*axis, count)).astype(int)
+        xyz = local_xyz(body.placement, *(origin+line*pitch).T)
+        if np.any(inside(body.shape, *xyz, tolerance_m=min(pitch)*1e-9, sections=sections)):
+            raise ValueError(f"Grid blocks through-bore axis {key}, realign or refine")
+        if not index:
+            primary = line
+    return primary
+
+
+def _check_clear(key, points, bodies, pitch, sections):
+    """Only obstacles reaching a required axis need lattice queries."""
+    tol = min(pitch)*1e-9
+    for instance, electrode in bodies:
+        other = electrode.body
+        if (instance, other.name) == key:
+            continue
+        lo, hi = other.bounds_m
+        mask = np.all((lo-tol <= points) & (points <= hi+tol), axis=1)
+        if mask.any():
+            xyz = local_xyz(other.placement, *points[mask].T)
+            if np.any(inside(other.shape, *xyz, tolerance_m=tol, sections=sections)):
+                raise ValueError(f"Blocked through-bore {key} by {instance}/{other.name}")
+
+
 def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, deflection_m=None,
-               ideal_grids=None, mirror_x=False):
+               ideal_grids=None, mirror_x=False, required_bores=()):
     """Translate solids independently of instrument and voltage waveform.
 
     With X mirroring supply only the positive half. Each ID includes its reflected image.
@@ -256,9 +315,27 @@ def native_gem(geometry, *, pitch_m, extent_m, origin_m=(0., 0., 0.), surface, d
         raise ValueError("Graded electrodes require project_grid with explicit nodal resolution")
     groups = group_numbers(bodies)
     frame = Placement(translation_m=-origin)
+    pitch = np.broadcast_to(pitch_m, (3,))
+    shape = [_ceil_grid(q)+1 for q in extent/pitch]
+    required = set(required_bores)
+    sections = {}
+    for _, e in bodies:
+        if required or isinstance(e.body.shape, Boolean) and e.body.shape.operation == "difference":
+            for s in primitives(e.body.shape):
+                if isinstance(s, (Extrude, Revolve)) and s.profile not in sections:
+                    sections[s.profile] = _profile_points(s.profile, deflection_m)[:-1]
     for instance, electrode in bodies:
         label = groups[instance, electrode.group]
+        body = electrode.body
+        if isinstance(body.shape, Boolean) and body.shape.operation == "difference":
+            key = instance, body.name
+            axis = check_passages(key, body, origin, pitch, shape, sections)
+            if key in required and axis is not None:
+                _check_clear(key, origin+axis*pitch, bodies, pitch, sections)
+                required.remove(key)
         lines.extend(_native_member(instance, electrode, label, frame, extent, deflection_m, surface))
+    if required:
+        raise ValueError(f"Unverified through-bore {sorted(required)}")
     gem = "\n".join(lines)+"\n"+owner_map(bodies, groups, origin)
     domain = Extent(origin, origin+extent)
     problem = None if ideal_grids is None else grid_problem(geometry, domain, ideal_grids=())

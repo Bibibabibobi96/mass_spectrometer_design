@@ -15,7 +15,7 @@ def edit_rows(parent, key, values, mode, parameters):
     columns, title, hint = {
         "extra": (("parameter", "values") if sweep else
                   ("parameter", "lower", "upper", "start", "step", "resolution"),
-                  "Additional axes", "Use the units in each variable name. Separate sweep values with commas."),
+                  "Additional axes", "Use the displayed units. Separate sweep values with commas."),
         "objectives": (("metric", "direction"), "Additional objectives",
                        "Sweeps retain all Pareto rows. The detailed report follows the primary objective, then row order."),
         "constraints": (("metric", "lower", "upper"), "Inclusive limits",
@@ -34,7 +34,8 @@ def edit_rows(parent, key, values, mode, parameters):
     if key == "extra":
         table.horizontalHeader().setSectionResizeMode(0, W.QHeaderView.Interactive)
         table.setColumnWidth(0, 285)
-    options = dict(parameter=list(parameters), metric=get_args(Metric), direction=("min", "max"))
+    options = dict(parameter=list(parameters), metric=getattr(parent, "metrics", get_args(Metric)),
+                   direction=("min", "max"))
 
     def add(item=None):
         row = table.rowCount()
@@ -49,10 +50,25 @@ def edit_rows(parent, key, values, mode, parameters):
                     if box.findText(value) < 0:
                         box.addItem(value)
                     box.setCurrentText(value)
-                table.setCellWidget(row, j, box)
+                if col == "parameter":
+                    detail = W.QLabel(parent.describe(box.currentText()))
+                    detail.setWordWrap(True)
+                    detail.setToolTip(detail.text())
+                    def select(name, widget=box, message=detail):
+                        message.setText(parent.describe(name))
+                        message.setToolTip(message.text())
+                        i = table.indexAt(widget.parentWidget().pos()).row()
+                        for n in range(1, len(columns)):
+                            table.item(i, n).setText("")
+                    box.currentTextChanged.connect(select)
+                    table.setCellWidget(row, j, panel(box, detail))
+                else:
+                    table.setCellWidget(row, j, box)
             else:
                 text = "" if value is None else ", ".join(map(str, value)) if col == "values" else str(value)
                 table.setItem(row, j, W.QTableWidgetItem(text))
+        if key == "extra":
+            table.setRowHeight(row, 95)
         table.setCurrentCell(row, 0)
 
     def remove():
@@ -65,7 +81,8 @@ def edit_rows(parent, key, values, mode, parameters):
             item = {}
             for j, col in enumerate(columns):
                 if col in options:
-                    item[col] = table.cellWidget(i, j).currentText()
+                    widget = table.cellWidget(i, j)
+                    item[col] = (widget.findChild(W.QComboBox) if col == "parameter" else widget).currentText()
                     if item[col] not in options[col]:
                         raise ValueError(f"Choose an available {col} for row {i+1}")
                     continue

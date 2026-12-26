@@ -16,22 +16,52 @@ from ..analysis.search import local_search
 from ..analysis.selection import Assessment, meets_limit, select
 from ..analysis.spectra import peaks
 from ..analysis.spectra.calibration import equivalent_resolution
-from ..assemblies.assembly import Assembly, as_assembly
+from ..assemblies.assembly import Assembly, as_assembly, differences, geometry_only
 from ..compute.iteration import iterate
 from ..compute.scan import scan
 from ..fields.drive import PulseDrive, RFDrive, Ramp, SampledDrive, StaticDrive
+from ..fields.wiring import DriveTable
 from ..geometry.electrodes import physical_name
 from ..geometry.placement import Placement
 from ..physics.parameters import parameters as inputs, updated_inputs
 from ..physics.quantities import integer, real64, uniform_step
 from .diagnostics import capture_fraction
 from .signals import calibrate, waveform
-from .simulation import run
+from .simulation import dimensions, run
 
 
 Metric = Literal["transmission", "final_transmission", "rms_radius_m", "time_span_s", "mean_time_s", "energy_span_ev",
                  "capture_fraction", "resolving_power", "size_x_m", "size_y_m", "size_z_m",
-                 "overall_size_m", "max_abs_voltage_v"]
+                 "overall_size_m", "min_clearance_m", "max_abs_voltage_v", "peak_field_v_m",
+                 "mean_field_v_m", "potential_span_v", "peak_magnetic_t", "mean_magnetic_t"]
+
+_DIMENSIONS = {"size_x_m", "size_y_m", "size_z_m", "overall_size_m", "min_clearance_m"}
+_ELECTRIC = {"peak_field_v_m", "mean_field_v_m", "potential_span_v"}
+_MAGNETIC = {"peak_magnetic_t", "mean_magnetic_t"}
+
+
+def available_metrics(study):
+    """Offer metrics supported by this calculation, in the same order as the report."""
+    all_names = get_args(Metric)
+    if study.action == "voltages":
+        return ()
+    if study.action == "geometry":
+        allowed = _DIMENSIONS
+    elif study.action == "magnetostatic":
+        allowed = _MAGNETIC
+    elif study.action == "field":
+        allowed = _DIMENSIONS | _ELECTRIC | {"max_abs_voltage_v"}
+        if study.backend == "reference" and study.magnet:
+            allowed |= _MAGNETIC
+        if study.electric in ("uniform", "map"):
+            allowed.discard("potential_span_v")
+    else:
+        allowed = set(all_names) - _ELECTRIC - _MAGNETIC
+        if not (study.action == "replay" and study.replay.capture):
+            allowed.discard("capture_fraction")
+    if study.electric not in ("axial", "coaxial", "electrodes"):
+        allowed = allowed - {"max_abs_voltage_v"}
+    return tuple(name for name in all_names if name in allowed)
 
 
 @dataclass(frozen=True)
@@ -52,6 +82,11 @@ class Search:
     constraints: tuple = ()
     objectives: tuple = ()
     tof_references: tuple = ()
+    vary_aperture: bool = False
+
+    def __post_init__(self):
+        if type(self.vary_aperture) is not bool:
+            raise ValueError("Specify explicitly whether the observation aperture may vary")
 
 
 def axes(search):
@@ -79,7 +114,7 @@ def _axis_key(name):
     return quote(name, safe="").replace(".", "%2E")
 
 
-def _scalars(obj, label, path, names=None):
+def _scalars(obj, label, path, names=None, info=None):
     """Expose independent scalar parameters. An installation edit addresses one occurrence."""
     if isinstance(obj, Assembly):
         for index, mount in enumerate(obj.mounts):
@@ -94,13 +129,14 @@ def _scalars(obj, label, path, names=None):
             angles = Rotation.from_matrix(obj.rotation).as_euler("xyz")
             yield from _components(angles, label+".rotation_rad", (*path, "rotation"))
     elif is_dataclass(obj):
-        for k, value, info in inputs(obj):
-            sweep = info.get("sweep", True)
+        for k, value, field in inputs(obj):
+            child_info = info if info and (info["unit"] == "1" or not field["unit"] and info["unit"]) else field
+            sweep = field.get("sweep", True)
             if not sweep:
                 continue
-            keys = info["axis_names"](value) if "axis_names" in info else None
+            keys = field["axis_names"](value) if "axis_names" in field else None
             child = (*path, k)
-            scalars = _scalars(value, f"{label}.{k}", child, keys)
+            scalars = _scalars(value, f"{label}.{k}", child, keys, child_info)
             if sweep is True:
                 yield from scalars
             else:
@@ -113,55 +149,73 @@ def _scalars(obj, label, path, names=None):
         for i, (key, value) in enumerate(zip(keys, obj, strict=True)):
             name, columns = key if isinstance(key, tuple) else (key, None)
             suffix = f"[{i}]" if name is None else f".{_axis_key(name)}"
-            yield from _scalars(value, label+suffix, (*path, i), columns)
+            yield from _scalars(value, label+suffix, (*path, i), columns, info)
     elif isinstance(obj, (float, np.floating)):
-        yield label, float(obj), path
+        yield label, float(obj), path, info or {}
 
 
 def _components(values, label, path):
+    info = {}
+    if label.endswith(".translation_m") or label.endswith(".center_m"):
+        info = dict(unit="m", display_unit="mm")
+    elif label.endswith(".rotation_rad"):
+        info = dict(unit="rad", display_unit="deg")
     for i, value in enumerate(values):
-        yield f"{label}[{i}]", real64(value), (*path, i)
+        yield f"{label}[{i}]", real64(value), (*path, i), info
 
 
 def _axes(design, drives, study):
-    if design is not None:
+    if design is not None and study.action != "magnetostatic":
+        if study.action == "geometry" or study.electric in ("uniform", "map"):
+            design = geometry_only(design)
         yield from _scalars(design, "design", ("design",))
-    if drives is not None and study.electric in ("axial", "coaxial", "electrodes"):
+    if study.action == "geometry":
+        return
+    if study.action != "magnetostatic" and drives is not None and study.electric in ("axial", "coaxial", "electrodes"):
         for key, wave in drives.channels.items():
             yield from _scalars(wave, "supply." + physical_name(key), ("supply", key))
-    for name in ("mass_u", "energy_ev", "spread_ev", "half_angle_rad", "birth_s", "pulse_s"):
-        if name == "mass_u" and study.source.species_name == "electron":
-            continue
-        if name == "mass_u" or study.source.shape != "table":
-            yield "source." + name, real64(getattr(study.source, name)), ("study", "source", name)
-    if study.source.shape != "table":
-        yield from _components(study.source.center_m, "source.center_m", ("study", "source", "center_m"))
-    if study.gas.kind != "vacuum":
-        for name in ("temperature_k", "cross_section_m2", "pressure_pa"):
-            if name != "pressure_pa" or study.gas.kind == "uniform":
-                yield "gas." + name, real64(getattr(study.gas, name)), ("study", "gas", name)
-        if study.gas.kind != "uniform":
-            yield from _components(study.gas.pressures_pa, "gas.pressures_pa", ("study", "gas", "pressures_pa"))
-    if study.action == "replay" and study.replay.capture:
-        for name in ("push_v", "pull_v", "shield_v", "delay_cycles"):
-            if name in study.replay.capture:
-                yield "replay.capture." + name, real64(study.replay.capture[name]), ("capture", name)
-    elif study.action == "replay":
-        for name in ("delay_s", "voltage_v"):
-            yield "replay." + name, real64(getattr(study.replay, name)), ("study", "replay", name)
-    if study.electric == "uniform":
+    if study.action != "magnetostatic" and study.electric == "uniform":
         yield from _components(study.electric_v_m, "electric_v_m", ("study", "electric_v_m"))
+    if study.action == "field" and study.backend != "reference":
+        return
     for i, item in enumerate(study.magnet):
         if "magnetic_t" in item:
             yield from _components(item["magnetic_t"], f"magnet[{i}].magnetic_t", ("magnet", i, "magnetic_t"))
         for name in ("current_a", "radius_m", "length_m", "magnetization_a_m"):
             if name in item:
-                yield f"magnet[{i}].{name}", real64(item[name]), ("magnet", i, name)
+                yield f"magnet[{i}].{name}", real64(item[name]), ("magnet", i, name), {}
+    if study.action not in ("trace", "replay"):
+        return
+    if "emission" in study.bindings:
+        yield "source.birth_s", study.source.birth_s, ("study", "source", "birth_s"), dict(unit="s", display_unit="µs")
+        for name, unit in (("temperature_k", "K"), ("offset_m", "m")):
+            yield "source."+name, study.source.origin[name], ("emission", name), dict(
+                unit=unit, display_unit="mm" if unit == "m" else unit)
+    for name in ("mass_u", "energy_ev", "spread_ev", "half_angle_rad", "birth_s", "pulse_s"):
+        if name == "mass_u" and (study.source.species_name == "electron" or "product_digest" in study.source.origin):
+            continue
+        if name == "mass_u" or study.source.shape != "table":
+            yield "source." + name, real64(getattr(study.source, name)), ("study", "source", name), {}
+    if study.source.shape != "table":
+        yield from _components(study.source.center_m, "source.center_m", ("study", "source", "center_m"))
+    if study.gas.kind != "vacuum":
+        for name in ("temperature_k", "cross_section_m2", "pressure_pa"):
+            if name != "pressure_pa" or study.gas.kind == "uniform":
+                yield "gas." + name, real64(getattr(study.gas, name)), ("study", "gas", name), {}
+        if study.gas.kind != "uniform":
+            yield from _components(study.gas.pressures_pa, "gas.pressures_pa", ("study", "gas", "pressures_pa"))
+    if study.action == "replay" and study.replay.capture:
+        for name in ("push_v", "pull_v", "shield_v", "delay_cycles"):
+            if name in study.replay.capture:
+                yield "replay.capture." + name, real64(study.replay.capture[name]), ("capture", name), {}
+    elif study.action == "replay":
+        for name in ("delay_s", "voltage_v"):
+            yield "replay." + name, real64(getattr(study.replay, name)), ("study", "replay", name), {}
 
 
 def _available(design, drives, study):
     result = {}
-    for name, value, path in _axes(design, drives, study):
+    for name, value, path, _ in _axes(design, drives, study):
         if name in result:
             raise ValueError(f"Ambiguous parameter: {name}")
         result[name] = value, path
@@ -170,6 +224,29 @@ def _available(design, drives, study):
 
 def parameters(design, drives, study):
     return {k: v for k, (v, _) in _available(design, drives, study).items()}
+
+
+def units(design, drives, study):
+    """The editor and the study use the same scale, including dimensionless curves."""
+    return {key: info for key, _, _, info in _axes(design, drives, study)}
+
+
+def effects(design, drives, study):
+    """Describe scope without inferring sensitivity from two equal numerical results."""
+    def describe(owner):
+        if owner == "design":
+            if study.action == "geometry":
+                return "Installed dimensions and solid clearance only."
+            if study.electric == "electrodes":
+                return "Installed electrodes and bound sites. Check clearance and mesh resolution."
+            return "Prescribed fields ignore solid shape. Check bound sites, ideal gaps and walls."
+        if owner in ("source", "emission"):
+            return "Changes the incident population. Compare as source conditions."
+        if owner == "gas":
+            return "Changes gas conditions or collisions."
+        return "Changes operating conditions."
+    return {key: describe(path[1] if path[0] == "study" else path[0])
+            for key, _, path, _ in _axes(design, drives, study)}
 
 
 def _edit(obj, edits):
@@ -210,6 +287,9 @@ def _apply(design, drives, study, available, point):
             waves[path[0]][path[1:]] = value
         elif owner == "study":
             conditions[path] = value
+        elif owner == "emission":
+            source = replace(study.source, origin=study.source.origin | {path[0]: value})
+            study = replace(study, source=source)
         elif owner == "capture":
             control = replace(study.replay, capture=study.replay.capture | {path[0]: value})
             study = replace(study, replay=control)
@@ -226,7 +306,7 @@ def _apply(design, drives, study, available, point):
         design = _edit(design, parts)
     if waves:
         drives = drives.updated({k: _edit(drives.channels[k], edits) for k, edits in waves.items()})
-    if parts and drives is not None and drives.wiring is not None:
+    if parts and isinstance(drives, DriveTable) and drives.wiring is not None:
         drives = as_assembly(design).wiring().bind(drives.channels)
     return design, drives, _edit(study, conditions) if conditions else study
 
@@ -272,6 +352,8 @@ def _max_voltage(drives, study, result):
     """Certify the installed absolute group peak. Never use a sampled RF maximum."""
     if not drives or not drives.groups or study.electric not in ("axial", "coaxial", "electrodes"):
         return None
+    if study.action == "field":
+        return max(map(abs, drives.voltages_v(study.time_s).values()))
     waves = tuple(drives.channels.values())
     if study.action == "replay":
         if study.replay.capture or not all(isinstance(d, StaticDrive) for d in waves):
@@ -322,20 +404,11 @@ def _resolution(result, references):
         return equivalent_resolution(value=peak.mode, slope=1., width=peak.fwhm)
 
 
-def _metrics(design, drives, study, result, wanted, references):
+def _metrics(drives, study, result, wanted, references):
     metrics = dict(result["metrics"])
     if "selected_ids" in result:
         metrics["capture_fraction"] = capture_fraction(result)
-    if design is not None and any(k.endswith("size_m") or k.startswith("size_") for k in wanted):
-        assembly = as_assembly(design)
-        try:
-            envelope = assembly.envelope_m
-        except ValueError:
-            envelope = None  # A missing bound invalidates the entire installed envelope.
-        if envelope is not None:
-            size = envelope[1]-envelope[0]
-            metrics.update(zip(("size_x_m", "size_y_m", "size_z_m"), map(float, size), strict=True))
-            metrics["overall_size_m"] = float(max(size))
+
     if "max_abs_voltage_v" in wanted:
         metrics["max_abs_voltage_v"] = _max_voltage(drives, study, result)
     if "resolving_power" in wanted:
@@ -351,8 +424,8 @@ def _suggest(variables, direction):
 
 def validate_search(design, drives, study, search):
     """Check a complete parameter study without launching a candidate or opening a field map."""
-    if study.action not in ("trace", "replay"):
-        raise ValueError("Transmission and beam objectives require a tracking study")
+    if study.action == "voltages":
+        raise ValueError("Choose a geometry, field or tracking study for a search")
     if not 0 <= real64(search.minimum_transmission) <= 1 or integer(search.limit) < 1:
         raise ValueError("Choose a positive budget and a transmission threshold in [0, 1]")
     variables, limits = axes(search), tuple(_bounds(search.minimum_transmission, search.constraints))
@@ -369,12 +442,24 @@ def validate_search(design, drives, study, search):
     else:
         raise ValueError("Select a sweep or local optimization")
     wanted = {row["metric"] for row in objectives} | {key for key, _, _ in limits}
+    if wanted <= _DIMENSIONS and study.action != "geometry":
+        raise ValueError("Choose Geometry for a dimension-only study")
+    if (study.action == "field" and study.electric in ("uniform", "map") and not wanted & _DIMENSIONS
+            and not study.bindings.keys() & {"line", "stations", "probes"}
+            and any(available[v["parameter"]][1][0] == "design" for v in variables)):
+        raise ValueError("Prescribed fields at fixed probes are independent of installed geometry")
     if "capture_fraction" in wanted and not (study.action == "replay" and study.replay.capture):
         raise ValueError("Capture fraction requires a replay with a capture region")
     if "max_abs_voltage_v" in wanted and (not drives or study.electric not in ("axial", "coaxial", "electrodes")):
         raise ValueError("Peak group voltage requires an installed drive table used for this field")
-    if design is None and any(k.endswith("size_m") or k.startswith("size_") for k in wanted):
+    if study.action == "geometry" and study.backend != "reference":
+        raise ValueError("Geometry studies require Reference")
+    if missing := wanted.difference(available_metrics(study)):
+        raise ValueError(f"Unavailable objectives for {study.action}: {sorted(missing)}")
+    if design is None and wanted & _DIMENSIONS:
         raise ValueError("An installed envelope requires a physical design")
+    if "min_clearance_m" in wanted and len(as_assembly(design).body_members) < 2:
+        raise ValueError("Minimum clearance requires at least two physical solids")
     if "resolving_power" in wanted:
         if study.analysis.get("mode") not in ("counts", "adc"):
             raise ValueError("Resolving power requires individual pulses and a trigger in Detection")
@@ -439,17 +524,65 @@ def explore(design, drives, study, search, *, native=None, evaluate=None):
     best = None
     names = tuple(axis["parameter"] for axis in variables)
 
+    compare = study.action in ("trace", "replay") and study.plane.follows_aperture
+    design_axes = {i: available[key][0] for i, key in enumerate(names) if available[key][1][0] == "design"}
+    original = as_assembly(design) if design_axes else None
+    fixed = {}
+    if not design_axes and design is not None and (wanted & _DIMENSIONS or
+            study.electric == "electrodes" and study.action != "magnetostatic"):
+        fixed = dimensions(design, clearance=True)
+    probes = None
+    if design_axes and study.action == "field" and study.electric in ("uniform", "map") and not wanted & _DIMENSIONS:
+        probes = study.resolved(design).points_m
+
+    def check_effect(model, installed):
+        if probes is not None:
+            if np.array_equal(probes, study.resolved(model).points_m):
+                raise ValueError("Design change does not move the prescribed field probes")
+            return
+        if next(differences((original.body_members, original.ideal_grids),
+                            (installed.body_members, installed.ideal_grids)), None) is not None:
+            return
+        if study.action != "geometry":
+            if drives is not None and installed.wiring() != original.wiring():
+                return
+            if next(differences(study.resolved(design), study.resolved(model)), None) is not None:
+                return
+        raise ValueError("Design change has no effect on the installed inputs for this study")
+
+    def aperture(model):
+        # A window comparison must not sample thermal emission or load other working conditions.
+        plane = replace(study, bindings={"plane": study.bindings["plane"]}).resolved(model).plane
+        return plane.radius_m, plane.inner_radius_m, plane.half_widths_m
+
+    if compare and "plane" not in study.bindings:
+        raise ValueError("An automatic aperture requires a bound observation site")
+    baseline = aperture(design) if compare else None
+
     def measure(point, *, fresh=False):
         nonlocal best
         candidate_inputs = _apply(design, drives, study, available, zip(names, point, strict=True))
+        model, wiring, conditions = candidate_inputs
+        window = aperture(model) if design_axes and compare else baseline
+        if window != baseline and not search.vary_aperture:
+            raise ValueError("Observation aperture changed. Fix the window or explicitly vary the aperture.")
+        extra = fixed
+        if design_axes:
+            installed = as_assembly(model)
+            if any(point[i] != value for i, value in design_axes.items()):
+                check_effect(model, installed)
+            if study.action != "geometry" and (wanted & _DIMENSIONS or len(installed.body_members) > 1):
+                extra = dimensions(model, clearance=True)
         result = evaluate(*candidate_inputs)
-        metrics = _metrics(*candidate_inputs, result, wanted, search.tof_references)
+        metrics = _metrics(wiring, conditions, result, wanted, search.tof_references)
+        metrics.update(extra)
         score = _assessment(metrics, objectives, limits)
         # Keep one full report in memory. The first lexicographic maximum is always on the exact front.
         if score.eligible and (best is None or select((scores[best[0]], score), directions=directions,
                                                       mode="priority").front == (1,)):
             best = len(rows), dict(result, metrics=metrics)
-        rows.append(dict(value=point[0], values=point, metrics=metrics, eligible=score.eligible, reused_from=None))
+        rows.append(dict(value=point[0], values=point, metrics=metrics, eligible=score.eligible, reused_from=None,
+                         aperture=window))
         scores.append(score)
         return score
 
@@ -465,8 +598,11 @@ def explore(design, drives, study, search, *, native=None, evaluate=None):
         reason = iterate(suggest, use="rank", limit=search.limit, measure=measure).reason
     indices = select(scores, directions=directions, mode="pareto").front
     retained = best[0] if best else None
+    quantities = {key: {k: v for k, v in info.items() if k in ("label", "unit", "display_unit", "display_factor")}
+                  for key, info in units(design, drives, study).items() if key in names}
     return dict(best[1] if best else {"metrics": {}}, candidates=rows, best_indices=indices,
                 retained_index=retained, objectives=objectives, tof_references=search.tof_references,
+                baseline_aperture=baseline, search_quantities=quantities,
                 search_parameter=search.parameter, search_metric=search.metric,
                 search_direction=search.direction, constraints=search.constraints,
                 minimum_transmission=search.minimum_transmission,

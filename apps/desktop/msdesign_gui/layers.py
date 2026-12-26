@@ -287,7 +287,7 @@ class _Trial(W.QWidget):
     def _context(self, study, box):
         if (design := self.layers.design()) is not None:
             self._installed(as_assembly(design), study)
-        if study.action == "voltages":
+        if study.action in ("voltages", "geometry"):
             return
         if study.action == "magnetostatic" and study.backend == "comsol":
             r, a, b = box.high_m[0], box.low_m[2], box.high_m[2]
@@ -306,9 +306,8 @@ class _Trial(W.QWidget):
         for i, source in enumerate(study.magnet, 1):
             self._magnet(i, source)
         if plane := self.result.get("hit_plane"):
-            disk = pv.Disc(center=plane["center_m"], normal=plane["normal"], inner=0.,
-                           outer=plane["radius_m"], c_res=96)
-            self._add("Observation plane", disk, "#36ab9c", opacity=style.OPACITY["plane"], show=True,
+            surface = aperture_surface(diagnostics.recorded_plane(self.result))
+            self._add("Observation plane", surface, "#36ab9c", opacity=style.OPACITY["plane"], show=True,
                       caption=f"Plane · {plane['name']} · direction {plane['direction']:+d}")
 
     def _installed(self, assembly, study):

@@ -13,7 +13,7 @@ from ....fields.wiring import DriveTable
 from ....fields.accuracy import FieldAccuracy, Refinement
 from ....geometry.extent import transition
 from ....fields.electric import AxialVoltages
-from ...assembly import Assembly, Mount
+from ...assembly import Alignment, Assembly, Mount
 from ....geometry.placement import Placement
 from ....geometry.shapes import check_connection
 from .housing import FlightTube
@@ -26,8 +26,8 @@ class Instrument:
     detector: PlanarCollector
     tube: FlightTube
     name: str
-    mirror_placement: Placement
-    detector_placement: Placement
+    mirror_placement: Placement | Alignment
+    detector_placement: Placement | Alignment
     tube_placement: Placement
     oa_placement: Placement = field(default_factory=Placement)
 
@@ -77,7 +77,8 @@ class Instrument:
         return FieldAccuracy(overall, (*oa, *mirror, Refinement((self.name, "drift"), span, drift)))
 
     def project_geometry(self, project):
-        return replace(self, detector=project(self.detector), accelerator=project(self.accelerator))
+        return replace(self, detector=project(self.detector), accelerator=project(self.accelerator),
+                       mirror=project(self.mirror))
 
 
 @dataclass(frozen=True)
@@ -103,8 +104,10 @@ class OperatingPoint:
         inputs = self.drives.channels
         front = oa.axial_drives({k: v for (owner, k), v in inputs.items() if owner == "oa"})
         oa_edges = np.asarray(oa.edges_m) + design.oa_placement.require_translation()[2]
-        mirror_edges = np.asarray(mirror.edges_m) + design.mirror_placement.require_translation()[2]
-        design.detector_placement.require_translation()
+        installed = design.assembly.installed
+        pose = installed["mirror"].placement
+        mirror_edges = np.asarray(mirror.edges_m) + pose.require_translation()[2]
+        installed["detector"].placement.require_translation()
         if design.detector.offset_m:
             raise ValueError("Axial stop at the collector requires a coincident incident plane")
         planes = {p.key: p for p in design.planes}
@@ -116,7 +119,7 @@ class OperatingPoint:
         back = mirror.axial_drives({k: v for (owner, k), v in inputs.items() if owner == "mirror"})
         boundaries = (*front, *back)
         field = AxialVoltages(np.r_[oa_edges, mirror_edges], boundaries)
-        plate = mirror.backplate.placed(design.mirror_placement, instance="mirror")
+        plate = mirror.backplate.placed(pose, instance="mirror")
         return dict(field=field, planes=design.planes, end_electrodes=(plate,),
                     stop_on=(("detector", "incident"), -1))
 

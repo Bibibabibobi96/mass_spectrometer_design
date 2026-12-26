@@ -155,10 +155,10 @@ def run_case(run, seed_iob, *, executable, namespace="rf-quad", geometry=RODS, c
             raise ValueError("Expected continuous fixed-amplitude fixed-frequency RF")
     duration_s, max_step_s = simion.flight_interval(duration_s, max_step_s)
     center_m, pitch_m = real64(center_m), real64(pitch_m)
-    if len(geometry.segments) != 1 or geometry.route is not None:
+    if len(geometry.banks) != 1 or geometry.route is not None:
         raise ValueError("This axial scan uses one straight constant-aperture segment")
     if compare_reference and (geometry.order != 2 or geometry.angle_rad or geometry.changes
-                              or type(geometry.profile) is not Round or geometry.segments[0].sites):
+                              or type(geometry.profile) is not Round or geometry.banks[0].sites):
         raise ValueError("This reference checks one aligned, regular round quadrupole")
     unit = geometry.balanced_mode("rf_quad")
     pose = Placement(translation_m=(center_m, center_m, 0.))

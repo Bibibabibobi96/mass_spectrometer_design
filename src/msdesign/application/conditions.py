@@ -54,6 +54,13 @@ class Plane:
     normal: tuple = (0., 0., 1.)
     radius_m: float | None = .001
     direction: Literal[1, -1] = 1
+    inner_radius_m: float = 0.
+    half_widths_m: tuple | None = None
+    width_axis: tuple | None = None
+
+    @property
+    def follows_aperture(self):
+        return self.radius_m is None and self.half_widths_m is None
 
 
 @dataclass(frozen=True)
@@ -78,7 +85,7 @@ class Study:
     axial_groups: tuple = ()
     axial_z_m: tuple = ()
     backend: Literal["reference", "simion", "comsol"] = "reference"
-    action: Literal["field", "trace", "replay", "voltages", "magnetostatic"] = "trace"
+    action: Literal["field", "trace", "replay", "voltages", "magnetostatic", "geometry"] = "trace"
     time_s: float = 0.
     points_m: tuple = ((0., 0., 0.),)
     duration_s: float = 1.e-6
@@ -99,9 +106,9 @@ class Study:
 
     def resolved(self, design):
         """Resolve the editable offsets once for this installation. Unbound inputs stay in lab coordinates."""
-        if self.action in ("trace", "replay") and self.plane.radius_m is None and "plane" not in self.bindings:
-            raise ValueError("Auto radius requires a bound circular aperture")
-        if not self.bindings or self.action in ("voltages", "magnetostatic"):
+        if self.action in ("trace", "replay") and self.plane.follows_aperture and "plane" not in self.bindings:
+            raise ValueError("An automatic aperture requires a bound observation site")
+        if not self.bindings or self.action in ("geometry", "voltages", "magnetostatic"):
             return self
         from .coordinates import resolve
         return resolve(design, self)

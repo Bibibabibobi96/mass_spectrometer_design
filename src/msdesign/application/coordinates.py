@@ -6,11 +6,12 @@ import numpy as np
 
 from ..assemblies.assembly import Assembly, as_assembly, installed_design
 from ..assemblies.measurements import Location, sites
+from ..components.electron_emitter.emission import thermal_emission
 from ..geometry.electrodes import physical_name
 from ..geometry.measurement import Section
 from ..geometry.placement import Placement
 from ..geometry.solids import Box
-from ..physics.quantities import array64, integer
+from ..physics.quantities import array64, integer, real64
 
 
 def references(design):
@@ -49,6 +50,43 @@ def _source(source, frame):
     return replace(source, center_m=tuple(frame.position(source.center_m)), rotation=tuple(map(tuple, axes.rotation)))
 
 
+def emitted_source(design, source, emitter):
+    """Sample the current surface in local coordinates, then install each birth exactly once."""
+    recipe = source.origin
+    if (source.rows or source.shape != "table" or source.species_name != "electron" or source.state_kind != "birth"
+            or source.weight_kind != "relative" or not isinstance(recipe, dict)
+            or recipe.get("emitter") != emitter or integer(source.count) < 1):
+        raise ValueError("Use one thermal emitter recipe without a recorded birth table")
+    part, pose = design.instances[emitter]
+    if not hasattr(part, "surface"):
+        raise ValueError("The installed component no longer has an emitting surface")
+    sample = thermal_emission(part, range(1, source.count+1), temperature_k=recipe["temperature_k"],
+                              seed=source.seed, sample_group=recipe["sample_group"], time_s=source.birth_s,
+                              cohort=source.cohort)
+    launch = design.births(emitter, sample.launch(recipe["offset_m"]))
+    rows = tuple((int(pid), w, t, *p, *v) for pid, w, t, p, v in zip(
+        launch.particle_id, launch.weight, launch.time_s, launch.position_m, launch.velocity_m_s, strict=True))
+    origin = dict(recipe, surface_m=pose.position(sample.physical.position_m).tolist(),
+                  normals=pose.vector(sample.normals).tolist(), launch_digest=launch.birth_digest)
+    return replace(source, rows=rows, origin=origin, birth_s=real64(source.birth_s))
+
+
+def _plane(p, site):
+    if p.follows_aperture:
+        if p.inner_radius_m or p.width_axis is not None:
+            raise ValueError("Follow the complete site aperture or specify the whole observation window")
+        a = site.aperture
+        if a is not None and a.half_widths_m is not None:
+            p = replace(p, half_widths_m=a.half_widths_m, width_axis=a.width_axis)
+        elif site.radius_m is not None:
+            p = replace(p, radius_m=site.radius_m, inner_radius_m=a.inner_radius_m if a else 0.)
+        else:
+            raise ValueError("Specify an observation window for a site without an aperture")
+    frame = site.frame
+    return replace(p, center_m=tuple(frame.position(p.center_m)), normal=tuple(frame.vector(p.normal)),
+                   width_axis=None if p.width_axis is None else tuple(frame.vector(p.width_axis)))
+
+
 def _gas(gas, frame):
     if gas.kind == "uniform":
         return replace(gas, velocity_m_s=tuple(frame.vector(gas.velocity_m_s)))
@@ -85,7 +123,7 @@ def resolve(design, study):
     links = study.bindings
     if design is None or not isinstance(links, dict):
         raise ValueError("Coordinate bindings require an installed design")
-    unknown = links.keys()-{"source", "gas", "plane", "capture", "probes", "stations", "line",
+    unknown = links.keys()-{"source", "emission", "gas", "plane", "capture", "probes", "stations", "line",
                             "bounds", "refinements", "axial"}
     if unknown or len(links.keys() & {"probes", "stations", "line"}) > 1:
         raise ValueError(f"Unknown bindings {unknown} or multiple prescriptions for probes")
@@ -105,15 +143,14 @@ def resolve(design, study):
     updated = {}
     motion = study.action in ("trace", "replay")
     try:
-        if motion and "source" in links:
+        if motion and "emission" in links:
+            if "source" in links:
+                raise ValueError("An emitting surface already fixes the source frame")
+            updated["source"] = emitted_source(assembly, study.source, links["emission"])
+        elif motion and "source" in links:
             updated["source"] = _source(study.source, site(links["source"]).frame)
         if motion and "plane" in links:
-            face, p = site(links["plane"]), study.plane
-            radius = face.radius_m if p.radius_m is None else p.radius_m
-            if radius is None:
-                raise ValueError("Enter an aperture radius for a site without a circular reference")
-            updated["plane"] = replace(p, center_m=tuple(face.frame.position(p.center_m)),
-                                       normal=tuple(face.frame.vector(p.normal)), radius_m=radius)
+            updated["plane"] = _plane(study.plane, site(links["plane"]))
         if "gas" in links and study.gas.kind != "vacuum":
             updated["gas"] = _gas(study.gas, site(links["gas"]).frame)
         if study.action == "replay" and "capture" in links and study.replay.capture:

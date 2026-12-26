@@ -24,6 +24,8 @@ def section_passage(guide, source, tracks, *, station_m, max_bracket_s, placemen
                     instance="default", name="section", crossing=1, min_axial_speed_m_s=0.):
     """A forward visit within the nominal bore. Its margin is independent of metal contact."""
     frame, plane = guide.section_plane(station_m, name=name, instance=instance, placement=placement)
+    if plane.radius_m is None:
+        raise ValueError("Specify an independent observation for an unknown contour clearance")
     obs = observe_tracks(source, tracks, (plane,), method="linear", max_bracket_s=max_bracket_s)
     arrivals = obs.select(plane=plane, direction=1, crossing=crossing)
     rows = section_coordinates(arrivals, frame, min_axial_speed_m_s=min_axial_speed_m_s)

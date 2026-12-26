@@ -107,12 +107,21 @@ def test_matching_and_bend_residual():
 
 
 def test_bend_frames_and_composite_smooth_transition():
+    from msdesign.application.conditions import Study
+    from msdesign.application.studies import candidate, parameters
+
     base = Multipole(4, .003, Round(.001), (Segment("", 0., .02),))
     bent = base.with_bend(.024, pi, inlet_m=.012, outlet_m=.014, gap_m=.001)
     assert len(bent.bodies) == 24
     assert bent.frames["exit"].translation_m == pytest.approx((-.024, -.014, 0.))
     assert bent.frames["exit"].rotation[:, 2] == pytest.approx(-bent.frames["entrance"].rotation[:, 2])
     assert bent.wiring("u").inputs == {("u", k) for k in ("rf", "inlet_common", "bend_common", "outlet_common")}
+    wider = candidate(bent, None, Study(), "design.route.radius_m", .030)[0]
+    assert wider.banks[1].stop_m-wider.banks[1].start_m == pytest.approx(.030*pi-.001)
+    assert wider.banks[2].start_m-wider.banks[1].stop_m == pytest.approx(.001)
+    assert wider.frames["exit"].translation_m == pytest.approx((-.030, -.014, 0.))
+    assert wider.wiring("u") == bent.wiring("u")
+    assert not any("segments" in k for k in parameters(wider, None, Study()))
     with pytest.raises(ValueError):
         bent.with_bend(.024, pi)
     with pytest.raises(ValueError):

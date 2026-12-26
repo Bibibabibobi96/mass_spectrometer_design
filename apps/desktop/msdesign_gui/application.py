@@ -15,6 +15,7 @@ from msdesign.adapters.cadquery.queries import bounds_m
 from msdesign.adapters.cadquery.solids import source_members
 from msdesign.adapters.cadquery.step import geometry_relations
 from msdesign.assemblies.assembly import Alignment, Assembly, datums
+from msdesign.components.magnetic_deflector.sector import MagneticSector
 from msdesign.components.multipole import Multipole
 from msdesign.geometry.electrodes import physical_name
 
@@ -28,7 +29,7 @@ from .electrical import Circuit, edit_supplies, wiring_dialog
 from .examples import COMPONENTS, EXAMPLES, SHAPES, shape_example
 from .export import deliver
 from .files import bind_step, open_document, save_document, export_options, verified_paths
-from .inspection import dimensions, filter_index, index_tree, input_changes
+from .inspection import dimensions, filter_index, index_tree, input_changes, installation_changes
 from .installation import boolean_part, change_mount, edit_bend, edit_side, new_mount, owner, step_part, terminals
 from .viewport import Job, Viewport, meshes
 
@@ -211,6 +212,7 @@ class Window(W.QMainWindow):
         self.preview.setMaximumHeight(80)
         self.preview_timer = C.QTimer(self, singleShot=True, interval=200)
         self.preview_timer.timeout.connect(self.preview_inputs)
+        self.shared.toggled.connect(lambda: self.preview_timer.start())
         self.editor.itemChanged.connect(lambda *_: self.preview_timer.start())
         apply = button("Apply", self.apply)
         apply.setObjectName("primary")
@@ -509,11 +511,19 @@ class Window(W.QMainWindow):
         if not self.doc.design:
             self.preview.clear()
             return
+        self.affected.setText(self.edit_hint)
+        self.affected.setToolTip(self.edit_hint)
         try:
             edited = self.editor.changed()
             doc = self.doc.replace_part(self.edit_path, self.editor.candidate(),
                                         shared=self.shared.isChecked()) if edited else self.doc
             rows = list(dimensions(doc.assembly, self.path))
+            if edited:
+                changes = list(installation_changes(self.doc.assembly, doc.assembly))
+                if changes:
+                    self.affected.setText(" · ".join(changes[:3]) +
+                                           (f" (+{len(changes)-3})" if len(changes)>3 else ""))
+                    self.affected.setToolTip("\n".join(changes))
             rows.sort(key=lambda s: "XYZ" in s)
             title = "Draft" if edited else "Resolved"
             self.editor.show_installed(rows, title)
@@ -918,10 +928,10 @@ class Window(W.QMainWindow):
         uses = tuple(self.doc.design.uses(part)) if self.edit_path else ()
         self.shared.setChecked(False)
         self.shared.setVisible(len(uses) > 1)
-        self.affected.setText(("Linked: " + ", ".join(uses)) if len(uses) > 1 else
-                              "Select a child to edit dimensions." if isinstance(part, Assembly) else
-                              "Double-click a value to edit.")
-        self.affected.setToolTip(self.affected.text())
+        self.edit_hint = ("Linked: " + ", ".join(uses) if len(uses) > 1 else
+                          "Select a child to edit dimensions." if isinstance(part, Assembly) else
+                          "Reference window only. Set B separately in Fields." if isinstance(part, MagneticSector) else
+                          "Double-click a value to edit.")
         self.preview_inputs()
 
     def drafts(self):

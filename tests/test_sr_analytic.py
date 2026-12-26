@@ -553,8 +553,15 @@ def test_first_zone_selection_ignores_outside_particles_and_replays_original_bir
 
 def test_extraction_selects_and_normalizes_in_the_physical_aperture():
     from msdesign.tracing.snapshots import Snapshots
+    from research.oa_time_focus.run import run_case
 
     instrument, source = demonstration()
+    shift = (.005, -.001)
+    _, moved, flight, _ = run_case(center_m=shift, delta_z_m=None)
+    np.testing.assert_allclose(moved.position_m, source.position_m + [*shift, 0.])
+    arrivals = flight.observation.select(plane=("detector", "incident"), direction=-1)
+    np.testing.assert_array_equal(arrivals.particle_id, source.particle_id)
+    assert demonstration(center_m=shift, source=source)[1] is source
     oa = instrument.design.accelerator
     times = (2e-6, 3e-6)
     positions = np.full((2, 3, 3), [.0035, .0025, .0025])

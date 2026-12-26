@@ -1,16 +1,18 @@
-# MSDesign Desktop 0.9.0 for Windows
+# MSDesign Desktop 0.10.0 for Windows
 
 Extract the entire portable folder and open **MSDesign.exe**. Keep `_internal`, `Examples` and `Notices` beside it. Reference calculations and data viewers run without a separate Python installation, SIMION or COMSOL.
 
 ## Editing a design for another instrument
 
-In **Geometry** choose the instance and edit its design. Start with the main dimensions, then use **Advanced** or **Local changes**. Check **Installed values** after an edit. A full width in the editor can correspond to a half-width parameter in Python and Sweeps. Sweeps use the named SI quantity. Select named members again after changing profile, membership or aperture shape.
+Use **Insert → Component** for a starting design. Choose the instance in **Geometry**. Edit the main dimensions first, then expand **Advanced** or **Local changes**. Before **Apply**, check **Installed values** and the list of edited and moved instances. Hover over the list to see all followers. Check solid clearances separately.
 
-In **Simulation → References**, choose which inputs follow a site. The values stay the same when you change a reference. Enter local offsets for attached inputs and lab coordinates for fixed ones. Use **Auto** for the radius only when the site supplies one. With geometry bounds, enter signed margins around the envelope. Generated path probes and explicit point lists are mutually exclusive. Preview before submitting.
+**Geometry** and **Sweeps & Optimization** share the same default display units. For example, `design.half_gap_m` in an ionization cell displays the full **Cell gap X** in mm. Entering 10 sets the stored half-gap to 0.005 m. Double-clicking a unit in the geometry tree changes only that view. Sweep inputs use the unit shown beside the variable. Control points marked **1** are dimensionless. Stored project values retain the model units.
+
+In **Simulation → References**, choose which inputs follow a site. The values stay the same when you change a reference. Enter local offsets for attached inputs and lab coordinates for fixed ones. Leave **Radius** and **Half widths** on **Auto** to inherit a bound site's circle, annulus or oriented rectangle. To keep the size fixed, enter a radius and optional inner radius, or two half-widths and a width axis. Enter signed margins around geometry for bound domains. Generated path probes and explicit point lists are mutually exclusive. Preview before submitting.
 
 Try R05 capture with LP length changed from 14 to 20 mm and extraction offset set to +1 mm. With the pressure split fixed, the exit and capture center move from 7 to 11 mm along X. The two gas regions still meet at X = 0. A mount that holds the inlet fixed instead will move the split if you change HP length. Use the geometry inspection to check interference between customized electrodes before simulation.
 
-This release changes the IP origin, OA and gridded mirror inputs. Use the supplied 0.9 examples. Keep older project files with the version that created them.
+This release revises component dimensions, names for individual rings, installation references and emission settings. Use the supplied 0.10 examples. Keep older project files with the version that created them.
 
 ## First run · Collector and pulse readout
 
@@ -37,28 +39,34 @@ Opening a detached report keeps the current project geometry. Check **Source** a
 | Interactions | Set elastic collision parameters. Vacuum disables gas collisions. Ideal grids allow passage in both directions. Solid frames can stop particles. Wire losses are excluded. |
 | Detection | Select a single-channel response. Timer and ADC modes require individual unit counts. For weighted counts choose **Linear expectation**. Replay needs a complete independent voltage trace and a known ready timer. |
 | Simulation | Use `field` for probes, `trace` for motion or `voltages` for installed potential groups. Retrospective `replay` uses a preflight to schedule a DC step or an R05 quench and extraction before retracing the same births. |
-| Sweeps & Optimization | Enable **Run as a parameter study** with a tracking method. Choose a variable, optional additional axes, objective, minimum transmission and evaluation limit. Constraints accept inclusive lower and upper limits. |
+| Sweeps & Optimization | Enable **Run as a parameter study**. Choose a variable, optional additional axes, objective and evaluation limit. Motion studies also offer a minimum transmission. Constraints accept inclusive lower and upper limits. |
 | Analysis | Inspect probes, phase space, trajectories, end states and spectra. **Arrivals** selects the first directed crossing. **Crossings** includes repeated visits to the observation plane. **Grid crossings** lists ideal grid passages separately when recorded. An active particle at cutoff has no final loss assignment. |
 
 Double-click a part in **Model** to return to Geometry. **Layers → Source detail** zooms into the existing births. **Context** restores the wider view. **Duplicate…** creates a condition on the same design. For comparison, open result A, select B in **Jobs** and choose **Compare**. **Paired arrivals** checks births, weights, plane and direction. To restore 3D overlays for a single run, choose **Open inputs** and then **Open result**. **Apply candidate…** loads a parameter choice as a new draft. Use the list in Layers to toggle matching-model overlays and choose shared or individual field scales. Particle linking requires the same birth population.
 
 **Processor** contains the two pressure sections. Add a multipole separately if the design needs one. Use the updated instrument examples with this release. Open earlier processor, gun, cell and hyperbolic rod definitions with their original release. Splitting the guide requires checking placements, wiring and timing.
 
-In **Geometry → Processor**, set **Shield half size** to the internal Y and Z half-dimensions in mm. For example, `[4, 3.2]` gives an 8 × 6.4 mm opening inside the housing. **Shield thickness** controls the walls and end plates separately from the blades. Both sections and the three insulating collars follow the same cross-section. The inlet and the low-pressure side slit are the only external openings. Check clearances and alignment after resizing. STEP includes the collars. Electrical projections omit them and do not model dielectric or sealing performance.
+In **Geometry → Processor**, set **Shield inside Y** and **Shield inside Z** to the full internal dimensions in mm. For example, 8 and 6.4 give an 8 × 6.4 mm opening inside the housing. **Shield thickness** controls the walls and end plates separately from the blades. Both sections and the three insulating collars follow the same cross-section. The inlet and the low-pressure side slit are the only external openings. Check clearances and alignment after resizing. STEP includes the collars. Electrical projections omit them and do not model dielectric or sealing performance.
 
-In **Geometry → Processor → Changes**, select **Add electrode…** and choose a name. On a blade such as `pull`, a positive **Edge sag** curves the edges away from the axis. Expand **Adjustment** to edit the displacement in processor coordinates. **Remove** restores the standard electrode. Use **Apply** to accept the draft or **Revert** to discard it.
+In **Geometry → Local changes**, select **Add electrode…** and choose a name. On a processor blade such as `pull`, a positive **Edge sag** curves the edges away from the axis. Expand **Adjustment** to edit the displacement in processor coordinates. On straight multipoles, choose **Inherit** to follow the common profile or select a separate profile and edit its dimensions. Routed rods retain round sections. **Remove** restores the standard electrode. Use **Apply** to accept the draft or **Revert** to discard it.
 
 For **Orthogonal accelerator**, double-click the **Value** of **Plate size** and **Aperture size**. In mm, enter `[12, 8]` and `[6, 4]` for rectangular full X and Y lengths or `[12]` and `[6]` for circular diameters. Apply both edits together.
 
-The shield wall and rear cap always follow the outer plate shape. **Shield gap** is the one-sided clearance, including behind the repeller. **Shield thickness** sets both metal thicknesses. **Shield setback** moves the open rim back from the exit. **Port size** controls the negative X inlet centered in the first gap. Set full Y and Z lengths such as `[3, 1]` or a diameter such as `[1]` in mm. Choose the inlet independently of the plate shape. Check inlet alignment and clearance to nearby parts after editing. The shield uses local 0 V. Open earlier OA, prism and stripe designs in their original release. Rebuild these parts before applying old operating conditions.
+The shield wall and rear cap follow the outer plate shape. **Shield gap** is the radial or X clearance. A rectangular shield can have a separate Y clearance. Adjust rear clearance and thickness independently. **Shield setback** moves the open rim back from the exit. For the negative X inlet, set **Port size** to full Y and Z lengths such as `[3, 1]` or a diameter such as `[1]` in mm. **Port offset** starts at the middle of the first gap. Check inlet alignment and clearance after editing. Keep existing ring keys in physical order when inserting rings. Check linked observation sites and wiring after changing any member name.
 
 For **Prism** and **Stripe**, set **Start bridge** and **End bridge** independently in mm, measured inward from minimum and maximum local Y. Zero leaves that end open. On the prism only the grounded frame is bridged. **Shield gap** separates the triangle from the frame, **Frame width** sets the minimum rim and **Shield thickness** sets its X thickness per side.
 
 For **Stripe** or each pair in **Dual stripe analyzer**, **Extend start** and **Extend end** continue both edge curves to flat cuts beyond the original Y interval. Set extensions larger than the corresponding bridges to leave room beyond the endpoints. Check the clear channel after changing either value.
 
+**MR analyzer** separates dimensionless stripe control points from the physical length, height and offsets. **Magnetic reference** shows a nominal orbit and frames. Set magnetic sources separately in **Fields**. Uniform B extends outside the reference sector and omits finite pole edges.
+
+In **Particles → Emission / EI…**, **Regenerate from installed emitter** resamples the current surface with the chosen seed each time the design changes. Clear it to keep a fixed table of lab births. Check the emitter clearance and preview both the source and exit window before comparing designs.
+
 For R05 capture, **Results → Capture** shows all tied occupancy peaks by weight and the earliest selected time. The peak becomes known at the end of the window. **Births** marks particles present at that peak. **Preflight** compares aperture arrivals before and after replay.
 
 ## Try a two-axis sweep
+
+Use **Simulation → Method → geometry** to compare installed dimensions or `min_clearance_m` locally. For field-only comparisons use `field` and choose a probe metric. Peak and mean values summarize the sampled points. Check probe coverage and numerical accuracy before interpreting an extremum. Changing a variable resets its range to the baseline. Set new bounds, step and resolution before optimizing. For a study that changes the observation aperture, either enter a fixed window or explicitly enable **Allow different observation sizes**. Inspect each window in **Candidates** before comparing transmission.
 
 **Window transmission** is the weighted fraction observed by cutoff. **Pending** leaves open whether more particles could arrive. The upper bound includes possible later arrivals. **Not reported** means the record lacks the final outcome evidence. Candidate rankings use reported values without numerical or statistical error bounds.
 

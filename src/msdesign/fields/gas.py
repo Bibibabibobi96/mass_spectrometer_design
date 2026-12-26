@@ -5,7 +5,7 @@ from math import hypot
 
 import numpy as np
 
-from ..geometry.placement import Placement, unit_vector
+from ..geometry.placement import Placement, projection_roundoff, unit_vector
 from ..geometry.shapes import ObservationPlane, box_faces, cylinder_faces
 from ..physics.gas import Gas
 from ..physics.quantities import array64, immutable, real64
@@ -157,6 +157,11 @@ class AxialGas:
         x = real64(coordinate_m)
         i = int(np.searchsorted(self.knots_m, x, side="right"))
         if self.interpolation == "step":
+            while i < len(self.knots_m):
+                edge = self.knots_m[i]
+                if edge-x > projection_roundoff((x,), (1.,), (edge,)):
+                    break
+                i += 1
             return self.states[i]
         if i == 0 or i == len(self.states):
             return self.states[0 if not i else -1]

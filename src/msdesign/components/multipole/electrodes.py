@@ -21,9 +21,9 @@ from ...geometry.symmetry import Isometry
 from ...geometry.shapes import ObservationPlane
 from ...geometry.solids import Cylinder
 from ...physics.quantities import integer, paired_direction, real64
-from .layout import Segment, rod_body, transverse_gap_m
-from .profiles import Ellipse, Equipotential, Profile, Round
-from .path import AlongPath
+from .layout import Segment, SegmentStack, rod_body, transverse_gap_m
+from .profiles import Contour, Ellipse, Equipotential, Profile, Round
+from .path import AlongPath, CircularBend
 from .taper import Taper, TiltedRods
 
 
@@ -45,6 +45,10 @@ class RodChange:
     profile: Profile | None = None
     adjustment: Placement = Placement()
 
+    def __post_init__(self):
+        if isinstance(self.profile, Path):
+            object.__setattr__(self, "profile", Contour(self.profile))
+
 
 @dataclass(frozen=True)
 class Multipole:
@@ -62,12 +66,29 @@ class Multipole:
     order: int
     aperture_m: float
     sizing: Profile | AffineLength
-    segments: tuple[Segment, ...] = field(metadata={
-        "sweep": _segment_axis, "axis_names": lambda rows: (s.name for s in rows) if rows[0].name else None})
+    segments: tuple[Segment, ...] | SegmentStack = field(default=(), metadata={
+        "sweep": _segment_axis, "axis_names": lambda rows: (s.name for s in rows) if isinstance(rows, tuple) and rows and rows[0].name else None})
     angle_rad: float = 0.
-    changes: tuple[RodChange, ...] = field(default=(), metadata={"axis_names": lambda rows: (r.name for r in rows)})
+    changes: tuple[RodChange, ...] = field(default=(), metadata={
+        "electrode_changes": True, "axis_names": lambda rows: (r.name for r in rows)})
     connections: tuple[tuple[str, str], ...] | None = ()
-    route: Taper | AlongPath | None = None
+    route: Taper | AlongPath | CircularBend | None = None
+
+    @cached_property
+    def banks(self):
+        if isinstance(self.route, CircularBend):
+            if self.segments:
+                raise ValueError("A circular bend determines its own segment lengths")
+            return self.route.banks()
+        if isinstance(self.segments, SegmentStack):
+            if isinstance(self.route, AlongPath):
+                raise ValueError("Give explicit stations on a custom guide")
+            return self.segments.banks()
+        return self.segments
+
+    @property
+    def editable_electrodes(self):
+        return tuple(b.name for b in self.bodies)
 
     @cached_property
     def profile(self):
@@ -75,80 +96,89 @@ class Multipole:
             return Round(self.sizing.at(self.aperture_m))
         return self.sizing
 
+    @cached_property
+    def _uses_sizing(self):
+        return sum(c.profile is not None for c in self.changes) < sum(len(s.sites) or 2*self.order for s in self.banks)
+
+    @cached_property
+    def _profiles(self):
+        changed = tuple(c.profile for c in self.changes if c.profile is not None)
+        return (self.profile, *changed) if self._uses_sizing else changed
+
     def inactive_inputs(self):
-        """The nominal section no longer controls any rod after full replacement."""
-        count = sum(len(s.sites) or 2*self.order for s in self.segments)
-        return {"sizing"} if sum(c.profile is not None for c in self.changes) == count else set()
+        inactive = set()
+        if not self._uses_sizing:
+            inactive.add("sizing")
+        if all(isinstance(p, Contour) and p.mode == "absolute" for p in self._profiles):
+            inactive.add("aperture_m")
+        if isinstance(self.route, CircularBend):
+            inactive.add("segments")
+        return inactive
 
     def with_bend(self, radius_m, sweep_rad, *, inlet_m=0., outlet_m=0., gap_m=0.):
-        """One continuous conductor per pole, or one independently biased bank per span.
-
-        A positive break is centered at each line/arc junction. Reject a layout
-        that would silently discard a site, a custom segment or a connection.
-        """
-        route = AlongPath.circular(radius_m, sweep_rad, inlet_m=inlet_m, outlet_m=outlet_m)
-        gap = real64(gap_m)
-        if gap < 0 or self.changes or self.connections or any(s.sites for s in self.segments):
-            raise ValueError("Specify a nonnegative break on a regular guide without custom wiring")
-        if self.route is not None and (not isinstance(self.route, AlongPath) or self.route.spans is not None):
-            raise ValueError("Choose a planar guide for a circular bend")
-        names = (["inlet"] if inlet_m else []) + ["bend"] + (["outlet"] if outlet_m else [])
-        if gap:
-            if len(names) == 1:
-                raise ValueError("A segment break requires a straight lead")
-            edges = route.line.span_edges_m
-            segments = tuple(Segment(k, a + (gap/2 if i else 0.),
-                                     b - (gap/2 if i+1 < len(names) else 0.))
-                             for i, (k, a, b) in enumerate(zip(names, edges, edges[1:])))
-        else:
-            segments = (Segment(self.segments[0].name, 0., route.line.length_m),)
-        if len(self.segments) > 1 and tuple(s.name for s in self.segments) != tuple(s.name for s in segments):
+        """Replace the centerline and bank limits, keeping the same poles and connections."""
+        if any(s.sites for s in self.banks) or isinstance(self.route, Taper) or (
+                isinstance(self.route, AlongPath) and self.route.spans is not None):
+            raise ValueError("Choose a regular planar guide for a circular bend")
+        route = CircularBend(radius_m, sweep_rad, inlet_m, outlet_m, gap_m, "" if gap_m else self.banks[0].name)
+        if len(self.banks) > 1 and tuple(s.name for s in self.banks) != tuple(s.name for s in route.banks()):
             raise ValueError("Preserve the existing supply segments or start with a single bank")
-        return replace(self, route=route, segments=segments)
+        return replace(self, route=route, segments=())
 
     def __post_init__(self):
         n, r = integer(self.order), real64(self.aperture_m)
         object.__setattr__(self, "order", n)
         object.__setattr__(self, "aperture_m", r)
         object.__setattr__(self, "angle_rad", real64(self.angle_rad))
-        object.__setattr__(self, "segments", tuple(self.segments))
+        if not isinstance(self.segments, SegmentStack):
+            object.__setattr__(self, "segments", tuple(self.segments))
+        if isinstance(self.sizing, Path):
+            object.__setattr__(self, "sizing", Contour(self.sizing))
         object.__setattr__(self, "changes", tuple(self.changes))
         if self.connections is not None:
             object.__setattr__(self, "connections", tuple((k, v) for k, v in self.connections))
-        names = {s.name for s in self.segments}
-        if (n < 2 or r <= 0 or not names or len(names) != len(self.segments)
+        names = {s.name for s in self.banks}
+        if (n < 2 or r <= 0 or not names or len(names) != len(self.banks)
                 or len(names) > 1 and "" in names):
             raise ValueError("Require order >= 2, positive aperture and distinct segment names")
         if self.route is not None:
-            if (type(self.route) not in (Taper, AlongPath) or type(self.profile) is not Round
+            if (type(self.route) not in (Taper, AlongPath, CircularBend) or type(self.profile) is not Round
                     or any(c.profile is not None for c in self.changes)):
                 raise ValueError("A routed array requires round profiles")
             if self.layout is None:
                 raise ValueError("Missing physical route")
-        if any(not 0 <= i < 2*n for s in self.segments for i in s.sites):
+        if any(not 0 <= i < 2*n for s in self.banks for i in s.sites):
             raise ValueError("Site outside the array")
-        if "sizing" not in self.inactive_inputs():
-            if type(self.profile) is Path:
-                self.profile.require_loop()
-            elif transverse_gap_m(n, r, self.profile) <= 0:
+        if self._uses_sizing and not isinstance(self.profile, Contour):
+            if transverse_gap_m(n, r, self.profile) <= 0:
                 raise ValueError("Adjacent electrodes intersect or touch")
+        if self.contour_radius_m is not None and self.contour_radius_m <= 0:
+            raise ValueError("Custom profile blocks the axis")
         # A regular design needs no CAD or mesh. Check changed and staggered rods
         # by body identity rather than assuming equal segment intervals.
-        for i, s in enumerate(self.segments):
-            for other in self.segments[:i]:
+        for i, s in enumerate(self.banks):
+            for other in self.banks[:i]:
                 if (max(s.start_m, other.start_m) <= min(s.stop_m, other.stop_m)
                         and (not s.sites or not other.sites or set(s.sites).intersection(other.sites))):
                     raise ValueError("Overlapping nominal intervals on the same rod")
         if self.connections:
             if {k for k, _ in self.connections} != {e.body.name for e in self.electrodes}:
                 raise ValueError("Connections must cover each body")
-        if self.changes or any(s.sites for s in self.segments):
+        if self.changes or any(s.sites for s in self.banks):
             if self.circular_gap_m is not None and self.circular_gap_m <= 0:
                 raise ValueError("Rod segments intersect or touch")
 
     @cached_property
     def layout(self):
-        return self.route.resolve(self) if self.route is not None else None
+        route = self.route.path if isinstance(self.route, CircularBend) else self.route
+        return route.resolve(self) if route is not None else None
+
+    @cached_property
+    def contour_radius_m(self):
+        """Nominal inscribed circle across custom profiles, before adjustment or staggering."""
+        radii = [p.clearance_m(self.aperture_m) if isinstance(p, Contour) else self.aperture_m
+                 for p in self._profiles]
+        return None if None in radii else min(radii)
 
     def _adjust(self, body, segment, site, delta):
         pose = body.placement
@@ -174,7 +204,7 @@ class Multipole:
             raise ValueError("Duplicate change or connection")
         contours = {}
         result = []
-        for segment in self.segments:
+        for segment in self.banks:
             for i in segment.sites or range(2*self.order):
                 key = segment.label(f"rod_{i}")
                 edit = changes.pop(key, None)
@@ -200,7 +230,7 @@ class Multipole:
         if len(groups) != len(self.connections):
             raise ValueError("Duplicate connection")
         if not groups:
-            groups = {s.label(f"rod_{i}"): s.polarity(i)[0] for s in self.segments
+            groups = {s.label(f"rod_{i}"): s.polarity(i)[0] for s in self.banks
                       for i in s.sites or range(2*self.order)}
         if groups.keys() != {b.name for b in self.bodies}:
             raise ValueError("Unknown rod in change or connection")
@@ -211,8 +241,8 @@ class Multipole:
         """Actual minimum over parallel round solids including axial gaps, or unavailable."""
         if self.route:
             return None
-        if not self.changes and type(self.profile) is Round and not any(s.sites for s in self.segments):
-            intervals = sorted(self.segments, key=lambda s: s.start_m)
+        if not self.changes and type(self.profile) is Round and not any(s.sites for s in self.banks):
+            intervals = sorted(self.banks, key=lambda s: s.start_m)
             return min([transverse_gap_m(self.order, self.aperture_m, self.profile),
                         *(b.start_m-a.stop_m for a, b in zip(intervals, intervals[1:]))])
         bodies = self.bodies
@@ -230,18 +260,18 @@ class Multipole:
 
     @property
     def start_m(self):
-        return min(s.start_m for s in self.segments)
+        return min(s.start_m for s in self.banks)
 
     @property
     def stop_m(self):
-        return max(s.stop_m for s in self.segments)
+        return max(s.stop_m for s in self.banks)
 
     def section(self, station_m):
         """Transported reference frame and nominal aperture at a design station."""
         s = real64(station_m)
         if not self.start_m <= s <= self.stop_m:
             raise ValueError("Outside guide")
-        r = self.aperture_m
+        r = self.contour_radius_m
         if isinstance(self.layout, AlongPath):
             pose, offset = self.layout.section(s)
             return pose, r+offset
@@ -256,7 +286,7 @@ class Multipole:
     @property
     def measurement_sites(self):
         stations = {"center": (self.start_m+self.stop_m)/2}
-        segments = sorted(self.segments, key=lambda s: s.start_m)
+        segments = sorted(self.banks, key=lambda s: s.start_m)
         for s in segments:
             if s.name:
                 stations.update({("start", s.name): s.start_m, ("stop", s.name): s.stop_m,
@@ -266,7 +296,7 @@ class Multipole:
             for a, b in zip(segments, segments[1:]):
                 if b.start_m > a.stop_m:
                     stations["gap", a.name, b.name] = (a.stop_m+b.start_m)/2
-        if isinstance(self.route, AlongPath):
+        if isinstance(self.layout, AlongPath):
             edges = self.route.line.span_edges_m
             # A station index only has meaning within the same ordered span layout.
             layout = "/".join(type(s).__name__ for s in self.route.line.path.segments)
@@ -298,7 +328,7 @@ class Multipole:
 
     def with_aperture(self, radius_m, *, keep):
         r = real64(radius_m)
-        if self.route or type(self.profile) is not Round or keep not in ("rod_radius", "ratio"):
+        if self.route or not self._uses_sizing or type(self.profile) is not Round or keep not in ("rod_radius", "ratio"):
             raise ValueError("Choose fixed rod radius or ratio for round rods")
         sizing = AffineLength(self.profile.radius_m/self.aperture_m) if keep == "ratio" else self.profile
         return replace(self, aperture_m=r, sizing=sizing)
@@ -314,7 +344,7 @@ class Multipole:
         gap = self.circular_gap_m
         if gap is not None:
             feature = min(b.shape.radius_m for b in self.bodies)
-        elif not self.changes and len(self.segments) == 1 and type(self.profile) in (Ellipse, Equipotential):
+        elif not self.changes and len(self.banks) == 1 and type(self.profile) in (Ellipse, Equipotential):
             gap = transverse_gap_m(self.order, self.aperture_m, self.profile)
             feature = (min(self.profile.radial_m, self.profile.tangential_m)
                        if type(self.profile) is Ellipse else self.aperture_m/(self.order-1))
@@ -328,7 +358,7 @@ class Multipole:
 
     def half_turn(self, placement=Placement(), *, common_v=0.):
         """A candidate about the guide axis. Verify the whole problem before any projection."""
-        if isinstance(self.route, AlongPath):
+        if isinstance(self.layout, AlongPath):
             raise ValueError("Local sections along a bend do not define a global half turn")
         r = placement.rotation @ np.diag([-1., -1., 1.]) @ placement.rotation.T
         t = placement.translation_m
@@ -338,7 +368,7 @@ class Multipole:
     def balanced_mode(self, instance):
         if self.connections != ():
             raise ValueError("Explicit connections need their own wiring")
-        return {(instance, group): sign for segment in self.segments
+        return {(instance, group): sign for segment in self.banks
                 for group, sign in segment.pairs(self.order)}
 
     def wiring(self, instance):
@@ -347,22 +377,22 @@ class Multipole:
             raise ValueError("Missing rod connections")
         if self.connections:
             return Wiring.direct(instance, dict.fromkeys(e.group for e in self.electrodes))
-        if len(self.segments) == 1:
+        if len(self.banks) == 1:
             return Wiring({k: Connection(0., {(instance, "rf"): v, (instance, "dc"): v})
                            for k, v in self.balanced_mode(instance).items()})
         return Wiring({(instance, group): Connection(0., {
             (instance, "rf"): sign, (instance, s.label("common")): 1.})
-            for s in self.segments for group, sign in s.pairs(self.order)})
+            for s in self.banks for group, sign in s.pairs(self.order)})
 
     def balanced_response(self, instance):
-        if len(self.segments) != 1:
+        if len(self.banks) != 1:
             raise ValueError("A single response cannot represent independent segment platforms")
         mode = (instance, "balanced")
         rows = {k: Connection(0., {mode: sign}) for k, sign in self.balanced_mode(instance).items()}
         return Wiring(rows), Wiring({mode: Connection(0., {(instance, "rf"): 1., (instance, "dc"): 1.})})
 
     def group_drives(self, instance, rf, *, common_v=None, differential_v=0.):
-        if len(self.segments) != 1 or self.connections:
+        if len(self.banks) != 1 or self.connections:
             raise ValueError("Use the full wiring for segmented or independent drives")
         if type(rf) is not RFDrive:
             raise ValueError("Explicit RF drive required")

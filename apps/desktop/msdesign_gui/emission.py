@@ -16,7 +16,7 @@ def open_emission(workbench):
     dialog.setWindowTitle("Electron emission and ion extraction")
     dialog.resize(590, 570)
     emitter, cell = choice(emitters), choice(cells)
-    thermal = Form(dict(count=48, temperature_k=2700., offset_m=5.e-6, time_s=0., seed=524,
+    thermal = Form(dict(follow_emitter=True, count=48, temperature_k=2700., offset_m=5.e-6, time_s=0., seed=524,
                         sample_group="five_turn", duration_s=16.e-9, max_step_s=20.e-12))
     gas = Form(dict(density_m3=1.e19, draws=3, seed=509, max_gap_s=1.2e-10, duration_s=1.8e-6, max_step_s=2.e-9))
     job = workbench.selected() if workbench.queue.currentData() else None
@@ -47,7 +47,7 @@ def open_emission(workbench):
 
     def ionize():
         ions = emission.from_job(workbench.selected(), record, cell=cell.currentText(), **gas.read())
-        formed = emission.contributions(study.source, ions.source, [r[0] for r in ions.source.rows])
+        formed = emission.contributions(study.resolved(design).source, ions.source, [r[0] for r in ions.source.rows])
         W.QMessageBox.information(dialog, "First ionization estimate",
                                   f"{len(formed)} electrons, {len(ions.source.rows)} weighted ion samples.\n"
                                   f"Estimated N₂⁺ formed per incident electron: {formed.sum():.8g}")
@@ -59,7 +59,8 @@ def open_emission(workbench):
                                   f"{count} samples crossed the extraction aperture.\n"
                                   f"Weighted N₂⁺ per original electron: {values.sum():.8g}")
 
-    pages = tabs(("1  Emit", panel(note("Uniform surface flux with relative weights. The launch offset is along "
+    pages = tabs(("1  Emit", panel(note("Clear Regenerate to freeze the initial lab coordinates. "
+                                       "Uniform surface flux with relative weights. The launch offset is along "
                                        "the local normal. Check clearance and offset convergence before interpreting losses."),
                                   [W.QLabel("Emitter"), emitter], scrolled(thermal),
                                   button("Create electron condition", lambda: workbench.guard(emit)))),

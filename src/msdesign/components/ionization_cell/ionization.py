@@ -100,7 +100,7 @@ class PrimaryStudy:
         if self.neutral_density_m3 < 0 or not 0 < self.monitor_backoff_m < self.design.length_m:
             raise ValueError("Invalid gas density or monitor position")
         src = self.source
-        if src is not None and (src.release_radius_m >= self.design.aperture_radius_m
+        if src is not None and (src.release_radius_m >= self.design.bore_radius_m
                                 or src.release_start_m + src.release_length_m >= self.monitor.z_m):
             raise ValueError("Test source must lie inside the bore before the monitor")
 

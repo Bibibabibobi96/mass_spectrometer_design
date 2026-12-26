@@ -75,14 +75,16 @@ def test_native_report_and_motion_keys_follow_electrode_method(monkeypatch):
 
 
 def test_emission_and_first_event_products_keep_full_parent_weights():
+    from msdesign.application import jobs
     from msdesign.application.cases import CASES
     from msdesign.application.emission import contributions, electron_study, ion_study
+    from msdesign.application.studies import Search, parameters, proposal
     from msdesign.physics.collisions.ionization import nitrogen_parent_ion
     from msdesign.physics.species import electron
     from msdesign.tracing.motion import MotionOrigin, SampledTrack
     from msdesign.tracing.terminal import TrackEnd
 
-    design, _, study = CASES["R07 Gun and EI cell electrostatics"]()
+    design, drives, study = CASES["R07 Gun and EI cell electrostatics"]()
     settings = study.resolved(design)
     np.testing.assert_allclose(settings.bounds_m, ((-.009, -.009, -.021), (.009, .009, .006)))
     gun = design.extract("gun")
@@ -92,23 +94,62 @@ def test_emission_and_first_event_products_keep_full_parent_weights():
     np.testing.assert_allclose(study.resolved(shifted).points_m, expected)
     assert not np.allclose(settings.points_m, expected)
     emitted = electron_study(design, study, emitter="gun/emitter", cell="cell", count=2)
-    physical = emitted.source.origin
-    beam = births(emitted.source)
+    actual = emitted.resolved(design)
+    physical = actual.source.origin
+    beam = births(actual.source)
     assert beam.species == electron() and beam.birth_digest == physical["launch_digest"]
     np.testing.assert_allclose(beam.position_m, physical["surface_m"]+5.e-6*np.array(physical["normals"]))
+    assert actual.plane.half_widths_m == (.003, .003) and actual.plane.radius_m is None
+    frozen = electron_study(design, study, emitter="gun/emitter", cell="cell", count=2, follow_emitter=False)
+    longer = design.with_part("cell", replace(design.extract("cell"), length_m=.008))
+    follow, control = (s.resolved(longer) for s in (emitted, frozen))
+    assert control.plane.center_m == follow.plane.center_m == (0., 0., .004)
+    assert births(control.source).birth_digest == beam.birth_digest
+    np.testing.assert_allclose(births(follow.source).position_m, beam.position_m-[0., 0., .001])
+    assert not emitted.source.rows and len(frozen.source.rows) == 2
+
+    def preview(inputs):
+        record = project(design, {"A": condition(drives, replace(inputs, backend="simion"))}, "A")
+        return jobs.preview(record, dict(executable=sys.executable, seed_iob=sys.executable))
+
+    initial = preview(emitted)
+    assert initial == preview(frozen) and initial["sample_bytes"] == 2*study.samples*64
+    assert preview(replace(emitted, source=replace(emitted.source, birth_s=0))) == initial
+    assert preview(replace(emitted, source=replace(emitted.source, birth_s=3.e-8)))["motion_key"] != initial["motion_key"]
+    axes = ("source.birth_s", "source.temperature_k", "source.offset_m")
+    changes = (1.e-9, 3375., 2.e-6)
+    scan = Search(parameter=axes[0], values=changes[:1],
+                  extra=tuple(dict(parameter=k, values=(v,)) for k, v in zip(axes[1:], changes[1:])))
+    d, _, changed = proposal(design, drives, emitted, scan, changes)
+    adjusted = births(changed.resolved(d).source)
+    np.testing.assert_array_equal(adjusted.time_s, [1.e-9, 1.e-9])
+    np.testing.assert_allclose(adjusted.velocity_m_s, beam.velocity_m_s*np.sqrt(3375./2700.))
+    np.testing.assert_allclose(adjusted.position_m, physical["surface_m"]+2.e-6*np.array(physical["normals"]))
+    assert not set(axes).intersection(parameters(design, drives, frozen))
+    with pytest.raises(ValueError, match="population"):
+        births(replace(control.source, rows=control.source.rows[::-1]))
+    with pytest.raises(ValueError, match="recipe"):
+        replace(emitted, source=control.source).resolved(longer)
+    timed = replace(emitted, source=replace(emitted.source, birth_s=3.e-8, count=3))
+    saved = project(longer, {"t": condition(None, timed)}, "t")
+    d, _, opened, _ = inputs(json.loads(json.dumps(saved)))
+    generated = births(opened.resolved(d).source)
+    np.testing.assert_array_equal(generated.time_s, [3.e-8]*3)
+    np.testing.assert_array_equal(generated.position_m[:2], births(follow.source).position_m)
 
     # One supplied electron passes through 6 mm of cold gas. The heavier parent misses it.
     velocity = 5.e6
     rows = ((7, 1., 0., 0., 0., -.005, 0., 0., velocity), (9, 3., 0., .004, 0., -.005, 0., 0., velocity))
-    supplied = replace(emitted, source=replace(emitted.source, rows=rows, origin={}))
+    supplied = replace(frozen, source=replace(frozen.source, rows=rows, origin={}))
     origin = MotionOrigin(births(supplied.source), "source")
     times = np.linspace(0., 2.e-9, 21)
     tracks = [SampledTrack(times, p+times[:, None]*v, np.tile(v, (len(times), 1)),
                            TrackEnd(i, "duration", complete=True, stop_s=times[-1]), origin=origin)
               for i, p, v in zip(origin.source.particle_id, origin.source.position_m, origin.source.velocity_m_s)]
     result = ion_study(design, supplied, tracks, cell="cell")
+    assert not any(name.startswith("source.") for name in parameters(design, drives, result))
     ions = births(result.source)
-    assert ions.species.kind == "N2+" and len(ions.weight) == 3 and result.plane.normal == (1., 0., 0.)
+    assert ions.species.kind == "N2+" and len(ions.weight) == 3 and result.resolved(design).plane.normal == (1., 0., 0.)
     assert np.all(np.abs(ions.position_m[:, 2]) < .003)
     assert {event["parent_id"] for event in result.source.origin["events"]} == {7}
     area = nitrogen_parent_ion(primary_fraction=.5).area(velocity)
@@ -116,11 +157,12 @@ def test_emission_and_first_event_products_keep_full_parent_weights():
     np.testing.assert_allclose(ions.weight, expected/3)
     np.testing.assert_allclose(contributions(supplied.source, result.source, [1]), [expected/12, 0.])
     with pytest.raises(ValueError, match="population"):
-        contributions(emitted.source, result.source, [1])
+        contributions(actual.source, result.source, [1])
 
 
 def test_grid_study_projects_every_surface_and_uses_the_lab_clock(tmp_path, monkeypatch):
     from msdesign.adapters.comsol import geometry
+    from msdesign.application.studies import _max_voltage
 
     oa = ShieldedAccelerator(edges_m=(-.0015, -.0005, .0005, .0015), plate_size_m=(.003, .003),
                              aperture_size_m=(.002, .002), port_size_m=(.003, .0005))
@@ -128,6 +170,8 @@ def test_grid_study_projects_every_surface_and_uses_the_lab_clock(tmp_path, monk
     table = design.wiring().bind(dict.fromkeys(design.wiring().inputs, StaticDrive(0.)) |
                                  {("source", "exit_grid"): PulseDrive(7., 3.e-6, 4.e-6)})
     study = Study(electric="electrodes", backend="simion", action="field", pitch_m=.00025, time_s=3.e-6)
+    assert _max_voltage(table, study, {}) == 7.
+    assert _max_voltage(table, replace(study, time_s=0.), {}) == 0.
     settings = NativeSettings(executable=sys.executable, bin_dir=str(tmp_path), version="offline")
     batch = tmp_path/"batch"
 

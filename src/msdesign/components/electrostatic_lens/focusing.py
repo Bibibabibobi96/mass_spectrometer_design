@@ -14,7 +14,7 @@ from .paraxial import TurningPoint, paraxial
 
 def ideal_tube(lens, *, edges_m, group_v):
     """Replace each finite gap by a specified wall step and extend both ends to infinity."""
-    rings = lens.rings
+    rings = lens.positioned
     edges = vector(edges_m, len(rings)-1)
     if set(group_v) != {r.group for r in rings}:
         raise ValueError("Supply the local groups exactly once")

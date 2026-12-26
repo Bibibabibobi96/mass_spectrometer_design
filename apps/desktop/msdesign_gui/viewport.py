@@ -10,7 +10,9 @@ from vtkmodules.vtkRenderingCore import vtkCellPicker
 from msdesign.adapters.cadquery.exchange import surface_meshes
 from msdesign.adapters.cadquery.step import placed_solids
 from msdesign.components.electron_emitter.geometry import HelicalFilament
-from msdesign.components.multipole import Multipole, AlongPath
+from msdesign.components.multipole import Multipole, AlongPath, CircularBend
+from msdesign.components.magnetic_deflector.sector import MagneticSector
+from msdesign.components.electrostatic_deflector.sector import ElectricSector
 from msdesign.components.stripe_corrector.corrector import StripeCorrector
 from msdesign.geometry.curves import Path, polyline_m
 from msdesign.geometry.electrodes import BodySet, definition_signature, physical_name
@@ -62,8 +64,11 @@ PALETTE = ("#6395b4", "#879fb3", "#6f83c2", "#bd7084", "#6ca880", "#a58aca", "#b
 
 
 def design_line(part):
+    if isinstance(part, (MagneticSector, ElectricSector)):
+        window = part.window if isinstance(part, MagneticSector) else part.opening
+        return window.orbit((window.inner_m+window.outer_m)/2).polyline_m(deflection_m=.000025)
     if isinstance(part, Multipole):
-        if isinstance(part.route, AlongPath):
+        if isinstance(part.route, (AlongPath, CircularBend)):
             return part.route.line.polyline_m(deflection_m=.000025)
         return [part.section(t)[0].translation_m for t in (part.start_m, part.stop_m)]
     if isinstance(part, StripeCorrector):
@@ -238,7 +243,8 @@ class Viewport(W.QWidget):
 
     def layers(self, hidden, show_curves, show_names, show_grids):
         for path, actor in self.curves.items():
-            actor.visibility = show_curves and any(k[0] == path and k not in hidden for k in self.actors)
+            bodies = [k for k in self.actors if k[0] == path]
+            actor.visibility = (show_curves and (not bodies or any(k not in hidden for k in bodies))) or not self.actors
         keys = [k for k in self.actors if k not in hidden and (show_grids or k in self.solids)]
         if self.labels is not None:
             self.view.remove_actor(self.labels, render=False)

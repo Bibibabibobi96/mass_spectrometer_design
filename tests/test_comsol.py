@@ -1248,7 +1248,8 @@ def test_solid_drive_keeps_grouped_electrodes_separate_at_contact(tmp_path, monk
     profile = AxialGas("z", (.0055,), (bath.gas, Gas.ideal(n, .2, 300)), "step")
     settings2 = _inputs(geo, drives, src, **args, elastic=replace(bath, gas=profile))
     assert settings2["par.msgasz0_m"] == .0055 and settings2["density"] == "msgasn*1"
-    assert settings2["var.msgasn"] == "if((z/1[m])<msgasz0_m,msgasn0,msgasn1)"
+    assert settings2["var.msgasn"].startswith("if((z/1[m])<(msgasz0_m-")
+    assert "abs(z/1[m])" in settings2["var.msgasn"]
     assert settings2["par.msgasvy0"] == 2 and settings2["par.msgasvy1"] == 0
     tilted = replace(profile, axis=(.6, 0., -.8))
     projected = _inputs(geo, drives, src, **args, elastic=replace(bath, gas=tilted))

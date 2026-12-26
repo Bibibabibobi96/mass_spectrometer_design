@@ -16,7 +16,7 @@ def project_inputs(geometry, *, drives, required_bores, origin_m, extent_m, pitc
     """Use a node check for transparent grids, and chords only when the shape requires them."""
     if not ideal_grids and all(len(e.terminals) == 1 for _, e in geometry.members):
         return native_gem(geometry, origin_m=origin_m, extent_m=extent_m, pitch_m=pitch_m, surface=surface,
-                          ideal_grids=(), deflection_m=deflection_m)
+                          ideal_grids=(), deflection_m=deflection_m, required_bores=required_bores)
     domain = Extent(origin_m, tuple(a+b for a, b in zip(origin_m, extent_m, strict=True)))
     curved = any(isinstance(s, Extrude) for _, e in geometry.members for s in primitives(e.body.shape))
     return project_grid(geometry, domain=domain, drives=drives, required_bores=required_bores,

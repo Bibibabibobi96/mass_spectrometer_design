@@ -1,3 +1,4 @@
+from dataclasses import replace
 from math import pi, sqrt
 
 import numpy as np
@@ -7,7 +8,7 @@ from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.components.electrostatic_deflector.plates import (
     ParallelPlates, gap_for_angle_m, length_for_angle_m, length_for_shift_m,
 )
-from msdesign.components.electrostatic_deflector.sector import ElectricSector
+from msdesign.components.electrostatic_deflector.sector import CenteredWindow, ElectricSector, SectorChange
 from msdesign.components.magnetic_deflector.sector import MagneticSector
 from msdesign.fields.samples import FieldStatus
 from msdesign.geometry.curves import Arc
@@ -152,17 +153,49 @@ def test_nested_magnetic_branch_does_not_invent_or_drop_electric_inputs():
     assert sub.wiring() == ()
 
 
+def test_asymmetric_metal_follows_only_selected_dimensions():
+    from msdesign.components.electrostatic_deflector.plates import PlateChange
+
+    upper = PlateChange("upper", length_m=.016, thickness_m=.002, adjustment=Placement(translation_m=(0, .001, 0)))
+    plates = ParallelPlates(.004, .012, .02, .0005, (upper,))
+    lower, top = (e.body for e in plates.electrodes)
+    assert top.bounds_m[0][1] == pytest.approx(.003)
+    assert lower.bounds_m[1][1] == pytest.approx(-.002)
+    assert replace(plates, thickness_m=.001).electrodes[1].body == top
+    assert replace(plates, width_m=.014).electrodes[1].body.shape.width_m == .014
+    with pytest.raises(ValueError, match="installed"):
+        plates.deflect(P, axial_energy_j=K, difference_v=30.)
+    with pytest.raises(ValueError, match="overlap"):
+        replace(plates, changes=(replace(upper, adjustment=Placement(translation_m=(0, -.004, 0))),))
+
+    w = CenteredWindow(R, .01, .01, -pi/2)
+    symmetric = ElectricSector(w, .001, "cylinder")
+    mounted = replace(symmetric, window=replace(w, gap_m=.012))
+    assert mounted.frames["exit"].translation_m == pytest.approx((0., -R, 0.))
+    assert mounted.opening.inner_m == pytest.approx(R-.006)
+    altered = replace(mounted, changes=(SectorChange("outer", .002, .014, .01, -.02),))
+    assert altered.electrodes[0] == mounted.electrodes[0]
+    outer = altered.electrodes[1].body
+    assert outer.placement.rotation[1, 0] == pytest.approx(-np.sin(.01))
+    assert outer.bounds_m[1][2] == pytest.approx(.007)
+    with pytest.raises(ValueError, match="installed"):
+        altered.optics(radius_m=R)
+
+
 def test_native_cad_radial_band_and_flat_end_volume():
     pytest.importorskip("cadquery")
     from msdesign.adapters.cadquery.queries import contains, measure_solid
     from msdesign.adapters.cadquery.step import placed_solids
 
     for shape in ("sphere", "cylinder"):
-        part = ElectricSector(SectorWindow(.045, .055, .01, -pi), .001, shape)
+        part = ElectricSector(CenteredWindow(R, .010, .01, -pi), .001, shape,
+                              (SectorChange("outer", .002, .014, .01, -.02),))
         mounted = Assembly((Mount("turn", part),))
         solids = placed_solids(mounted.layout("bend").electrode_geometry)
         inner = solids["turn", "inner"]
         assert measure_solid(inner).volume_m3 == pytest.approx(pi*(.045**2-.044**2)*.005, rel=1e-8)
+        v = measure_solid(solids["turn", "outer"]).volume_m3
+        assert v == pytest.approx((pi-.03)*(.057**2-.055**2)*.007, rel=1e-8)
         assert contains(inner, (0., -.0445, 0.))
         assert not contains(inner, (0., .0445, 0.))
         assert contains(inner, (0., -.0449, .0045)) == (shape == "cylinder")

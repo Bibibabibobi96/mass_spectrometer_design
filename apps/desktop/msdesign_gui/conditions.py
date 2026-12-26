@@ -7,8 +7,8 @@ from PySide6 import QtCore as C, QtWidgets as W
 
 from msdesign.application.conditions import GasSettings, Source, Plane, Replay, Study
 from msdesign.application.coordinates import references
-from msdesign.application.studies import Search, parameters
-from .editors import button, choice, panel
+from msdesign.application import studies
+from .editors import button, choice, display_scale, panel, quantity_label, scaled
 
 
 def note(text):
@@ -42,9 +42,11 @@ _NAMES = {"duration_s": "Flight window (s)", "time_s": "Probe time (s)", "bounds
           "seed": "Random seed", "kind": "Profile", "electric": "Electric field", "shape": "Distribution",
           "weight_kind": "Weight kind", "parameter": "Variable", "limit": "Evaluation limit",
           "minimum_transmission": "Minimum window transmission",
+          "vary_aperture": "Allow different observation sizes",
           "surface": "PA surfaces", "steps_per_mfp": "Steps per free path", "hs1_program": "HS1 program",
           "exploration_mib": "Unmeasured native action (MiB)", "extra": "Additional axes",
           "tof_references": "TOF references (s, Th)", "objectives": "Other objectives",
+          "follow_emitter": "Regenerate from installed emitter", "width_axis": "Width axis [X, Y, Z]",
           "mu_r": "Relative permeability", "r_m": "Inner / outer radius (m)", "z_m": "Z min / max (m)",
           "seed_iob": "Seed workbench", "executable": "SIMION executable", "bin_dir": "COMSOL bin",
           "version": "COMSOL version", "pitch_m": "PA grid pitch (m)", "magnet": "Sources", "recover_field": "Recover field"}
@@ -75,7 +77,7 @@ class Form(W.QWidget):
         defs = {f.name: f.type for f in fields(spec)} if not isinstance(spec, dict) else {k: type(v) for k,v in spec.items()}
         for name in (names or defs):
             kind = self.types[name] = defs[name]
-            values = () if kind == (float | None) else get_args(kind)
+            values = () if kind in (float | None, tuple | None) else get_args(kind)
             if values or name in ("parameter", "channel"):
                 edit = choice([str(x) for x in values])
                 edit.setEditable(not values)
@@ -85,7 +87,7 @@ class Form(W.QWidget):
                 edit.toggled.connect(self.changed)
             else:
                 edit = W.QLineEdit()
-                if kind == (float | None):
+                if kind in (float | None, tuple | None):
                     edit.setPlaceholderText("Auto")
                 edit.textChanged.connect(self.changed)
             self.controls[name] = edit
@@ -107,9 +109,7 @@ class Form(W.QWidget):
             value = json.loads(edit.text())
             if key in ("extra", "constraints", "objectives", "tof_references"):
                 from .search import edit_rows
-                combo = self.controls["parameter"]
-                result = edit_rows(self, key, value, self.controls["mode"].currentText(),
-                                   [combo.itemText(i) for i in range(combo.count())])
+                result = edit_rows(self, key, value, self.controls["mode"].currentText(), self.baseline)
             elif isinstance(value, list):
                 from .sequence import edit_sequence
                 if key == "rotation" and not value:
@@ -186,7 +186,7 @@ class Form(W.QWidget):
                     if edit.currentText() != str(v):
                         raise ValueError(f"Unknown {label(name)}: {v}")
                 else:
-                    edit.setText("Auto" if v is None and self.types[name] == (float | None)
+                    edit.setText("Auto" if v is None and self.types[name] in (float | None, tuple | None)
                                  else str(v) if isinstance(v, str) else json.dumps(v))
                     edit.setCursorPosition(0)
 
@@ -200,9 +200,17 @@ class Form(W.QWidget):
                     values[key] = next((x for x in get_args(kind) if str(x) == selected), selected)
                 elif isinstance(edit, W.QCheckBox):
                     values[key] = edit.isChecked()
-                elif kind == (float | None):
+                elif kind in (float | None, tuple | None):
                     text = edit.text().strip()
-                    values[key] = None if text.lower() in ("", "auto") else float(text)
+                    if text.lower() in ("", "auto"):
+                        values[key] = None
+                    elif kind == (float | None):
+                        values[key] = float(text)
+                    else:
+                        value = json.loads(text)
+                        if not isinstance(value, list):
+                            raise ValueError("Enter an array or Auto")
+                        values[key] = tuple(value)
                 elif kind in (tuple, dict, list):
                     value = json.loads(edit.text())
                     if not isinstance(value, dict if kind is dict else list):
@@ -302,6 +310,87 @@ class MagneticSources(W.QWidget):
         return tuple(sources)
 
 
+class SearchForm(Form):
+    """Keep the scientific key stable while showing the geometry editor's dimensions."""
+    quantities = ("values", "lower", "upper", "start", "step", "resolution")
+
+    def __init__(self):
+        self.units, self.effects, self.baseline = {}, {}, {}
+        super().__init__(studies.Search, help_text="Values and bounds use the displayed variable units. "
+                         "Transmission counts weighted first arrivals. Final transmission needs resolved outcomes. "
+                         "Local optimization is bounded and does not establish a global optimum.")
+        combo = self.controls["parameter"]
+        combo.lineEdit().setReadOnly(True)
+        combo.setSizeAdjustPolicy(W.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        combo.currentTextChanged.connect(self.select)
+        self.detail = note("")
+        self.box.insertRow(self.box.getWidgetPosition(combo)[0]+1, self.detail)
+
+    def describe(self, key):
+        info = self.units.get(key, {})
+        unit, factor = display_scale(info)
+        if key not in self.baseline:
+            return "Unavailable for these inputs. Choose an active variable."
+        default = label(key.split(".")[-1].split("[")[0])
+        quantity = quantity_label(info, default.split(" (")[0] if unit else default)
+        value = scaled(self.baseline[key], factor)
+        return f"{quantity} · {value:g} {unit}\n{self.effects.get(key, '')}".strip()
+
+    def convert(self, data, *, to_display):
+        _, factor = display_scale(self.units.get(data["parameter"], {}))
+        scale = factor if to_display else 1./factor
+        converted = {key: [scaled(x, scale) for x in value] if key == "values" else scaled(value, scale)
+                     for key, value in data.items() if key in self.quantities}
+        if "extra" in data:
+            converted["extra"] = [axis | self.convert(axis, to_display=to_display) for axis in data["extra"]]
+        return converted
+
+    def load(self, data):
+        super().load(data | self.convert(data, to_display=True))
+        self.saved = {k: (self.controls[k].text(), data[k]) for k in (*self.quantities, "extra")}
+        if hasattr(self, "detail"):
+            self.detail.setText(self.describe(data["parameter"]))
+
+    def read(self):
+        data = super().read()
+        for key, value in self.convert(data, to_display=False).items():
+            initial, raw = self.saved[key]
+            data[key] = raw if self.controls[key].text() == initial else value
+        return data
+
+    def select(self, key):
+        if self.signalsBlocked() or key not in self.baseline:
+            return
+        # A change of physical variable must not reuse a range with unrelated units.
+        x = self.baseline[key]
+        initial = dict(values=[x], lower=x, upper=x, start=x, step=0., resolution=0.)
+        with C.QSignalBlocker(self):
+            for name, value in self.convert(dict(parameter=key, **initial), to_display=True).items():
+                self.controls[name].setText(json.dumps(value))
+                self.saved[name] = self.controls[name].text(), initial[name]
+        self.detail.setText(self.describe(key))
+
+    def refresh(self, design, drives, study, enabled):
+        data = self.read()
+        self.baseline = studies.parameters(design, drives, study)
+        self.units = studies.units(design, drives, study)
+        self.effects = studies.effects(design, drives, study)
+        self.offer("parameter", self.baseline)
+        self.load(data)
+        self.metrics = studies.available_metrics(study)
+        metric = self.controls["metric"]
+        for i in range(metric.count()):
+            metric.view().setRowHidden(i, metric.itemText(i) not in self.metrics)
+        if not enabled and data["parameter"] not in self.baseline and self.baseline:
+            combo = self.controls["parameter"]
+            with C.QSignalBlocker(combo):
+                combo.setCurrentText(next(iter(self.baseline)))
+            self.select(combo.currentText())
+        if not enabled and metric.currentText() not in self.metrics and self.metrics:
+            with C.QSignalBlocker(metric):
+                metric.setCurrentText(self.metrics[0])
+
+
 class StudyForms(C.QObject):
     changed = C.Signal()
 
@@ -326,8 +415,9 @@ class StudyForms(C.QObject):
                           "Reference uses ideal or supplied fields. SIMION and COMSOL need electrodes for motion. "
                           "COMSOL magnetostatic uses only axisymmetric sources. Set a cylindrical domain "
                           "from (−R, −R, z min) to (R, R, z max) with probes strictly in vacuum.")
-        self.plane = Form(Plane, help_text="First directed crossing. Auto radius follows a circular site. "
-                                         "Enter a radius in metres for any other reference.")
+        self.plane = Form(Plane, help_text="First directed crossing. Leave radius and half widths on Auto to "
+                          "use the bound aperture, including its hole or rectangular edges. For an independent "
+                          "window enter a radius and optional inner radius, or half widths [U,V] and a width axis.")
         self.replay = Form(Replay, help_text="Switch a DC input after the first directed arrival. For IP use Capture with "
                            "an empty channel. Replay the earliest maximum after inspecting the whole window.")
         self.probes = Form(Study, ["points_m"], "Probe positions in metres.")
@@ -349,10 +439,7 @@ class StudyForms(C.QObject):
         self.hints = {k: (form.help, form.help.text()) for k, form in (
             ("source",self.source), ("plane",self.plane), ("gas",self.gas), ("probes",self.probes),
             ("capture",self.replay), ("bounds",self.solve), ("axial",self.electric))}
-        self.search = Form(Search, help_text="Variable values use the native units shown in the parameter name. "
-                                             "transmission uses weighted first arrivals in the flight window. "
-                                             "final_transmission requires resolved outcomes. "
-                                            "Local optimization is bounded and does not establish a global optimum.")
+        self.search = SearchForm()
         self.enable = W.QCheckBox("Run as a parameter study")
         self.enable.toggled.connect(self.changed)
         self.fields = tabs(("Electric",scrolled(self.electric)),("Magnetic",self.magnets),("Gas && Flow",scrolled(self.gas)))
@@ -368,6 +455,7 @@ class StudyForms(C.QObject):
         self.solve.controls["accuracy"].textChanged.connect(self.visibility)
         self.replay.controls["capture"].textChanged.connect(self.visibility)
         self.references.changed.connect(self.visibility)
+        self.source.controls["origin"].textChanged.connect(self.visibility)
         self.visibility()
 
     def all_forms(self):
@@ -435,9 +523,14 @@ class StudyForms(C.QObject):
         for mode, keys in [("uniform",["electric_v_m"]),("axial",["axial_z_m","axial_groups"]),("map",["electric_map"])]:
             self.electric.show_fields(keys, e==mode)
         table = self.source.controls["shape"].currentText()=="table"
-        self.source.show_fields(["rows"],table)
-        self.source.show_fields(["count","weight","seed","center_m","extent_m","energy_ev","spread_ev",
-                                 "direction","half_angle_rad","birth_s","pulse_s","rotation"],not table)
+        try:
+            emitter = self.references.read()["bindings"].get("emission")
+        except ValueError:
+            emitter = None
+        self.source.show_fields(["rows"],table and not emitter)
+        self.source.show_fields(["count","seed","birth_s"],not table or bool(emitter))
+        self.source.show_fields(["weight","center_m","extent_m","energy_ev","spread_ev",
+                                 "direction","half_angle_rad","pulse_s","rotation"],not table)
         self.source.show_fields(["state_kind","origin"],table)
         gas = self.gas.controls["kind"].currentText()
         self.gas.show_fields(["species","mass_u","temperature_k"], gas!="vacuum")
@@ -447,26 +540,43 @@ class StudyForms(C.QObject):
         action = self.solve.controls["action"].currentText()
         motion = action in ("trace", "replay")
         self.sim.setTabVisible(1, motion)
-        self.sim.setTabVisible(2, action != "voltages")
+        geometry = action == "geometry"
+        self.sim.setTabVisible(2, action not in ("voltages","geometry"))
         self.sim.setTabVisible(3, action == "replay")
-        attached = action not in ("voltages", "magnetostatic")
+        attached = action not in ("voltages", "magnetostatic","geometry")
         self.sim.setTabVisible(4, attached)
         self.show_references(attached)
+        fixed = table and not emitter and self.source.controls["origin"].text().strip() != "{}"
+        self.sites["source"].setEnabled(not (emitter or fixed) and self.bounds.isEnabled())
+        self.source.controls["shape"].setEnabled(not emitter)
+        if emitter:
+            self.source.help.setText(f"Births follow {emitter}. Preview recalculates the installed surface and offset.")
+        elif fixed:
+            self.source.help.setText("Recorded births stay in their original laboratory frame.")
         self.solve.show_fields(["time_s"],action in ("voltages","field"))
         self.solve.show_fields(["duration_s"],motion or action == "voltages")
         self.solve.show_fields(["max_step_s"],motion)
-        self.solve.show_fields(["bounds_m"],action != "voltages")
-        self.solve.show_fields(["pitch_m","surface","convergence","deflection_m"],backend=="simion")
-        electric = backend == "comsol" and action != "magnetostatic"
-        self.solve.show_fields(["mesh_level"],backend=="comsol" and (not electric or
+        self.solve.show_fields(["bounds_m"],action not in ("voltages","geometry"))
+        self.solve.show_fields(["pitch_m","surface","convergence","deflection_m"],not geometry and backend=="simion")
+        electric = backend == "comsol" and action not in ("magnetostatic", "geometry")
+        self.solve.show_fields(["mesh_level"],not geometry and backend=="comsol" and (not electric or
                                self.solve.controls["accuracy"].text().strip() in ("", "{}")))
         self.solve.show_fields(["field_step_s","recover_field"],electric and motion)
         self.solve.show_fields(["accuracy","sample_atol_m"],electric)
         self.solve.show_fields(["particle_times_s"],motion and backend!="reference")
-        self.solve.show_fields(["samples"],backend=="reference" and action!="field")
+        self.solve.show_fields(["samples"],backend=="reference" and action not in ("geometry","field"))
+        if geometry:
+            self.solve.help.setText("Local dimensions and solid clearance only. Enable a parameter study "
+                                    "to compare multiple geometries.")
+        self.solve.controls["backend"].setEnabled(not geometry)
+        if geometry and backend != "reference" and not self.solve.signalsBlocked():
+            self.solve.controls["backend"].setCurrentText("reference")
         optimize = self.search.controls["mode"].currentText()=="optimize"
         self.search.show_fields(["values"],not optimize)
         self.search.show_fields(["lower","upper","start","step","resolution"],optimize)
+        self.search.show_fields(["vary_aperture","tof_references"],motion)
+        self.search.show_fields(["minimum_transmission"],motion or self.search.controls[
+            "minimum_transmission"].text() not in ("0", "0.0"))
 
     def load(self, study, search=None):
         data = asdict(study)
@@ -476,7 +586,7 @@ class StudyForms(C.QObject):
                            (self.interactions,"gas"),(self.replay,"replay")):
             form.load(data[name])
         self.magnets.load(study.magnet)
-        self.search.load(asdict(search or Search()))
+        self.search.load(asdict(search or studies.Search()))
         self.enable.setChecked(search is not None)
         self.visibility()
 
@@ -496,11 +606,9 @@ class StudyForms(C.QObject):
                          else " / ".join(feature) if isinstance(feature, tuple) else feature)
                 combo.addItem(f"{part} · {title}", json.dumps([part, feature]))
         self.visibility()
-        self.search.offer("parameter", parameters(design,drives,study))
-        combo = self.search.controls["parameter"]
-        if not self.enable.isChecked() and combo.findText(combo.currentText()) < 0:
-            with C.QSignalBlocker(combo):
-                combo.setCurrentIndex(0)
+        self.search.refresh(design, drives, study, self.enable.isChecked())
+        self.enable.setEnabled(bool(self.search.metrics) or self.enable.isChecked())
+        self.search.setEnabled(bool(self.search.metrics))
         if drives:
             from msdesign.geometry.electrodes import physical_name
             self.replay.offer("channel",[physical_name(k) for k in drives.channels])

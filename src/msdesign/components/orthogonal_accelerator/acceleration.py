@@ -8,14 +8,14 @@ import numpy as np
 from ...fields.timing import Trigger
 from ...fields.wiring import Connection, Wiring
 from ...fields.accuracy import Refinement, Resolution
-from ...geometry.extent import transition
+from ...geometry.extent import Extent, transition
 from ...geometry.measurement import Section
 from ...geometry.placement import Placement
 from ...fields.drive import PulseDrive, StaticDrive
 from ...fields.electric import AxialVoltages
 from ...geometry.electrodes import Electrode, IdealGrid
 from ...geometry.shapes import ObservationPlane
-from ...geometry.stack import ring_sizes
+from ...geometry.stack import GRID_SIZES, ordered_values, plane_size, ring_names, ring_sizes, size_axes, stack_feature_m
 from ...physics.quantities import integer, real64, real_fields, vector
 from .geometry import shielded_plates
 
@@ -143,13 +143,9 @@ def _planes(edges, center, widths, radius):
                  for name, z in zip(_groups(len(edges)), edges, strict=True))
 
 
-def _size_axes(size, axes=("x", "y")):
-    return ("diameter",) if size and len(size) == 1 else axes
-
-
 def _size_metadata(*axes):
     return {"hint": f"Full lengths [{', '.join(axes).upper()}] or circle [diameter].",
-            "axis_names": lambda size: _size_axes(size, axes)}
+            "axis_names": lambda size: size_axes(size, axes)}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -161,17 +157,25 @@ class ShieldedAccelerator(_Axial):
     aperture_size_m: tuple[float, ...] = field(default=(.008, .008), metadata=_size_metadata("x", "y"))
     repeller_thickness_m: float = .001
     ring_thickness_m: float = .0005
-    shield_gap_m: float = field(default=.001, metadata={
-        "hint": "One-sided clearance around the plates and behind the repeller."})
-    shield_thickness_m: float = field(default=.001, metadata={"hint": "Side wall and rear cap thickness."})
+    shield_gap_m: float = field(default=.001, metadata={"hint": "Radial or X clearance. Y follows unless specified."})
+    shield_y_gap_m: float | None = field(default=None, metadata={"hint": "Independent Y clearance for rectangular plates."})
+    shield_thickness_m: float = field(default=.001, metadata={"hint": "Side wall thickness."})
+    rear_gap_m: float | None = None
+    rear_thickness_m: float | None = None
     shield_setback_m: float = field(default=0., metadata={"hint": "Distance back from the exit grid to the open rim."})
     port_size_m: tuple[float, ...] = field(default=(.003, .001), metadata=_size_metadata("y", "z"))
+    port_offset_m: tuple[float, float] = field(default=(0., 0.), metadata={
+        "hint": "From the middle of the first gap.", "axis_names": lambda size: ("y", "z")})
     center_m: tuple[float, float] = (0., 0.)
     ring_centers_m: tuple[float, ...] = field(default=(), metadata={
+        "axis_keys": lambda obj: obj.ring_keys,
         "hint": "Empty for a frame at grid 1. Supply ordered Z centers instead for individually biased rings."})
+    ring_keys: tuple[str, ...] = field(default=(), metadata={
+        "advanced": True, "hint": "One key per center in axial order. Preserve existing keys when inserting a ring."})
+    grid_sizes_m: tuple[tuple[str, tuple[float, ...]], ...] = field(default=(), metadata=GRID_SIZES)
     ring_sizes_m: tuple[tuple[str, float | None, tuple[float, ...] | None], ...] = field(default=(), metadata={
         "advanced": True, "axis_names": lambda rows: (
-            (name, ("name", "thickness", ("aperture", _size_axes(size)))) for name, _, size in rows),
+            (name, ("name", "thickness", ("aperture", size_axes(size)))) for name, _, size in rows),
         "hint": 'Per independent ring ["ring_0001", thickness, [diameter] or [X, Y]]. Use null to inherit.'})
     electrodes: tuple[Electrode, ...] = field(init=False, repr=False, compare=False)
     entrance: Placement = field(init=False, repr=False, compare=False)
@@ -182,14 +186,27 @@ class ShieldedAccelerator(_Axial):
         object.__setattr__(self, "center_m", vector(self.center_m, 2))
         real_fields(self, "repeller_thickness_m", "ring_thickness_m", "shield_gap_m",
                     "shield_thickness_m", "shield_setback_m")
+        object.__setattr__(self, "port_offset_m", vector(self.port_offset_m, 2))
         edges = self.edges_m
         if len(edges) < 3 or any(a >= b for a, b in zip(edges, edges[1:])):
             raise ValueError("Specify increasing OA boundaries")
-        if min(self.shield_gap_m, self.shield_thickness_m) <= 0 or self.shield_setback_m < 0:
+        if self.shield_y_gap_m is not None and (len(self.plate_size_m) != 2 or real64(self.shield_y_gap_m) <= 0):
+            raise ValueError("A separate positive Y gap requires a rectangular OA shield")
+        if self.rear_gap_m is None:
+            object.__setattr__(self, "rear_gap_m", self.shield_gap_m)
+        if self.rear_thickness_m is None:
+            object.__setattr__(self, "rear_thickness_m", self.shield_thickness_m)
+        real_fields(self, "rear_gap_m", "rear_thickness_m")
+        if min(self.shield_gap_m, self.shield_thickness_m, self.rear_gap_m, self.rear_thickness_m) <= 0 or self.shield_setback_m < 0:
             raise ValueError("Specify positive OA shield gap and thickness and nonnegative setback")
         if self.ring_thickness_m <= 0:
             raise ValueError("Ring thickness must be positive")
-        names = tuple(f"ring_{i+1:04d}" for i in range(len(self.ring_centers_m)))
+        groups = _groups(len(edges))
+        names = ring_names(self.ring_keys, (f"ring_{i+1:04d}" for i in range(len(self.ring_centers_m))),
+                           (*groups, "grounded_shield", "shield_wall", "shield_rear_cap", "entrance"))
+        object.__setattr__(self, "ring_keys", names)
+        grids = ordered_values(self.grid_sizes_m, groups[1:], lambda size: tuple(map(real64, size)))
+        object.__setattr__(self, "grid_sizes_m", grids)
         sizes = ring_sizes(self.ring_sizes_m, names, opening=lambda size: tuple(map(real64, size)))
         object.__setattr__(self, "ring_sizes_m", sizes)
         electrodes, entrance = shielded_plates(self, names)
@@ -197,10 +214,28 @@ class ShieldedAccelerator(_Axial):
         object.__setattr__(self, "entrance", entrance)
 
     def inactive_inputs(self):
+        inactive = set()
         if (self.ring_centers_m and len(self.ring_sizes_m) == len(self.ring_centers_m)
                 and all(t is not None for _, t, _ in self.ring_sizes_m)):
-            return {"ring_thickness_m"}
-        return set()
+            inactive.add("ring_thickness_m")
+        if len(self.plate_size_m) == 1:
+            inactive.add("shield_y_gap_m")
+        return inactive
+
+    def refinements(self, *, divisions, fringe_m):
+        """Include axial ring widths and clearances, including unequal adjacent thicknesses."""
+        result = []
+        rings = [b for b in self.bodies if b.name in self.required_bores]
+        base = super().refinements(divisions=divisions, fringe_m=fringe_m)
+        for spec, a, b in zip(base, self.planes[:-1], self.planes[1:], strict=True):
+            intervals = [r for r in rings if a.z_m <= r.placement.translation_m[2] < b.z_m]
+            if intervals:
+                feature = stack_feature_m(a.z_m, b.z_m, intervals)
+                ring_box = Extent.around([p for r in intervals for p in r.bounds_m], margin_m=fringe_m)
+                box = Extent.around((*spec.region.corners_m, *ring_box.corners_m))
+                spec = Refinement(spec.owner, box, Resolution.isotropic(feature/divisions))
+            result.append(spec)
+        return tuple(result)
 
     @property
     def frames(self):
@@ -224,10 +259,10 @@ class ShieldedAccelerator(_Axial):
 
     @cached_property
     def planes(self):
-        half = tuple(x/2 for x in self.aperture_size_m)
-        if len(half) == 1:
-            return _planes(self.edges_m, self.center_m, None, half[0])
-        return _planes(self.edges_m, self.center_m, half, None)
+        sizes = dict(self.grid_sizes_m)
+        return tuple(ObservationPlane.axial(name, z, center_xy_m=self.center_m,
+                                            **plane_size(sizes.get(name, self.aperture_size_m)))
+                     for name, z in zip(_groups(len(self.edges_m)), self.edges_m, strict=True))
 
 
 def axial_accelerator(*, edges_m, center_m=(0., 0.),

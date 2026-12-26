@@ -8,6 +8,7 @@ from ....components.electron_emitter.geometry import HelicalFilament
 from ....components.gun_optics.geometry import WehneltOptics
 from ....fields.drive import StaticDrive
 from ....geometry.placement import Placement
+from ....geometry.solids import Cylinder
 from ....physics.quantities import real64
 from ....physics.species import electron
 from ...assembly import Assembly, Mount
@@ -18,7 +19,7 @@ def transverse(emitter, center_z_m=.0009):
     """Align the midpoint radial direction with +y for either turn parity."""
     sign = (-1)**emitter.turns
     return Placement(((0, 0, 1), (sign, 0, 0), (0, sign, 0)),
-                     (-emitter.pitch_m*emitter.turns/2, 0., real64(center_z_m)))
+                     (-emitter.path.pitch_m*emitter.turns/2, 0., real64(center_z_m)))
 
 
 def wehnelt_gun(emitter, optics, *, placement, clearance_m=0.):
@@ -27,9 +28,15 @@ def wehnelt_gun(emitter, optics, *, placement, clearance_m=0.):
     if margin < 0:
         raise ValueError("Negative launch clearance")
     lo, hi = emitter.envelope_m(placement)
-    radial = np.linalg.norm(np.maximum(abs(lo[:2]), abs(hi[:2])))
+    body = emitter.body.placed(placement)
+    if isinstance(body.shape, Cylinder):
+        # Orthogonal projection of each end disk fits in a disk of the same radius.
+        ends = body.placement.position(((0., 0., 0.), (0., 0., body.shape.length_m)))
+        radial = max(np.linalg.norm(ends[:, :2], axis=1)) + body.shape.radius_m
+    else:
+        radial = np.linalg.norm(np.maximum(abs(lo[:2]), abs(hi[:2])))
     if min(optics.ceiling_m-hi[2], lo[2]+optics.skirt_m, optics.cavity_radius_m-radial) <= margin:
-        raise ValueError("Emitter envelope or offset fails cup clearance")
+        raise ValueError("Emitter envelope does not certify cup clearance")
     return Assembly((Mount("emitter", emitter, placement), Mount("optics", optics)))
 
 

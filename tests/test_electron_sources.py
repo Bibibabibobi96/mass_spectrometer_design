@@ -48,7 +48,7 @@ assert model.design.emitter.turns == 5 and model.design.optics.anode.gap_m == 0.
 assert model.design.emitter.material == "tungsten" and model.bias.anode == 83.
 assert model.emission_conditions()[1] == 2400.
 tube = items["tube"]
-assert tube.independent_source().release_radius_m < tube.design.aperture_radius_m < tube.design.bore_radius_m
+assert tube.independent_source().release_radius_m < tube.design.entrance_radius_m < tube.design.bore_radius_m
 physical, births = items["physical"], items["births"]
 assert np.array_equal(physical.launch(1e-6).position_m, births.position_m)
 assert not np.array_equal(physical.physical.position_m, births.position_m)
@@ -503,6 +503,12 @@ def test_supply_spatial_temperature_and_space_charge_references():
         result = solve_ivp(rhs, (solution.minimum_m, x), [solution.minimum_v, 0.], atol=1e-11, rtol=1e-10)
         assert result.success and result.y[0, -1] == pytest.approx(voltage, abs=1e-6)
     disk = PlanarCathode(.002, .001, "W")
+    from msdesign.geometry.placement import Placement
+    optics = example_gun().design.optics
+    coaxial = replace(disk, radius_m=.0012, thickness_m=.0002)
+    wehnelt_gun(coaxial, optics, placement=Placement(), clearance_m=.00029)
+    with pytest.raises(ValueError, match="clearance"):
+        wehnelt_gun(coaxial, optics, placement=Placement(translation_m=(.00031, 0., 0.)))
     wire = StraightFilament(50e-6, .001, "W")
     kw = dict(particle_ids=range(300), seed=12, sample_group="temp")
     model = dict(work_function_j=4.5*e, richardson_a_m2_k2=1.1e6)
@@ -599,9 +605,25 @@ def test_crossed_source_spare_and_shared_anode():
     assert len(shared.layout("shared").electrode_geometry.members) == 4
     assert shared.frame("gun/optics", "cup_exit").translation_m[2] == pytest.approx(-.013)
     assert ("gun/optics", "anode") not in shared.wiring().inputs
-    changed = shared.with_part("cell", replace(tube, thickness_m=.0015))
+    changed = shared.with_part("cell", replace(tube, entrance_thickness_m=.0015))
     assert changed.frame("gun/optics", "cup_exit").translation_m[2] == pytest.approx(-.0135)
     assert changed.extract("cell").planes == tube.planes
+    outlet = replace(tube, exit_thickness_m=.003, exit_radius_m=.001)
+    assert outlet.frames["entrance_face"] == tube.frames["entrance_face"]
+    assert outlet.planes[1].radius_m == .001 and outlet.planes[0] == tube.planes[0]
+    assert outlet.frames["exit_face"].translation_m[2] == pytest.approx(.103)
+    src = replace(example_tube().source, release_radius_m=.003)
+    assert replace(example_tube(), design=outlet, source=src).independent_source() == src
+    with pytest.raises(ValueError, match="bore"):
+        replace(example_tube(), source=replace(src, release_radius_m=tube.bore_radius_m))
+
+    slit = replace(cell, ion_radius_m=None, ion_size_m=(.001, .002), ion_offset_m=(.001, -.0005))
+    assert slit.frames["extraction"].translation_m == pytest.approx((.0035, .001, -.0005))
+    assert slit.planes[0].half_widths_m == (.0005, .001)
+    assert not slit.electrodes[1].body.contains((.0032, .001, -.0005))
+    assert slit.electrodes[1].body.contains((.0032, 0., 0.))
+    with pytest.raises(ValueError, match="aperture"):
+        replace(slit, ion_offset_m=(.0025, 0.))
 
 
 def test_ei_reopened_gun_tracks_cell_and_anode_without_freezing_emitter():
@@ -621,6 +643,11 @@ def test_ei_reopened_gun_tracks_cell_and_anode_without_freezing_emitter():
     assert edited.frame("gun/optics", "anode_exit").translation_m[2] == pytest.approx(-.005)
     assert edited.instances["gun/emitter"][1].translation_m[0] == pytest.approx(-.000625)
     assert edited.wiring() == device.wiring()
+    fixed = replace(gun.emitter, pitch_m=None, span_m=.001, turns=4)
+    assert fixed.path.pitch_m == .00025 and transverse(fixed).translation_m[0] == -.0005
+    assert fixed.body == replace(gun.emitter, pitch_m=.00025, turns=4).body
+    with pytest.raises(ValueError, match="pitch"):
+        replace(fixed, pitch_m=.0003)
 
 
 def test_partial_rates_competing_first_events_and_rare_weights():

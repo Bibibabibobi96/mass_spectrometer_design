@@ -1,6 +1,6 @@
 # OA → 单反射 TOF
 
-[Instrument](instrument.py) 分别安装 OA、单镜、漂移筒和探测器。示例用 OA 出口与镜入口的间距确定镜位置，组装后按实际位姿求间距。共用原始出生和时钟，经过接口时保留身份和权重。[解析与独立数值追踪](../../../tracing/README.md#选择追踪算法)使用同一组相容的共轴场段和安装后的背板。装配指定首次负向穿过 `("detector", "incident")` 有效面时停算。研究入口 [run_case](../../../../../research/oa_time_focus/run.py) 的 `plane`、`direction` 和 `crossing` 只选择分析事件，不改变该停止条件。共轴示例中，三粒子在 60 µs 截止前共记录 18 次有效穿面和 3 次转向。解析与数值路径的穿面顺序、方向和终态分类一致。这项检查共用同一轴向模型，不验证三维端场。要判断是否联合聚焦，读[焦面与到达时间](theory.md)。
+[Instrument](instrument.py) 分别安装 OA、单镜、漂移筒和探测器。示例的镜入口和探测器有效面用 `Alignment` 跟随 OA 出口，分别保持 `drift_m` 间距和给定横偏。显式 `detector_z_m` 把初装位置固定到实验室。任一位置也可直接给 `Placement`，例如将 `device.assembly.installed["mirror"].placement` 回填 `mirror_placement` 固定原镜位。改尺寸后以实际安装位姿复算间距，另查固定漂移筒与相邻部件的净空。共用原始出生和时钟，经过接口时保留身份和权重。[解析与独立数值追踪](../../../tracing/README.md#选择追踪算法)使用同一组相容的共轴场段和安装后的背板。装配指定首次负向穿过 `("detector", "incident")` 有效面时停算。研究入口 [run_case](../../../../../research/oa_time_focus/run.py) 的 `plane`、`direction` 和 `crossing` 只选择分析事件，不改变该停止条件。共轴示例中，三粒子在 60 µs 截止前共记录 18 次有效穿面和 3 次转向。解析与数值路径的穿面顺序、方向和终态分类一致。这项检查共用同一轴向模型，不验证三维端场。要判断是否联合聚焦，读[焦面与到达时间](theory.md)。
 
 ## 几何与投影
 
@@ -10,11 +10,11 @@
 
 **三维损失成因待验。** 复查此例时固定三粒子出生和驱动，按 OA 出口、镜入口、转向、返程和首撞依次找出横向偏离及分支改变的位置。单独核对侧壁间隙、栅与端场、真实实体交点及网格变化。轴向到达数不能作为调整三维模型的目标。
 
-`Instrument.accuracy` 按本装配直漂移的假设，自动合并 OA 的各个栅间隙、TOF 实体镜各级和出口到镜入口的有限通道。OA 按间距、实体镜按环厚和环净距的较小者分别除以显式分段数。尺寸、安装位置改变时从局部定义重新构造。工况给整体、漂移区尺度及端部余量，需另验网格和时间聚焦收敛。弯曲通道应单独给出依据。
+`Instrument.accuracy` 按本装配直漂移的假设，自动合并 OA 的各个栅间隙、TOF 实体镜各级和出口到镜入口的有限通道。各区取轴向间距、环厚、余边和净空中的最小有效尺寸，再除以显式分段数，镜末级同时计入背板厚度。尺寸、安装位置改变时从局部定义重新构造。工况给整体、漂移区尺度及端部余量，需另验网格和时间聚焦收敛。弯曲通道应单独给出依据。
 
 只取共轴示例仪器时，调用 [coaxial_design](coaxial.py)。`case = coaxial_example()` 附加示例工况，`instrument = case.design`。只取观测面用 `instrument.planes`，无需生成电极。`instrument.layout` 交付与部件分离的安装几何。用 `geometry = instrument.layout.electrode_geometry` 取得 STEP、COMSOL 和 SIMION 共用的实体。需要带驱动和通孔检查的离散投影时用 `project_grid(geometry, drives=case.drives, ideal_grids=instrument.ideal_grids, required_bores=instrument.required_bores)`。共轴解析计算只接收 OA 各轴向边界的驱动。单独供电的辅助环、屏蔽等另需实体求场，不得静默略去。共轴轴向模型要求 OA 与镜仅平移，出口和入口的横向错位不超过 10⁻¹² m，轴向间隔为正。其电压与脉冲仅用于该软件示例。研究中的 `demonstration` 另配实验系出生母群，未指定时按 OA 第一间隙和位姿放置三个示例粒子，权重为 1、2、1。它们组成示例的完整统计母群，额外的灵敏度扰动分别追踪。
 
-**改压时保留基准。** `Instrument` 固定四个实例和各自位姿。工况通过接线绑定完整驱动，分压环由端点决定。仅扫描一路脉冲时用 `dataclasses.replace`，其余驱动、实例与原出生均可复用。
+**改压时保留基准。** `Instrument` 固定四个实例和各自位姿。工况通过接线绑定完整驱动，位置分压或固定比例环由端点决定，独立环需另给驱动。仅扫描一路脉冲时用 `dataclasses.replace`，其余驱动、实例与原出生均可复用。
 
 ```python
 from dataclasses import replace

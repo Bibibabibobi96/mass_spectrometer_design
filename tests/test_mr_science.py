@@ -200,6 +200,62 @@ def test_stripe_uses_named_edges_and_changes_only_the_requested_branch(tmp_path)
                              (0.,), (("a", "A"), ("b", "B")))
 
 
+def test_stripe_clearance_over_the_full_profile_and_flat_extensions():
+    from msdesign.assemblies.designs.dual_stripe_mr_tof.geometry import AnalyzerDesign, DualStripeAnalyzer, StripeCut
+    from msdesign.components.stripe_corrector import NormalizedProfile, StripeProfile
+    from msdesign.geometry.stack import AffineLength
+
+    def edge(*zs, length=.08):
+        return BSplineCurve(degree=len(zs)-1, knots=(0.,)*len(zs)+(1.,)*len(zs),
+                            control_points_m=tuple(zip(np.linspace(0., length, len(zs)), zs)))
+
+    mirror = PlanarGridlessMirror((("a", Plate(.05, .10, .003, (.03, .09))),), ())
+    outer = StripeProfile(edge(.028, .031, .029), edge(.036, .039, .037))
+    inner = StripeProfile(edge(.010, .013, .011), edge(.018, .021, .019))
+    pair = DualStripeAnalyzer(mirror, .05, .04, outer, inner, .08)
+    # Both ends are unchanged. The inner edge now cuts the outer stripe near mid-flight.
+    with pytest.raises(ValueError, match="Stripe edges"):
+        replace(pair, inner=replace(inner, upper=edge(.018, .045, .019)))
+    plain = replace(pair, outer=StripeProfile(edge(.028, .028), edge(.036, .036)),
+                    inner=replace(inner, upper=edge(.018, .027)))
+    cut = StripeCut(.004, .024, extend_end_m=.02)
+    with pytest.raises(ValueError, match="Stripe edges"):
+        AnalyzerDesign(plain, cut, cut, None)
+    shape = StripeProfile.flat_top(edge(0., .1, length=1.), 1.)
+    normalized = NormalizedProfile(shape, .08, .008, base_m=.010)
+    optics = replace(pair, inner=normalized, outer=replace(normalized, base_m=.028))
+    assert optics.scaled(.5).widths_m(.02) == pytest.approx((.0076, .0076))
+    linked = AnalyzerDesign(optics, StripeCut(AffineLength(), .024),
+                            StripeCut(AffineLength(), plate_thickness_m=.010), None, .004)
+    changed = replace(linked, common_opening_m=.006)
+    assert changed.assembly.extract("outer").plate_thickness_m == pytest.approx(.009)
+    assert changed.assembly.extract("inner").plate_thickness_m == .010
+
+
+def test_mirror_slot_follows_end_margins_and_pose_without_moving_the_stack():
+    from msdesign.geometry.placement import Placement
+
+    pose = Placement(((1, 0, 0), (0, 0, -1), (0, 1, 0)), translation_m=(.001, 0., 0.))
+    plate = Plate(.05, .10, .003, (.01, None), end_margins_m=(.005, .015), pose=pose)
+    mirror = PlanarGridlessMirror((("front", plate), ("cover", Plate(.05, .10, .003))), (.12,))
+    assert plate.opening() == pytest.approx((.01, .08))
+    assert mirror.frames["entrance"].translation_m == pytest.approx((.001, 0., -.005))
+    assert mirror.planes[0].normal == pytest.approx((0., -1., 0.))
+    assert mirror.frames["front"] == Placement()
+    longer = mirror.with_plate("front", length_m=.12)
+    assert longer.planes[0].half_widths_m == pytest.approx((.005, .05))
+    site = longer.measurement_sites["plate", "front"]
+    assert site.frame.translation_m == pytest.approx((.001, -.0015, -.005))
+    assert site.aperture.half_widths_m == longer.planes[0].half_widths_m
+    assert longer.bodies[1] == mirror.bodies[1]
+    assert longer.scaled(.5).planes[0].center_m == pytest.approx((.0005, 0., -.0025))
+    with pytest.raises(ValueError, match="margins"):
+        replace(plate, slot_m=(.01, .08))
+    aligned = mirror.with_plate("front", pose=Placement())
+    with pytest.raises(ValueError, match="clearance"):
+        aligned.with_plate("cover", pose=Placement(translation_m=(0., 0., -.121)))
+
+
 def test_flat_stripe_ends_continue_both_parametric_edges_and_leave_free_ends_open():
     from msdesign.adapters.simion.grid import project_grid
     from msdesign.components.stripe_corrector import StripeProfile
@@ -269,6 +325,10 @@ def test_prism_bias_agrees_with_two_physical_steps_and_both_charge_signs():
     assert prism.wiring("p1").inputs == {("p1", "bias")}
     ground = prism.wiring("p1").rows["p1", "grounded_shield"]
     assert not ground.gains and ground.offset_v == 0.
+    taller = replace(prism, frame_z_width_m=.005)
+    delta = np.subtract(taller.electrodes[2].body.bounds_m[1], prism.electrodes[2].body.bounds_m[1])
+    assert delta == pytest.approx((0., 0., .003))
+    assert taller.planes == prism.planes
     # Probe the two lands, then the sloping clearance and its adjacent frame.
     probes = np.array([[0., -28., 0.], [0., 3., 0.], [3., -12.5, 13.5], [3., -12.5, 14.5]])*.001
     for low, high in ((0., 0.), (.001, 0.), (0., .002), (.001, .002)):

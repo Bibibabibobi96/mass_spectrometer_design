@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass, field
 from math import comb, cos, pi, sin, tan
+from typing import Literal
 
 import numpy as np
 from scipy.optimize import brentq
 
-from ...geometry.curves import BSplineCurve, Line, Path
-from ...geometry.solids import Cylinder, EllipticCylinder, Extrude
+from ...geometry.curves import Arc, BSplineCurve, Line, Path
+from ...geometry.solids import Cylinder, EllipticCylinder, Extrude, profile_distance
 from ...physics.quantities import circle_direction, integer, real64
 
 
@@ -110,7 +111,43 @@ def equipotential_width(order, aperture_m, half_width_m, *, back_m, tolerance_m)
     return profile
 
 
-Profile = Round | Ellipse | Equipotential | Path
+@dataclass(frozen=True)
+class Contour:
+    """Absolute u,v coordinates at a reference aperture. A closed path edits as one unit."""
+    path: Path = field(metadata={"sweep": False})
+    mode: Literal["absolute", "translate", "scale"] = "absolute"
+    reference_m: float | None = field(default=None, metadata={"sweep": False})
+
+    def __post_init__(self):
+        self.path.require_loop()
+        if self.mode == "absolute":
+            if self.reference_m is not None:
+                raise ValueError("A fixed contour has no linked reference")
+        elif self.mode in ("translate", "scale") and self.reference_m is not None:
+            _positive(self, "reference_m")
+        else:
+            raise ValueError("Specify absolute coordinates or a link with a reference aperture")
+
+    def section(self, aperture_m):
+        if self.mode == "scale":
+            factor = aperture_m / self.reference_m
+            def scaled(s):
+                if type(s) is Line:
+                    return Line(np.multiply(s.start_m, factor), np.multiply(s.end_m, factor))
+                if type(s) is Arc:
+                    return Arc(np.multiply(s.center_m, factor), s.radius_m*factor, s.start_rad, s.sweep_rad)
+                return s.scaled(factor)
+            return Path(tuple(map(scaled, self.path.segments))), 0.
+        return self.path, aperture_m-self.reference_m if self.mode == "translate" else 0.
+
+    def clearance_m(self, aperture_m):
+        path, shift = self.section(aperture_m)
+        if all(type(s) is Line for s in path.segments):
+            return float(profile_distance(tuple(s.start_m for s in path.segments), -shift, 0., revolved=False))
+        return None
+
+
+Profile = Round | Ellipse | Equipotential | Contour | Path
 
 
 def extruded(profile, aperture_m, length_m):
@@ -119,4 +156,7 @@ def extruded(profile, aperture_m, length_m):
         return Cylinder(profile.radius_m, length_m), aperture_m+profile.radius_m
     if type(profile) is Ellipse:
         return EllipticCylinder(profile.radial_m, profile.tangential_m, length_m), aperture_m+profile.radial_m
+    if type(profile) is Contour:
+        path, shift = profile.section(aperture_m)
+        return Extrude(path, length_m), shift
     return Extrude(profile, length_m), 0.

@@ -16,7 +16,35 @@ from msdesign_gui.application import Window
 from msdesign_gui.editors import ControlPoints, Inputs, numbers
 from msdesign_gui.examples import COMPONENTS, analyzer, return_guide, split, tandem
 from msdesign_gui.document import Document
-from msdesign_gui.inspection import input_changes
+from msdesign_gui.inspection import input_changes, installation_changes
+
+
+def test_local_profiles_followers_and_normalized_dimensions():
+    app = W.QApplication.instance() or W.QApplication([])
+    inputs, pair = Inputs(), tandem()
+    inputs.set_object(pair.design.extract("front"))
+    picker = inputs.findChild(W.QComboBox)
+    picker.textActivated.emit("rod_0")
+    profile = next(box for box in inputs.findChildren(W.QComboBox) if box.findText("Ellipse") >= 0)
+    profile.textActivated.emit("Ellipse")
+    inputs.entries["changes", "rod_0", "profile", "radial_m"][0].setText(1, "0.9")
+    inputs.entries["segments", 0, "stop_m"][0].setText(1, "32")
+    updated = pair.replace_part("front", inputs.candidate())
+    assert updated.design.extract("front").changes[0].profile.radial_m == .0009
+    assert not updated.design.extract("rear").changes
+    assert list(installation_changes(pair.assembly, updated.assembly)) == ["Edited front", "Moved rear"]
+    profile.textActivated.emit("Inherit")
+    assert inputs.candidate().changes[0].profile is None
+    inputs.set_object(COMPONENTS["MR analyzer"]())
+    item, _, scale, _ = inputs.entries["optics", "outer", "shape", "lower", "control_points_m"]
+    assert scale == 1 and item.text(2) == "1" and item.text(0) == "Control points"
+    curve = inputs.original.optics.outer.shape.lower
+    dialog = ControlPoints(inputs, curve, item.text(2), scale)
+    assert dialog.value() == curve
+    dialog.reject()
+    inputs.entries["optics", "outer", "height_m"][0].setText(1, "9")
+    assert inputs.candidate().optics.outer.height_m == .009
+    app.processEvents()
 
 
 def test_editor(tmp_path, monkeypatch):

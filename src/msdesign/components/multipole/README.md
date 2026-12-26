@@ -4,9 +4,15 @@
 
 直杆、锥形杆、路径截面与其他器件的对置阵列共用 [paired_direction](../../physics/quantities.py)。对置位置使用同一方向取反，避免重复计算三角函数引入微小失配。截面对置不代表整机对称。判断能否使用对称场时，另按世界坐标核实完整形体、逐实例接线、边界和激励，禁止把偏差自动抹平。研究气浴前读[碰撞、锥度和弯道](theory/transport.md#气浴与压缩)。
 
-圆杆的 `with_bend(radius_m, sweep_rad, inlet_m=..., outlet_m=..., gap_m=...)` 从同一圆弧和直段求中心线与分段。零间隔为连续杆，正间隔以各接点为中心沿程留空，各段共用射频并有独立偏置。内外杆实际最小距离须检查实体。用 `section(s_m)` 取局部截面，用出口基准安装后件。
+圆杆的 `with_bend(radius_m, sweep_rad, inlet_m=..., outlet_m=..., gap_m=...)` 保留可调的 `CircularBend`。扫描 `design.route.radius_m`、弯角或直段长度时，中心线、分段和出口基准一起更新。半周为 U 弯。零间隙为连续杆，正间隙以各接点为中心沿程留空，各段共用射频并有独立偏置。改变分段数必须复核接线。内外杆实际最小距离须检查实体。
 
 扫描按杆段名和实体名选取，例如 `design.segments.back.stop_m`、`design.changes.front_rod_1.adjustment.translation_m[0]`。只有未命名的单段用 `segments[0]`。杆段中心跟随两端位置，入口、出口跟随全段范围。圆杆的孔径比例联动只控制公用杆径，单杆另给的截面按各自定义计算。
+
+直轴上按长度和间隙定位时，`segments` 可传 `SegmentStack((("a", .01), ("b", .02)), (.001,), "b")`，以 b 段前端为零点。固定总长时指定 `length_m` 和一个留作补偿的 `None` 间隙。读实际分段统一用 `guide.banks`。间隙轴绑定两侧段名，插入新段后重新选取。
+
+矩形、平板及线弧组合用局部径向 u、切向 v 的闭合 `Path`。直接传入时保持绝对尺寸和位置，全部轮廓固定便停用孔径扫描。用 `Contour(path, "translate", reference_m)` 按孔径差径向平移，或用 `"scale"` 按孔径比相对设计轴缩放。轮廓整体编辑。直边轮廓按最近边计算标称内切半径，含曲线时该值未知，观测面无径向截断。局部偏装、曲面及杆间净空另按实际实体核实。
+
+可选 [ShieldedMultipole](../../assemblies/designs/shielded_multipole/design.py) 将直轴杆组与接地筒装在一起。指定筒内径、壁厚和相对首尾段的两端伸长量。两侧端盖独立给出 `(孔直径, 厚度)`，省略即开口。筒和端盖共地。独立调压的透镜另行安装。`radial_gap_m` 只报告有解析依据的径向间隙，端盖处和异形电极仍需实体验证。
 
 ```python
 from msdesign.components.multipole import Multipole, Round, Segment, round_rods
@@ -18,11 +24,10 @@ stack = Multipole(4, .002, Round(.0006), sections)
 wire = stack.wiring("guide")
 
 from math import pi
-from msdesign.components.multipole import AlongPath, Taper
+from msdesign.components.multipole import Taper
 
 cone = Multipole(4, .004, Round(.001), (Segment("", 0., .05),), route=Taper(.002))
-u = AlongPath.circular(.01, pi)
-bend = Multipole(4, .002, Round(.0006), (Segment("", 0., u.line.length_m),), route=u)
+bend = guide.with_bend(.01, pi)
 exit_pose = bend.frames["exit"]
 ```
 
@@ -34,7 +39,7 @@ exit_pose = bend.frames["exit"]
 | 倾斜、变径、弯道及扭转 | [沿程定义与净空](theory/electrode_profiles.md)。section 给标架和名义孔径，layout 给解出的尺寸。出口标架可直接用于安装下游器件。局部缩放、弯中偏移和反求见 [matching](matching.py) |
 | 调整弯道 | 用 `with_bend` 联合改变圆弧半径、弯角、引线和分段。固定中心线长度时可单扫内部段界、独立站位、偏移和扭转，单段圆弧可平移圆心。锚定全长的首尾段界、首站和初始正交向量分量不能单扫 |
 | 设计杆径与间隙 | [排列与有限截面](theory/electrode_profiles.md)。圆杆改孔径调用 `with_aperture(radius_m, keep="rod_radius")` 或显式保持 `keep="ratio"`。后者留下依孔径变化的 `AffineLength`，`profile` 始终读取实际截面。按当前几何计算时用 `guide.fixed_section()` 固定实际截面以复用相同几何，原设计继续保留联动。`connections=None` 表示缺少接线，空元组表示采用本结构的标准接线 |
-| 建立真实实体 | [Multipole](electrodes.py) 采用 Round、Ellipse、Equipotential 或公共闭合 Path。自定义轮廓坐标相对设计轴，名义孔径仅作基准。分段给稳定名称、起止位置和可选的位置编号子集。不同子集允许交错分段。同位置各段必须分离 |
+| 建立真实实体 | [Multipole](electrodes.py) 采用 Round、Ellipse、Equipotential 或自定义轮廓。分段给稳定名称、起止位置和可选的位置编号子集。不同子集允许交错分段。同位置各段必须分离 |
 | 修改等势截面与替换杆 | `Multipole(2, .003, Equipotential(.5, .006, 1e-7), segments)` 的阶次和内切半径只由杆组给出，单杆换成等势截面时也沿用这两个量。改半径会重新生成前表面，保留截断半角和背面位置。按半宽反求时只确定当次半角。曲线逼近容差可编辑，排除在优化轴之外。全部杆已换形时停用原 `sizing`，仍有杆沿用时保留 |
 | 调整一块金属 | 用 `replace(guide, changes=(RodChange("rod_1", adjustment=pose),))`。绕该段入口的截面基准按部件坐标轴旋转，再平移。圆杆、椭圆杆取杆轴与入口面的交点，弯杆取入口杆心，独立挤出轮廓用定义轮廓的原点。裁切、拼成连续实体或改变扫掠表示不得改变基准。直杆可替换单片截面。重新检查净空、场身份与对称性 |
 | 指定接线 | 单段默认 even 和 odd 两组，`wiring(instance)` 给共用 rf 和差分 dc 两个输入。`group_drives` 可另外给 common_v，显式零也保留平台调整。`balanced_response` 仅提供纯差分的空间响应和投影。`ratio_scan` 以同一斜坡得到 RF 和差分直流 |

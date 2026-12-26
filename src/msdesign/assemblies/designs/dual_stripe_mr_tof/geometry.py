@@ -3,7 +3,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 
 from ....components.ion_mirror.planar_gridless import PlanarGridlessMirror
-from ....components.stripe_corrector import StripeCorrector, StripeProfile
+from ....components.stripe_corrector import NormalizedProfile, StripeCorrector, StripeProfile
 from ....geometry.placement import Placement, scale_factor
 from ....geometry.stack import AffineLength
 from ....physics.quantities import real64
@@ -26,14 +26,14 @@ class DualStripeAnalyzer:
     mirror: PlanarGridlessMirror
     entrance_z_m: float
     center_y_m: float
-    outer: StripeProfile
-    inner: StripeProfile
+    outer: StripeProfile | NormalizedProfile
+    inner: StripeProfile | NormalizedProfile
     # The nominal turn belongs to the drift theory, not the installed metal.
     drift_length_m: float = field(metadata={"sweep": False})
 
     def __post_init__(self):
         if (type(self.mirror) is not PlanarGridlessMirror or
-                any(type(p) is not StripeProfile for p in (self.outer, self.inner))):
+                any(type(p) not in (StripeProfile, NormalizedProfile) for p in (self.outer, self.inner))):
             raise TypeError("Expected a mirror design and two independent profiles")
         object.__setattr__(self, "center_y_m", real64(self.center_y_m))
         for key in ("entrance_z_m", "drift_length_m"):
@@ -43,6 +43,8 @@ class DualStripeAnalyzer:
             object.__setattr__(self, key, value)
         self.widths_m(0.)
         self.widths_m(self.drift_length_m)
+        inner, outer = (p.resolve() if isinstance(p, NormalizedProfile) else p for p in (self.inner, self.outer))
+        inner.require_separation(outer, low_m=0., high_m=self.entrance_z_m)
 
     def widths_m(self, y_m):
         """One transit across four intervals at two biases. Check the actual evaluated section."""
@@ -69,6 +71,9 @@ class DualStripeAnalyzer:
         if (share_mirror_supplies is not None and type(share_mirror_supplies) is not bool
                 or any(type(p) is not StripeCorrector for p in (outer, inner))):
             raise TypeError("Specify both fabricated stripes and the mirror supply arrangement")
+        if (outer.profile != self.outer or inner.profile != self.inner
+                or any(p.extend_start_m or p.extend_end_m for p in (outer, inner))):
+            inner.physical_profile.require_separation(outer.physical_profile, low_m=0., high_m=self.entrance_z_m)
         mounts = list(self.mirror_mounts(negative))
         negative = mounts[1].part
         shared = []
@@ -91,15 +96,20 @@ class DualStripeAnalyzer:
 class StripeCut:
     """Flat end sections. Bridge widths are measured inward from the physical ends."""
     opening_m: float | AffineLength
-    thickness_m: float = field(metadata={"label": "Overall stock thickness", "axis": "x"})
+    thickness_m: float | None = field(default=None, metadata={"label": "Overall stock thickness", "axis": "x"})
     start_bridge_m: float = 0.
     end_bridge_m: float = 0.
     extend_start_m: float = 0.
     extend_end_m: float = 0.
+    plate_thickness_m: float | None = field(default=None, metadata={
+        "hint": "Specify either one wall thickness or overall stock thickness including the opening."})
 
     def build(self, profile, common_m):
         gap = self.opening_m.at(common_m) if isinstance(self.opening_m, AffineLength) else real64(self.opening_m)
-        return StripeCorrector(profile, gap, (real64(self.thickness_m)-gap)/2,
+        if (self.thickness_m is None) == (self.plate_thickness_m is None):
+            raise ValueError("Choose either overall stripe thickness or wall thickness")
+        wall = (real64(self.thickness_m)-gap)/2 if self.plate_thickness_m is None else self.plate_thickness_m
+        return StripeCorrector(profile, gap, wall,
                                self.start_bridge_m, self.end_bridge_m, self.extend_start_m, self.extend_end_m)
 
 

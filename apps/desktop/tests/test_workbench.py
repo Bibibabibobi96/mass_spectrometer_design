@@ -37,6 +37,45 @@ def test_study_references_round_trip_and_replace_generated_probes(tmp_path):
     assert forms.study({}).resolved(design).plane.radius_m == .004
 
 
+def test_display_dimensions_and_bound_emission():
+    from msdesign.application import diagnostics, emission, studies
+    from msdesign.application.conditions import Study
+    from msdesign_gui.conditions import StudyForms
+    from msdesign_gui.examples import COMPONENTS, crossed_source
+    from msdesign_gui.viewport import aperture_surface
+
+    app = W.QApplication.instance() or W.QApplication([])
+    forms = StudyForms(app)
+    request = studies.Search(parameter="design.half_gap_m", values=(.004, .005), metric="size_x_m",
+                             extra=({"parameter": "design.width_m", "values": [.005, .006]},))
+    geometry = Study(action="geometry")
+    cell = COMPONENTS["Ionization cell"]()
+    forms.load(geometry, request)
+    forms.choices(cell, None, geometry)
+    assert not forms.solve.controls["backend"].isEnabled() and not forms.sim.isTabVisible(1)
+    assert "Cell gap X" in forms.search.detail.text() and "mm" in forms.search.detail.text()
+    assert forms.search.controls["values"].text() == "[8.0, 10.0]"
+    assert "[5.0, 6.0]" in forms.search.controls["extra"].text()
+    forms.search.controls["values"].setText("[10, 12]")
+    assert forms.search.read()["values"] == [.005, .006]
+    assert forms.search.read()["extra"] == request.extra
+    forms.search.controls["parameter"].setCurrentText("design.length_m")
+    assert forms.search.read()["values"] == [cell.length_m]
+    design = crossed_source().design
+    emitters, cells = emission.instances(design)
+    for follow in (True, False):
+        study = emission.electron_study(design, Study(electric="electrodes"), emitter=emitters[0],
+                                       cell=cells[0], count=4, follow_emitter=follow)
+        forms.load(study)
+        forms.choices(design, None, study)
+        assert forms.source.controls["rows"].parentWidget().isHidden() is follow
+        assert not forms.sites["source"].isEnabled()
+        result = diagnostics.preview(forms.study({}), design=design)
+        assert len(result["birth_id"]) == 4
+        face = diagnostics.recorded_plane(result)
+        assert face.radius_m is None and aperture_surface(face).n_points == 4
+
+
 def test_research_desktop(tmp_path, monkeypatch):
     app = W.QApplication.instance() or W.QApplication([])
     win = Window(settings=C.QSettings(str(tmp_path/"preferences.ini"), C.QSettings.IniFormat))

@@ -105,6 +105,39 @@ def test_oa_aperture_drives_ring_grid_and_native_inputs(plate, aperture, port):
     assert wall.contains((radius, offset, .0025)) and wall.contains((-radius, offset, .004))
 
 
+@pytest.mark.parametrize("plate", [(.012, .012), (.012,)])
+@pytest.mark.parametrize("port", [(.003, .0002), (.0002,)])
+def test_side_port_on_a_sleeve_must_reach_an_open_row(plate, port):
+    from msdesign.adapters.simion.geometry import native_gem
+
+    oa = coaxial_design(plate_size_m=plate, port_size_m=port, port_offset_m=(.001, .00025)).accelerator
+    wall = next(e for e in oa.electrodes if e.body.name == "shield_wall")
+    geometry = ElectrodeSet.local("oa", [wall])
+    options = dict(origin_m=(-.01, -.01, -.005), extent_m=(.02, .02, .03), surface="none", ideal_grids=())
+    with pytest.raises(ValueError, match="shield_wall"):
+        project_grid(geometry, pitch_m=.0005)
+    with pytest.raises(ValueError, match="shield_wall"):
+        native_gem(geometry, pitch_m=.0005, **options)
+    native_gem(geometry, pitch_m=(.0005, .0005, .00025), **options)
+
+
+def test_native_delivery_checks_required_axis_even_with_curved_neighbours():
+    from msdesign.adapters.simion.delivery import project_inputs
+    from msdesign.components.electrostatic_deflector.sector import ElectricSector
+    from msdesign.geometry.sector import SectorWindow
+
+    ring = Electrode(Body("ring", bored(Cylinder(.003, .001), Cylinder(.001, .001))), "ring")
+    arc = ElectricSector(SectorWindow(.006, .008, .002, pi/2), .001, "sphere")
+    settings = dict(required_bores=(("a", "ring"),), drives=None, ideal_grids=(), surface="fractional",
+                    pitch_m=.0005, origin_m=(-.012, -.012, -.005), extent_m=(.024, .024, .01),
+                    deflection_m=1e-5, max_memory_bytes=1000)
+    electrodes = [ring, *arc.electrodes]
+    assert "revolve_zx" in project_inputs(ElectrodeSet.local("a", electrodes), **settings).gem
+    plug = Electrode(Body("plug", Cylinder(.0005, .001)), "ring")
+    with pytest.raises(ValueError, match="plug"):
+        project_inputs(ElectrodeSet.local("a", [*electrodes, plug]), **settings)
+
+
 def test_curved_slotted_blade_with_oa_ideal_grids():
     from msdesign.adapters.simion.delivery import project_inputs
     from msdesign.components.ion_processor import ElectrodeChange, two_pressure_design
@@ -135,6 +168,14 @@ def test_curved_slotted_blade_with_oa_ideal_grids():
     # These two points change sides of the cut when its centre moves by 1 mm.
     assert grid.nodes[x-45, y, z] == metal and grid.nodes[x+35, y, z] == 0
     assert len(grid.grid_counts) == 2
+    # A through-slot in a second wall must survive even without any ideal grids.
+    narrow = Assembly((Mount("ip", replace(ip, shield_slit_m=(.008, .00005))),))
+    body, _ = narrow.electrical("unit")
+    options = dict(ideal_grids=(), required_bores=(), drives=None, origin_m=(-.012, -.006, -.00495),
+                   extent_m=(.03, .012, .011), deflection_m=1.e-6, surface="fractional", max_memory_bytes=None)
+    with pytest.raises(ValueError, match="low_shield"):
+        project_inputs(body, pitch_m=.0001, **options)
+    project_inputs(body, pitch_m=(.0001, .0001, .00005), **options)
 
 
 def test_oa_rejects_invalid_dimensions_and_no_clearance():
@@ -177,7 +218,7 @@ def test_named_ring_overrides_change_local_metal_only():
         assert projected["b1.z"] == pytest.approx(center-t/2)
         grid = project_grid(electrodes, ideal_grids=assembly.ideal_grids, required_bores=assembly.required_bores)
         assert grid.open_bores["unit", name] > 0
-        for rows in ((("unknown", t, None),), ((name, t, None),)*2, ((name, None, None),), ((name, .01, None),)):
+        for rows in ((("unknown", t, None),), ((name, t, None),)*2, ((name, None, None),), ((name, .016, None),)):
             with pytest.raises(ValueError):
                 replace(model, ring_sizes_m=rows)
     assert variant.refinements(divisions=5, fringe_m=0.)[1].target.spacing_m[0] == pytest.approx(.0001)
@@ -189,6 +230,68 @@ def test_named_ring_overrides_change_local_metal_only():
     with pytest.raises(ValueError, match="Bore"):
         replace(oa, aperture_size_m=(.02,), ring_sizes_m=(("ring_0001", None, (.004,)),
                                                          ("ring_0002", None, (.005,))))
+
+
+def test_oa_port_offsets_follow_the_installed_wall_and_rings_keep_identity():
+    from msdesign.components.orthogonal_accelerator import ShieldedAccelerator
+    from msdesign.physics.parameters import updated_inputs
+    oa = ShieldedAccelerator(edges_m=(0., .005, .020), port_offset_m=(.002, .0005),
+                             shield_y_gap_m=.002, rear_gap_m=.003, rear_thickness_m=.0015,
+                             ring_centers_m=(.009, .014), ring_sizes_m=(("ring_0002", .0001, None),),
+                             grid_sizes_m=(("exit_grid", (.006,)),))
+    assert oa.entrance.translation_m == pytest.approx((-.008, .002, .003))
+    assert oa.bodies[-1].bounds_m[0] == pytest.approx((-.008, -.009, -.0055))
+    assert oa.ideal_grids[-1].plane.radius_m == .003
+    assert oa.refinements(divisions=10, fringe_m=0.)[-1].target.spacing_m[0] == pytest.approx(.00001)
+    with pytest.raises(ValueError, match="ring key"):
+        replace(oa, ring_centers_m=(.006, .009, .014))
+    inserted = replace(oa, ring_centers_m=(.006, .009, .014), ring_keys=("inlet", *oa.ring_keys))
+    assert inserted.bodies[3] == oa.bodies[2]
+    circular = updated_inputs(oa, {"plate_size_m": (.014,), "shield_y_gap_m": None})
+    x, y, z = circular.entrance.translation_m
+    assert np.hypot(x, y) == pytest.approx(.009)
+    assert not circular.bodies[-2].contains((x+.0005, y, z))
+    assert circular.bodies[-2].contains((-x-.0005, y, z))
+    with pytest.raises(ValueError, match="port"):
+        replace(oa, port_offset_m=(0., .002))
+
+
+def test_mirror_ring_spacing_voltage_taps_and_backplate_are_distinct():
+    from msdesign.assemblies.assembly import geometry_only
+    from msdesign.components.ion_mirror.gridded import GriddedMirror
+    from msdesign.components.ion_mirror.gridded.focusing import turn_voltage_v
+    from msdesign.physics import ion
+    mirror = GriddedMirror(stages_m=(.02,), bore_sides_m=(.006, .004), ring_sides_m=(.012, .009),
+                            ring_thickness_m=.001, ring_counts=(3,), ring_keys=("a", "b", "c"),
+                            ring_positions_m=(("a", .003), ("b", .009)), dividers=(("b", .4), ("c", None)),
+                            backplate_thickness_m=.002, backplate_size_m=(.014, .011),
+                            grid_sizes_m=(("entry_grid", (.005, .003)),))
+    assert mirror.planes[0].half_widths_m == (.0025, .0015)
+    assert mirror.backplate.half_widths_m == (.007, .0055)
+    assert mirror.electrodes[-1] == replace(mirror, ring_thickness_m=.0015).electrodes[-1]
+    assert mirror.electrodes[1].body.bounds_m[0][2] == pytest.approx(.0085)
+    assert mirror.refinements(divisions=5, fringe_m=0.)[0].region.high_m == pytest.approx((.007, .0055, .022))
+    local = Assembly((Mount("mirror", mirror),))
+    table = local.wiring().bind({("mirror", k): v for k, v in mirror.static_drives((0., 200., 77.)).items()})
+    assert [table.voltages_v(0.)["mirror", k] for k in mirror.ring_keys] == pytest.approx((30., 80., 77.))
+    with pytest.raises(ValueError, match="ideal"):
+        mirror.field(mirror.static_drives((0., 200., 77.)))
+    with pytest.raises(ValueError, match="ideal"):
+        turn_voltage_v(mirror, ion(100., 1), energy_v=100., preceding_v=(0.,), drift_m=.2)
+    with pytest.raises(ValueError, match="Missing"):
+        geometry_only(local).wiring()
+    with pytest.raises(ValueError, match="clear"):
+        replace(mirror, ring_positions_m=(("a", .0095),))
+    assert replace(mirror, ring_positions_m=(("a", .004),)).electrodes[-1] == mirror.electrodes[-1]
+
+
+def test_coaxial_accelerator_exit_tracks_only_the_selected_installations():
+    device = coaxial_design()
+    shifted = replace(device, accelerator=replace(device.accelerator, edges_m=(0., .005, .01, .022)))
+    for name, frame, expected in (("mirror", "entrance", .122), ("detector", "active", .022)):
+        assert shifted.assembly.frame(name, frame).translation_m[2] == pytest.approx(expected)
+    fixed = replace(shifted, detector_placement=device.assembly.installed["detector"].placement)
+    assert fixed.assembly.frame("detector", "active").translation_m[2] == .020
 
 
 def test_repeated_design_has_independent_poses_electrodes_and_directed_planes():

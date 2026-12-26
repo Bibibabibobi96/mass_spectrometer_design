@@ -25,6 +25,7 @@ def stage_lengths(species, *, energy_v, potentials_v, stages_m, drift_m, order):
 
 def turn_voltage_v(mirror, species, *, energy_v, preceding_v, drift_m):
     """Solve the first-order constraint for the end of the intended turn stage."""
+    mirror.require_linear_profile()
     w, length = real64(energy_v), real64(drift_m)
     prefix = np.array(tuple(map(real64, preceding_v)))
     k = len(prefix)
@@ -79,6 +80,7 @@ class VoltageSearch:
 def grid_voltages(mirror, species, *, energy_v, potentials_v, turn_stage, drift_m,
                   samples_v, tolerance_v, slope_tolerance_s_per_v):
     """Bracket first-order roots for one transmitted grid. All nodes must share the turn stage."""
+    mirror.require_linear_profile()
     k = integer(turn_stage)
     volts = [None if v is None else real64(v) for v in potentials_v]
     if len(volts) != len(mirror.edges_m) or volts.count(None) != 1:
@@ -131,6 +133,7 @@ class TimingSample:
 
 def timing_samples(mirror, species, *, potentials_v, nominal_v, energies_v, drift_m, tolerance_s):
     """Evaluate every requested energy on its own branch. Do not interpolate acceptance."""
+    mirror.require_linear_profile()
     length, tolerance = real64(drift_m), real64(tolerance_s)
     volts = vector(potentials_v, len(mirror.edges_m))
     if length < 0 or tolerance < 0:

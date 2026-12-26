@@ -77,7 +77,7 @@ def demonstration(*, source=None, **parameters):
         oa, oa_placement = instrument.design.accelerator, instrument.design.oa_placement
         repeller_z, first_grid_z = oa.edges_m[:2]
         gap = first_grid_z - repeller_z
-        birth_positions = [[0., 0., repeller_z+fraction*gap] for fraction in (.2, .4, .6)]
+        birth_positions = [[*oa.center_m, repeller_z+fraction*gap] for fraction in (.2, .4, .6)]
         source = ParticleRelease(
             species=ion(100., 1), particle_id=[1, 2, 3], weight=[1., 2., 1.],
             time_s=[0., .5e-6, 1e-6], position_m=oa_placement.position(birth_positions),

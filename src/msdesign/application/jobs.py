@@ -16,7 +16,7 @@ from .conditions import Study
 from .projects import inputs
 
 _METHOD = "research/1"
-_SIMION_ELECTRODES = _METHOD + "/simion-electrodes/4"
+_SIMION_ELECTRODES = _METHOD + "/simion-electrodes/5"
 _COMSOL_VOLUME = _METHOD + "/comsol-volume-size/2"
 
 
@@ -88,6 +88,11 @@ def preview(record, settings):
         raise ValueError("Unknown calculation backend")
     if study.action == "voltages" and study.backend != "reference":
         raise ValueError("Use Reference for installed voltages")
+    geometry = study.action == "geometry"
+    if geometry and (study.backend != "reference" or design is None):
+        raise ValueError("Choose Reference and a physical design for geometry studies")
+    if study.action == "field" and study.backend != "reference" and (study.magnet or study.gas.kind != "vacuum"):
+        raise ValueError("Native electrostatic snapshots require vacuum and no applied magnetic field")
     if study.action in ("trace", "replay") and study.analysis:
         from .signals import check_readout
         check_readout(effective)
@@ -98,10 +103,10 @@ def preview(record, settings):
     if magnet:
         from .native import check_magnet
         check_magnet(study)
-    elif study.electric in ("axial", "coaxial", "electrodes") or study.action == "voltages":
+    elif not geometry and (study.electric in ("axial", "coaxial", "electrodes") or study.action == "voltages"):
         if design is None or drives is None or not hasattr(drives, "voltages_v"):
             raise ValueError("Complete the electrical assignment first")
-    if not magnet and study.action != "voltages" and (study.electric == "electrodes") != (study.backend != "reference"):
+    if not (geometry or magnet) and study.action != "voltages" and (study.electric == "electrodes") != (study.backend != "reference"):
         raise ValueError("Electrode solutions require SIMION or COMSOL. Select Reference for supplied fields.")
     paths, options, extras = (), {}, {}
     if study.backend != "reference":
@@ -123,9 +128,14 @@ def preview(record, settings):
 
     plan = dict(method=extras.get("method", _METHOD), software=[[str(p), p.stat().st_mtime_ns] for p in paths],
                 options=options)
-    if magnet:
+    if geometry:
+        plan.update(action=study.action, design=record["design"], search=asdict(search) if search else None)
+    elif magnet:
         plan.update(action=study.action, sources=study.magnet, bounds=study.bounds_m, mesh=study.mesh_level)
-        extras["solution_key"] = key_for(plan)
+        if search:
+            plan.update(search=asdict(search))
+        else:
+            extras["solution_key"] = key_for(plan)
         plan.update(points=study.points_m)
     else:
         condition = record["conditions"][record["active"]]
@@ -138,7 +148,7 @@ def preview(record, settings):
             motion = dict(condition, study=dict(condition["study"], analysis={}))
             extras["motion_key"] = key_for(dict(plan, settings=motion))
     key = key_for(plan)
-    n = len(study.source.rows) if study.source.shape == "table" else study.source.count
+    n = len(effective.source.rows) if effective.source.shape == "table" else effective.source.count
     size = n * study.samples * 64 if study.action in ("trace", "replay") else 0
     return dict(key=key, backend=study.backend, action=study.action, label=record["active"],
                 mode=search.mode if search else "single", sample_bytes=size, **extras)

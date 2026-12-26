@@ -17,7 +17,7 @@ from ..components.ion_processor.electrodes import Extraction
 from ..components.ion_processor.geometry import two_pressure_design
 from ..components.ionization_cell import CrossedCell
 from ..components.magnetic_deflector.sector import MagneticSector
-from ..components.multipole import AlongPath, Multipole, Round, Segment, Taper, round_rods
+from ..components.multipole import Taper, round_rods
 from ..fields.drive import RFDrive, StaticDrive
 from ..geometry.sector import SectorWindow
 from ..geometry.solids import Cylinder
@@ -95,9 +95,9 @@ def _guide(kind):
         fractions = (.1, .7, .9)
     else:
         quarter = kind == "bend"
-        arc = AlongPath.circular(.006, np.pi/2 if quarter else np.pi)
-        guide = Multipole(3 if quarter else 4, .001, Round(.00055 if quarter else .00036),
-                          (Segment("", 0., arc.line.length_m),), route=arc)
+        guide = round_rods(3 if quarter else 4, .001, .00055 if quarter else .00036, 0., .01)
+        guide = guide.with_bend(.006, np.pi/2 if quarter else np.pi)
+        arc = guide.route
         positions = np.c_[offsets[:, 0], -offsets[:, 1], np.full(6, -.00075)]
         velocities = [(0., 0., 1500.)]*6
         pitch, duration, drive = .000125, 8e-6 if quarter else 14e-6, RFDrive(23., 2.e6, waveform="cosine")
@@ -155,7 +155,7 @@ def _transfer(*, capture=False):
 def _reflection():
     """The same total mirror length and voltage as the example, split into two explicit stages."""
     point = coaxial_example()
-    mirror = replace(point.design.mirror, stages_m=(.05, .05), ring_counts=(1, 1))
+    mirror = replace(point.design.mirror, stages_m=(.05, .05), ring_counts=(1, 1), ring_keys=())
     design = replace(point.design, mirror=mirror)
     oa = {k: d for (owner, k), d in point.drives.channels.items() if owner == "oa"}
     # Put the intermediate grid below the axial energy per charge so the rays reach both stages.

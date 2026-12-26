@@ -62,7 +62,7 @@ def test_linked_openings_and_fixed_divider(tmp_path):
     linked = replace(changed, common_opening_m=.005).assembly
     for path in ("outer", "inner", "outer_opposite", "inner_opposite"):
         assert linked.extract(path).gap_m == .005
-    mirror = replace(COMPONENTS["Gridded mirror"](), stages_m=(.01, .02, .03), ring_counts=(1, 2, 3))
+    mirror = replace(COMPONENTS["Gridded mirror"](), stages_m=(.01, .02, .03), ring_counts=(1, 2, 3), ring_keys=())
     d = Document(mirror, {("part", k): StaticDrive(100*i) for i, k in enumerate(mirror.endpoints)})
     assert len(d.assembly.ideal_grids) == 3
     assert d.table().voltages_v(0.)["part", "stage3_ring_1"] == 225.

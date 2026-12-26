@@ -11,12 +11,12 @@ from ..physics.gas import Gas
 
 
 def step_edge(profile, knot, coordinates, absolute):
-    """A lower-side test must exclude roundoff at an oblique interface.
+    """A lower-side test must exclude projection and placement roundoff.
 
     Expand the same plane error as boundary_distance_m in native length units.
     The four terms multiply |x|, |y|, |z| and |knot|, respectively.
     """
-    if isinstance(profile.axis, str) or profile.interpolation != "step":
+    if profile.interpolation != "step":
         return knot
     basis = np.vstack((np.eye(3), profile.plane_center_m(1.)))
     terms = projection_roundoff(basis, profile.normal)

@@ -12,7 +12,7 @@ from ..geometry.electrodes import BodySet, potential_groups
 from ..geometry.layout import Instance, Layout
 from ..geometry.placement import Placement, align
 from ..physics.parameters import input_types
-from ..physics.quantities import Channel, channel_key, real64, vector
+from ..physics.quantities import Channel, channel_key, real_fields, vector
 
 
 def geometry_only(design):
@@ -124,8 +124,7 @@ class Alignment:
         if type(self.opposed) is not bool or not all(name.strip() for name in (self.relative_to, self.reference, self.local)):
             raise ValueError("An alignment needs a sibling and two frame names")
         object.__setattr__(self, "lateral_m", vector(self.lateral_m, 2))
-        real64(self.gap_m)
-        real64(self.roll_rad)
+        real_fields(self, "gap_m", "roll_rad")
 
     def resolve(self, mounted, part):
         anchor = mounted[self.relative_to]

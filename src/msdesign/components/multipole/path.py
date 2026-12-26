@@ -1,6 +1,7 @@
 """Circular sectors and continuous round conductors on transported sections."""
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from math import pi, sin
 
 import numpy as np
@@ -12,6 +13,7 @@ from ...geometry.electrodes import Body
 from ...geometry.placement import Placement
 from ...geometry.solids import Boolean, Box, Cylinder, Moved, Revolve, Sweep
 from ...physics.quantities import circle_direction, integer, paired_direction, real64, vector
+from .layout import Segment
 
 
 def _sector(radius, level, a, angle):
@@ -35,6 +37,39 @@ def _line_axis(route, path):
 def _station_axis(route, path):
     i, column = path
     return i != 0 and (column != 0 or i < len(route.stations)-1)
+
+
+@dataclass(frozen=True)
+class CircularBend:
+    """One editable arc with optional tangent leads. Breaks are centered on the joins."""
+    radius_m: float
+    sweep_rad: float
+    inlet_m: float = 0.
+    outlet_m: float = 0.
+    gap_m: float = field(default=0., metadata={"sweep": lambda route, path: route.gap_m > 0})
+    name: str = ""
+
+    def __post_init__(self):
+        for k in ("radius_m", "sweep_rad", "inlet_m", "outlet_m", "gap_m"):
+            object.__setattr__(self, k, real64(getattr(self, k)))
+        if self.gap_m < 0 or self.gap_m and (self.name or not (self.inlet_m or self.outlet_m)):
+            raise ValueError("Use a positive break only for separate lead and bend banks")
+
+    @cached_property
+    def path(self):
+        return AlongPath.circular(self.radius_m, self.sweep_rad, inlet_m=self.inlet_m, outlet_m=self.outlet_m)
+
+    @property
+    def line(self):
+        return self.path.line
+
+    def banks(self):
+        if not self.gap_m:
+            return (Segment(self.name, 0., self.line.length_m),)
+        names = (["inlet"] if self.inlet_m else []) + ["bend"] + (["outlet"] if self.outlet_m else [])
+        edges, half = self.line.span_edges_m, self.gap_m/2
+        return tuple(Segment(k, a + (half if i else 0.), b - (half if i+1 < len(names) else 0.))
+                     for i, (k, a, b) in enumerate(zip(names, edges, edges[1:])))
 
 
 @dataclass(frozen=True)

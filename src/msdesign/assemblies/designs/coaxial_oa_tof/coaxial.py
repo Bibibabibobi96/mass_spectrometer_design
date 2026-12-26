@@ -6,6 +6,7 @@ from ....components.collector.collector import PlanarCollector
 from ....geometry.solids import Cylinder
 from ....physics.quantities import real64, vector
 from ....geometry.placement import Placement
+from ...assembly import Alignment
 from .housing import FlightTube
 from .instrument import Instrument
 
@@ -22,13 +23,14 @@ def coaxial_design(*, oa_edges_m=(0., .005, .01, .02), oa_placement=None,
     mirror = GriddedMirror(stages_m=(.1,), bore_radius_m=.015, ring_radius_m=.02,
                            ring_thickness_m=.001, ring_counts=(3,))
     front = Placement() if oa_placement is None else oa_placement
-    mirror_placement = front.compose(Placement(translation_m=(0., 0., exit_z+drift)))
-    depth = mirror.edges_m[-1] + mirror.ring_thickness_m
+    mirror_placement = Alignment("oa", "exit_grid", "entrance", drift)
+    depth = mirror.edges_m[-1] + mirror.backplate_thickness_m
     tube = FlightTube(.03, .002, .001, exit_z + drift + depth + .01 + .005 + .001)
-    z = exit_z if detector_z_m is None else real64(detector_z_m)
-    face = Placement(translation_m=(*vector(detector_center_m, 2), z))
+    xy = vector(detector_center_m, 2)
+    face = (Alignment("oa", "exit_grid", "active", lateral_m=xy) if detector_z_m is None else
+            front.compose(Placement(translation_m=(*xy, real64(detector_z_m)))))
     return Instrument(oa, mirror, PlanarCollector(Cylinder(.004, .001)), tube, "coaxial_oa_tof",
-                      mirror_placement, front.compose(face),
+                      mirror_placement, face,
                       front.compose(Placement(translation_m=(0., 0., -.005))), front)
 
 

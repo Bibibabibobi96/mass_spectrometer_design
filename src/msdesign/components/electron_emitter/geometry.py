@@ -60,27 +60,34 @@ class HelicalFilament(_Cathode):
     coil_radius_m: float = .0003
     wire_radius_m: float = .00005
     turns: int = 5
-    pitch_m: float = .0002
+    pitch_m: float | None = .0002
     handedness: int = 1
     material: str | None = "tungsten"
+    span_m: float | None = None
 
     def __post_init__(self):
-        self._dimensions("coil_radius_m", "wire_radius_m", "pitch_m")
+        if (self.pitch_m is None) == (self.span_m is None):
+            raise ValueError("Fix either the pitch or the axial span of the helix centerline")
+        self._dimensions("coil_radius_m", "wire_radius_m", "span_m" if self.pitch_m is None else "pitch_m")
         object.__setattr__(self, "turns", integer(self.turns))
+        if self.turns < 1:
+            raise ValueError("Positive filament turn count required")
         object.__setattr__(self, "handedness", self.path.handedness)
         if self.clearance_m <= 0:
             raise ValueError("Wire radius exceeds curvature or turn clearance")
 
     @property
     def path(self):
-        return Helix(self.coil_radius_m, self.pitch_m, self.turns, self.handedness)
+        pitch = self.pitch_m if self.span_m is None else self.span_m/self.turns
+        return Helix(self.coil_radius_m, pitch, self.turns, self.handedness)
 
     @property
     def clearance_m(self):
         # Lower bound from chord >= 4 R |delta turns| within half a turn.
         r = 4*self.coil_radius_m
-        spacing = self.pitch_m*r/hypot(r, self.pitch_m)
-        return min(spacing/2, 1/self.path.curvature_m_inv) - self.wire_radius_m
+        path = self.path
+        spacing = path.pitch_m*r/hypot(r, path.pitch_m)
+        return min(spacing/2, 1/path.curvature_m_inv) - self.wire_radius_m
 
     @property
     def body(self):
@@ -88,7 +95,7 @@ class HelicalFilament(_Cathode):
 
     @property
     def area_m2(self):
-        return tau*self.wire_radius_m*self.turns*hypot(tau*self.coil_radius_m, self.pitch_m)
+        return tau*self.wire_radius_m*self.turns*hypot(tau*self.coil_radius_m, self.path.pitch_m)
 
     def surface(self, u, phi):
         return self.path.tube_surface(u*self.turns, phi, self.wire_radius_m)

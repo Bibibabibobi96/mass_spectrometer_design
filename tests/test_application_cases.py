@@ -18,8 +18,18 @@ def test_shared_trim_and_installed_reverse_lead():
     np.testing.assert_array_equal(values["voltages_v"][0], [12., -9.])
     changed = candidate(design, drives, study, "supply.stage/rear/trim.amplitude_v", -5.)
     np.testing.assert_array_equal(run(*changed[:2], direct)["voltages_v"][0], [-5., 8.])
-    rewired = candidate(design, drives, study, "design.stage.front.gains[1][1]", 1.)
+    rewired = candidate(design, drives, study, "design.stage.front.gains.trim.gain", 1.)
     np.testing.assert_array_equal(run(*rewired[:2], direct)["voltages_v"][0], [12., 15.])
+    for local in (replace(direct, action="geometry"), replace(direct, action="field", electric="uniform")):
+        assert "design.stage.front.gains.trim.gain" not in parameters(design, drives, local)
+    fixed = replace(study, action="field", electric="uniform", backend="reference",
+                    bindings={"probes": ("stage/front", "origin")})
+    with pytest.raises(ValueError, match="does not move"):
+        explore(design, None, fixed, Search(parameter="design.stage.rear.bodies.left.shape.width_m",
+                                           values=(.0028,), metric="mean_field_v_m"), evaluate=pytest.fail)
+    bad = candidate(design, drives, study, "design.stage.front.placement.translation_m[2]", -.007)
+    with pytest.raises(ValueError, match="Intersecting solids"):
+        explore(*bad, Search(parameter="supply.stage/front/bias.amplitude_v", values=(4.,)), evaluate=pytest.fail)
 
 
 def test_joint_rf_lens_and_mount_proposal():
@@ -221,6 +231,19 @@ def test_two_stage_reflection_passes_grids_and_hits_detector():
     np.testing.assert_array_equal(result["event_id"], [1, 2, 3])
 
 
+def test_scans_compare_actual_inputs_before_starting_a_solver():
+    def evaluate(*_):
+        pytest.fail("No effective change to installed inputs")
+
+    for name, axis, value in (("R08 Uniform magnetic deflection", "design.window.height_m", .0001),
+                              ("R07 EI extraction from supplied ions", "design.cell.width_m", .003)):
+        with pytest.raises(ValueError, match="no effect"):
+            explore(*CASES[name](), Search(parameter=axis, values=(value,)), evaluate=evaluate)
+    sector = CASES["R08 Uniform magnetic deflection"]()
+    study = Search(parameter="design.window.sweep_rad", values=(1.45,))
+    assert explore(*sector, study)["best_value"] == 1.45
+
+
 def test_magnetic_lens_compares_same_births_at_fixed_aperture(tmp_path):
     design, drives, study = CASES["R08 Current-loop magnetic lens"]()
     study = replace(study, electric_v_m=(0., 0., 10.))
@@ -291,10 +314,63 @@ def test_detector_sweep_omits_fixed_datums_and_voltage_endpoints():
     study = Study()
     cup = FaradayCup.cylindrical(.003, .01, wall_m=.001, floor_m=.002)
     axes = parameters(cup, None, study)
-    assert "design.cavity_m[0][0]" not in axes and "design.cavity_m[0][1]" in axes
+    assert set(k for k in axes if k.startswith("design.")) == {
+        "design.radius_m", "design.depth_m", "design.wall_m", "design.floor_m"}
+    wide = candidate(cup, None, study, "design.radius_m", .004)[0]
+    assert wide.outer_radius_m == .005 and wide.cavity_m == ((0., .004), (.01, .004))
+    free = FaradayCup(cup.outer_radius_m, cup.length_m, cup.cavity_m)
+    assert free.electrodes == cup.electrodes and "design.cavity_m[0][0]" not in parameters(free, None, study)
     plate = MicrochannelPlate(Cylinder(.012, .001), ObservationPlane.axial("active", 0., radius_m=.01),
                               0., 0., boundary=AxialPotential("input", "output", ((0., 0.), (.5, .5), (1., 1.))),
                               basis="Piecewise linear")
     axes = parameters(plate, None, study)
     assert {k for k in axes if k.startswith("design.active.")} == {"design.active.radius_m", "design.active.inner_radius_m"}
+    assert not any("fractions" in k for k in axes)
+    axes = parameters(plate, None, replace(study, electric="electrodes", backend="comsol"))
     assert {k for k in axes if "fractions" in k} == {f"design.boundary.fractions[1][{i}]" for i in (0, 1)}
+
+
+def test_aperture_follows_ring_hole_and_oriented_rectangle_through_collection():
+    from msdesign.application.conditions import Plane, Source, Study
+    from msdesign.application.simulation import observation_plane
+    from msdesign.assemblies.assembly import Assembly, Mount
+    from msdesign.components.collector.collector import PlanarCollector
+    from msdesign.components.microchannel_plate.plate import MicrochannelPlate
+    from msdesign.geometry.placement import Placement
+    from msdesign.geometry.shapes import ObservationPlane
+    from msdesign.geometry.solids import Box, Cylinder
+
+    active = ObservationPlane.axial("active", 0., radius_m=.01, inner_radius_m=.002)
+    ring = MicrochannelPlate(Cylinder(.012, .001), active, 0., 0., hole_radius_m=.001)
+    rows = tuple((i, 1., 0., x, 0., .001, 0., 0., -2000.) for i, x in enumerate((0., .003), 1))
+    study = Study(source=Source(shape="table", rows=rows, count=2),
+                  plane=Plane("active", (0., 0., 0.), radius_m=None, direction=-1),
+                  bindings=dict(plane=("part", "active")))
+    result = run(ring, None, study)
+    assert result["hit_id"].tolist() == [2] and result["hit_plane"]["inner_radius_m"] == .002
+    search = Search(parameter="design.active.inner_radius_m", values=(.004,))
+    with pytest.raises(ValueError, match="aperture"):
+        explore(ring, None, study, search, evaluate=lambda *_: pytest.fail("Window changed before tracing"))
+
+    def evaluate(model, _, setup):
+        opening = observation_plane(setup.resolved(model))
+        return dict(metrics=dict(transmission=float(opening.in_aperture((.003, 0., 0.)))))
+
+    report = explore(ring, None, study, replace(search, vary_aperture=True), evaluate=evaluate)
+    assert report["baseline_aperture"] == (.01, .002, None)
+    assert report["candidates"][0]["aperture"] == (.01, .004, None) and report["metrics"]["transmission"] == 0.
+    explicit = replace(study, plane=replace(study.plane, radius_m=.004))
+    assert run(ring, None, explicit)["hit_id"].tolist() == [1, 2]
+
+    window = ObservationPlane.axial("active", 0., center_xy_m=(.001, 0.), half_widths_m=(.002, .001))
+    collector = PlanarCollector(Box(.006, .004, .0005), offset_m=.0002, active=window)
+    pose = Placement(((0., -1., 0.), (1., 0., 0.), (0., 0., 1.)), (0., 0., .001))
+    device = Assembly((Mount("part", collector, pose),))
+    placed = observation_plane(study.resolved(device))
+    assert placed == window.placed(pose, instance="default")
+    assert placed.in_aperture((.0009, .0029, .001))
+    assert not placed.in_aperture((.0011, .001, .001))
+    diagnostic = replace(study, bindings=dict(plane=("part", "incident"))).resolved(device)
+    assert diagnostic.plane.center_m == pytest.approx((0., .001, .0012))
+    with pytest.raises(ValueError, match="fit"):
+        replace(collector, active=replace(window, center_m=(.002, 0., 0.)))

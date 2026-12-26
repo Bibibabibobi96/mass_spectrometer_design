@@ -6,7 +6,7 @@ import pytest
 from msdesign.analysis.optics.rays import drift, linear_limits, thin_lens
 from msdesign.assemblies.assembly import Assembly, Mount
 from msdesign.components.electrostatic_lens.focusing import collimate, ideal_tube, image_voltages
-from msdesign.components.electrostatic_lens.electrodes import Ring, RoundLens
+from msdesign.components.electrostatic_lens.electrodes import Ring, RoundLens, Tube
 from msdesign.components.electrostatic_lens.paraxial import AxisPotential, aperture_power_per_m, paraxial
 from msdesign.fields.cylindrical import SteppedTube
 from msdesign.fields.samples import FieldSample, FieldStatus
@@ -49,7 +49,10 @@ def test_named_ring_scan_follows_tapered_bore_and_rejects_removed_ring():
     from msdesign.assemblies.measurements import sites
 
     lens = _lens()
-    axis = "design.rings.right.sections_m[1][1]"
+    straight = candidate(lens, None, Study(), "design.rings.right.bore_m", .003)[0]
+    assert {r for _, r, _ in straight.positioned[-1].sections_m} == {.003}
+    lens = RoundLens((*lens.rings[:-1], replace(lens.rings[-1], exit_bore_m=.002)))
+    axis = "design.rings.right.exit_bore_m"
     for original in (lens, RoundLens(lens.rings[1:])):
         changed, _, _ = candidate(original, None, Study(), axis, .003)
         exit_site = sites(changed)["exit"]
@@ -58,6 +61,23 @@ def test_named_ring_scan_follows_tapered_bore_and_rejects_removed_ring():
         assert changed.measurement_sites["ring", "right"].radius_m == pytest.approx(.0025)
     with pytest.raises(ValueError, match="right"):
         candidate(RoundLens(lens.rings[:-1]), None, Study(), axis, .003)
+
+
+def test_anchored_lens_keeps_wall_and_one_compensating_gap():
+    from msdesign.application.conditions import Study
+    from msdesign.application.studies import candidate
+
+    tubes = tuple(Tube(k, k, .002, .003, wall_m=.001) for k in ("a", "b", "c"))
+    lens = RoundLens(tubes, (.001, None), "b", "center", .012)
+    changed = candidate(lens, None, Study(), "design.rings.a.bore_m", .0024)[0]
+    assert changed.positioned[0].sections_m[1][2] == pytest.approx(.0034)
+    long = candidate(lens, None, Study(), "design.rings.a.length_m", .004)[0]
+    assert long.measurement_sites["ring", "b"].frame.translation_m[2] == pytest.approx(0)
+    a, b, c = long.positioned
+    assert c.sections_m[0][0]-b.sections_m[-1][0] == pytest.approx(.001)
+    assert c.sections_m[-1][0]-a.sections_m[0][0] == pytest.approx(.012)
+    with pytest.raises(ValueError):
+        replace(tubes[0], outer_m=.004)
 
 
 def test_hole_and_immersion_energy_and_signed_cardinal_points():

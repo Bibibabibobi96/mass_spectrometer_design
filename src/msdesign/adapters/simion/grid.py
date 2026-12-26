@@ -13,9 +13,9 @@ from ...geometry.curves import polyline_m
 from ...geometry.electrodes import grid_members, members
 from ...geometry.extent import Extent
 from ...geometry.placement import Placement
-from ...geometry.solids import Boolean, Extrude, bore, bounds_m, half_widths, inside, local_xyz, primitives, through_cut
+from ...geometry.solids import Extrude, inside, local_xyz, primitives
 from ...physics.quantities import Channel, immutable, real64, vector
-from .geometry import GemProjection, _ceil_grid, _grid, _native_member, grid_problem, group_numbers, owner_map
+from .geometry import GemProjection, check_passages, _ceil_grid, _grid, _native_member, grid_problem, group_numbers, owner_map
 from .inputs import _BATCH_ARGS, _GEOMETRY_ONLY_PREFIX, _absolute, _number, _write
 
 
@@ -123,26 +123,6 @@ def _place_grid(nodes, boundary, label, origin, step):
             raise ValueError(f"{plane.key} adjacent aperture layers occupied")
     area[mask] = label
     return int(interior.sum())
-
-
-def _passage(shape, sections):
-    """A coaxial bore or a single through-slot across the stock on its own axis."""
-    if hole := bore(shape):
-        return np.array([[0., 0., 0.], [0., 0., hole.length_m]])
-    if not isinstance(shape, Boolean) or len(shape.tools) != 1:
-        return None
-    cut = through_cut(shape, shape.tools[0])
-    if cut is None:
-        return None
-    pose = cut.placement
-    r = pose.rotation.T
-    low, high = bounds_m(shape.base, Placement(r, -r @ pose.translation_m))
-    half = np.array(half_widths(cut.shape))
-    if np.any(low[:2] >= -half) or np.any(high[:2] <= half):
-        return None
-    ends = pose.position([[0., 0., low[2]], [0., 0., high[2]]])
-    # A cutter inside a concave envelope can miss the actual stock entirely.
-    return ends if inside(shape.base, *ends.mean(axis=0), sections=sections) else None
 
 
 def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), pitch_m=.0005, padding_m=.002,
@@ -291,19 +271,14 @@ def project_grid(geometry, *, drives=None, ideal_grids=None, required_bores=(), 
         if not cells:
             raise ValueError(f"{name}/{body.name} disappears on the requested grid")
         node_counts[key] = cells
-        ends = _passage(body.shape, sections)
-        if ends is not None:
-            axis = (body.placement.position(ends)-origin)/pitch_m
-            ijk = np.rint(axis).astype(int)
-            if np.any(ijk < 0) or np.any(ijk >= shape):
-                continue
-            count = 1 + np.max(np.abs(ijk[1]-ijk[0]))
-            line = np.rint(np.linspace(*axis, count)).astype(int)
-            # A separate plug can be deliberate. The cut itself must survive rasterization.
-            if nodes[tuple(line.T)].any():
-                xyz = local_xyz(body.placement, *(origin+line*pitch_m).T)
-                if np.any(inside(body.shape, *xyz, tolerance_m=tol, sections=sections)):
-                    raise ValueError(f"Grid blocks through-bore axis {key}, realign or refine")
+    # Check openings only after detecting electrode loss and conflicting voltage groups.
+    for name, electrode, *_ in bodies:
+        body = electrode.body
+        key = name, body.name
+        if key not in node_counts:
+            continue
+        line = check_passages(key, body, origin, pitch_m, shape, sections)
+        if line is not None:
             bore_lines[key] = line
     open_bores = {key: int(np.count_nonzero(nodes[tuple(line.T)] == 0))
                   for key, line in bore_lines.items()}

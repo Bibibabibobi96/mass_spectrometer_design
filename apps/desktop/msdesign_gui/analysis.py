@@ -8,7 +8,7 @@ from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolb
 
 from msdesign.application import diagnostics
 from msdesign.visualization import style
-from .editors import button, choice, numbers, panel
+from .editors import axis_display, button, choice, numbers, panel, scaled
 
 
 _FIELDS = {"potential_v": ("Potential", "V"), "electric_v_m": ("Electric field", "V/m"),
@@ -17,6 +17,9 @@ _FORCE = "Force on test charge"
 _TIME = "Time (µs)"
 _ID = "Particle ID"
 _METRICS = {"hits": "First directed arrivals", "transmission": "Window transmission (weighted)",
+            "min_clearance_m": "Minimum solid clearance (m)", "peak_field_v_m": "Peak sampled |E| (V/m)",
+            "mean_field_v_m": "Mean sampled |E| (V/m)", "potential_span_v": "Sampled potential span (V)",
+            "peak_magnetic_t": "Peak sampled |B| (T)", "mean_magnetic_t": "Mean sampled |B| (T)",
             "final_transmission_upper": "Final transmission upper bound", "final_transmission": "Final transmission",
             "incidents": "Directed crossings (all visits)", "recorded_count": "Timer records (selected ticks)",
             "dead_losses": "Dead-time losses (full trace)"}
@@ -41,8 +44,9 @@ def _report_label(result, label):
     row = _retained_row(result)
     if row is None:
         return label
-    coordinates = ", ".join(f"{k}={_text(x)}" for k, x in zip(
-        result.get("search_parameters", ()), result.get("best_values") or ()))
+    axes = (axis_display(k, result.get("search_quantities", {})) for k in result.get("search_parameters", ()))
+    coordinates = ", ".join(f"{k}={_text(scaled(x, factor))}" for (k, factor), x in zip(
+        axes, result.get("best_values") or ()))
     return f"{label} · row {row+1}  {coordinates}".strip()
 
 
@@ -283,7 +287,15 @@ class ResultsPanel(W.QWidget):
             pareto = len(goals) > 1
             retained = _retained_row(r)
             best = set(r["best_indices"])
-            cols = {key: [row["values"][i] for row in rows] for i, key in enumerate(axes)}
+            labels = [axis_display(key, r.get("search_quantities", {})) for key in axes]
+            cols = {key: [scaled(row["values"][i], factor) for row in rows]
+                    for i, (key, factor) in enumerate(labels)}
+            if r.get("baseline_aperture") is not None:
+                def aperture(window):
+                    outer, inner, half = window
+                    return (f"{2*half[0]:g} × {2*half[1]:g}" if half is not None else
+                            f"r {_text(inner)} to {_text(outer)}")
+                cols["Observation size (m)"] = [aperture(row["aperture"]) for row in rows]
             cols["Eligible"] = [row["eligible"] for row in rows]
             cols["Pareto" if pareto else "Best"] = [i in best for i in range(len(rows))]
             cols["Retained"] = [i == retained for i in range(len(rows))]
@@ -315,8 +327,12 @@ class ResultsPanel(W.QWidget):
                     status = f"Eligibility unresolved ({pending})"
                 else:
                     markers.append(f"+ unresolved ({pending})")
-            limits.extend(("transmission = weighted in-window fraction", "No error bounds applied"))
-            xy = (metric, goals[1]["metric"]) if pareto else (axes[0], metric)
+            if "transmission" in cols:
+                limits.append("transmission = weighted in-window fraction")
+            if "Observation size (m)" in cols:
+                limits.append(f"Baseline window {aperture(r['baseline_aperture'])} m")
+            limits.append("No error bounds applied")
+            xy = (metric, goals[1]["metric"]) if pareto else (labels[0][0], metric)
             return cols, xy, " · ".join((label, status, *markers, *limits))
         if page == "Probes":
             return self._probes()

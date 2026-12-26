@@ -41,11 +41,7 @@ def sites(part):
     """Component-local frames plus optional measurement-only features, without a mesh."""
     result = {k: Section(p) for k, p in getattr(part, "frames", {}).items()}
     for p in getattr(part, "planes", ()):
-        frame = result[p.name].frame if p.name in result else p.placement
-        if (not np.array_equal(frame.translation_m, p.center_m)
-                or not np.allclose(frame.rotation[:, 2], p.normal, rtol=0., atol=1e-12)):
-            frame = p.placement
-        result[p.name] = Section(frame, p.radius_m)
+        result[p.name] = Section.from_plane(p, result[p.name].frame if p.name in result else None)
     result.update(getattr(part, "measurement_sites", {}))
     return result
 
@@ -86,12 +82,14 @@ class Location:
             site = part.path_section(self.feature)
         else:
             raise ValueError("This design has no specified path")
-        r = site.radius_m
+        r, aperture = site.radius_m, site.aperture
         if self.radius_fraction is not None:
             if r is None:
                 raise ValueError("No reference radius for this feature")
             r *= self.radius_fraction
-        return Section(pose.compose(site.frame).compose(self.offset), r)
+            if aperture is not None:
+                aperture = aperture.scaled(self.radius_fraction)
+        return Section(pose.compose(site.frame).compose(self.offset), r, aperture)
 
 
 def locations(design, instance="part", *, group=None):

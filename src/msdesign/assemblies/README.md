@@ -50,7 +50,7 @@ table = pair.wiring().bind({("first", "rf"): RFDrive(100., 1e6),
 
 ## 测量位置和参考路径
 
-部件按实际尺寸提供已有 `frames`、`planes` 和补充的 `measurement_sites`。用 [sites](measurements.py) 读局部基准，含圆孔时可带参考半径。截面只给原点、方向和可选尺度，完整孔形及通过条件仍查原几何和观测面。
+部件按实际尺寸提供 `frames`、`planes` 和补充的 `measurement_sites`。用 [sites](measurements.py) 读局部基准。具名观测面在 `Section.aperture` 中保留截面坐标下的完整孔形，装配时连同圆环内径、矩形宽轴一起随动。只有参考半径的基准可用于定标，不能据此推断实体孔壁或粒子已经通过。
 
 | 要保持的关系 | 保存或调用 |
 |---|---|

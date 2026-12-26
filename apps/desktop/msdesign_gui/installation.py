@@ -5,7 +5,7 @@ from math import degrees, radians
 from PySide6 import QtWidgets as W
 from msdesign.assemblies.assembly import Alignment, Assembly, Mount, datums, independent_design
 from msdesign.components.part.part import Part
-from msdesign.components.multipole import AlongPath, Multipole
+from msdesign.components.multipole import AlongPath, CircularBend, Multipole
 from msdesign.geometry.curves import Arc, Line
 from msdesign.geometry.electrodes import Body, physical_name
 from msdesign.geometry.placement import Placement
@@ -66,7 +66,11 @@ def edit_bend(parent, part):
     if not isinstance(part, Multipole):
         raise ValueError("Select a multipole")
     radius, sweep, inlet, outlet, gap = 24., 180., 12., 12., .5
-    if isinstance(part.route, AlongPath):
+    if isinstance(part.route, CircularBend):
+        route = part.route
+        radius, sweep = scaled(route.radius_m, 1000), degrees(route.sweep_rad)
+        inlet, outlet, gap = [scaled(v, 1000) for v in (route.inlet_m, route.outlet_m, route.gap_m)]
+    elif isinstance(part.route, AlongPath):
         spans = part.route.line.path.segments
         arcs = [s for s in spans if isinstance(s, Arc)]
         if len(arcs) != 1 or arcs[0].center_m != (0., 0.) or arcs[0].start_rad != 0.:
@@ -75,7 +79,7 @@ def edit_bend(parent, part):
         edges = part.route.line.span_edges_m
         inlet = scaled(edges[1], 1000) if isinstance(spans[0], Line) else 0.
         outlet = scaled(edges[-1]-edges[-2], 1000) if isinstance(spans[-1], Line) else 0.
-        gap = (part.segments[1].start_m-part.segments[0].stop_m)*1000 if len(part.segments)>1 else 0.
+        gap = (part.banks[1].start_m-part.banks[0].stop_m)*1000 if len(part.banks)>1 else 0.
     return form(parent, "Circular bend   /   replace path and segment limits",
                 [("Radius (mm)", radius), ("Turn (deg)", sweep), ("Inlet (mm)", inlet),
                  ("Outlet (mm)", outlet), ("Bank gap (mm, 0 for continuous)", gap)],

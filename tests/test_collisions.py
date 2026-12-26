@@ -159,6 +159,11 @@ def test_pressure_interface_and_funnel_flow_match_the_installed_axis():
     split = AxialGas("z", (.0055,), (HP, low), "step")
     jet = AxialGas("x", (-.001, .001), (low, HP), "linear")
     assert split.at(.0055) == low
+    translated = replace(split, knots_m=(13*.001,))
+    x = 2*.001+11*.001
+    assert x < translated.knots_m[0]
+    assert translated.at(x) == translated.field().sample([0., 0., x], 0.).gases[0] == low
+    assert translated.at(x-1.e-10) == HP
     assert jet.at(0.).velocity_m_s == (0., 0., 250.)
     for g, j in ((split, 2), (jet, 0)):
         field = g.field()

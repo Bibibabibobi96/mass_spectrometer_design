@@ -7,7 +7,6 @@ import numpy as np
 from ..analysis.beam.first_event import Exposure, conditional_contributions
 from ..analysis.beam.population import residence
 from ..components.electron_emitter import HelicalFilament, PlanarCathode, StraightFilament
-from ..components.electron_emitter.emission import thermal_emission
 from ..components.ionization_cell import CrossedCell
 from ..particles.streams import particle_rng
 from ..physics.collisions.ionization import nitrogen_parent_ion
@@ -19,6 +18,7 @@ from ..tracing.crossings import sampled_crossings
 from ..tracing.motion import checked_tracks
 from . import jobs, projects
 from .conditions import Plane, Source
+from .coordinates import emitted_source
 from .native import read_native_motion
 from .simulation import births, observation_plane
 
@@ -30,31 +30,30 @@ def instances(design):
             [k for k, (p, _) in parts.items() if isinstance(p, CrossedCell)])
 
 
-def _plane(design, cell, name):
-    part, pose = design.instances[cell]
-    plane = next(p for p in part.planes if p.name == name).placed(pose, instance=cell)
-    return Plane(name, tuple(plane.center_m), tuple(plane.normal), plane.radius_m or min(plane.half_widths_m))
+def _observe(study, cell, name):
+    links = {k:v for k,v in study.bindings.items() if k not in ("source", "emission")}
+    return replace(study, plane=Plane(name, (0., 0., 0.), radius_m=None), bindings=dict(links, plane=(cell, name)))
 
 
 def electron_study(design, study, *, emitter, cell, count=48, temperature_k=2700., offset_m=5.e-6,
-                   seed=524, time_s=0., duration_s=16.e-9, max_step_s=20.e-12, sample_group="five_turn"):
-    """Keep the physical surface and apply the numerical launch offset exactly once."""
+                   seed=524, time_s=0., duration_s=16.e-9, max_step_s=20.e-12, sample_group="five_turn",
+                   follow_emitter=True):
+    """Follow the current emitting surface or freeze this installation's laboratory births."""
     if integer(count) < 1 or study.gas.kind != "vacuum" or study.electric != "electrodes":
         raise ValueError("Select a vacuum electrode study and a positive emission count")
-    part, pose = design.instances[emitter]
-    sample = thermal_emission(part, range(1, count+1), temperature_k=temperature_k, seed=seed,
-                              sample_group=sample_group, time_s=time_s, cohort="emission")
-    launch = design.births(emitter, sample.launch(offset_m))
-    rows = tuple((int(pid), w, t, *p, *v) for pid, w, t, p, v in zip(
-        launch.particle_id, launch.weight, launch.time_s, launch.position_m, launch.velocity_m_s, strict=True))
-    origin = dict(emitter=emitter, temperature_k=temperature_k, offset_m=offset_m, sample_group=sample_group,
-                  surface_m=pose.position(sample.physical.position_m).tolist(),
-                  normals=pose.vector(sample.normals).tolist(), launch_digest=launch.birth_digest)
+    emitters, cells = instances(design)
+    if emitter not in emitters or cell not in cells or type(follow_emitter) is not bool:
+        raise ValueError("Select an installed emitter, crossed cell and emission mode")
+    origin = dict(emitter=emitter, temperature_k=temperature_k, offset_m=offset_m, sample_group=sample_group)
     source = Source(species_name="electron", mass_u=electron().mass_kg/ATOMIC_MASS_KG, charge_e=-1,
-                    weight_kind="relative", shape="table", rows=rows, origin=origin, count=count,
-                    seed=seed, cohort=launch.cohort, birth_s=time_s)
-    return replace(study, bindings={k:v for k,v in study.bindings.items() if k not in ("source", "plane")},
-                   source=source, plane=_plane(design, cell, "electron_exit"), action="trace",
+                    weight_kind="relative", shape="table", origin=origin, count=count,
+                    seed=seed, cohort="emission", birth_s=time_s)
+    study = _observe(study, cell, "electron_exit")
+    if follow_emitter:
+        study = replace(study, bindings=dict(study.bindings, emission=emitter))
+    else:
+        source = emitted_source(design, source, emitter)
+    return replace(study, source=source, action="trace",
                    duration_s=duration_s, max_step_s=max_step_s, field_step_s=5*max_step_s,
                    particle_times_s=(), analysis={})
 
@@ -66,8 +65,6 @@ def ion_study(design, study, tracks, *, cell, density_m3=1.e19, draws=3, seed=50
     if (parents.species != electron() or parents.state_kind != "birth" or study.gas.kind != "vacuum"
             or study.action != "trace" or integer(draws) < 1):
         raise ValueError("Require prescribed vacuum electron motion and positive draws per parent")
-    if study.source.origin.get("launch_digest", parents.birth_digest) != parents.birth_digest:
-        raise ValueError("The launch table has changed since emission")
     tracks = checked_tracks(parents, tracks)
     ch = nitrogen_parent_ion(primary_fraction=.5)
     gas = Gas(ch.target, density_m3, 0.)
@@ -112,9 +109,8 @@ def ion_study(design, study, tracks, *, cell, density_m3=1.e19, draws=3, seed=50
                     shape="table", rows=tuple(rows), state_kind="secondary", cohort="conditional",
                     seed=seed, count=len(rows), weight_kind="importance", origin=origin,
                     weight_basis="Cold N2 first parent ionization on recorded electron motion")
-    origin["product_digest"] = births(source).birth_digest
-    return replace(study, bindings={k:v for k,v in study.bindings.items() if k not in ("source", "plane")},
-                   source=source, plane=_plane(design, cell, "ion_exit"), action="trace",
+    source = replace(source, origin=dict(origin, product_digest=births(source).birth_digest))
+    return replace(_observe(study, cell, "ion_exit"), source=source, action="trace",
                    duration_s=duration_s, max_step_s=max_step_s, field_step_s=5*max_step_s,
                    particle_times_s=(), analysis={})
 
@@ -127,14 +123,17 @@ def from_job(folder, record, **samples):
     if search or study.backend == "reference" or not projects.matches(record, snapshot):
         raise ValueError("Open the inputs of the selected native electron trace first")
     trial = Path(jobs.result(folder, only=("work",))["work"]).name
-    raw = read_native_motion(folder/"native", trial, births(study.resolved(design).source), (), backend=study.backend)
-    return ion_study(design, study, raw["tracks"], parent_job=folder.name, **samples)
+    source = study.resolved(design).source
+    raw = read_native_motion(folder/"native", trial, births(source), (), backend=study.backend)
+    parent = replace(study, source=source, bindings={k:v for k,v in study.bindings.items()
+                                                    if k not in ("source", "emission")})
+    return ion_study(design, parent, raw["tracks"], parent_job=folder.name, **samples)
 
 
 def contributions(parents, ions, selected_ids):
     """Keep all emitted parents in the denominator, including those outside the interaction volume."""
     population, products = births(parents), births(ions)
-    if population.birth_digest != ions.origin.get("parents") or products.birth_digest != ions.origin.get("product_digest"):
+    if population.birth_digest != ions.origin.get("parents") or "product_digest" not in ions.origin:
         raise ValueError("Different electron or product population")
     mapping = {e["ion_id"]: e["parent_id"] for e in ions.origin["events"]}
     return conditional_contributions(population, products, parent_by_id=mapping,
@@ -155,10 +154,10 @@ def extraction(folder):
     original = jobs.snapshot(parent)
     parent_design, _, prior, _ = projects.inputs(original)
     prior = prior.resolved(parent_design)
-    plane = _plane(design, origin["cell"], "ion_exit")
+    expected = _observe(study, origin["cell"], "ion_exit").resolved(design)
     if (record["design"] != original["design"] or study.backend != prior.backend or study.magnet != prior.magnet
             or record["conditions"][record["active"]]["drives"] != original["conditions"][original["active"]]["drives"]
-            or study.plane.direction != 1 or observation_plane(study) != observation_plane(replace(study, plane=plane))
+            or study.plane.direction != 1 or observation_plane(study) != observation_plane(expected)
             or Path(jobs.result(parent, only=("work",))["work"]).name != origin["trial"]):
         raise ValueError("Require the same installation, fields, electron trial and positive extraction aperture")
     ids = jobs.result(folder, only=("hit_id",))["hit_id"]
